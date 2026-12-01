@@ -4,6 +4,11 @@ The shared scene loader accepts 3MF, AMF, WRL, STEP/STP, IGES/IGS and BREP in
 addition to its existing formats. VS Code file associations and
 browser/local-session routing use the same scene path.
 
+Draco-compressed glTF and GLB meshes are supported in the VS Code extension and
+standalone viewer. The inline MCP viewer reports an unsupported-format error for
+Draco meshes because its content security policy prevents decoder workers.
+Ordinary glTF and GLB files remain available there.
+
 - **3MF:** Three.js mesh/component import, including supported colours and
   textures. Its material/property extension support is partial; this is a model
   preview, not a slicer-project editor.

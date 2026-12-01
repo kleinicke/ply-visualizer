@@ -1,0 +1,4 @@
+Box glTF-Draco sample by Cesium, copyright 2017 Cesium.
+Licensed under Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/
+Source: https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Box

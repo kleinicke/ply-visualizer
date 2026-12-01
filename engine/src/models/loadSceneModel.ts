@@ -42,6 +42,17 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
     const length = view.getUint32(12, true);
     json = JSON.parse(new TextDecoder().decode(source.bytes.subarray(20, 20 + length)));
   }
+  // The inline MCP host deliberately forbids workers, including blob workers.
+  // Three's Draco decoder requires one, so report the limitation before it can
+  // hang waiting for a worker that the host's CSP will not start.
+  if (
+    document.documentElement.dataset.mcpApp === 'true' &&
+    json?.meshes?.some((mesh: any) =>
+      mesh.primitives?.some((primitive: any) => primitive.extensions?.KHR_draco_mesh_compression)
+    )
+  ) {
+    throw new Error('Draco-compressed glTF is not supported in the inline MCP viewer.');
+  }
   if (json) {
     for (const entry of [...(json.buffers || []), ...(json.images || [])]) {
       if (entry.uri && !entry.uri.startsWith('data:')) {
@@ -158,8 +169,22 @@ export async function loadSceneModel(source: ModelSource) {
     let clips: THREE.AnimationClip[] = [];
     const extension = source.fileName.split('.').pop()!.toLowerCase();
     if (extension === 'gltf' || extension === 'glb') {
-      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
-      const gltf = await new GLTFLoader(manager).parseAsync(source.bytes.buffer, '');
+      const [{ GLTFLoader }, { DRACOLoader }] = await Promise.all([
+        import('three/examples/jsm/loaders/GLTFLoader.js'),
+        import('three/examples/jsm/loaders/DRACOLoader.js'),
+      ]);
+      // Use a separate manager: the model's URL modifier only permits its
+      // declared companion files, while Draco's bundled decoder is our asset.
+      const draco = new DRACOLoader();
+      let gltf;
+      try {
+        gltf = await new GLTFLoader(manager)
+          .setDRACOLoader(draco)
+          .parseAsync(source.bytes.buffer, '');
+      } finally {
+        // Parsing has finished using the decoder; release its workers and blob URL.
+        draco.dispose();
+      }
       root = gltf.scene;
       clips = gltf.animations;
     } else if (extension === 'fbx') {
@@ -187,7 +212,9 @@ export async function loadSceneModel(source: ModelSource) {
         const { unzipSync } = await import('three/examples/jsm/libs/fflate.module.js');
         const files = unzipSync(bytes);
         const entry = Object.keys(files).find(name => /\.amf$/i.test(name));
-        if (!entry) {throw new Error('AMF archive contains no AMF document.');}
+        if (!entry) {
+          throw new Error('AMF archive contains no AMF document.');
+        }
         bytes = new Uint8Array(files[entry]);
       }
       const document = new DOMParser().parseFromString(
@@ -212,7 +239,9 @@ export async function loadSceneModel(source: ModelSource) {
       // a speck inside the fitted sky. Retain the viewer's own background.
       const backgrounds: THREE.Object3D[] = [];
       root.traverse(object => {
-        if (object.renderOrder === -Infinity) {backgrounds.push(object);}
+        if (object.renderOrder === -Infinity) {
+          backgrounds.push(object);
+        }
       });
       for (const background of backgrounds) {
         background.removeFromParent();
