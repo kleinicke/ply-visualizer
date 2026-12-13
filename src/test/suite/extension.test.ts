@@ -228,15 +228,18 @@ end_header
       assert.ok(menus['explorer/context'], 'Explorer context menu should be defined');
 
       const contextMenuItems = menus['explorer/context'];
-      assert.ok(contextMenuItems.length >= 3, 'Should have at least 3 context menu items');
+      assert.ok(
+        contextMenuItems.some((item: any) => item.submenu === 'visualizer.submenu'),
+        'Visualizer submenu should be in the context menu'
+      );
 
-      const openFileItem = contextMenuItems.find(
+      const openFileItem = menus['visualizer.submenu'].find(
         (item: any) => item.command === 'plyViewer.openFile'
       );
-      const convertTifItem = menus['plyViewer.imageConversion'].find(
+      const convertTifItem = menus['visualizer.submenu'].find(
         (item: any) => item.command === 'plyViewer.convertTifToPointCloud'
       );
-      const loadJsonPoseItem = contextMenuItems.find(
+      const loadJsonPoseItem = menus['visualizer.submenu'].find(
         (item: any) => item.command === 'plyViewer.loadJsonAsPose'
       );
 

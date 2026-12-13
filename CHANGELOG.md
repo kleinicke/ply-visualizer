@@ -1,5 +1,9 @@
 # Change Log
 
+## [1.10.0]
+
+- Group all Explorer right-click entries in a **Visualizer** submenu, shared with the Scientific Image Visualizer
+
 ## [1.9.0] - 2026-10-21
 
 - Add support for animations for GLTF, GLB, FBX, DAE (Collada), 3DS

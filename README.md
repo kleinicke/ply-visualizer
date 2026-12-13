@@ -42,8 +42,8 @@ Model animation playback and remote URL loading are supported; see
 
 Because `.bin` and `.json` are generic extensions, neither is opened with the 3D
 Visualizer by default. For KITTI BIN, use **Open With...** or right-click and
-choose **Open with 3D Visualizer**. For a supported JSON pose, right-click and
-choose **Load JSON as 3D Pose**.
+choose **Visualizer → Open with 3D Visualizer**. For a supported JSON pose,
+right-click and choose **Visualizer → Load JSON as 3D Pose**.
 
 ## Features
 

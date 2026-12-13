@@ -317,53 +317,52 @@
     "menus": {
       "explorer/context": [
         {
-          "command": "plyViewer.openFile",
-          "when": "resourceExtname == .ply || resourceExtname == .xyz || resourceExtname == .xyzn || resourceExtname == .xyzrgb || resourceExtname == .txt || resourceExtname == .obj || resourceExtname == .stl || resourceExtname == .pcd || resourceExtname == .pts || resourceExtname == .off || resourceExtname == .gltf || resourceExtname == .glb || resourceExtname == .fbx || resourceExtname == .dae || resourceExtname == .3ds || resourceExtname == .3mf || resourceExtname == .amf || resourceExtname == .wrl || resourceExtname == .step || resourceExtname == .stp || resourceExtname == .iges || resourceExtname == .igs || resourceExtname == .brep || resourceExtname == .las || resourceExtname == .laz || resourceExtname == .e57 || resourceExtname == .x3a || resourceExtname == .x3r || resourceExtname == .bin || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .asc",
-          "group": "navigation"
-        },
-        {
-          "command": "plyViewer.loadJsonAsPose",
-          "when": "resourceExtname == .json",
-          "group": "navigation"
-        },
-        {
-          "submenu": "plyViewer.imageConversion",
-          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
+          "submenu": "visualizer.submenu",
           "group": "navigation"
         }
       ],
       "editor/title/context": [
         {
-          "submenu": "plyViewer.imageConversion",
+          "submenu": "visualizer.submenu",
           "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
           "group": "navigation"
         }
       ],
-      "plyViewer.imageConversion": [
+      "visualizer.submenu": [
+        {
+          "command": "plyViewer.openFile",
+          "when": "resourceExtname == .ply || resourceExtname == .xyz || resourceExtname == .xyzn || resourceExtname == .xyzrgb || resourceExtname == .txt || resourceExtname == .obj || resourceExtname == .stl || resourceExtname == .pcd || resourceExtname == .pts || resourceExtname == .off || resourceExtname == .gltf || resourceExtname == .glb || resourceExtname == .fbx || resourceExtname == .dae || resourceExtname == .3ds || resourceExtname == .3mf || resourceExtname == .amf || resourceExtname == .wrl || resourceExtname == .step || resourceExtname == .stp || resourceExtname == .iges || resourceExtname == .igs || resourceExtname == .brep || resourceExtname == .las || resourceExtname == .laz || resourceExtname == .e57 || resourceExtname == .x3a || resourceExtname == .x3r || resourceExtname == .bin || resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .asc",
+          "group": "2_3d@1"
+        },
+        {
+          "command": "plyViewer.loadJsonAsPose",
+          "when": "resourceExtname == .json",
+          "group": "2_3d@2"
+        },
         {
           "command": "plyViewer.convertTifToPointCloud",
           "when": "resourceExtname == .tif || resourceExtname == .tiff",
-          "group": "navigation"
+          "group": "2_3d@3"
         },
         {
           "command": "plyViewer.convertDepthToPointCloud",
           "when": "resourceExtname == .pfm",
-          "group": "navigation"
+          "group": "2_3d@4"
         },
         {
           "command": "plyViewer.convertNpyToPointCloud",
           "when": "resourceExtname == .npy || resourceExtname == .npz",
-          "group": "navigation"
+          "group": "2_3d@5"
         },
         {
           "command": "plyViewer.convertPngToPointCloud",
           "when": "resourceExtname == .png",
-          "group": "navigation"
+          "group": "2_3d@6"
         },
         {
           "command": "plyViewer.convertExrToPointCloud",
           "when": "resourceExtname == .exr",
-          "group": "navigation"
+          "group": "2_3d@7"
         }
       ]
     },
@@ -2854,8 +2853,8 @@
     ],
     "submenus": [
       {
-        "id": "plyViewer.imageConversion",
-        "label": "3D Visualizer"
+        "id": "visualizer.submenu",
+        "label": "Visualizer"
       }
     ]
   },

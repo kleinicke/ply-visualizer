@@ -132,17 +132,17 @@ suite('Extension Advanced Test Suite', () => {
 
     const contextMenuItems = menus['explorer/context'];
     assert.ok(Array.isArray(contextMenuItems), 'Context menu items should be an array');
-    assert.ok(contextMenuItems.length >= 3, 'Should have multiple context menu items');
+    assert.ok(menus['visualizer.submenu'].length >= 3, 'Should have multiple context menu items');
 
     // Check for specific menu items
-    const commands = contextMenuItems.map((item: any) => item.command);
+    const commands = menus['visualizer.submenu'].map((item: any) => item.command);
     assert.ok(
       commands.includes('plyViewer.openFile'),
       'Open file command should be in context menu'
     );
     assert.ok(
-      contextMenuItems.some((item: any) => item.submenu === 'plyViewer.imageConversion') &&
-        menus['plyViewer.imageConversion'].some(
+      contextMenuItems.some((item: any) => item.submenu === 'visualizer.submenu') &&
+        menus['visualizer.submenu'].some(
           (item: any) => item.command === 'plyViewer.convertTifToPointCloud'
         ),
       'TIF conversion should be in context menu'
