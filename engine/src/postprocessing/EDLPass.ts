@@ -152,6 +152,10 @@ void main() {
   }
 
   gl_FragColor = vec4(color.rgb * shade, color.a);
+  // The scene's depth, so overlays drawn onto the screen after this pass
+  // (gaussian splats) are still hidden behind closer geometry. They draw with
+  // the standard depth convention, so a reversed depth is turned back.
+  gl_FragDepth = reversedDepth ? 1.0 - rawDepth : rawDepth;
   // The scene render target is linear and deliberately bypasses the renderer's
   // output transform. Apply the same tone mapping and display colour conversion
   // here that a direct renderer.render() performs. Without these chunks, even
@@ -190,6 +194,7 @@ export class EDLPass extends Pass {
   private edlDepthTarget: THREE.WebGLRenderTarget;
   private selective = false;
   private eligibleObjects = new Set<THREE.Object3D>();
+  private overlayObjects: THREE.Object3D[] = [];
   private eligibleRoots = 0;
   private _width: number;
   private _height: number;
@@ -257,11 +262,25 @@ export class EDLPass extends Pass {
       },
       vertexShader: EDLVertexShader,
       fragmentShader: EDLFragmentShader,
-      depthWrite: false,
-      depthTest: false,
+      // Writes the scene depth (gl_FragDepth) for the overlay draw; Always
+      // so the quad itself is never rejected.
+      depthWrite: true,
+      depthTest: true,
+      depthFunc: THREE.AlwaysDepth,
     });
 
     this.fsQuad = new FullScreenQuad(this.edlMaterial);
+  }
+
+  /**
+   * Objects drawn straight onto the screen after the EDL composite instead of
+   * into the linear scene target: Spark's gaussian splats. Spark writes
+   * display (sRGB) colour and blends in that space, the way splats are
+   * trained; through the linear target the composite encoded them a second
+   * time, washing them out and bending their alpha falloff.
+   */
+  setOverlayObjects(objects: readonly THREE.Object3D[]): void {
+    this.overlayObjects = objects.filter(object => object.visible);
   }
 
   /** Configure whether this frame shades all geometry or only these point clouds. */
@@ -309,6 +328,12 @@ export class EDLPass extends Pass {
     const previousCameraDepth = camera.reversedDepth;
     const previousRendererDepth = renderer.state.buffers.depth.getReversed();
     this.edlMaterial.uniforms.reversedDepth.value = reverse;
+    // Overlays need the screen (sRGB output) and the depth the composite
+    // writes there; when this pass feeds another one, they stay in the scene.
+    const overlays = this.renderToScreen ? this.overlayObjects : [];
+    for (const object of overlays) {
+      object.visible = false;
+    }
     try {
       if (reverse !== previousRendererDepth) {
         renderer.state.buffers.depth.setReversed(reverse);
@@ -317,8 +342,11 @@ export class EDLPass extends Pass {
         camera._reversedDepth = reverse;
         camera.updateProjectionMatrix();
       }
-      this.renderEDL(renderer, writeBuffer);
+      this.renderScene(renderer);
     } finally {
+      for (const object of overlays) {
+        object.visible = true;
+      }
       if (camera.reversedDepth !== previousCameraDepth) {
         camera._reversedDepth = previousCameraDepth;
         camera.updateProjectionMatrix();
@@ -327,9 +355,53 @@ export class EDLPass extends Pass {
         renderer.state.buffers.depth.setReversed(previousRendererDepth);
       }
     }
+    // The composite and the overlays run with the standard depth convention:
+    // in reversed mode three swaps depth functions (Always becomes Never),
+    // and Spark projects splats itself the standard way, as on the direct
+    // (non-EDL) path. The composite turns a reversed scene depth back.
+    this.composite(renderer, writeBuffer);
+    if (overlays.length) {
+      this.renderOverlays(renderer, overlays);
+    }
   }
 
-  private renderEDL(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget): void {
+  /** Draws only `overlays` onto the screen, over the composite, depth-tested. */
+  private renderOverlays(renderer: THREE.WebGLRenderer, overlays: THREE.Object3D[]): void {
+    const keep = new Set<THREE.Object3D>();
+    for (const object of overlays) {
+      object.traverse(child => keep.add(child));
+    }
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverseVisible(object => {
+      const renderable =
+        object instanceof THREE.Points ||
+        object instanceof THREE.Mesh ||
+        object instanceof THREE.Line ||
+        object instanceof THREE.Sprite;
+      if (renderable && !keep.has(object)) {
+        hidden.push(object);
+      }
+    });
+    const background = this.scene.background;
+    const autoClear = renderer.autoClear;
+    for (const object of hidden) {
+      object.visible = false;
+    }
+    this.scene.background = null;
+    renderer.autoClear = false;
+    try {
+      renderer.setRenderTarget(null);
+      renderer.render(this.scene, this.camera);
+    } finally {
+      renderer.autoClear = autoClear;
+      this.scene.background = background;
+      for (const object of hidden) {
+        object.visible = true;
+      }
+    }
+  }
+
+  private renderScene(renderer: THREE.WebGLRenderer): void {
     // Step 1: Render scene to our render target (captures color + depth)
     renderer.setRenderTarget(this.renderTarget);
     renderer.render(this.scene, this.camera);
@@ -365,7 +437,13 @@ export class EDLPass extends Pass {
         }
       }
     }
+    this.selectiveThisFrame = selective;
+  }
 
+  private selectiveThisFrame = false;
+
+  private composite(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget): void {
+    const selective = this.selectiveThisFrame;
     // Step 2: Update EDL uniforms
     const cam = this.camera as THREE.PerspectiveCamera;
     this.edlMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;

@@ -102,6 +102,9 @@ import * as sceneBrightness from './sceneBrightness';
 import * as depthDefaultSettings from './depth/defaultSettings';
 import * as calibrationForm from './depth/calibrationForm';
 import * as controlSchemeSwitcher from './controlSchemeSwitcher';
+import { FlyNavigation } from './flyNavigation';
+import { mountNavigationPanel } from './navigationPanelMount';
+import { loadControlScheme } from './state/navigation.svelte';
 import * as cameraConvention from './cameraConvention';
 import * as edl from './edl';
 import * as transparency from './transparency';
@@ -128,6 +131,8 @@ import * as depthCameraParamsPrompt from './depthCameraParamsPrompt';
 import * as formatDataHandlers from './formatDataHandlers';
 import * as transformDialogs from './transformDialogs';
 import * as browserFileDragDrop from './browserFileDragDrop';
+import { subsampleLoadedEntries } from './subsampleLoaded';
+import type { SubsampleOptions } from './utils/subsample';
 import * as liveDepthUpdate from './depth/liveDepthUpdate';
 import * as normalsVisualizer from './normalsVisualizer';
 import * as depthConversionPipeline from './depth/depthConversionPipeline';
@@ -165,6 +170,9 @@ import {
   type VisibilityRenderContext,
 } from './rendering/WebGPUVisibilityRenderer';
 import { FileEntryRegistry } from './state/fileEntries';
+import { SoloController } from './soloMode';
+import { mountSoloBar } from './soloBarMount';
+import { installPanelResize } from './panelResize';
 import { insertEntryState } from './state/fileEntryState';
 import { viewerState } from './state/viewer.svelte';
 import { uiState } from './state/ui.svelte';
@@ -277,7 +285,10 @@ export class PointCloudVisualizer {
     | VirtualBallControls;
 
   // Camera control state
-  controlType: 'trackball' | 'orbit' | 'legacy-trackball' | 'arcball' = 'legacy-trackball';
+  // Remembered across sessions (state/navigation.svelte.js).
+  controlType: controlSchemeSwitcher.ControlType = loadControlScheme();
+  /** WASD flight, FPS aiming and trackpad mode (flyNavigation.ts). */
+  private flyNavigation: FlyNavigation | null = null;
   screenSpaceScaling: boolean = false;
   allowTransparency: boolean = false;
 
@@ -368,7 +379,10 @@ export class PointCloudVisualizer {
   // state/fileEntries.ts for why that derivation was unsafe.
   readonly fileEntries = new FileEntryRegistry(createEntryPresentation, entries => {
     filesState.entries = entries;
+    this.solo?.entriesChanged();
   });
+  /** DAW-style solo layered over each entry's own visibility; see soloMode.ts. */
+  readonly solo: SoloController = new SoloController(this);
   /** Image names of the loaded COLMAP model, for matching streamed photos. */
   private colmapImageNames: string[] = [];
   private colmapImagesDone = 0;
@@ -679,6 +693,7 @@ export class PointCloudVisualizer {
 
       const panel = document.getElementById('main-ui-panel');
       if (panel) {
+        installPanelResize(this.lifetime, panel);
         this.screenAnchor = new ScreenAnchorController({
           camera: this.camera,
           canvas: this.renderer.domElement,
@@ -837,6 +852,7 @@ export class PointCloudVisualizer {
 
     // Initialize controls
     this.initializeControls();
+    this.flyNavigation = new FlyNavigation(this as any);
     this.touchNavigation = new TouchNavigationController({
       camera: this.camera,
       element: this.renderer.domElement,
@@ -908,6 +924,12 @@ export class PointCloudVisualizer {
     // Global UI interaction listener - triggers render on any button/input change
     this.lifetime.listen(document, 'click', e => {
       const target = e.target as HTMLElement;
+      // UI that never changes the scene (file selection, its menus and
+      // dialogs) opts out: a render of many large clouds is a visible hitch.
+      // Its actions that do change the scene request their own render.
+      if (target.closest?.('[data-no-scene-render]')) {
+        return;
+      }
       if (
         target.tagName === 'BUTTON' ||
         target.classList.contains('btn') ||
@@ -970,8 +992,9 @@ export class PointCloudVisualizer {
       ball.rollSpeed = 3.0;
       ball.zoomSpeed = 2.5;
       ball.panSpeed = 1.5;
-    } else if (this.controlType === 'legacy-trackball') {
-      // Default: three.js delta-based TrackballControls.
+    } else if (this.controlType === 'legacy-trackball' || this.controlType === 'fly') {
+      // Default: three.js delta-based TrackballControls. 'fly' is the same
+      // trackball, with WASD flight and FPS aiming on top (flyNavigation.ts).
       this.controls = new TrackballControls(this.camera, this.renderer.domElement);
       const trackballControls = this.controls as TrackballControls;
       trackballControls.rotateSpeed = 5.0;
@@ -987,6 +1010,10 @@ export class PointCloudVisualizer {
       trackballControls.screen.top = 0;
       trackballControls.screen.width = this.renderer.domElement.clientWidth;
       trackballControls.screen.height = this.renderer.domElement.clientHeight;
+      if (this.controlType === 'fly') {
+        // A/S/D are its rotate/zoom/pan hold keys; here they fly.
+        trackballControls.keys = ['', '', ''];
+      }
     } else if (this.controlType === 'arcball') {
       this.controls = new CustomArcballControls(this.camera, this.renderer.domElement);
       const arc = this.controls as CustomArcballControls;
@@ -1330,7 +1357,7 @@ export class PointCloudVisualizer {
     // Update controls based on type (TrackballControls-based schemes need
     // their screen rectangle refreshed on resize; VirtualBallControls reads
     // the live canvas rect on every event and needs nothing here)
-    if (this.controlType === 'legacy-trackball') {
+    if (this.controlType === 'legacy-trackball' || this.controlType === 'fly') {
       const trackballControls = this.controls as TrackballControls;
       trackballControls.screen.width = container.clientWidth;
       trackballControls.screen.height = container.clientHeight;
@@ -1375,7 +1402,8 @@ export class PointCloudVisualizer {
     // Update FPS calculation (always, to decay to 0 when no renders)
     this.updateFPSCalculation();
 
-    // Update controls
+    // Fly the camera (held WASD/QE), then update controls
+    const flew = this.flyNavigation?.update() ?? false;
     this.controls.update();
 
     // Update measurement label positions
@@ -1459,7 +1487,9 @@ export class PointCloudVisualizer {
       // Track render event
       this.trackRender();
     }
-    this.sleepIfIdle(rendered || positionChanged || rotationChanged || rotationCenterChanged);
+    this.sleepIfIdle(
+      flew || rendered || positionChanged || rotationChanged || rotationCenterChanged
+    );
   }
 
   requestRender(): void {
@@ -1741,6 +1771,13 @@ export class PointCloudVisualizer {
 
   private getTransformationMatrix(fileIndex: number): THREE.Matrix4 {
     return transformationMatrix.getTransformationMatrix(this, fileIndex);
+  }
+
+  /** Sets a file's transform from `getTransformationMatrixAsArray`'s form (a saved session). */
+  setTransformationMatrixArray(fileIndex: number, elements: readonly number[]): void {
+    if (elements.length === 16 && elements.every(Number.isFinite)) {
+      this.setTransformationMatrix(fileIndex, new THREE.Matrix4().fromArray(elements as number[]));
+    }
   }
 
   getTransformationMatrixAsArray(fileIndex: number): number[] {
@@ -2032,6 +2069,9 @@ export class PointCloudVisualizer {
     // File list - Svelte component (components/FileList.svelte), see
     // updateFileList() and docs/SVELTE_MIGRATION_PLAN.md Phase 3.
     mountFileList(this.lifetime, this);
+    mountSoloBar(this.lifetime, this.solo, () => this.sequenceMode);
+    mountNavigationPanel(this.lifetime, this);
+    this.solo.installShortcuts();
     mountGlobalAlignMenu(this.lifetime, this);
     mountStats(this.lifetime, this);
     mountControlsTab(this.lifetime, this);
@@ -2075,6 +2115,11 @@ export class PointCloudVisualizer {
       if (e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
+      // W/A/S/D/Q/E fly in the fly scheme (by physical key, so e.g. AZERTY's
+      // Z on the W position must not also set Z-up).
+      if (this.flyNavigation?.consumes(e)) {
+        return;
+      }
 
       switch (e.key.toLowerCase()) {
         case 'h':
@@ -2093,7 +2138,8 @@ export class PointCloudVisualizer {
           }
           e.preventDefault();
           break;
-        case 'a':
+        // W/A/S/D/Q/E are kept free for flying (fly scheme).
+        case 'n':
           this.toggleAxesVisibility();
           e.preventDefault();
           break;
@@ -2142,8 +2188,7 @@ export class PointCloudVisualizer {
           this.setUpVector(new THREE.Vector3(0, 0, 1));
           e.preventDefault();
           break;
-        case 'w':
-          // debug
+        case 'm':
           this.setRotationCenterToOrigin();
           this.updateRotationOriginButtonState();
           e.preventDefault();
@@ -2152,11 +2197,11 @@ export class PointCloudVisualizer {
           this.toggleGammaCorrection();
           e.preventDefault();
           break;
-        case 's':
+        case 'p':
           this.toggleScreenSpaceScaling();
           e.preventDefault();
           break;
-        case 'e':
+        case 'j':
           this.toggleEDL();
           e.preventDefault();
           break;
@@ -2186,6 +2231,7 @@ export class PointCloudVisualizer {
   }
 
   private initializeSequence(files: string[], wildcard: string): void {
+    this.solo.exit();
     sequencePlayback.initializeSequence(this, files, wildcard);
   }
 
@@ -2846,8 +2892,11 @@ export class PointCloudVisualizer {
     await browserFileDragDrop.handleDroppedFiles(this, files);
   }
 
-  private async handleBrowserFiles(files: File[]): Promise<void> {
-    await browserFileDragDrop.handleBrowserFiles(this, files);
+  private async handleBrowserFiles(
+    files: File[],
+    options?: browserFileDragDrop.BrowserLoadOptions
+  ): Promise<void> {
+    await browserFileDragDrop.handleBrowserFiles(this, files, options);
   }
 
   // # VSCode changes: the functions above are used in the browser and were not used for the extension
@@ -3176,10 +3225,23 @@ export class PointCloudVisualizer {
     }
     // Determine desired visibility from checkbox state
     const checkboxEl = document.getElementById(`file-${fileIndex}`) as HTMLInputElement | null;
-    const desiredVisible = checkboxEl
-      ? !!checkboxEl.checked
-      : !(this.fileEntries.require(fileIndex).state.visible ?? true);
+    const entry = this.fileEntries.require(fileIndex);
+    if (this.solo.layered) {
+      // While solo/scene layers are active the checkbox is the entry's own
+      // setting ("mute"), applied through the layers.
+      this.solo.setBaseVisible(
+        entry,
+        checkboxEl ? !!checkboxEl.checked : !this.solo.baseVisible(entry)
+      );
+      return;
+    }
+    const desiredVisible = checkboxEl ? !!checkboxEl.checked : !(entry.state.visible ?? true);
     this.setFileEntryVisibility(fileIndex, desiredVisible);
+  }
+
+  /** Thins loaded point clouds to a random subset (file-list action). */
+  subsampleEntries(ids: readonly number[], options: SubsampleOptions): Promise<unknown> {
+    return subsampleLoadedEntries(this, ids, options);
   }
 
   /** Used by the capture-place toggles, which move several entries at once. */
@@ -3683,22 +3745,12 @@ export class PointCloudVisualizer {
   }
 
   soloPointCloud(fileIndex: number): void {
-    const totalEntries = this.fileEntries.length;
-    const selectedIsSoleVisible =
-      this.fileEntries.require(fileIndex).state.visible &&
-      Array.from({ length: totalEntries }, (_, index) => index).every(
-        index => index === fileIndex || !this.fileEntries.require(index).state.visible
-      );
-    const showAll = selectedIsSoleVisible;
-
-    for (let i = 0; i < totalEntries; i++) {
-      this.setFileEntryVisibility(i, showAll || i === fileIndex);
+    // Shift-click on a row's checkbox: exclusive solo, which restores every
+    // entry's own visibility when it ends instead of showing everything.
+    const entry = this.fileEntries.at(fileIndex);
+    if (entry) {
+      this.solo.soloExclusive(entry.id);
     }
-
-    // Entry visibility is reactive, so rebuilding the complete file list
-    // here is unnecessary. Keeping the existing rows also preserves scroll,
-    // focus, expanded panels, and each row's identity during Shift-click solo.
-    this.requestRender();
   }
 
   private switchToTrackballControls(): void {
@@ -3711,6 +3763,10 @@ export class PointCloudVisualizer {
 
   private switchToLegacyTrackballControls(): void {
     controlSchemeSwitcher.switchToLegacyTrackballControls(this);
+  }
+
+  private switchToFlyControls(): void {
+    controlSchemeSwitcher.switchToFlyControls(this);
   }
 
   private switchToArcballControls(): void {

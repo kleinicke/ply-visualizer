@@ -29,6 +29,8 @@ export interface EDLHost {
   requestRender(): void;
   showStatus(message: string): void;
   fileEntries: FileEntryRegistry;
+  /** Gaussian splats, drawn after EDL rather than through it. */
+  splatMode?: { overlayObjects(): THREE.Object3D[] };
 }
 
 export function initEDLComposer(host: EDLHost): void {
@@ -110,6 +112,7 @@ export function prepareEDLFrame(host: EDLHost): boolean {
   if (!host.edlEnabled || host.edlMode === 'off' || !host.effectComposer || !host.edlPass) {
     return false;
   }
+  host.edlPass.setOverlayObjects(host.splatMode?.overlayObjects() ?? []);
   if (host.edlMode === 'all') {
     host.edlPass.setEligibleObjects(null);
     return true;

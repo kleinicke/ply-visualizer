@@ -451,6 +451,14 @@ export class SplatModeManager {
     }
   }
 
+  /**
+   * What draws the splats (Spark's renderer, which gathers the SplatMeshes
+   * itself): EDL draws it onto the screen after its composite.
+   */
+  overlayObjects(): THREE.Object3D[] {
+    return this.sparkRenderer ? [this.sparkRenderer as unknown as THREE.Object3D] : [];
+  }
+
   /** Back to points mode. The SplatMesh is disposed (GPU memory freed);
    *  re-enabling rebuilds it from splatSource. */
   disable(fileIndex: number): void {
