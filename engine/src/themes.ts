@@ -1,3 +1,6 @@
+import darkModern from './themes/dark-modern.json';
+import lightModern from './themes/light-modern.json';
+
 /**
  * VS Code Theme System for 3D Visualizer Website
  *
@@ -50,8 +53,8 @@ async function loadThemeFromFile(config: (typeof THEME_CONFIGS)[0]): Promise<VSC
 
   try {
     const bundled: Record<string, VSCodeTheme> = {
-      'dark-modern': require('./themes/dark-modern.json'),
-      'light-modern': require('./themes/light-modern.json'),
+      'dark-modern': darkModern,
+      'light-modern': lightModern,
     };
     const theme = bundled[config.name];
 

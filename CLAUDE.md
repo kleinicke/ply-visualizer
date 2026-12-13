@@ -33,10 +33,24 @@ npm run test:node        # Pure-logic tests headless (no Electron) — seconds
 npm run test             # Full suite in a real VS Code host (Mocha, src/test/suite/)
 npm run test:ui          # UI tests (VS Code Extension Tester, ui-tests/)
 cd engine && npm test    # Playwright engine tests — fastest feedback loop
-cd engine && npm run dev # Standalone page dev server
+cd engine && npm run dev # Standalone page dev server (webpack)
+cd engine && npm run dev:vite # Optional Vite+ pilot, same port 8081
+cd engine && npm run build:vite # Optional Vite+ production build into dist/
+cd engine && npm run test:vite:dev # Browser checks against the Vite+ dev server
 cd engine && npm run bench:backend -- <file>   # WebGL vs WebGPU on one file
 npm run benchmark:vscode # Real VS Code, scrapes the extension's own PERF lines
 ```
+
+The Vite+ pilot is opt-in: `build`/`dev`, extension packaging, and CI still use
+webpack. Both standalone builders write `engine/dist/`; run the desired build
+before the production Playwright suite. Vite+ transpiles without type-checking,
+so run `npm run check --workspace=engine` separately. `engine/vite.config.mts`
+adapts the shared HTML and `WorkerScript` syntax without changing the
+extension's webpack conventions. Development serves bundled classic decoder
+workers in memory because their wasm-bindgen glue uses `importScripts`; source
+edits rebuild those workers, and a page reload starts them with the new code.
+Keep Vite+ and its `vite` aliases/override on the same exact version. The root
+alias satisfies the hoisted Svelte plugin's Vite dependency.
 
 The standalone engine is served at `/` in local browser tests and at the root of
 `3d.f-kleinicke.de` in production. The separate portfolio website is not part of

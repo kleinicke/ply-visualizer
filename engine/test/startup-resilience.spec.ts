@@ -84,10 +84,10 @@ test('the WebGL viewer is ready before the optional WebGPU helpers finish', asyn
 
 test('an unavailable optional picker chunk keeps the WebGL viewer usable', async ({ page }) => {
   let blocked = false;
-  await page.route('**/*.js', async route => {
+  await page.route(/\.[jt]s(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     const body = await response.text();
-    // Production webpack uses numeric chunk names.
+    // Match the module contents across webpack chunks and Vite development URLs.
     if (body.includes('WebGPU picker point ID space exceeded')) {
       blocked = true;
       await route.abort();

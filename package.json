@@ -2925,6 +2925,7 @@
     "svelte-preprocess": "^6",
     "ts-loader": "^9.6.2",
     "typescript": "^6.0.3",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.5.0",
     "vscode-extension-tester": "^8.24.0",
     "webpack": "^5.109.2",
     "webpack-cli": "^7.2.2",
@@ -2966,5 +2967,8 @@
       "eslint --fix",
       "prettier --write"
     ]
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.5.0"
   }
 }
