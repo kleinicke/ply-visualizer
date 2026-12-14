@@ -133,8 +133,8 @@ demosaic = []
 tiff = { version = "0.11.3", features = ["deflate", "fax", "jpeg", "lzw"], default-features = false, optional = true }
 exr = { version = "1.74", default-features = false, optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
-png = { version = "0.17", default-features = false, optional = true }
-ruzstd = { version = "0.8", optional = true }
+png = { version = "0.18", default-features = false, optional = true }
+ruzstd = { version = "0.9", optional = true }
 xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "crc64", "delta", "std"], optional = true }
 # LERC decoding only; `default-features = false` drops its ndarray dependency.
 lerc-reader = { version = "0.5", default-features = false, optional = true }

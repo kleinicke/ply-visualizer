@@ -477,7 +477,7 @@ fn decode_png_block(
     context: &str,
     info: &BlockCodecInfo,
 ) -> Result<Vec<u8>, DecodeError> {
-    let mut decoder = png::Decoder::new(block);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(block));
     // Keep the samples exactly as stored: no palette expansion, no
     // 1/2/4-bit widening. A TIFF strip must come back with the geometry the
     // IFD promised, and any expansion here would change its stride.
@@ -485,7 +485,10 @@ fn decode_png_block(
     let mut reader = decoder
         .read_info()
         .map_err(|e| DecodeError::new(format!("{}: PNG header: {}", context, e)))?;
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| DecodeError::new(format!("{}: PNG block is too large", context)))?;
+    let mut buffer = vec![0u8; size];
     let frame = reader
         .next_frame(&mut buffer)
         .map_err(|e| DecodeError::new(format!("{}: PNG decode failed: {}", context, e)))?;

@@ -1,6 +1,15 @@
 use crate::DecodeError;
 use crate::PngResult;
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
+
+/// The frame buffer size, which png reports as `None` when it overflows usize.
+pub(crate) fn output_buffer_size<R: BufRead + Seek>(
+    reader: &png::Reader<R>,
+) -> Result<usize, DecodeError> {
+    reader
+        .output_buffer_size()
+        .ok_or_else(|| DecodeError::new("PNG frame is too large for this platform"))
+}
 
 pub(crate) fn decode_png16_impl(data: &[u8]) -> Result<PngResult, DecodeError> {
     decode_png_samples_impl(data, false)
@@ -22,7 +31,7 @@ pub(crate) fn decode_png_samples_impl(
     let read_info_time = crate::time::now_ms() - start_time;
 
     let decode_start = crate::time::now_ms();
-    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let mut raw = vec![0u8; output_buffer_size(&reader)?];
     let info = reader
         .next_frame(&mut raw)
         .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {}", e)))?;
@@ -142,7 +151,7 @@ pub(crate) fn decode_png_rgba8_impl(data: &[u8]) -> Result<PngRgba8, DecodeError
             "Grayscale or interlaced below 8 bits is left to UPNG",
         ));
     }
-    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let mut raw = vec![0u8; output_buffer_size(&reader)?];
     let frame = reader
         .next_frame(&mut raw)
         .map_err(|e| DecodeError::new(format!("Failed to decode PNG frame: {e}")))?;

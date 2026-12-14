@@ -25,6 +25,9 @@ Local patches to preserve when updating:
 - `formats/pfm.rs` is taken whole from upstream `774d271`: it bounds the
   declared size before allocating (a corrupt header trapped the module) and
   reads headers written on one or two lines.
+- The png 0.18 and ruzstd 0.9 updates follow upstream `fd85659` and `56bcd6b`:
+  png's `Reader` needs `BufRead + Seek` (PNG-compressed TIFF blocks read through
+  a `Cursor`) and an overflowing frame size is a decode error.
 
 `npm run lint:rust:image` and `npm run lint:rust:image:wasm` run Clippy with
 warnings treated as errors on the shared decoder and 3D image adapter, using the
