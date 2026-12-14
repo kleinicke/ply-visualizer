@@ -1663,10 +1663,18 @@ export class PointCloudVisualizer {
     }
 
     this.webgpuVisibilityRenderer?.setEnabled(false);
-    if (useEDL && this.effectComposer) {
-      this.effectComposer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
+    // Dense distant clouds are drawn spread over the GPU's tiles, only in the
+    // frame the user sees; picking and captures keep the ordinary draw.
+    const spread = this.adaptivePointRenderer.spread;
+    spread.active = this.rendererBackend === 'webgl';
+    try {
+      if (useEDL && this.effectComposer) {
+        this.effectComposer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    } finally {
+      spread.active = false;
     }
   }
 
