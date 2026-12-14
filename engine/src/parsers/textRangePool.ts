@@ -362,9 +362,10 @@ let nextMeshWorker = 0;
  * Decode a large STL, OFF or OBJ on one of the page's workers, as the
  * extension host decodes meshes on its parse pool. Welding and polygon
  * triangulation are serial, so this is not faster on its own; it keeps a
- * second-long decode off the UI thread, lets several meshes in one drop decode
- * side by side, and leaves the file's peak in a worker's wasm memory, which is
- * released with the pool instead of staying in the page's for good. Null for a
+ * second-long decode off the UI thread and leaves the file's peak in a
+ * worker's wasm memory, which is released with the pool instead of staying in
+ * the page's for good. (Files in one drop still decode one after another:
+ * overlapping them measured no faster on four cores.) Null for a
  * small file or any failure to start the pool: the caller decodes on its own
  * thread. A malformed file rejects with the decoder's message, as on the page.
  */
