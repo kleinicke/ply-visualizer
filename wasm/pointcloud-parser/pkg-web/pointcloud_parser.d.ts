@@ -797,6 +797,13 @@ export function parse_e57(data: Uint8Array | number[], file_name: string): Lidar
 export function parse_e57_scan(head: Uint8Array | number[], xml: Uint8Array | number[], body: Uint8Array | number[], job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
 
 /**
+ * Parse a headerless float32 scan with `fields` values per point (4 for
+ * KITTI, 5 for nuScenes). Intensity is the intensity buffer; nuScenes adds
+ * a `ring` scalar.
+ */
+export function parse_float_records(data: Uint8Array | number[], fields: number): PointCloudResult;
+
+/**
  * A glTF or GLB flattened into one triangle mesh; see the module comment.
  */
 export function parse_gltf(data: Uint8Array | number[]): MeshResult;
@@ -1178,6 +1185,7 @@ export interface InitOutput {
     readonly parse_colmap_points3d: (a: number, b: number) => [number, number, number];
     readonly parse_e57: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_e57_scan: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
+    readonly parse_float_records: (a: number, b: number, c: number) => [number, number, number];
     readonly parse_gltf: (a: number, b: number) => [number, number, number];
     readonly parse_las: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_las_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];

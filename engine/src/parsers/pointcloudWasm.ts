@@ -124,6 +124,7 @@ interface PointcloudWasm {
   parse_text_table(data: Uint8Array, options: string): RawResult;
   parse_xyz(data: Uint8Array, variant: string, colorMode: string): RawResult;
   parse_pts(data: Uint8Array): RawResult;
+  parse_float_records?(data: Uint8Array, fields: number): RawResult;
   parse_pcd(data: Uint8Array): RawResult;
   /** See `parsePcdBinaryInChunks`. */
   pcd_binary_plan?(head: Uint8Array): string;
@@ -592,6 +593,27 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
     parseRowsInChunks(wasm, data, 'pts', '') ??
     marshalWasmPointCloud(wasm.parse_pts(data))
   );
+}
+
+/**
+ * Headerless little-endian float32 lidar scans: `fields` is 4 for KITTI
+ * (`x y z reflectance`) and 5 for nuScenes `.pcd.bin` (`... ring_index`).
+ * Throws the parser's message for empty, mis-sized or non-finite scans.
+ */
+export async function parseFloatRecordsWasm(
+  data: Uint8Array,
+  fields: 4 | 5
+): Promise<WasmPointCloudResult> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.parse_float_records) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  try {
+    return marshalWasmPointCloud(wasm.parse_float_records(data, fields));
+  } catch (error) {
+    // wasm-bindgen rejects with the bare string the crate returned.
+    throw error instanceof Error ? error : new Error(String(error));
+  }
 }
 
 /**

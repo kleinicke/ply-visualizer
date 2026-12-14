@@ -188,12 +188,12 @@ export function registerBuiltinFormats(
   });
 
   registry.register({
-    // KITTI velodyne scans.
+    // KITTI velodyne and nuScenes LIDAR_TOP (.pcd.bin) scans.
     extensions: ['bin'],
     decodeInViewer: true,
     category: 'pointCloud',
     async parse({ data, fileName, timingCallback }) {
-      const kittiBinData = await new KittiBinParser().parse(data, timingCallback);
+      const kittiBinData = await new KittiBinParser().parse(data, timingCallback, fileName);
       return { data: convertToUnifiedFormat(kittiBinData, fileName), type: 'kittiBinData' };
     },
   });

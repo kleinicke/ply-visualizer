@@ -145,6 +145,7 @@ export const parse_colmap_images: (a: number, b: number) => [number, number, num
 export const parse_colmap_points3d: (a: number, b: number) => [number, number, number];
 export const parse_e57: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const parse_e57_scan: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
+export const parse_float_records: (a: number, b: number, c: number) => [number, number, number];
 export const parse_gltf: (a: number, b: number) => [number, number, number];
 export const parse_las: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const parse_las_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];

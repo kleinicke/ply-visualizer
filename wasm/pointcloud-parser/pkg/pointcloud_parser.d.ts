@@ -797,6 +797,13 @@ export function parse_e57(data: Uint8Array | number[], file_name: string): Lidar
 export function parse_e57_scan(head: Uint8Array | number[], xml: Uint8Array | number[], body: Uint8Array | number[], job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
 
 /**
+ * Parse a headerless float32 scan with `fields` values per point (4 for
+ * KITTI, 5 for nuScenes). Intensity is the intensity buffer; nuScenes adds
+ * a `ring` scalar.
+ */
+export function parse_float_records(data: Uint8Array | number[], fields: number): PointCloudResult;
+
+/**
  * A glTF or GLB flattened into one triangle mesh; see the module comment.
  */
 export function parse_gltf(data: Uint8Array | number[]): MeshResult;

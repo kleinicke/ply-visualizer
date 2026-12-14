@@ -3325,6 +3325,25 @@ export function parse_e57_scan(head, xml, body, job_json, origin_x, origin_y, or
 }
 
 /**
+ * Parse a headerless float32 scan with `fields` values per point (4 for
+ * KITTI, 5 for nuScenes). Intensity is the intensity buffer; nuScenes adds
+ * a `ring` scalar.
+ * @param {Uint8Array | number[]} data
+ * @param {number} fields
+ * @returns {PointCloudResult}
+ */
+export function parse_float_records(data, fields) {
+    const val2 = +fields;
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_float_records(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
  * A glTF or GLB flattened into one triangle mesh; see the module comment.
  * @param {Uint8Array | number[]} data
  * @returns {MeshResult}
