@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -19,6 +20,11 @@ import path from 'node:path';
  * Only fixtures committed to the repository are used, so this runs in the
  * `chromium` project on a clean checkout. Refresh goldens only after checking
  * the output: UPDATE_FORMAT_GOLDENS=1 npx playwright test format-matrix
+ *
+ * With JETBRAINS_CLASSPATH set (see jetbrains/scripts/format-matrix.mjs), each
+ * file is instead served by the JetBrains plugin's real ViewerServer and opened
+ * from its loopback URL, as the IDE's JCEF browser does, and compared with the
+ * same goldens.
  */
 
 type Case = { file: string; companions?: string[]; depth?: boolean; note?: string };
@@ -75,6 +81,35 @@ type Golden = {
   data: Record<string, unknown>;
   rendered: { width: number; height: number; coverage: number; grid: number[] };
 };
+
+const JETBRAINS_CLASSPATH = process.env.JETBRAINS_CLASSPATH;
+
+/** Starts the JetBrains Java host for one file; resolves to its viewer URL. */
+async function startJetBrainsHost(file: string) {
+  const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin/java') : 'java';
+  const server = path.join(repo, 'jetbrains/scripts/smoke-server.java');
+  const host = spawn(java, ['-cp', JETBRAINS_CLASSPATH!, server, file, 'ply'], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const url = await new Promise<string>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Java host startup timed out')), 30000);
+    host.stdout.once('data', data => {
+      clearTimeout(timeout);
+      resolve(data.toString().trim());
+    });
+    host.once('error', error => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+  });
+  return {
+    url,
+    stop: () => {
+      host.stdin.end('\n');
+      host.kill();
+    },
+  };
+}
 
 function readGoldens(): Record<string, Golden> {
   return fs.existsSync(GOLDEN_PATH) ? JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8')) : {};
@@ -248,11 +283,22 @@ test.describe('format matrix', () => {
         }
       });
       await page.setViewportSize({ width: 1000, height: 700 });
-      await page.goto('/');
-      await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
-      await page
-        .locator('#hiddenFileInput')
-        .setInputFiles([file, ...(testCase.companions || []).map(other => path.join(repo, other))]);
+      if (JETBRAINS_CLASSPATH) {
+        const host = await startJetBrainsHost(file);
+        test.info().attach('jetbrains-host', { body: host.url });
+        page.on('close', host.stop);
+        await page.goto(host.url);
+        await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      } else {
+        await page.goto('/');
+        await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+        await page
+          .locator('#hiddenFileInput')
+          .setInputFiles([
+            file,
+            ...(testCase.companions || []).map(other => path.join(repo, other)),
+          ]);
+      }
       if (testCase.depth) {
         await page.locator('#depth-ok').click({ timeout: 20_000 });
       }
