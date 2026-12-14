@@ -56,7 +56,10 @@ STEPS=open,alignAll,recolorAll FILES=testfiles/lidar/Abschnitt_A.x3a ITER=4 \
 ```
 
 Each run deletes its temporary VS Code profile afterwards; set
-`KEEP_PERF_PROFILE=1` to keep it and read the extension logs inside.
+`KEEP_PERF_PROFILE=1` to keep it and read the extension logs inside. To read
+them without keeping it, `PERF_LOG_GREP='<regex>'` prints the matching log lines
+(for example `PERF_LOG_GREP='PERF\['` for every phase line, including the
+extension host's own) before the profile is removed.
 
 The first run of a session pays costs that never recur: compiling and
 instantiating the WASM modules, starting the registration worker pool, the first
