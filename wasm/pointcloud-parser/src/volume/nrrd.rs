@@ -145,6 +145,14 @@ fn read_header(data: &[u8]) -> Result<(Vec<(String, String)>, usize), String> {
             }
         }
     }
+    // A detached header (.nhdr) may simply end with its last field.
+    if offset >= data.len()
+        && header
+            .iter()
+            .any(|(key, _)| key == "data file" || key == "datafile")
+    {
+        return Ok((header, data.len()));
+    }
     Err("NRRD header is not terminated by a blank line".into())
 }
 
@@ -165,6 +173,17 @@ fn numbers(value: Option<&str>) -> Vec<f64> {
 }
 
 /// NRRD's `(x,y,z)` vector syntax; `none` marks a non-spatial axis.
+/// A non-negative count field such as `line skip`; absent means 0.
+fn skip_field(header: &[(String, String)], key: &str) -> Result<usize, String> {
+    let value = field(header, key)
+        .or_else(|| field(header, &key.replace(' ', "")))
+        .map(str::trim)
+        .unwrap_or("0");
+    value
+        .parse()
+        .map_err(|_| format!("NRRD \"{key}\" value \"{value}\" is not valid"))
+}
+
 fn parse_vectors(value: Option<&str>) -> Vec<Option<Vec<f64>>> {
     let text = match value {
         Some(text) => text,
@@ -341,12 +360,19 @@ fn inflate_samples(
     sample_type: SampleType,
     little: bool,
     channels: usize,
+    skip: usize,
     samples: &mut [f32],
     truncated: &dyn Fn(usize) -> String,
 ) -> Result<(), String> {
     let stride = sample_type.bytes;
     let sample_count = samples.len() * channels;
     let mut decoder = GzDecoder::new(payload);
+    // `byte skip` counts decompressed bytes.
+    let skipped = std::io::copy(&mut (&mut decoder).take(skip as u64), &mut std::io::sink())
+        .map_err(|error| format!("NRRD gzip payload could not be inflated: {error}"))?;
+    if skipped < skip as u64 {
+        return Err(truncated(0));
+    }
     let mut chunk = vec![0u8; 1 << 20];
     let mut filled = 0usize;
     let mut total = 0usize;
@@ -498,11 +524,26 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
             ));
         }
     }
-    let payload: &[u8] = if has_detached {
+    let mut payload: &[u8] = if has_detached {
         detached
     } else {
         &data[data_start.min(data.len())..]
     };
+    // `line skip` drops whole lines before the data (and before any
+    // decompression); detached files from other tools often start with their
+    // own header.
+    let line_skip = skip_field(&header, "line skip")?;
+    for _ in 0..line_skip {
+        let end = payload
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .ok_or("NRRD \"line skip\" runs past the end of the data")?;
+        payload = &payload[end + 1..];
+    }
+    let byte_skip = field(&header, "byte skip")
+        .or_else(|| field(&header, "byteskip"))
+        .map(str::trim)
+        .unwrap_or("0");
 
     let sample_count = voxel_count
         .checked_mul(channels)
@@ -532,6 +573,28 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
             }
         )
     };
+    // `byte skip` skips raw bytes before the samples; for raw data `-1` means
+    // the samples are the last bytes of the file, after a header of unknown
+    // length. For compressed data it counts decompressed bytes.
+    let mut gzip_skip = 0usize;
+    if byte_skip == "-1" {
+        if encoding != "raw" {
+            return Err("NRRD \"byte skip: -1\" is only valid with raw encoding".into());
+        }
+        if payload.len() < needed {
+            return Err(truncated(payload.len()));
+        }
+        payload = &payload[payload.len() - needed..];
+    } else {
+        let skip: usize = byte_skip
+            .parse()
+            .map_err(|_| format!("NRRD \"byte skip\" value \"{byte_skip}\" is not valid"))?;
+        if encoding == "raw" {
+            payload = payload.get(skip..).unwrap_or(&[]);
+        } else {
+            gzip_skip = skip;
+        }
+    }
     if encoding == "raw" && payload.len() < needed {
         return Err(truncated(payload.len()));
     }
@@ -554,6 +617,7 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
                     sample_type,
                     little,
                     channels,
+                    gzip_skip,
                     &mut samples,
                     &truncated,
                 )?;
@@ -607,6 +671,71 @@ mod tests {
             let error = parse_nrrd_inner(data.as_bytes(), &[]).err().unwrap();
             assert!(error.contains("too large"), "{sizes}: {error}");
         }
+    }
+
+    fn u16_volume(extra: &[&str], body: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> {
+        let mut lines = vec![
+            "type: ushort",
+            "dimension: 3",
+            "sizes: 2 1 2",
+            "encoding: raw",
+            "endian: little",
+        ];
+        lines.extend_from_slice(extra);
+        parse_nrrd_inner(&nrrd(&lines, body), detached)
+    }
+
+    #[test]
+    fn honours_line_skip_and_byte_skip() {
+        let samples = body_u16(&[1, 2, 3, 4], true);
+        let mut with_header = b"junk line one\nline two\n".to_vec();
+        with_header.extend_from_slice(&samples);
+        let v = u16_volume(&["line skip: 2"], &with_header, &[]).unwrap();
+        assert_eq!(v.samples, vec![1.0, 2.0, 3.0, 4.0]);
+
+        let mut prefixed = vec![9u8; 5];
+        prefixed.extend_from_slice(&samples);
+        let v = u16_volume(&["byte skip: 5"], &prefixed, &[]).unwrap();
+        assert_eq!(v.samples, vec![1.0, 2.0, 3.0, 4.0]);
+        let v = u16_volume(&["byteskip: -1"], &prefixed, &[]).unwrap();
+        assert_eq!(v.samples, vec![1.0, 2.0, 3.0, 4.0]);
+
+        assert!(u16_volume(&["byte skip: 6"], &prefixed, &[]).is_err());
+        assert!(u16_volume(&["byte skip: x"], &prefixed, &[]).is_err());
+        assert!(u16_volume(&["line skip: 3"], &with_header, &[]).is_err());
+    }
+
+    #[test]
+    fn byte_skip_counts_decompressed_bytes_for_gzip() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let mut raw = vec![7u8; 3];
+        raw.extend_from_slice(&body_u16(&[5, 6, 7, 8], false));
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let gz = encoder.finish().unwrap();
+        let lines = [
+            "type: ushort",
+            "dimension: 3",
+            "sizes: 2 2 1",
+            "encoding: gzip",
+            "endian: big",
+            "byte skip: 3",
+        ];
+        let v = parse_nrrd_inner(&nrrd(&lines, &gz), &[]).unwrap();
+        assert_eq!(v.samples, vec![5.0, 6.0, 7.0, 8.0]);
+        let mut minus_one = lines.to_vec();
+        minus_one[5] = "byte skip: -1";
+        assert!(parse_nrrd_inner(&nrrd(&minus_one, &gz), &[]).is_err());
+    }
+
+    #[test]
+    fn reads_a_detached_header_without_a_closing_blank_line() {
+        let header =
+            b"NRRD0004\ntype: uchar\ndimension: 3\nsizes: 2 1 1\nencoding: raw\ndata file: v.raw\n";
+        let v = parse_nrrd_inner(header, &[3, 4]).unwrap();
+        assert_eq!(v.samples, vec![3.0, 4.0]);
+        assert!(parse_nrrd_inner(b"NRRD0004\ntype: uchar\n", &[]).is_err());
     }
 
     fn nrrd(header_lines: &[&str], body: &[u8]) -> Vec<u8> {
