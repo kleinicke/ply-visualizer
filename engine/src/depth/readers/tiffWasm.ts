@@ -971,3 +971,37 @@ export async function decodePngDepthWasm(
     result.free();
   }
 }
+
+/**
+ * One depth channel from interleaved TIFF samples (Rust `tiff_samples_depth`):
+ * RGB24 packing when `divisor` is non-zero and the colours differ, else
+ * channel 0; values equal to `nodata` become NaN.
+ */
+export async function tiffSamplesDepthWasm(
+  data: Float32Array,
+  width: number,
+  height: number,
+  channels: number,
+  options: {
+    divisor: number;
+    rgbMode: string;
+    rgbScale: number;
+    rgbInvalid?: number;
+    nodata?: number;
+  }
+): Promise<Float32Array> {
+  if (!(await initTiffWasm())) {
+    throw new Error('Depth WASM unavailable');
+  }
+  return getWasmBindgen().tiff_samples_depth(
+    data,
+    width,
+    height,
+    channels,
+    options.divisor,
+    options.rgbMode,
+    options.rgbScale,
+    options.rgbInvalid ?? NaN,
+    options.nodata ?? NaN
+  );
+}
