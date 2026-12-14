@@ -212,7 +212,10 @@ import {
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
+import { setStonexWorkers } from './formats/builtinFormats';
 import {
+  colourStonexScansOnWorkers,
+  decodeStonexScansOnWorkers,
   decodeE57OnWorkers,
   decodeLasOnWorkers,
   decodeLidarOnWorkers,
@@ -240,6 +243,10 @@ setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
+setStonexWorkers({
+  colourScans: colourStonexScansOnWorkers,
+  decodeScans: decodeStonexScansOnWorkers,
+});
 
 // Hosts that decode in the page start the decoder's download and compile now
 // rather than after the file has been read: JetBrains and VS Code for the Web

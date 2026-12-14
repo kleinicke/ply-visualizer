@@ -913,7 +913,7 @@ export class StonexX3aParser {
     private readonly cameraProjector?: StonexCameraBatchProjector,
     /** Colours independent scans on other threads (see `StonexColourScans`). */
     private readonly colourScans?: StonexColourScans,
-    /** Decodes scans on other threads when the archive is in shared memory. */
+    /** Decodes scans on other threads. */
     private readonly decodeScans?: StonexDecodeScans,
     /** Runs the cross-station colour pass on another thread. */
     private readonly colourStations?: StonexStationColouring
@@ -1125,19 +1125,13 @@ export class StonexX3aParser {
       columnStride: layout.columnStride,
       validPoints: layout.validPoints,
     });
-    // Scans decode independently. When the archive sits in shared memory the
-    // host's threads can read their records without a copy, so they decode
-    // at once; the result is the same call's.
+    // Scans decode independently, so the host's threads decode them at once
+    // (reading their records from shared memory when the archive is there,
+    // else from copies); the result is the same call's.
     let predecoded: StonexDecodeScanResult[] | null = null;
     const placedEarly = new Set<number>();
     const earlyOffsets: number[] = [];
-    if (
-      scanWasm &&
-      this.decodeScans &&
-      layouts.length > 1 &&
-      typeof SharedArrayBuffer !== 'undefined' &&
-      data.buffer instanceof SharedArrayBuffer
-    ) {
+    if (scanWasm && this.decodeScans && layouts.length > 1) {
       // Each scan is written straight into the combined arrays (when they are
       // shared) or lands there as it arrives, so the decoded copies are never
       // all held at once (~670 MB on a 42M-point archive).

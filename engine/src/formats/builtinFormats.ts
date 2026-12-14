@@ -28,6 +28,7 @@ import { initTiffWasm, projectCameraPointsWasmSync } from '../depth/readers/tiff
 import { FormatRegistry, UnifiedConverter } from './formatRegistry';
 import { boundsFromDecoder } from '../visualization/positionBounds';
 import type { WasmPointCloudResult } from '../parsers/pointcloudWasm';
+import type { StonexColourScans, StonexDecodeScans } from '../parsers/stonexWasm';
 import { objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
 
 /**
@@ -58,6 +59,17 @@ function withDecoderBounds(
  * Also used directly by fileHandler's multi-file path: an X3A archive can hold
  * several scans, and `parseAll` turns each into its own entry.
  */
+let stonexWorkers: { colourScans?: StonexColourScans; decodeScans?: StonexDecodeScans } = {};
+
+/**
+ * Lets a page decode and colour X3A scans on its worker pool, as the
+ * extension host does on its own (registered by the page entry, which keeps
+ * the worker code out of the extension host's bundle).
+ */
+export function setStonexWorkers(workers: typeof stonexWorkers): void {
+  stonexWorkers = workers;
+}
+
 export async function createStonexParser(): Promise<StonexX3aParser> {
   const ready = await initTiffWasm();
   return new StonexX3aParser(
@@ -68,7 +80,9 @@ export async function createStonexParser(): Promise<StonexX3aParser> {
             cameraModel: 'pinhole-opencv',
             coefficients: [...request.coefficients],
           })
-      : undefined
+      : undefined,
+    stonexWorkers.colourScans,
+    stonexWorkers.decodeScans
   );
 }
 

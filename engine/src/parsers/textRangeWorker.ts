@@ -10,6 +10,15 @@ import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDec
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
+import {
+  runStonexColourScanJob,
+  runStonexDecodeScanJob,
+  type StonexColourScanJob,
+  type StonexColourScanResult,
+  type StonexDecodeScanJob,
+  type StonexDecodeScanResult,
+  type StonexWasm,
+} from './stonexWasm';
 
 export interface TextRangeInit {
   type: 'initialize';
@@ -141,7 +150,23 @@ export interface NrrdRequest {
   detached: Uint8Array;
 }
 
+/** One X3A record to decode (textRangePool.ts `decodeStonexScansOnWorkers`). */
+export interface StonexDecodeRequest {
+  type: 'stonexDecode';
+  id: number;
+  job: StonexDecodeScanJob;
+}
+
+/** A group of X3A scans to colour from their frames (`colourStonexScansOnWorkers`). */
+export interface StonexColourRequest {
+  type: 'stonexColour';
+  id: number;
+  job: StonexColourScanJob;
+}
+
 export type PoolRequest =
+  | StonexDecodeRequest
+  | StonexColourRequest
   | NrrdRequest
   | E57PlanRequest
   | E57ScanRequest
@@ -169,6 +194,8 @@ export interface TextRangeReply {
   images?: E57EmbeddedImage[];
   e57?: { scan: SpatialData | null; errors: string[] };
   volume?: WasmNrrdVolume;
+  stonexDecoded?: StonexDecodeScanResult;
+  stonexColoured?: StonexColourScanResult;
 }
 
 const workerScope: any = self;
@@ -334,6 +361,27 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       workerScope.postMessage({ id: message.id, ok: true, volume } satisfies TextRangeReply, [
         volume.samples.buffer,
       ]);
+      return;
+    }
+    if (message.type === 'stonexDecode') {
+      const decoded = runStonexDecodeScanJob(wasm as unknown as StonexWasm, message.job);
+      workerScope.postMessage(
+        { id: message.id, ok: true, stonexDecoded: decoded } satisfies TextRangeReply,
+        [decoded.positions, decoded.intensity, decoded.azimuths, decoded.counts].map(
+          array => array.buffer
+        )
+      );
+      return;
+    }
+    if (message.type === 'stonexColour') {
+      const coloured = runStonexColourScanJob(wasm as unknown as StonexWasm, message.job);
+      workerScope.postMessage(
+        { id: message.id, ok: true, stonexColoured: coloured } satisfies TextRangeReply,
+        [
+          ...coloured.scans.flatMap(scan => [scan.colours.buffer, scan.frameIndices.buffer]),
+          ...coloured.previews.map(preview => preview.rgba.buffer),
+        ]
+      );
       return;
     }
     if (message.type === 'e57Plan') {

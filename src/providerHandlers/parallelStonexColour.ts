@@ -13,6 +13,9 @@ import type {
 import type { StonexColourJob, StonexDecodeJob, StonexStationColourJob } from './parseWorker';
 import { defaultParallelism, runParseJob, runParseJobs } from './parsePool';
 
+const isShared = (array: ArrayBufferView) =>
+  typeof SharedArrayBuffer !== 'undefined' && array.buffer instanceof SharedArrayBuffer;
+
 /**
  * Colours an X3A archive's independent scan groups on the decoder pool.
  *
@@ -64,7 +67,8 @@ export const decodeStonexScansInParallel: StonexDecodeScans = async (
   jobs: StonexDecodeScanJob[],
   onDecoded?: (index: number, result: StonexDecodeScanResult) => void
 ): Promise<StonexDecodeScanResult[] | null> => {
-  if (jobs.length < 2 || defaultParallelism() < 2) {
+  // A view of ordinary memory would post its whole buffer, once per job.
+  if (jobs.length < 2 || defaultParallelism() < 2 || !jobs.every(job => isShared(job.record))) {
     return null;
   }
   return runParseJobs<StonexDecodeScanResult>(
@@ -76,9 +80,6 @@ export const decodeStonexScansInParallel: StonexDecodeScans = async (
     onDecoded
   );
 };
-
-const isShared = (array: ArrayBufferView) =>
-  typeof SharedArrayBuffer !== 'undefined' && array.buffer instanceof SharedArrayBuffer;
 
 /**
  * Colours an X3A archive from every station on a decoder thread. The session

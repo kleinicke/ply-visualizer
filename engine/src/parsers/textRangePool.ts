@@ -30,6 +30,14 @@ import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
 import { associateE57Images, mergeE57Parts } from './lidarMarshal';
 import type { WasmNrrdVolume } from './volumeDecode';
+import type {
+  StonexColourScanJob,
+  StonexColourScanResult,
+  StonexColourScans,
+  StonexDecodeScanJob,
+  StonexDecodeScanResult,
+  StonexDecodeScans,
+} from './stonexWasm';
 
 /** Below this much row data, one thread finishes before a pool would help. */
 const MIN_PARALLEL_BYTES = 32 * 1024 * 1024;
@@ -126,10 +134,16 @@ function releaseWhenIdle(): void {
   }, IDLE_RELEASE_MS);
 }
 
-function run(worker: Worker, request: PoolRequest): Promise<TextRangeReply> {
+function run(
+  worker: Worker,
+  request: PoolRequest,
+  nested: ArrayBufferLike[] = []
+): Promise<TextRangeReply> {
   clearTimeout(idleTimer);
   // Every request's arrays are the pool's own copies: hand them over.
-  const transfer = new Set<ArrayBuffer>();
+  const transfer = new Set<ArrayBuffer>(
+    nested.filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer)
+  );
   for (const value of Object.values(request)) {
     if (ArrayBuffer.isView(value) && value.buffer instanceof ArrayBuffer) {
       transfer.add(value.buffer);
@@ -867,3 +881,117 @@ export async function decodeNrrdOnWorker(
   }
   return reply.volume;
 }
+
+/**
+ * Spread weighted jobs over the pool, largest first, each to the worker with
+ * the least work queued; replies come back in job order. A worker runs its
+ * requests one after another, so this is the whole schedule.
+ */
+async function spread<T>(
+  workers: Worker[],
+  weights: number[],
+  request: (index: number) => { request: PoolRequest; transfer: ArrayBufferLike[] },
+  take: (reply: TextRangeReply, index: number) => T
+): Promise<T[]> {
+  const order = weights.map((_, index) => index).sort((a, b) => weights[b] - weights[a]);
+  const load = workers.map(() => 0);
+  const results: T[] = new Array(weights.length);
+  await Promise.all(
+    order.map(index => {
+      const target = load.indexOf(Math.min(...load));
+      load[target] += weights[index];
+      const { request: message, transfer } = request(index);
+      return run(workers[target], message, transfer).then(reply => {
+        if (!reply.ok) {
+          throw new Error(reply.error ?? `${message.type} failed`);
+        }
+        results[index] = take(reply, index);
+      });
+    })
+  ).finally(releaseWhenIdle);
+  return results;
+}
+
+const inSharedMemory = (array: ArrayBufferView) =>
+  typeof SharedArrayBuffer !== 'undefined' && array.buffer instanceof SharedArrayBuffer;
+
+/**
+ * The page's X3A photographic colouring, on the pool: the extension host
+ * colours an archive's independent scan groups on its decoder threads
+ * (`src/providerHandlers/parallelStonexColour.ts`), which took OHP_FRONT's
+ * colour pass from 4.4 s to the longest group's share. The page ran every
+ * group on its main thread, one after another, and kept each frame's pixels
+ * and demosaic in its own wasm memory. Same jobs, same session code, so the
+ * same colours. Null when the pool cannot help; the parser colours in-page.
+ */
+export const colourStonexScansOnWorkers: StonexColourScans = async (
+  jobs: StonexColourScanJob[]
+): Promise<StonexColourScanResult[] | null> => {
+  if (jobs.length < 2) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return null;
+  }
+  return spread(
+    workers,
+    jobs.map(job => job.scans.reduce((sum, scan) => sum + scan.positions.length, 0)),
+    index => {
+      const job = jobs[index];
+      return {
+        request: { type: 'stonexColour', id: nextId++, job },
+        // The parser made copies for the job (or views of shared memory,
+        // which are shared rather than moved).
+        transfer: [
+          ...(job.pixels instanceof Uint8Array ? [job.pixels.buffer] : []),
+          ...job.scans.flatMap(scan => [
+            scan.positions.buffer,
+            scan.azimuths.buffer,
+            scan.counts.buffer,
+            scan.activeFrames.buffer,
+          ]),
+        ],
+      };
+    },
+    reply => reply.stonexColoured!
+  );
+};
+
+/**
+ * The page's X3A point decode, on the pool: the scan records decode
+ * independently, about a second on one thread for OHP_FRONT. Outside shared
+ * memory each job carries a copy of its record, a small cost beside its
+ * decode. Null when the pool cannot help; the parser decodes in-page.
+ */
+export const decodeStonexScansOnWorkers: StonexDecodeScans = async (
+  jobs: StonexDecodeScanJob[],
+  onDecoded?: (index: number, result: StonexDecodeScanResult) => void
+): Promise<StonexDecodeScanResult[] | null> => {
+  if (jobs.length < 2) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return null;
+  }
+  return spread(
+    workers,
+    jobs.map(job => job.validPoints),
+    index => {
+      const job = jobs[index];
+      const record = inSharedMemory(job.record) ? job.record : job.record.slice();
+      return {
+        request: { type: 'stonexDecode', id: nextId++, job: { ...job, record } },
+        transfer: [record.buffer],
+      };
+    },
+    (reply, index) => {
+      const decoded = reply.stonexDecoded!;
+      onDecoded?.(index, decoded);
+      return decoded;
+    }
+  );
+};
