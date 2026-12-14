@@ -264,6 +264,210 @@ export function detectXyzColorMode(data: Uint8Array, variant: string): string {
   return 'byte';
 }
 
+/** How a text point cloud's rows are read; see `plan_rows` in the crate. */
+export interface RowPlan {
+  layout: number[];
+  color: number;
+  /** Byte offset of the first data row. */
+  start: number;
+  /** Declared point count (PLY, PCD); 0 when the format has none. */
+  expected: number;
+}
+
+/** Rows parsed in slices and joined in file order, cut to `plan.expected`. */
+export interface RowsOutput {
+  /** Rows parsed before the cut to the declared count. */
+  parsedRows: number;
+  positions: Float32Array;
+  colors: Uint8Array | null;
+  normals: Float32Array | null;
+  intensity: Float32Array | null;
+  bbox: Float32Array;
+}
+
+export type ParallelRowParser = (data: Uint8Array, plan: RowPlan) => Promise<RowsOutput | null>;
+
+let parallelRowParser: ParallelRowParser | null = null;
+
+/**
+ * Let the page parse large text clouds on workers (`textRangePool.ts`). Set
+ * only by the browser bundle; the extension host splits files itself.
+ */
+export function setParallelRowParser(parser: ParallelRowParser | null): void {
+  parallelRowParser = parser;
+}
+
+/** Column code `plan_rows` uses for a column nothing reads. */
+const SKIP_COLUMN = 11;
+
+function planRows(
+  wasm: PointcloudWasm,
+  data: Uint8Array,
+  format: string,
+  colorMode: string
+): RowPlan | null {
+  const json = wasm.plan_rows?.(data.subarray(0, 64 * 1024), format, colorMode);
+  return json ? (JSON.parse(json) as RowPlan) : null;
+}
+
+/** The parallel parse of a header-less text cloud, or null to parse alone. */
+async function parseRowsInParallel(
+  wasm: PointcloudWasm,
+  data: Uint8Array,
+  format: string,
+  colorMode: string
+): Promise<WasmPointCloudResult | null> {
+  if (!parallelRowParser || !wasm.row_stream) {
+    return null;
+  }
+  const plan = planRows(wasm, data, format, colorMode);
+  if (!plan || plan.start !== 0 || plan.expected !== 0) {
+    return null;
+  }
+  const rows = await parallelRowParser(data, plan);
+  if (!rows) {
+    return null;
+  }
+  return {
+    vertexCount: rows.positions.length / 3,
+    positionsArray: rows.positions,
+    colorsArray: rows.colors,
+    normalsArray: rows.normals,
+    intensityArray: rows.intensity,
+    hasColors: rows.colors !== null,
+    hasNormals: rows.normals !== null,
+    hasIntensity: rows.intensity !== null,
+    bbox: rows.bbox,
+    metadataJson: '',
+    scalarFields: {},
+  };
+}
+
+const PLY_TYPES = new Set([
+  'char',
+  'int8',
+  'uchar',
+  'uint8',
+  'short',
+  'int16',
+  'ushort',
+  'uint16',
+  'int',
+  'int32',
+  'uint',
+  'uint32',
+  'float',
+  'float32',
+  'double',
+  'float64',
+]);
+/** Colour types both readers scale the same way (bytes as-is, floats x255). */
+const PLY_COLOR_TYPES = new Set([
+  'char',
+  'int8',
+  'uchar',
+  'uint8',
+  'float',
+  'float32',
+  'double',
+  'float64',
+]);
+
+/**
+ * An ASCII PLY point cloud parsed on the page's row workers, or null when the
+ * file is not one whose rows say everything `parse_ply` would report.
+ *
+ * `parse_ply` reads the header itself, so the parallel path only takes files
+ * where the row parser's layout carries all of it: a single vertex element
+ * (faces or other elements go to `parse_ply`), lower-case standard property
+ * names (others would become scalar fields there and are dropped here), plain
+ * scalar types, and byte or float colours. The parsed row count must equal
+ * the declared one, which `parse_ply` also insists on.
+ */
+async function parseAsciiPlyInParallel(
+  wasm: PointcloudWasm,
+  bytes: Uint8Array
+): Promise<PlyParseResult | null> {
+  if (!parallelRowParser || !wasm.row_stream) {
+    return null;
+  }
+  const plan = planRows(wasm, bytes, 'ply', '');
+  if (!plan || plan.expected <= 0) {
+    return null;
+  }
+  const head = new TextDecoder('latin1').decode(
+    bytes.subarray(0, Math.min(bytes.length, 64 * 1024))
+  );
+  const end = head.indexOf('end_header');
+  if (end < 0) {
+    return null;
+  }
+  let version = '1.0';
+  const comments: string[] = [];
+  const elements: string[] = [];
+  const names: string[] = [];
+  for (const line of head.slice(0, end).split('\n')) {
+    const tokens = line.trim().split(/\s+/).filter(Boolean);
+    switch (tokens[0]) {
+      case 'format':
+        if (tokens[1] !== 'ascii') {
+          return null;
+        }
+        version = tokens[2] ?? '1.0';
+        break;
+      case 'comment':
+        comments.push(tokens.slice(1).join(' '));
+        break;
+      case 'element':
+        elements.push(tokens[1] ?? '');
+        if (elements.length > 1) {
+          return null;
+        }
+        break;
+      case 'property': {
+        const [type, name] = [tokens[1], tokens[tokens.length - 1]];
+        if (elements.length !== 1 || tokens.length !== 3 || !PLY_TYPES.has(type)) {
+          return null;
+        }
+        if (['red', 'green', 'blue', 'r', 'g', 'b'].includes(name) && !PLY_COLOR_TYPES.has(type)) {
+          return null;
+        }
+        names.push(name);
+        break;
+      }
+    }
+  }
+  if (
+    elements[0] !== 'vertex' ||
+    names.length !== plan.layout.length ||
+    plan.layout.some((code, i) => code === SKIP_COLUMN && names[i] !== 'alpha')
+  ) {
+    return null;
+  }
+  const rows = await parallelRowParser(bytes, plan);
+  if (!rows || rows.parsedRows !== plan.expected) {
+    return null;
+  }
+  return {
+    vertexCount: plan.expected,
+    faceCount: 0,
+    positionsArray: rows.positions,
+    colorsArray: rows.colors,
+    normalsArray: rows.normals,
+    intensityArray: rows.intensity,
+    scalarFields: rows.intensity ? { intensity: rows.intensity } : {},
+    indicesArray: null,
+    hasColors: rows.colors !== null,
+    hasNormals: rows.normals !== null,
+    hasIntensity: rows.intensity !== null,
+    isGaussianSplat: false,
+    format: 'ascii',
+    version,
+    comments,
+    positionBox: rows.bbox,
+  };
+}
+
 /** Bytes handed to the row parser per call (see `parseRowsInChunks`). */
 const ROW_CHUNK_BYTES = 4 * 1024 * 1024;
 
@@ -340,6 +544,7 @@ export async function parseXyzWasm(
   }
   const colorMode = detectXyzColorMode(data, variant);
   return (
+    (await parseRowsInParallel(wasm, data, variant, colorMode)) ??
     parseRowsInChunks(wasm, data, variant, colorMode) ??
     marshalWasmPointCloud(wasm.parse_xyz(data, variant, colorMode))
   );
@@ -351,7 +556,11 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
   }
-  return parseRowsInChunks(wasm, data, 'pts', '') ?? marshalWasmPointCloud(wasm.parse_pts(data));
+  return (
+    (await parseRowsInParallel(wasm, data, 'pts', '')) ??
+    parseRowsInChunks(wasm, data, 'pts', '') ??
+    marshalWasmPointCloud(wasm.parse_pts(data))
+  );
 }
 
 /** A PLY as the viewer consumes it: typed arrays plus the header's own facts. */
@@ -503,6 +712,10 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
+  }
+  const parallel = await parseAsciiPlyInParallel(wasm, bytes);
+  if (parallel) {
+    return parallel;
   }
   if (wasm.memory && wasm.PlyVertexStream) {
     const headerEnd = findHeaderEnd([bytes], bytes.byteLength);
