@@ -142,6 +142,9 @@ interface PointcloudWasm {
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
   npy_inspect(data: Uint8Array): string;
+  parse_colmap_cameras?(data: Uint8Array): string;
+  parse_colmap_images?(data: Uint8Array): string;
+  parse_colmap_points3d?(data: Uint8Array): RawResult;
   npy_read(data: Uint8Array, name: string): RawNpyResult;
   npy_layout?(header: Uint8Array, totalLength: number): string;
   npy_convert?(descr: string, body: Uint8Array): Float32Array;
@@ -587,6 +590,42 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
     parseRowsInChunks(wasm, data, 'pts', '') ??
     marshalWasmPointCloud(wasm.parse_pts(data))
   );
+}
+
+/**
+ * COLMAP model files, text or binary (detected from content). Cameras and
+ * images come back as the crate's JSON; points as packed buffers with the
+ * reprojection error in `scalarFields.reprojection_error`.
+ */
+export async function parseColmapFileWasm(
+  kind: 'cameras' | 'images',
+  data: Uint8Array
+): Promise<string>;
+export async function parseColmapFileWasm(
+  kind: 'points3D',
+  data: Uint8Array
+): Promise<WasmPointCloudResult>;
+export async function parseColmapFileWasm(
+  kind: 'cameras' | 'images' | 'points3D',
+  data: Uint8Array
+): Promise<string | WasmPointCloudResult> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.parse_colmap_cameras || !wasm.parse_colmap_images || !wasm.parse_colmap_points3d) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  try {
+    switch (kind) {
+      case 'cameras':
+        return wasm.parse_colmap_cameras(data);
+      case 'images':
+        return wasm.parse_colmap_images(data);
+      default:
+        return marshalWasmPointCloud(wasm.parse_colmap_points3d(data));
+    }
+  } catch (error) {
+    // The crate rejects with a bare string; callers show `error.message`.
+    throw error instanceof Error ? error : new Error(String(error));
+  }
 }
 
 /** A PLY as the viewer consumes it: typed arrays plus the header's own facts. */

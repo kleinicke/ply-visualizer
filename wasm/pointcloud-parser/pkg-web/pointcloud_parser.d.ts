@@ -699,6 +699,22 @@ export function parse_ascii_ply(data: Uint8Array): PointCloudResult;
 export function parse_at(ptr: number, len: number, format: string): PointCloudResult;
 
 /**
+ * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
+ */
+export function parse_colmap_cameras(data: Uint8Array): string;
+
+/**
+ * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
+ */
+export function parse_colmap_images(data: Uint8Array): string;
+
+/**
+ * The sparse cloud: positions, colours and the reprojection error as the
+ * `reprojection_error` scalar field.
+ */
+export function parse_colmap_points3d(data: Uint8Array): PointCloudResult;
+
+/**
  * Decode every scan and image of an E57.
  *
  * # Errors
@@ -1046,6 +1062,9 @@ export interface InitOutput {
     readonly objresult_texcoord_count: (a: number) => number;
     readonly parse_ascii_ply: (a: number, b: number) => [number, number, number];
     readonly parse_at: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];
+    readonly parse_colmap_images: (a: number, b: number) => [number, number, number, number];
+    readonly parse_colmap_points3d: (a: number, b: number) => [number, number, number];
     readonly parse_e57: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_e57_scan: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly parse_las: (a: number, b: number, c: number, d: number) => [number, number, number];
