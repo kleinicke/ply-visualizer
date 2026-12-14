@@ -2899,7 +2899,7 @@
     "test:rust": "cargo test --locked --manifest-path wasm/pointcloud-parser/Cargo.toml && cargo test --locked --manifest-path wasm/camera-models/Cargo.toml && cargo test --locked --manifest-path wasm/tiff-decoder/Cargo.toml -p scientific-image-decoders -p tiff-wasm"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.4",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/mocha": "^10.0.10",
     "@types/node": "22.20.0",
     "@types/pako": "^2.0.4",
