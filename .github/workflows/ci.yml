@@ -44,6 +44,10 @@ jobs:
       - name: Unit tests (no VS Code)
         run: npm run test:node
 
+      # The JetBrains plugin's file associations are generated from package.json.
+      - name: Check JetBrains format registration
+        run: node jetbrains/scripts/register-formats.mjs --check
+
       # Guards the packaging path, which is otherwise only exercised at release
       # time, and surfaces the VSIX size in the log so growth is visible.
       - name: Package VSIX
