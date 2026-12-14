@@ -1139,7 +1139,7 @@ export class StonexX3aParser {
       layouts.reduce((offset, layout) => (offsets.push(offset), offset + layout.validPoints), 0);
       const placedJob = (layout: (typeof layouts)[number], index: number) => {
         const job = decodeJob(layout);
-        if (intensity.buffer instanceof SharedArrayBuffer) {
+        if (sharedArrays) {
           const end = offsets[index] + layout.validPoints;
           job.into = {
             positions: positions.subarray(offsets[index] * 3, end * 3),
