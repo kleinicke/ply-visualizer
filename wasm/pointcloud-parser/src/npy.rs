@@ -998,7 +998,7 @@ fn npy_color_rgba_inner(data: &[u8], name: &str) -> Result<NpyColorRgba, String>
         }
     };
     let mut rgba = vec![0u8; pixels * 4];
-    for (pixel, out) in rgba.chunks_exact_mut(4).enumerate() {
+    for (pixel, out) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let gray = channels < 3;
         out[0] = byte(sample(pixel, 0));
         out[1] = if gray { out[0] } else { byte(sample(pixel, 1)) };

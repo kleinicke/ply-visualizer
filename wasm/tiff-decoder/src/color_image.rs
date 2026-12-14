@@ -58,7 +58,12 @@ pub(crate) fn netpbm_to_rgba(bytes: &[u8]) -> Result<ColorRgba, String> {
         return Err("NetPBM image has fewer samples than its size".into());
     }
     let mut rgba = vec![0u8; pixels * 4];
-    for (out, px) in rgba.chunks_exact_mut(4).zip(samples.chunks_exact(channels)) {
+    for (out, px) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(samples.chunks_exact(channels))
+    {
         let (r, g, b, a) = match channels {
             1 => (px[0], px[0], px[0], max),
             2 => (px[0], px[0], px[0], px[1]),
@@ -118,7 +123,12 @@ pub(crate) fn float_to_rgba(bytes: &[u8]) -> Result<ColorRgba, String> {
         return Err("Float image has fewer samples than its size".into());
     }
     let mut rgba = vec![0u8; pixels * 4];
-    for (out, px) in rgba.chunks_exact_mut(4).zip(samples.chunks_exact(channels)) {
+    for (out, px) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(samples.chunks_exact(channels))
+    {
         let (r, g, b) = if channels >= 3 {
             (px[0], px[1], px[2])
         } else {
@@ -235,7 +245,9 @@ mod tests {
             assert_eq!(byte, expected, "sample {i}");
         }
         assert!(rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] != px[1] || px[1] != px[2]));
     }
 
