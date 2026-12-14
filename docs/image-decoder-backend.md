@@ -1,7 +1,7 @@
 # Vendored image decoder backend
 
 `crates/image-decoders` is copied from the neighboring `tiff-visualizer`
-repository at commit `1178c8cdb23d486cbc3cbbf966881d5d380f849b` (`dev-2026-12`,
+repository at commit `c1935671596dad1770e003c48ea240afb33b8bee` (`dev-2026-12`,
 December 2026; previously `16ce17c`, v1.11.3). The optional JPEG XR dependency
 in `crates/jpegxr` is unchanged since `ed3c7ed`; its license and in-memory
 decoding patches are documented in `crates/jpegxr/VENDORING.md`.
@@ -22,6 +22,8 @@ Local patches to preserve when updating:
 - Format-specific examples declare their required features, and public API tests
   enable only the formats present in the selected build; `tests/public_api.rs`
   also checks that `decode_png_samples_fast` keeps stored 8/16-bit values.
+- `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
+  this build never enables JPEG XL.
 
 The earlier local patches (8-bit `decode_png_samples_fast`, the bounded PFM
 reader and the png 0.18/ruzstd 0.9 port) are upstream now. The December 2026

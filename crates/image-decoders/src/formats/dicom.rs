@@ -1627,6 +1627,64 @@ fn apply_palette(indices: &[f32], palette: &PaletteLut) -> Vec<f32> {
     rgb
 }
 
+/// YBR_FULL to RGB as PS3.3 C.7.6.3.1.2 gives it, rounded and clamped the
+/// way pydicom's `convert_color_space` does (f32 arithmetic).
+fn ybr_full_to_rgb(samples: &mut [f32]) {
+    let cb_to_g = (-0.114f64 * 1.772 / 0.587) as f32;
+    let cr_to_g = (-0.299f64 * 1.402 / 0.587) as f32;
+    for pixel in samples.as_chunks_mut::<3>().0 {
+        let y = pixel[0];
+        let cb = pixel[1] - 128.0;
+        let cr = pixel[2] - 128.0;
+        let rgb = [
+            y + 1.402f32 * cr,
+            y + cb_to_g * cb + cr_to_g * cr,
+            y + 1.772f32 * cb,
+        ];
+        for (out, value) in pixel.iter_mut().zip(rgb) {
+            *out = (value + 0.5).floor().clamp(0.0, 255.0);
+        }
+    }
+}
+
+/// One uncompressed 8-bit YBR_FULL_422 frame: each pair of pixels stores
+/// Y0 Y1 Cb Cr, the chroma shared by both. Expanded to full-rate YBR.
+fn native_ybr_422_frame(
+    context: &DicomContext,
+    info: &DicomImageInfo,
+    safe_frame: u32,
+) -> Result<Vec<f32>, DecodeError> {
+    let truncated = || DecodeError::new("Truncated DICOM Pixel Data");
+    if !info.columns.is_multiple_of(2) {
+        return Err(DecodeError::new(
+            "DICOM YBR_FULL_422 needs an even number of columns",
+        ));
+    }
+    let frame_bytes = (info.rows as usize)
+        .checked_mul(info.columns as usize)
+        .and_then(|v| v.checked_mul(2))
+        .ok_or_else(truncated)?;
+    let start = frame_bytes
+        .checked_mul(safe_frame as usize)
+        .and_then(|v| v.checked_add(context.pixel_offset))
+        .ok_or_else(truncated)?;
+    let end = start.checked_add(frame_bytes).ok_or_else(truncated)?;
+    if end
+        > context
+            .pixel_offset
+            .saturating_add(context.pixel_length as usize)
+    {
+        return Err(truncated());
+    }
+    let bytes = context.data.get(start..end).ok_or_else(truncated)?;
+    let mut ybr = Vec::with_capacity(frame_bytes / 2 * 3);
+    for group in bytes.as_chunks::<4>().0 {
+        let (cb, cr) = (group[2] as f32, group[3] as f32);
+        ybr.extend_from_slice(&[group[0] as f32, cb, cr, group[1] as f32, cb, cr]);
+    }
+    Ok(ybr)
+}
+
 pub(crate) fn decode_dicom_impl(
     data: &[u8],
     frame_index: u32,
@@ -1680,6 +1738,15 @@ pub(crate) fn decode_dicom_impl(
             info.photometric.clone()
         };
         (output, photometric)
+    } else if info.photometric == "YBR_FULL_422"
+        && info.samples == 3
+        && info.bits_allocated == 8
+        && context.pixel_tag == PIXEL_DATA
+    {
+        (
+            native_ybr_422_frame(&context, &info, safe_frame)?,
+            "YBR_FULL".to_string(),
+        )
     } else {
         let output = native_rescaled_samples(&context, &info, safe_frame, sample_count)
             .map_or_else(
@@ -1688,6 +1755,17 @@ pub(crate) fn decode_dicom_impl(
             )?;
         (output, info.photometric.clone())
     };
+
+    // Uncompressed, RLE and lossless-JPEG YBR_FULL carry no colour transform
+    // of their own, so convert here as baseline JPEG's decoder already does.
+    let (output, photometric) =
+        if photometric == "YBR_FULL" && info.samples == 3 && info.bits_allocated == 8 {
+            let mut rgb = output;
+            ybr_full_to_rgb(&mut rgb);
+            (rgb, "RGB".to_string())
+        } else {
+            (output, photometric)
+        };
 
     // MONOCHROME1 (lowest value is white) is a display convention. The samples
     // stay as stored, so the picker, statistics and Hounsfield readouts match
@@ -2233,5 +2311,23 @@ mod tests {
         let parsed = decode_dicom_impl(&file, 0).unwrap();
         assert_eq!(parsed.channels, 1);
         assert_eq!(parsed.data, vec![0.0, 1.0]);
+    }
+    #[test]
+    fn ybr_full_converts_like_pydicom() {
+        // Expected values from pydicom's convert_color_space.
+        let mut samples: Vec<f32> = [
+            76, 85, 255, 150, 44, 21, 29, 255, 107, 128, 128, 128, 0, 0, 0, 255, 255, 255,
+        ]
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+        ybr_full_to_rgb(&mut samples);
+        let expected: Vec<f32> = [
+            254, 0, 0, 0, 255, 1, 0, 0, 254, 128, 128, 128, 0, 135, 0, 255, 121, 255,
+        ]
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+        assert_eq!(samples, expected);
     }
 }

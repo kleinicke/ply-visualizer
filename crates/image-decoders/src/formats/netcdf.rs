@@ -1,4 +1,4 @@
-//! Classic NetCDF (CDF-1 / CDF-2) decoder.
+//! Classic NetCDF (CDF-1 / CDF-2 / CDF-5) decoder.
 //!
 //! Bit-exact port of `parseNetCdf` and its helpers (`NetCdfReader`,
 //! `NC_TYPE_SIZE`/`NC_DIMENSION`/`NC_VARIABLE`/`NC_ATTRIBUTE`) in
@@ -32,8 +32,42 @@ fn type_size(t: u32) -> Option<usize> {
         4 => Some(4),
         5 => Some(4),
         6 => Some(8),
+        // CDF-5: ubyte, ushort, uint, int64, uint64.
+        7 => Some(1),
+        8 => Some(2),
+        9 => Some(4),
+        10 | 11 => Some(8),
         _ => None,
     }
+}
+
+/// One stored value of numeric `var_type` from its big-endian bytes. 64-bit
+/// integers beyond 2^53 lose precision in the f64 carrier, as in NumPy's
+/// float conversion.
+#[allow(clippy::cast_precision_loss)]
+fn decode_value(var_type: u32, b: &[u8]) -> Option<f64> {
+    let take = |n: usize| -> Option<u64> {
+        let bytes = b.get(..n)?;
+        Some(bytes.iter().fold(0u64, |v, &x| (v << 8) | u64::from(x)))
+    };
+    Some(match var_type {
+        1 => f64::from(*b.first()? as i8),
+        3 => f64::from(take(2)? as u16 as i16),
+        4 => f64::from(take(4)? as u32 as i32),
+        5 => f64::from(f32::from_bits(take(4)? as u32)),
+        6 => f64::from_bits(take(8)?),
+        7 => f64::from(*b.first()?),
+        8 => f64::from(take(2)? as u16),
+        9 => f64::from(take(4)? as u32),
+        10 => take(8)? as i64 as f64,
+        11 => take(8)? as f64,
+        _ => return None,
+    })
+}
+
+/// NetCDF type codes 5 and 6 are floating point; 1, 3, 4 and 10 signed.
+fn is_unsigned_type(var_type: u32) -> bool {
+    matches!(var_type, 7..=9 | 11)
 }
 
 #[derive(Clone)]
@@ -115,6 +149,8 @@ struct Variable {
 struct Reader<'a> {
     data: &'a [u8],
     offset: usize,
+    /// CDF-5: counts, lengths and dimension ids are 64-bit.
+    wide: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -123,6 +159,17 @@ impl<'a> Reader<'a> {
     /// reserving a corrupt one up front aborts WebAssembly.
     fn capacity(&self, count: usize, min_bytes: usize) -> usize {
         count.min(self.data.len().saturating_sub(self.offset) / min_bytes.max(1))
+    }
+
+    /// A `NON_NEG` count: 32-bit, or 64-bit in CDF-5.
+    fn count(&mut self) -> Result<usize, DecodeError> {
+        if !self.wide {
+            return Ok(self.u32()? as usize);
+        }
+        let b = get_slice(self.data, self.offset, 8, "NetCDF")?;
+        self.offset += 8;
+        let raw = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        usize::try_from(raw).map_err(|_| DecodeError::new("NetCDF count is too large"))
     }
 
     fn u32(&mut self) -> Result<u32, DecodeError> {
@@ -147,7 +194,7 @@ impl<'a> Reader<'a> {
     }
 
     fn name(&mut self) -> Result<String, DecodeError> {
-        let length = self.u32()? as usize;
+        let length = self.count()?;
         let s = ascii(self.data, self.offset, length);
         self.offset = self.offset.saturating_add(ceil4(length));
         Ok(s)
@@ -174,14 +221,8 @@ impl<'a> Reader<'a> {
                 .and_then(|v| self.offset.checked_add(v))
                 .ok_or_else(|| DecodeError::new("NetCDF: offset overflow"))?;
             let b = get_slice(self.data, byte_off, size, "NetCDF")?;
-            let v = match var_type {
-                1 => (b[0] as i8) as f64,
-                3 => i16::from_be_bytes([b[0], b[1]]) as f64,
-                4 => i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64,
-                5 => f32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64,
-                6 => f64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
-                _ => unreachable!(),
-            };
+            let v = decode_value(var_type, b)
+                .ok_or_else(|| DecodeError::new(format!("Unsupported NetCDF type: {var_type}")))?;
             nums.push(v);
         }
         let total = count
@@ -194,18 +235,18 @@ impl<'a> Reader<'a> {
     fn attributes(&mut self) -> Result<Vec<(String, AttrValue)>, DecodeError> {
         let tag = self.u32()?;
         if tag == 0 {
-            self.u32()?;
+            self.count()?;
             return Ok(Vec::new());
         }
         if tag != NC_ATTRIBUTE {
             return Err(DecodeError::new("Invalid NetCDF attribute list"));
         }
-        let count = self.u32()? as usize;
+        let count = self.count()?;
         let mut attrs = Vec::with_capacity(self.capacity(count, 12));
         for _ in 0..count {
             let name = self.name()?;
             let var_type = self.u32()?;
-            let length = self.u32()? as usize;
+            let length = self.count()?;
             let raw = self.values(var_type, length)?;
             let value = match raw {
                 AttrRaw::Chars(s) => AttrValue::Str(s.trim_end_matches('\0').to_string()),
@@ -321,18 +362,15 @@ fn stored_value(
     let offset = p as usize;
     let b = get_slice(data, offset, type_sz, "NetCDF")?;
     let stored = match variable.var_type {
-        1 => (b[0] as i8) as f64,
-        3 => i16::from_be_bytes([b[0], b[1]]) as f64,
-        4 => i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64,
-        5 => f32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64,
-        6 => f64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
-        _ => {
-            return Err(DecodeError::new(format!(
-                "Unsupported NetCDF variable type: {}",
-                variable.var_type
-            )))
-        }
-    };
+        2 => None,
+        t => decode_value(t, b),
+    }
+    .ok_or_else(|| {
+        DecodeError::new(format!(
+            "Unsupported NetCDF variable type: {}",
+            variable.var_type
+        ))
+    })?;
 
     if fill_values(&variable.attrs).contains(&stored) {
         return Ok(f64::NAN);
@@ -477,7 +515,7 @@ fn read_plane_rows<T: Sample>(
             variable.var_type
         ))
     })?;
-    if !matches!(variable.var_type, 1 | 3 | 4 | 5 | 6) {
+    if variable.var_type == 2 {
         return Err(DecodeError::new(format!(
             "Unsupported NetCDF variable type: {}",
             variable.var_type
@@ -571,6 +609,56 @@ fn read_plane_rows<T: Sample>(
                 col_stride_bytes,
                 row,
                 |b| f64::from(f32::from_be_bytes(b)),
+                &fills,
+                s,
+                o,
+            ),
+            7 => fill_run::<1, T>(
+                data,
+                off,
+                col_stride_bytes,
+                row,
+                |b| f64::from(b[0]),
+                &fills,
+                s,
+                o,
+            ),
+            8 => fill_run::<2, T>(
+                data,
+                off,
+                col_stride_bytes,
+                row,
+                |b| f64::from(u16::from_be_bytes(b)),
+                &fills,
+                s,
+                o,
+            ),
+            9 => fill_run::<4, T>(
+                data,
+                off,
+                col_stride_bytes,
+                row,
+                |b| f64::from(u32::from_be_bytes(b)),
+                &fills,
+                s,
+                o,
+            ),
+            10 => fill_run::<8, T>(
+                data,
+                off,
+                col_stride_bytes,
+                row,
+                |b| i64::from_be_bytes(b) as f64,
+                &fills,
+                s,
+                o,
+            ),
+            11 => fill_run::<8, T>(
+                data,
+                off,
+                col_stride_bytes,
+                row,
+                |b| u64::from_be_bytes(b) as f64,
                 &fills,
                 s,
                 o,
@@ -817,13 +905,13 @@ pub(crate) fn decode_netcdf_impl(
     if data.len() < 8 || ascii(data, 0, 3) != "CDF" {
         if data.len() >= 8 && data[0] == 0x89 && ascii(data, 1, 3) == "HDF" {
             return Err(DecodeError::new(
-                "NetCDF-4/HDF5 is not supported yet; use classic NetCDF (CDF-1 or CDF-2)",
+                "NetCDF-4/HDF5 is not supported yet; use classic NetCDF (CDF-1, CDF-2 or CDF-5)",
             ));
         }
         return Err(DecodeError::new("Invalid NetCDF signature"));
     }
     let version = data[3];
-    if version != 1 && version != 2 {
+    if !matches!(version, 1 | 2 | 5) {
         return Err(DecodeError::new(format!(
             "Unsupported NetCDF format version: CDF-{}",
             version
@@ -831,20 +919,24 @@ pub(crate) fn decode_netcdf_impl(
     }
     let options = parse_options(options_json);
 
-    let mut reader = Reader { data, offset: 4 };
-    let num_records = reader.u32()? as f64;
+    let mut reader = Reader {
+        data,
+        offset: 4,
+        wide: version == 5,
+    };
+    let num_records = reader.count()? as f64;
     let dim_tag = reader.u32()?;
     let mut dimensions: Vec<Dimension> = Vec::new();
     if dim_tag == 0 {
-        reader.u32()?;
+        reader.count()?;
     } else {
         if dim_tag != NC_DIMENSION {
             return Err(DecodeError::new("Invalid NetCDF dimension list"));
         }
-        let count = reader.u32()? as usize;
+        let count = reader.count()?;
         for _ in 0..count {
             let name = reader.name()?;
-            let declared_size = reader.u32()? as f64;
+            let declared_size = reader.count()? as f64;
             let size = if declared_size == 0.0 {
                 num_records
             } else {
@@ -860,24 +952,25 @@ pub(crate) fn decode_netcdf_impl(
     reader.attributes()?;
     let var_tag = reader.u32()?;
     if var_tag == 0 {
-        reader.u32()?;
+        reader.count()?;
         return Err(DecodeError::new("NetCDF file contains no variables"));
     }
     if var_tag != NC_VARIABLE {
         return Err(DecodeError::new("Invalid NetCDF variable list"));
     }
-    let variable_count = reader.u32()? as usize;
+    let variable_count = reader.count()?;
     let mut variables: Vec<Variable> = Vec::with_capacity(reader.capacity(variable_count, 24));
     for _ in 0..variable_count {
         let name = reader.name()?;
-        let dim_count = reader.u32()? as usize;
+        let dim_count = reader.count()?;
         let mut dim_ids = Vec::with_capacity(reader.capacity(dim_count, 4));
         for _ in 0..dim_count {
-            dim_ids.push(reader.u32()? as usize);
+            dim_ids.push(reader.count()?);
         }
         let attrs = reader.attributes()?;
         let var_type = reader.u32()?;
-        let vsize = reader.u32()?;
+        // A CDF-5 vsize is 64-bit; only its presence matters here.
+        let vsize = reader.count()? as u32;
         let begin = if version == 1 {
             reader.u32()? as f64
         } else {
@@ -988,8 +1081,11 @@ pub(crate) fn decode_netcdf_impl(
         .unwrap_or(candidates[0]);
 
     let selected_bits = (type_size(variables[selected_idx].var_type).unwrap_or(0) * 8) as u32;
-    let selected_sample_format: u32 = if variables[selected_idx].var_type >= 5 {
+    let selected_type = variables[selected_idx].var_type;
+    let selected_sample_format: u32 = if matches!(selected_type, 5 | 6) {
         3
+    } else if is_unsigned_type(selected_type) {
+        1
     } else {
         2
     };
@@ -999,15 +1095,15 @@ pub(crate) fn decode_netcdf_impl(
     );
     let selected_offset =
         finite_number_attr(find_attr(&variables[selected_idx].attrs, "add_offset"), 0.0);
-    let selected_stored_min = if selected_sample_format == 3 {
+    let selected_stored_min = if selected_sample_format == 3 || selected_sample_format == 1 {
         0.0
     } else {
         -(2f64.powi(selected_bits as i32 - 1))
     };
-    let selected_stored_max = if selected_sample_format == 3 {
-        1.0
-    } else {
-        2f64.powi(selected_bits as i32 - 1) - 1.0
+    let selected_stored_max = match selected_sample_format {
+        3 => 1.0,
+        1 => 2f64.powi(selected_bits as i32) - 1.0,
+        _ => 2f64.powi(selected_bits as i32 - 1) - 1.0,
     };
     let (type_min, type_max) = scaled_domain(
         selected_stored_min,
@@ -1015,18 +1111,17 @@ pub(crate) fn decode_netcdf_impl(
         selected_scale,
         selected_offset,
     );
-    let selected_source_numeric_type: &str = if selected_sample_format == 3 {
-        if selected_bits <= 32 {
-            "float32"
-        } else {
-            "float64"
-        }
-    } else if selected_bits <= 8 {
-        "int8"
-    } else if selected_bits <= 16 {
-        "int16"
-    } else {
-        "int32"
+    let selected_source_numeric_type: &str = match (selected_sample_format, selected_bits) {
+        (3, ..=32) => "float32",
+        (3, _) => "float64",
+        (1, ..=8) => "uint8",
+        (1, ..=16) => "uint16",
+        (1, ..=32) => "uint32",
+        (1, _) => "uint64",
+        (_, ..=8) => "int8",
+        (_, ..=16) => "int16",
+        (_, ..=32) => "int32",
+        _ => "int64",
     };
 
     let selected_dimensions = variable_dimensions(&variables[selected_idx], &dimensions)?;
@@ -1429,6 +1524,29 @@ mod tests {
             data.extend(word.to_be_bytes());
         }
         assert!(decode_netcdf_impl(&data, "{}").is_err());
+    }
+
+    #[test]
+    fn cdf5_unsigned_and_int64_variables_decode() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-samples/scientific/synthetic-cdf5.nc"
+        );
+        let file = std::fs::read(path).expect("synthetic-cdf5.nc");
+        let counts =
+            decode_netcdf_impl(&file, r#"{"variableName":"counts","indices":{"time":1}}"#).unwrap();
+        assert_eq!((counts.width, counts.height), (6, 4));
+        assert_eq!(counts.source_numeric_type, "uint16");
+        assert_eq!(counts.sample_format, 1);
+        assert_eq!((counts.type_min, counts.type_max), (0.0, 65535.0 * 0.5));
+        // Stored 40000 + 500 k for k = 24..48, scaled by 0.5.
+        let want: Vec<f32> = (24..48).map(|k| (40000 + 500 * k) as f32 * 0.5).collect();
+        assert_eq!(counts.data, want);
+        let ids = decode_netcdf_impl(&file, r#"{"variableName":"ids"}"#).unwrap();
+        assert_eq!(ids.source_numeric_type, "int64");
+        let want: Vec<f32> = (0..24).map(|k| ((k - 24) as f32) * 2f32.powi(40)).collect();
+        assert_eq!(ids.data, want);
+        assert!(ids.metadata_json.contains("CDF-5"));
     }
 
     /// The original per-sample implementation, kept as the oracle for

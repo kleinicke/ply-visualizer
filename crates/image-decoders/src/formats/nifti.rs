@@ -1,5 +1,6 @@
-//! Scalar NIfTI-1 volumes. The source is retained so navigating planes does not
-//! inflate a compressed volume or copy its samples again.
+//! Scalar and RGB(A) NIfTI-1 and NIfTI-2 volumes. The source is retained so
+//! navigating planes does not inflate a compressed volume or copy its samples
+//! again.
 use super::json_value::{self, JsonValue as J};
 use super::npy::{numeric_info_from_dtype, read_npy_samples};
 use super::scientific_common::SparseFile;
@@ -13,10 +14,119 @@ fn field(k: &str, v: J) -> (String, J) {
     (k.into(), v)
 }
 
+/// `dtype` markers for the colour datatypes, which have no NumPy code.
+const RGB: &str = "rgb";
+const RGBA: &str = "rgba";
+
+/// The header fields the reader uses, from either header version. NIfTI-2
+/// keeps NIfTI-1's meaning with 64-bit fields in a different order.
+struct Header {
+    le: bool,
+    header_size: usize,
+    dim: [i64; 8],
+    datatype: i16,
+    bitpix: i16,
+    pixdim: [f64; 8],
+    vox_offset: f64,
+    slope: f64,
+    intercept: f64,
+    xyzt_units: u8,
+    qform_code: i32,
+    sform_code: i32,
+    quatern: [f64; 3],
+    qoffset: [f64; 3],
+    srow: [f64; 12],
+}
+
+impl Header {
+    fn read(b: &[u8]) -> Result<Self, DecodeError> {
+        let size = |le: bool| -> Option<i32> {
+            let raw: [u8; 4] = b.get(..4)?.try_into().ok()?;
+            Some(if le {
+                i32::from_le_bytes(raw)
+            } else {
+                i32::from_be_bytes(raw)
+            })
+        };
+        let (le, version) = match (size(true), size(false)) {
+            (Some(348), _) => (true, 1),
+            (_, Some(348)) => (false, 1),
+            (Some(540), _) => (true, 2),
+            (_, Some(540)) => (false, 2),
+            _ => {
+                return Err(err(
+                    "Unsupported NIfTI header (expected NIfTI-1 or NIfTI-2)",
+                ))
+            }
+        };
+        let header_size = if version == 1 { 352 } else { 544 };
+        if b.len() < header_size {
+            return Err(err("Truncated NIfTI header"));
+        }
+        let bytes = |p: usize, n: usize| -> Vec<u8> {
+            let mut v = b[p..p + n].to_vec();
+            if !le {
+                v.reverse();
+            }
+            v
+        };
+        let i16at = |p: usize| i16::from_le_bytes(bytes(p, 2).try_into().unwrap());
+        let i32at = |p: usize| i32::from_le_bytes(bytes(p, 4).try_into().unwrap());
+        let i64at = |p: usize| i64::from_le_bytes(bytes(p, 8).try_into().unwrap());
+        let f32at = |p: usize| f64::from(f32::from_le_bytes(bytes(p, 4).try_into().unwrap()));
+        let f64at = |p: usize| f64::from_le_bytes(bytes(p, 8).try_into().unwrap());
+        if version == 1 {
+            if &b[344..348] != b"n+1\0" {
+                return Err(err("Expected a single-file NIfTI-1 .nii volume"));
+            }
+            Ok(Self {
+                le,
+                header_size,
+                dim: std::array::from_fn(|i| i64::from(i16at(40 + i * 2))),
+                datatype: i16at(70),
+                bitpix: i16at(72),
+                pixdim: std::array::from_fn(|i| f32at(76 + i * 4)),
+                vox_offset: f32at(108),
+                slope: f32at(112),
+                intercept: f32at(116),
+                xyzt_units: b[123],
+                qform_code: i32::from(i16at(252)),
+                sform_code: i32::from(i16at(254)),
+                quatern: std::array::from_fn(|i| f32at(256 + i * 4)),
+                qoffset: std::array::from_fn(|i| f32at(268 + i * 4)),
+                srow: std::array::from_fn(|i| f32at(280 + i * 4)),
+            })
+        } else {
+            if &b[4..8] != b"n+2\0" {
+                return Err(err("Expected a single-file NIfTI-2 .nii volume"));
+            }
+            Ok(Self {
+                le,
+                header_size,
+                dim: std::array::from_fn(|i| i64at(16 + i * 8)),
+                datatype: i16at(12),
+                bitpix: i16at(14),
+                pixdim: std::array::from_fn(|i| f64at(104 + i * 8)),
+                vox_offset: i64at(168) as f64,
+                slope: f64at(176),
+                intercept: f64at(184),
+                xyzt_units: i32at(500) as u8,
+                qform_code: i32at(344),
+                sform_code: i32at(348),
+                quatern: std::array::from_fn(|i| f64at(352 + i * 8)),
+                qoffset: std::array::from_fn(|i| f64at(376 + i * 8)),
+                srow: std::array::from_fn(|i| f64at(400 + i * 8)),
+            })
+        }
+    }
+}
+
 pub struct NiftiDataset {
     source: Vec<u8>,
     dims: Vec<usize>,
     dtype: String,
+    /// Bytes per voxel; 3 or 4 interleaved channels for RGB(A).
+    voxel_bytes: usize,
     offset: usize,
     slope: f32,
     intercept: f32,
@@ -57,48 +167,26 @@ impl NiftiDataset {
         file: &SparseFile<'_>,
         options_json: &str,
     ) -> Result<DecodedArray, DecodeError> {
-        let header = file.slice(0, 352, "NIfTI header")?;
+        // The first field says which header follows, so a NIfTI-1 file is
+        // never asked for bytes past its 352-byte header.
+        let size = file.slice(0, 4, "NIfTI header")?;
+        let nifti2 = size == 540i32.to_le_bytes() || size == 540i32.to_be_bytes();
+        let length = if nifti2 { 544 } else { 352 };
+        let header = file.slice(0, length.min(file.len()), "NIfTI header")?;
         Self::parse(header.to_vec(), file.len())?.decode_plane(file, options_json)
     }
 
     fn parse(source: Vec<u8>, file_size: usize) -> Result<Self, DecodeError> {
-        if source.len() < 352 {
-            return Err(err("Truncated NIfTI-1 header"));
-        }
-        let le = if i32::from_le_bytes(source[0..4].try_into().unwrap()) == 348 {
-            true
-        } else if i32::from_be_bytes(source[0..4].try_into().unwrap()) == 348 {
-            false
-        } else {
-            return Err(err("Unsupported NIfTI header (expected NIfTI-1)"));
-        };
-        if &source[344..348] != b"n+1\0" {
-            return Err(err("Expected a single-file NIfTI-1 .nii volume"));
-        }
-        let i16at = |p: usize| {
-            let b = [source[p], source[p + 1]];
-            if le {
-                i16::from_le_bytes(b)
-            } else {
-                i16::from_be_bytes(b)
-            }
-        };
-        let f32at = |p: usize| {
-            let b: [u8; 4] = source[p..p + 4].try_into().unwrap();
-            if le {
-                f32::from_le_bytes(b)
-            } else {
-                f32::from_be_bytes(b)
-            }
-        };
-        let rank = i16at(40);
+        let h = Header::read(&source)?;
+        let le = h.le;
+        let rank = h.dim[0];
         if !(2..=7).contains(&rank) {
             return Err(err("Only scalar 2D, 3D and 4D NIfTI volumes are supported"));
         }
         let mut dims = Vec::new();
         for i in 0..rank as usize {
-            let n = i16at(42 + i * 2);
-            if n <= 0 {
+            let n = h.dim[i + 1];
+            if n <= 0 || n > i64::from(i32::MAX) {
                 return Err(err("Invalid NIfTI dimensions"));
             }
             if i >= 4 {
@@ -109,25 +197,31 @@ impl NiftiDataset {
                 dims.push(n as usize);
             }
         }
-        let (kind, size): (&str, usize) = match i16at(70) {
+        let (kind, size): (&str, usize) = match h.datatype {
             2 => ("u1", 1),
             4 => ("i2", 2),
             8 => ("i4", 4),
             16 => ("f4", 4),
             64 => ("f8", 8),
+            // RGB24 and RGBA32: interleaved bytes per voxel, never scaled.
+            128 => (RGB, 3),
             256 => ("i1", 1),
             512 => ("u2", 2),
             768 => ("u4", 4),
             1024 => ("i8", 8),
             1280 => ("u8", 8),
+            2304 => (RGBA, 4),
+            32 | 1792 | 2048 => {
+                return Err(err("Complex NIfTI voxels are not supported"));
+            }
             _ => return Err(err("Unsupported NIfTI datatype")),
         };
-        if i16at(72) != (size * 8) as i16 {
+        if h.bitpix != (size * 8) as i16 {
             return Err(err("NIfTI datatype and bit depth disagree"));
         }
         let dtype = format!(
             "{}{}",
-            if size == 1 {
+            if size == 1 || kind == RGB || kind == RGBA {
                 '|'
             } else if le {
                 '<'
@@ -136,8 +230,11 @@ impl NiftiDataset {
             },
             kind
         );
-        let offset_value = f32at(108);
-        if !offset_value.is_finite() || offset_value < 352.0 || offset_value.fract() != 0.0 {
+        let offset_value = h.vox_offset;
+        if !offset_value.is_finite()
+            || offset_value < h.header_size as f64
+            || offset_value.fract() != 0.0
+        {
             return Err(err("Invalid NIfTI voxel offset"));
         }
         let offset = offset_value as usize;
@@ -149,9 +246,8 @@ impl NiftiDataset {
         if bytes > file_size {
             return Err(err("Truncated NIfTI voxel data"));
         }
-        let slope = f32at(112);
-        let intercept = f32at(116);
-        let (slope, intercept) = if slope == 0.0 || slope.is_nan() {
+        let (slope, intercept) = (h.slope as f32, h.intercept as f32);
+        let (slope, intercept) = if slope == 0.0 || slope.is_nan() || kind == RGB || kind == RGBA {
             (1.0, 0.0)
         } else if slope.is_finite() && intercept.is_nan() {
             (slope, 0.0)
@@ -160,17 +256,18 @@ impl NiftiDataset {
         } else {
             return Err(err("Invalid NIfTI intensity scaling"));
         };
-        let spacing = (0..dims.len()).map(|i| f32at(80 + i * 4)).collect();
-        let spatial_unit = match source[123] & 7 {
+        let spacing = (0..dims.len()).map(|i| h.pixdim[i + 1] as f32).collect();
+        let spatial_unit = match h.xyzt_units & 7 {
             1 => "m",
             2 => "mm",
             3 => "µm",
             _ => "unknown",
         };
-        let affine = if i16at(254) > 0 {
-            (0..12).map(|i| f32at(280 + i * 4)).collect()
-        } else if i16at(252) > 0 {
-            let (mut b, mut c, mut d) = (f32at(256), f32at(260), f32at(264));
+        let affine = if h.sform_code > 0 {
+            h.srow.iter().map(|v| *v as f32).collect()
+        } else if h.qform_code > 0 {
+            let [b, c, d] = h.quatern.map(|v| v as f32);
+            let (mut b, mut c, mut d) = (b, c, d);
             let norm = b * b + c * c + d * d;
             if !norm.is_finite() {
                 return Err(err("Invalid NIfTI qform quaternion"));
@@ -184,22 +281,24 @@ impl NiftiDataset {
             } else {
                 (1.0 - norm).sqrt()
             };
-            let dx = f32at(80).abs();
-            let dy = f32at(84).abs();
-            let dz = f32at(88).abs() * if f32at(76) < 0.0 { -1.0 } else { 1.0 };
+            let pixdim = h.pixdim.map(|v| v as f32);
+            let dx = pixdim[1].abs();
+            let dy = pixdim[2].abs();
+            let dz = pixdim[3].abs() * if pixdim[0] < 0.0 { -1.0 } else { 1.0 };
+            let qoffset = h.qoffset.map(|v| v as f32);
             vec![
                 (a * a + b * b - c * c - d * d) * dx,
                 2.0 * (b * c - a * d) * dy,
                 2.0 * (b * d + a * c) * dz,
-                f32at(268),
+                qoffset[0],
                 2.0 * (b * c + a * d) * dx,
                 (a * a + c * c - b * b - d * d) * dy,
                 2.0 * (c * d - a * b) * dz,
-                f32at(272),
+                qoffset[1],
                 2.0 * (b * d - a * c) * dx,
                 2.0 * (c * d + a * b) * dy,
                 (a * a + d * d - c * c - b * b) * dz,
-                f32at(276),
+                qoffset[2],
             ]
         } else {
             Vec::new()
@@ -211,6 +310,7 @@ impl NiftiDataset {
             source,
             dims,
             dtype,
+            voxel_bytes: size,
             offset,
             slope,
             intercept,
@@ -247,13 +347,12 @@ impl NiftiDataset {
         let count = dims[0]
             .checked_mul(dims[1])
             .ok_or_else(|| err("NIfTI plane overflow"))?;
-        let size: usize = self.dtype[2..]
-            .parse()
-            .map_err(|_| err("Invalid NIfTI datatype"))?;
+        let size = self.voxel_bytes;
         let start = self.offset + (t * zsize + z) * count * size;
         let plane = file.slice(start, count * size, "NIfTI plane")?;
+        let colour = self.dtype.ends_with(RGB) || self.dtype.ends_with(RGBA);
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
-            numeric_info_from_dtype(&self.dtype);
+            numeric_info_from_dtype(if colour { "|u1" } else { &self.dtype });
         let mut selectors = Vec::new();
         for (name, size, value) in [("Z", zsize, z), ("T", tsize, t)] {
             if size > 1 {
@@ -292,7 +391,7 @@ impl NiftiDataset {
         let mut result = DecodedArray {
             width: dims[0] as u32,
             height: dims[1] as u32,
-            channels: 1,
+            channels: if colour { size as u32 } else { 1 },
             bits_per_sample,
             sample_format,
             source_numeric_type,
@@ -312,7 +411,7 @@ impl NiftiDataset {
             non_finite_count: 0.0,
             valid_count: 0.0,
         };
-        if !scaled && self.dtype.ends_with("u1") {
+        if colour || (!scaled && self.dtype.ends_with("u1")) {
             result.sample_kind = 1;
             result.data_u8 = plane.to_vec();
         } else if !scaled && self.dtype.ends_with("u2") {
@@ -433,5 +532,72 @@ mod tests {
         assert_eq!(NiftiDataset::new(b.clone()).unwrap().affine[0], 3.0);
         b[50..52].copy_from_slice(&2i16.to_le_bytes());
         assert!(NiftiDataset::new(b).is_err());
+    }
+
+    /// The NIfTI-2 layout of `volume`: 64-bit fields, magic at byte 4.
+    fn volume2(big: bool) -> Vec<u8> {
+        let mut b = vec![0u8; 544 + 32];
+        let put = |b: &mut [u8], at: usize, bytes: &[u8]| {
+            let mut v = bytes.to_vec();
+            if big {
+                v.reverse();
+            }
+            b[at..at + v.len()].copy_from_slice(&v);
+        };
+        put(&mut b, 0, &540i32.to_le_bytes());
+        b[4..12].copy_from_slice(b"n+2\0\r\n\x1a\n");
+        put(&mut b, 12, &4i16.to_le_bytes());
+        put(&mut b, 14, &16i16.to_le_bytes());
+        put(&mut b, 16, &4i64.to_le_bytes());
+        for i in 0..4 {
+            put(&mut b, 24 + i * 8, &2i64.to_le_bytes());
+            put(&mut b, 112 + i * 8, &1f64.to_le_bytes());
+        }
+        put(&mut b, 168, &544i64.to_le_bytes());
+        put(&mut b, 176, &2f64.to_le_bytes());
+        put(&mut b, 184, &(-1f64).to_le_bytes());
+        put(&mut b, 348, &1i32.to_le_bytes());
+        put(&mut b, 400 + 3 * 8, &12f64.to_le_bytes());
+        put(&mut b, 500, &2i32.to_le_bytes());
+        for i in 0..16 {
+            put(&mut b, 544 + i * 2, &(i as i16).to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn nifti2_matches_its_nifti1_twin() {
+        for big in [false, true] {
+            let mut dataset = NiftiDataset::new(volume2(big)).unwrap();
+            let result = dataset.decode(r#"{"indices":{"Z":1,"T":1}}"#).unwrap();
+            assert_eq!(result.data_f32, vec![23.0, 25.0, 27.0, 29.0]);
+            assert_eq!(dataset.spatial_unit, "mm");
+            assert_eq!(dataset.affine[3], 12.0);
+        }
+        let mut short = volume2(false);
+        short.truncate(500);
+        assert!(NiftiDataset::new(short).is_err());
+    }
+
+    #[test]
+    fn rgb_voxels_are_interleaved_bytes() {
+        for (datatype, channels) in [(128i16, 3usize), (2304, 4)] {
+            let mut b = volume(false);
+            b[42..44].copy_from_slice(&1i16.to_le_bytes());
+            b[44..46].copy_from_slice(&2i16.to_le_bytes());
+            b[70..72].copy_from_slice(&datatype.to_le_bytes());
+            b[72..74].copy_from_slice(&(channels as i16 * 8).to_le_bytes());
+            b.truncate(352 + 2 * 2 * 2 * channels);
+            for (i, v) in b[352..].iter_mut().enumerate() {
+                *v = i as u8;
+            }
+            let mut dataset = NiftiDataset::new(b).unwrap();
+            let result = dataset.decode(r#"{"indices":{"Z":1}}"#).unwrap();
+            assert_eq!(result.channels, channels as u32);
+            assert_eq!(result.sample_kind, 1);
+            let start = 2 * channels;
+            let expected: Vec<u8> = (start..start + 2 * channels).map(|v| v as u8).collect();
+            assert_eq!(result.data_u8, expected);
+        }
     }
 }

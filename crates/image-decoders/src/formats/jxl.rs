@@ -18,10 +18,9 @@ use super::scientific_common::ScientificParsed;
 use crate::DecodeError;
 
 use jxl::api::{
-    states, Endianness, JxlBitDepth, JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions,
-    JxlOutputBuffer, JxlPixelFormat, ProcessingResult,
+    Endianness, Event, ExtraChannel, JxlBitDepth, JxlColorType, JxlDataFormat, JxlDecoder,
+    JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
 };
-use jxl::headers::extra_channels::ExtraChannel;
 
 /// A bare JPEG XL codestream starts with `FF 0A`; the ISOBMFF container form
 /// starts with a 12-byte JXL box signature.
@@ -97,32 +96,76 @@ pub(crate) fn decode_jxl_impl(data: &[u8]) -> Result<ScientificParsed, DecodeErr
             "Not a JPEG XL file (expected the FF 0A codestream or JXL box signature)",
         ));
     }
+    // libjxl up to 0.12 clamped the gradient property of gradient-only trees
+    // where the specification wraps it, and its encoder did the same, so some
+    // lossless float images it wrote (seen in TIFF compression 50002 strips)
+    // fail to decode per the specification. Retry those the way libjxl read
+    // them; keep the first error if that does not help either.
+    decode_jxl_with(data, false).or_else(|error| decode_jxl_with(data, true).map_err(|_| error))
+}
 
+fn decode_jxl_with(
+    data: &[u8],
+    legacy_libjxl_gradient_property: bool,
+) -> Result<ScientificParsed, DecodeError> {
     let fail = |what: &str, e: jxl::error::Error| {
-        DecodeError::new(format!("JPEG XL {} failed: {:?}", what, e))
+        DecodeError::new(format!("JPEG XL {what} failed: {e:?}"))
     };
-    // The whole file is in memory, so every `process` call either completes or
-    // the file is truncated; there is no partial-input loop to run.
+    // The whole file is in memory, so asking for more input means the file is
+    // truncated; there is no partial-input loop to run.
     let truncated = || DecodeError::new("JPEG XL file is truncated");
+    // Runs the decoder until it reaches `wanted`. Earlier milestones are
+    // passed over; reaching the end first means the stream lacks that stage.
+    let advance = |decoder: &mut JxlDecoder,
+                   input: &mut &[u8],
+                   mut buffers: Option<&mut [JxlOutputBuffer]>,
+                   wanted: fn(&Event) -> bool,
+                   what: &str|
+     -> Result<(), DecodeError> {
+        loop {
+            let event = decoder
+                .process(input, buffers.as_deref_mut(), None)
+                .map_err(|e| fail(what, e))?;
+            if wanted(&event) {
+                return Ok(());
+            }
+            match event {
+                Event::NeedMoreInput { .. } => return Err(truncated()),
+                Event::Complete => {
+                    return Err(DecodeError::new(format!(
+                        "JPEG XL {what} failed: the stream ended early"
+                    )))
+                }
+                _ => {}
+            }
+        }
+    };
 
     let mut input = data;
-    let decoder = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default());
-    let mut decoder = match decoder
-        .process(&mut input, None)
-        .map_err(|e| fail("header parsing", e))?
-    {
-        ProcessingResult::Complete { result } => result,
-        ProcessingResult::NeedsMoreInput { .. } => return Err(truncated()),
-    };
+    let mut options = JxlDecoderOptions::default();
+    options.legacy_libjxl_gradient_property = legacy_libjxl_gradient_property;
+    let mut decoder = JxlDecoder::new(options);
+    advance(
+        &mut decoder,
+        &mut input,
+        None,
+        |e| matches!(e, Event::BasicInfo),
+        "header parsing",
+    )?;
 
-    let basic_info = decoder.basic_info().clone();
+    let basic_info = decoder
+        .basic_info()
+        .ok_or_else(|| DecodeError::new("JPEG XL basic info is missing"))?
+        .clone();
     let (width, height) = basic_info.size;
     if width == 0 || height == 0 {
         return Err(DecodeError::new("JPEG XL image has a zero dimension"));
     }
 
     let output = choose_output(&basic_info.bit_depth);
-    let is_grayscale = decoder.current_pixel_format().color_type.is_grayscale();
+    let is_grayscale = decoder
+        .current_pixel_format()
+        .is_some_and(|format| format.color_type.is_grayscale());
     let has_alpha = basic_info
         .extra_channels
         .iter()
@@ -148,13 +191,13 @@ pub(crate) fn decode_jxl_impl(data: &[u8]) -> Result<ScientificParsed, DecodeErr
         })
         .map_err(|e| fail("pixel format selection", e))?;
 
-    let decoder = match decoder
-        .process(&mut input, None)
-        .map_err(|e| fail("frame header parsing", e))?
-    {
-        ProcessingResult::Complete { result } => result,
-        ProcessingResult::NeedsMoreInput { .. } => return Err(truncated()),
-    };
+    advance(
+        &mut decoder,
+        &mut input,
+        None,
+        |e| matches!(e, Event::FrameHeader),
+        "frame header parsing",
+    )?;
 
     let bytes_per_sample = output.format.bytes_per_sample();
     let bytes_per_row = width
@@ -173,13 +216,13 @@ pub(crate) fn decode_jxl_impl(data: &[u8]) -> Result<ScientificParsed, DecodeErr
 
     {
         let mut buffers = [JxlOutputBuffer::new(pixels, height, bytes_per_row)];
-        match decoder
-            .process(&mut input, &mut buffers, None)
-            .map_err(|e| fail("decode", e))?
-        {
-            ProcessingResult::Complete { result } => result,
-            ProcessingResult::NeedsMoreInput { .. } => return Err(truncated()),
-        };
+        advance(
+            &mut decoder,
+            &mut input,
+            Some(&mut buffers),
+            |e| matches!(e, Event::FrameComplete { .. }),
+            "decode",
+        )?;
     }
 
     let mut out = Vec::with_capacity(width * height * channels);
@@ -251,4 +294,39 @@ fn bytemuck_cast_mut(words: &mut [u32], len: usize) -> &mut [u8] {
     // values, the slice is exclusively borrowed for the returned lifetime, and
     // `len` is within the allocation by the assertion above.
     unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), len) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_jxl_impl, decode_jxl_with};
+
+    /// One TIFF compression 50002 strip (5120×12 float32 depth) written by
+    /// libjxl ≤ 0.12, whose gradient-only fast path clamped the gradient
+    /// property. Per the specification it fails to decode; the expected values
+    /// are djxl 0.12's output, hashed as FNV-1a over the f32 bits with every
+    /// NaN counted as 0x7fc00000.
+    #[test]
+    fn decodes_legacy_libjxl_gradient_property() {
+        let encoded = include_bytes!("../../../../test-samples/jxl_legacy_gradient_f32.jxl");
+        assert!(decode_jxl_with(encoded, false).is_err());
+
+        let decoded = decode_jxl_impl(encoded).expect("legacy retry decodes");
+        assert_eq!(
+            (decoded.width, decoded.height, decoded.channels),
+            (5120, 12, 1)
+        );
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut finite = 0;
+        for value in &decoded.data {
+            let bits = if value.is_nan() {
+                0x7fc0_0000
+            } else {
+                finite += 1;
+                value.to_bits()
+            };
+            hash = (hash ^ u64::from(bits)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        assert_eq!(finite, 11_955);
+        assert_eq!(hash, 0x12af_a16b_d5fd_208f);
+    }
 }
