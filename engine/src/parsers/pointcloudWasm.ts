@@ -1521,6 +1521,8 @@ function assemblePcdParts(
 ): WasmPointCloudResult {
   let out: WasmPointCloudResult | null = null;
   let kept = 0;
+  // Source rows before the current part.
+  let row = 0;
   // Allocated only once a row is dropped; until then the map is the identity.
   let indices: Uint32Array | null = null;
   const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
@@ -1558,7 +1560,14 @@ function assemblePcdParts(
       }
     }
     if (indices) {
-      indices.set(part.sourcePointIndices ?? new Uint32Array(0), kept);
+      if (part.sourcePointIndices) {
+        indices.set(part.sourcePointIndices, kept);
+      } else if (part.sourceRowsIdentity) {
+        // A range that kept every row says so instead of listing them.
+        for (let i = 0; i < n; i++) {
+          indices[kept + i] = row + i;
+        }
+      }
     }
     if (n > 0) {
       for (let axis = 0; axis < 3; axis++) {
@@ -1567,6 +1576,7 @@ function assemblePcdParts(
       }
     }
     kept += n;
+    row += count;
   }
   const result = out!;
   const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>

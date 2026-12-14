@@ -781,10 +781,10 @@ export function parse_pcd_ascii_range(head: Uint8Array, body: Uint8Array): Point
  * `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
  * (`body`; whole records only) with the header read from `head`.
  *
- * Source row indices are absolute, so the ranges of a file concatenate into
- * exactly what `parse_pcd` returns - except that this never collapses an
- * all-rows-kept map to the identity flag: only the caller, holding every
- * range, can tell.
+ * Source row indices are absolute. A range that kept every row reports
+ * `source_rows_identity` with no indices instead: the caller expands that to
+ * `first_row..first_row + rows` when another range dropped a row, so the
+ * ranges of a file join into exactly what `parse_pcd` returns.
  *
  * # Errors
  *

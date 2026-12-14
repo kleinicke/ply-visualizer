@@ -178,7 +178,12 @@ test('binary PCD: the worker ranges equal the one-thread decode', async ({ page 
     for (let i = 0; i < rows; i++) {
       const o = i * stride;
       // Every 9973rd row has a non-finite position the decoders drop.
-      view.setFloat32(o, i % 9973 === 0 ? NaN : ((i * 7919) % 100003) / 1000 - 50, true);
+      // Only in the first 300k rows, so later ranges keep every row.
+      view.setFloat32(
+        o,
+        i < 300_000 && i % 9973 === 0 ? NaN : ((i * 7919) % 100003) / 1000 - 50,
+        true
+      );
       view.setFloat32(o + 4, i % 3 === 0 ? -0 : (i % 977) * -0.0125, true);
       view.setFloat32(o + 8, i / 13, true);
       view.setUint32(o + 12, ((i % 256) << 16) | (((i * 3) % 256) << 8) | ((i * 7) % 256), true);
@@ -220,6 +225,13 @@ test('binary PCD: the worker ranges equal the one-thread decode', async ({ page 
       colors: same(split.colorsArray, whole.colorsArray),
       intensity: same(split.intensityArray, whole.intensityArray),
       indices: same(split.sourcePointIndices ?? null, whole.sourcePointIndices ?? null),
+      // Every row but the dropped ones, in order.
+      indicesExpected: same(
+        split.sourcePointIndices ?? null,
+        Uint32Array.from({ length: rows }, (_, i) => i).filter(
+          i => !(i < 300_000 && i % 9973 === 0)
+        )
+      ),
       sourceCount: [split.sourcePointCount, whole.sourcePointCount],
       bbox: [Array.from(split.bbox ?? []), Array.from(whole.bbox ?? [])],
       header: [split.header, whole.header],
@@ -227,7 +239,8 @@ test('binary PCD: the worker ranges equal the one-thread decode', async ({ page 
   });
   expect(result.calls).toBe(1);
   expect(result.ranges).toBeGreaterThan(1);
-  expect(result.vertexCount[0]).toBe(1_200_000 - Math.ceil(1_200_000 / 9973));
+  expect(result.indicesExpected).toBe(true);
+  expect(result.vertexCount[0]).toBe(1_200_000 - Math.ceil(300_000 / 9973));
   expect(result.vertexCount[0]).toBe(result.vertexCount[1]);
   expect(result.positions).toBe(true);
   expect(result.colors).toBe(true);

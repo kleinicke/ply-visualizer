@@ -1274,6 +1274,118 @@ impl PcdPointSink {
     }
 }
 
+/// Reads the `F 4` field at `at` of a record, or 0 for a field the file lacks.
+fn pcd_f32_at(record: &[u8], at: Option<usize>) -> f32 {
+    at.map_or(0.0, |o| {
+        f32::from_le_bytes([record[o], record[o + 1], record[o + 2], record[o + 3]])
+    })
+}
+
+/// The records of `body` (whole `stride`-byte rows) decoded as
+/// [`PcdPointSink`] decodes them, for the layout nearly every binary PCD has:
+/// x/y/z, normals and intensity as `F 4`, colour as one packed rgb/rgba, and
+/// no other named field. Offsets are resolved once instead of matching every
+/// field's type for every point, and the source-row map is only built once a
+/// row is dropped: with every row kept the result says so
+/// (`source_rows_identity`) instead of carrying an index per row. `None` for
+/// any other layout, which the general reader handles.
+fn pcd_binary_fast(body: &[u8], stride: usize, descs: &[PcdFieldDesc]) -> Option<PointCloudResult> {
+    // x y z nx ny nz intensity; a later field of the same name wins, as it
+    // does in `PcdPointSink::push_point`.
+    let mut at = [None::<usize>; 7];
+    let mut rgb = None;
+    for d in descs {
+        let slot = match d.col {
+            Col::X => 0,
+            Col::Y => 1,
+            Col::Z => 2,
+            Col::Nx => 3,
+            Col::Ny => 4,
+            Col::Nz => 5,
+            Col::Intensity => 6,
+            Col::PackedRgb if d.size >= 4 => {
+                rgb = Some(d.off);
+                continue;
+            }
+            Col::Skip if d.scalar.is_none() => continue,
+            _ => return None,
+        };
+        if d.ty != b'F' || d.size != 4 {
+            return None;
+        }
+        at[slot] = Some(d.off);
+    }
+    let rows = body.len() / stride;
+    let source_count = u32::try_from(rows).ok()?;
+    let has_colors = rgb.is_some();
+    let has_normals = at[3].is_some() || at[4].is_some() || at[5].is_some();
+    let has_intensity = at[6].is_some();
+    let mut positions = Vec::with_capacity(rows * 3);
+    let mut colors = Vec::with_capacity(if has_colors { rows * 3 } else { 0 });
+    let mut normals = Vec::with_capacity(if has_normals { rows * 3 } else { 0 });
+    let mut intensity = Vec::with_capacity(if has_intensity { rows } else { 0 });
+    let mut source_indices: Vec<u32> = Vec::new();
+    let mut dropped = false;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for (row, record) in (0u32..).zip(body.chunks_exact(stride)) {
+        let x = pcd_f32_at(record, at[0]);
+        let y = pcd_f32_at(record, at[1]);
+        let z = pcd_f32_at(record, at[2]);
+        // PCL writes an invalid range pixel as NaN coordinates.
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            if !dropped {
+                dropped = true;
+                source_indices = (0..row).collect();
+                source_indices.reserve(rows - source_indices.len());
+            }
+            continue;
+        }
+        if dropped {
+            source_indices.push(row);
+        }
+        positions.extend_from_slice(&[x, y, z]);
+        min = [min[0].min(x), min[1].min(y), min[2].min(z)];
+        max = [max[0].max(x), max[1].max(y), max[2].max(z)];
+        if let Some(o) = rgb {
+            // The raw bits, as `push_point` reads them: no float round-trip.
+            colors.extend_from_slice(&[record[o + 2], record[o + 1], record[o]]);
+        }
+        if has_normals {
+            normals.extend_from_slice(&[
+                pcd_f32_at(record, at[3]),
+                pcd_f32_at(record, at[4]),
+                pcd_f32_at(record, at[5]),
+            ]);
+        }
+        if has_intensity {
+            intensity.push(pcd_f32_at(record, at[6]));
+        }
+    }
+    let vertex_count = u32::try_from(positions.len() / 3).ok()?;
+    if vertex_count == 0 {
+        min = [0.0; 3];
+        max = [0.0; 3];
+    }
+    Some(PointCloudResult {
+        source_indices,
+        source_count,
+        source_rows_identity: !dropped,
+        vertex_count,
+        positions,
+        colors,
+        normals,
+        intensity,
+        has_colors,
+        has_normals,
+        has_intensity,
+        min,
+        max,
+        metadata: String::new(),
+        scalars: Vec::new(),
+    })
+}
+
 /// `DATA binary`: records of packed fields, one after another.
 fn parse_pcd_binary_records(data: &[u8], header: &PcdHeader) -> Result<PointCloudResult, String> {
     let (descs, stride) = pcd_field_descs(header)?;
@@ -1281,6 +1393,11 @@ fn parse_pcd_binary_records(data: &[u8], header: &PcdHeader) -> Result<PointClou
     // Clamp to whole records actually present so every read stays in-bounds.
     let available = data.len().saturating_sub(start) / stride;
     let n = header.vertex_count().min(available);
+    if n > 0 {
+        if let Some(result) = pcd_binary_fast(&data[start..start + n * stride], stride, &descs) {
+            return Ok(result);
+        }
+    }
 
     let mut sink = PcdPointSink::new(&descs, n);
     for i in 0..n {
@@ -1337,10 +1454,10 @@ pub fn pcd_ascii_plan(head: &[u8]) -> String {
 /// `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
 /// (`body`; whole records only) with the header read from `head`.
 ///
-/// Source row indices are absolute, so the ranges of a file concatenate into
-/// exactly what `parse_pcd` returns - except that this never collapses an
-/// all-rows-kept map to the identity flag: only the caller, holding every
-/// range, can tell.
+/// Source row indices are absolute. A range that kept every row reports
+/// `source_rows_identity` with no indices instead: the caller expands that to
+/// `first_row..first_row + rows` when another range dropped a row, so the
+/// ranges of a file join into exactly what `parse_pcd` returns.
 ///
 /// # Errors
 ///
@@ -1357,12 +1474,20 @@ pub fn parse_pcd_binary_range(
     }
     let (descs, stride) = pcd_field_descs(&header).map_err(|e| JsValue::from_str(&e))?;
     let rows = body.len() / stride;
-    let mut sink = PcdPointSink::new(&descs, rows);
-    for row in 0..rows {
-        let base = row * stride;
-        sink.push_point(body, &descs, |d| base + d.off);
+    let mut result = pcd_binary_fast(&body[..rows * stride], stride, &descs).unwrap_or_else(|| {
+        let mut sink = PcdPointSink::new(&descs, rows);
+        for row in 0..rows {
+            let base = row * stride;
+            sink.push_point(body, &descs, |d| base + d.off);
+        }
+        sink.finish()
+    });
+    // Every row kept: say so (callers expand it to `first_row..`), as
+    // `parse_pcd` does, instead of an index per row.
+    if result.source_indices.len() == result.source_count as usize {
+        result.source_rows_identity = true;
+        result.source_indices = Vec::new();
     }
-    let mut result = sink.finish();
     for index in &mut result.source_indices {
         *index += first_row;
     }
@@ -2126,6 +2251,72 @@ mod pcd_attribute_tests {
     }
 
     #[test]
+    fn binary_pcd_fast_path_matches_the_field_reader() {
+        // Fields in an unusual order, a padding field, packed rgba as F,
+        // normals and intensity; NaN positions on some rows, NaN normals and
+        // infinite intensity on others.
+        let header = "FIELDS normal_x _ y x z rgba normal_y normal_z intensity\nSIZE 4 4 4 4 4 4 4 4 4\nTYPE F F F F F F F F F\nCOUNT 1 1 1 1 1 1 1 1 1\nWIDTH 300\nHEIGHT 1\nPOINTS 300\nDATA binary\n";
+        let parsed = parse_pcd_header(header.as_bytes()).unwrap();
+        let (descs, stride) = pcd_field_descs(&parsed).unwrap();
+        let record = |row: u16, nan_rows: bool| {
+            let v = f32::from(row);
+            let x = if nan_rows && row % 11 == 5 {
+                f32::NAN
+            } else {
+                v * 0.25 - 9.0
+            };
+            let normal = if row.is_multiple_of(13) { f32::NAN } else { -v };
+            let inten = if row.is_multiple_of(17) {
+                f32::INFINITY
+            } else {
+                v / 3.0
+            };
+            let rgba = f32::from_bits(0xff00_0000 | (u32::from(row) * 0x0001_0203 % 0x0100_0000));
+            let mut out = Vec::new();
+            for value in [normal, 7.0, -v, x, 0.5, rgba, 1.0, v * 2.0, inten] {
+                out.extend(value.to_le_bytes());
+            }
+            out
+        };
+        for nan_rows in [true, false] {
+            let body: Vec<u8> = (0..300).flat_map(|row| record(row, nan_rows)).collect();
+            let fast = pcd_binary_fast(&body, stride, &descs).expect("a plain float layout");
+            let mut sink = PcdPointSink::new(&descs, 300);
+            for row in 0..300 {
+                sink.push_point(&body, &descs, |d| row * stride + d.off);
+            }
+            let slow = sink.finish();
+            assert_eq!(fast.vertex_count, slow.vertex_count);
+            assert_eq!(fast.source_count, slow.source_count);
+            let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&fast.positions), bits(&slow.positions));
+            assert_eq!(fast.colors, slow.colors);
+            assert_eq!(fast.normals.len(), slow.normals.len());
+            for (a, b) in fast.normals.iter().zip(&slow.normals) {
+                assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+            }
+            assert_eq!(bits(&fast.intensity), bits(&slow.intensity));
+            assert_eq!((fast.min, fast.max), (slow.min, slow.max));
+            assert_eq!(
+                (fast.has_colors, fast.has_normals, fast.has_intensity),
+                (true, true, true)
+            );
+            if nan_rows {
+                assert_eq!(fast.source_indices, slow.source_indices);
+                assert!(!fast.source_rows_identity);
+            } else {
+                assert!(fast.source_indices.is_empty() && fast.source_rows_identity);
+            }
+        }
+        // A named extra field or split r/g/b go to the field reader.
+        for other in ["FIELDS x y z label\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\nPOINTS 1\nDATA binary\n", "FIELDS x y z\nSIZE 8 8 8\nTYPE F F F\nCOUNT 1 1 1\nPOINTS 1\nDATA binary\n"] {
+            let parsed = parse_pcd_header(other.as_bytes()).unwrap();
+            let (descs, stride) = pcd_field_descs(&parsed).unwrap();
+            assert!(pcd_binary_fast(&vec![0; stride], stride, &descs).is_none());
+        }
+    }
+
+    #[test]
     fn binary_pcd_ranges_concatenate_to_the_whole_file() {
         // x y z, a packed rgb and an extra scalar; every seventh row NaN, so
         // the source-row map is not the identity.
@@ -2165,7 +2356,12 @@ mod pcd_attribute_tests {
             positions.extend_from_slice(&part.positions);
             colors.extend_from_slice(&part.colors);
             labels.extend_from_slice(&part.scalars[0].1);
-            indices.extend_from_slice(&part.source_indices);
+            if part.source_rows_identity {
+                assert!(part.source_indices.is_empty());
+                indices.extend(first..last);
+            } else {
+                indices.extend_from_slice(&part.source_indices);
+            }
         }
         assert_eq!(positions, whole.positions);
         assert_eq!(colors, whole.colors);
