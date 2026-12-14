@@ -563,6 +563,37 @@ fn las_colors_to_u8(colors16: Vec<u16>, color_is_16_bit: bool) -> Vec<u8> {
         .collect()
 }
 
+/// Points decoded per buffered read. las decodes a block of records into one
+/// buffer; this keeps that buffer near 2 MB whatever the file size.
+const LAS_READ_CHUNK: u64 = 65_536;
+
+/// Visit up to `limit` points in file order, `chunk` records per read, until
+/// `visit` returns `false`. Returns the number of points visited.
+fn visit_las_points(
+    reader: &mut LasReader,
+    limit: u64,
+    chunk: u64,
+    mut visit: impl FnMut(las::Point) -> bool,
+) -> Result<u64, String> {
+    let mut buffer = las::PointDataBuilder::new().for_header(reader.header()).build();
+    let mut visited = 0;
+    while visited < limit {
+        let read = reader
+            .fill_points(chunk.min(limit - visited), &mut buffer)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        for point in buffer.points() {
+            visited += 1;
+            if !visit(point.map_err(|e| e.to_string())?) {
+                return Ok(visited);
+            }
+        }
+    }
+    Ok(visited)
+}
+
 /// Decode a whole LAS or LAZ file.
 ///
 /// # Errors
@@ -587,10 +618,11 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     // corrupt count does not leave a huge reservation behind in wasm memory.
     let reserve = usize::try_from(body_limit).map_or(count, |limit| count.min(limit));
     let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, reserve);
-    for point in reader.points() {
-        let p = point.map_err(|e| JsValue::from_str(&e.to_string()))?;
-        points.push(&p);
-    }
+    visit_las_points(&mut reader, u64::MAX, LAS_READ_CHUNK, |point| {
+        points.push(&point);
+        true
+    })
+    .map_err(|e| JsValue::from_str(&e))?;
     finish_bounds(&mut points.min, &mut points.max);
     let has_colors = points.has_colors;
     let (color_is_16_bit, encoding) = las_color_encoding(
@@ -2010,16 +2042,15 @@ fn las_header_and_gps_offset(
     let header = reader.header().clone();
     let mut found = None;
     if header.point_format().has_gps_time {
-        for point in reader.points() {
-            let value = point
-                .map_err(|e| e.to_string())?
-                .gps_time
-                .unwrap_or(f64::NAN);
+        // One point per read: the probe holds only part of the file, so a
+        // read must not run ahead of the point that answers the question.
+        visit_las_points(&mut reader, u64::MAX, 1, |point| {
+            let value = point.gps_time.unwrap_or(f64::NAN);
             if value.is_finite() {
                 found = Some(value);
-                break;
             }
-        }
+            found.is_none()
+        })?;
     }
     Ok((header, found))
 }
@@ -2205,12 +2236,12 @@ fn parse_las_range_inner(
         count,
     );
     reader.seek(job.first).map_err(|e| e.to_string())?;
-    for _ in 0..job.count {
-        let point = reader
-            .read_point()
-            .map_err(|e| e.to_string())?
-            .ok_or("LAS range ended before its declared point count")?;
+    let read = visit_las_points(&mut reader, job.count, LAS_READ_CHUNK, |point| {
         points.push(&point);
+        true
+    })?;
+    if read < job.count {
+        return Err("LAS range ended before its declared point count".into());
     }
     Ok(LasRangeResult { points })
 }
