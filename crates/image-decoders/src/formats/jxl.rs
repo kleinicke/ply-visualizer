@@ -186,13 +186,17 @@ pub(crate) fn decode_jxl_impl(data: &[u8]) -> Result<ScientificParsed, DecodeErr
     match (output.sample_format, bytes_per_sample) {
         (3, _) => out.extend(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]])),
         ),
         (_, 1) => out.extend(pixels.iter().map(|v| *v as f32)),
         (_, _) => out.extend(
             pixels
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| u16::from_ne_bytes([b[0], b[1]]) as f32),
         ),
     }

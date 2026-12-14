@@ -1,32 +1,51 @@
-/// Convert u16 slice to little-endian bytes using SIMD
-#[inline]
-pub fn convert_u16_to_bytes_simd(data: &[u16]) -> Vec<u8> {
-    use wide::*;
-
-    let mut bytes = Vec::with_capacity(data.len() * 2);
-
-    // Process 8 u16s at a time (128-bit SIMD)
-    let chunks = data.chunks_exact(8);
-    let remainder = chunks.remainder();
-
-    for chunk in chunks {
-        let simd = u16x8::new([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
-
-        let arr = simd.to_array();
-        for val in arr {
-            bytes.extend_from_slice(&val.to_le_bytes());
+macro_rules! le_bytes_fn {
+    ($(#[$doc:meta])* $name:ident, $t:ty) => {
+        $(#[$doc])*
+        #[must_use]
+        pub fn $name(data: &[$t]) -> Vec<u8> {
+            const WIDTH: usize = std::mem::size_of::<$t>();
+            let mut bytes = vec![0u8; data.len() * WIDTH];
+            let (chunks, _) = bytes.as_chunks_mut::<WIDTH>();
+            for (chunk, &value) in chunks.iter_mut().zip(data) {
+                *chunk = value.to_le_bytes();
+            }
+            bytes
         }
-    }
-
-    // Handle remainder
-    for &val in remainder {
-        bytes.extend_from_slice(&val.to_le_bytes());
-    }
-
-    bytes
+    };
 }
+
+// Fixed-width chunk stores compile to wide copies; a per-byte `extend` or a
+// `flat_map` over `to_le_bytes` is several times slower on large rasters.
+le_bytes_fn!(
+    /// Little-endian bytes of a `u16` raster.
+    u16_to_le_bytes,
+    u16
+);
+le_bytes_fn!(
+    /// Little-endian bytes of a `u32` raster.
+    u32_to_le_bytes,
+    u32
+);
+le_bytes_fn!(
+    /// Little-endian bytes of a `u64` raster.
+    u64_to_le_bytes,
+    u64
+);
+le_bytes_fn!(
+    /// Little-endian bytes of an `i16` raster.
+    i16_to_le_bytes,
+    i16
+);
+le_bytes_fn!(
+    /// Little-endian bytes of an `i32` raster.
+    i32_to_le_bytes,
+    i32
+);
+le_bytes_fn!(
+    /// Little-endian bytes of an `i64` raster.
+    i64_to_le_bytes,
+    i64
+);
 
 pub fn compute_stats_u8(data: &[u8]) -> (u8, u8) {
     let mut min = u8::MAX;
@@ -108,26 +127,43 @@ pub fn compute_stats_i64(data: &[i64]) -> (i64, i64) {
     (min, max)
 }
 
+/// Finite min/max over every sample; `(inf, -inf)` when there is none.
+#[must_use]
 pub fn compute_stats_f32(data: &[f32]) -> (f64, f64) {
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &v in data {
-        if !v.is_nan() && v.is_finite() {
-            let v64 = v as f64;
-            min = min.min(v64);
-            max = max.max(v64);
-        }
-    }
-    (min, max)
+    let (min, max, _) = finite_range_mono_f32(data);
+    (f64::from(min), f64::from(max))
 }
 
+/// Finite min/max over every sample; `(inf, -inf)` when there is none.
+#[must_use]
 pub fn compute_stats_f64(data: &[f64]) -> (f64, f64) {
+    // Four lanes with selects instead of a branch per sample, as in
+    // `finite_range_mono_f32`, so the loop vectorizes.
+    const LANES: usize = 4;
+    const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
+    let mut mins = [f64::INFINITY; LANES];
+    let mut maxs = [f64::NEG_INFINITY; LANES];
+    let (blocks, tail) = data.as_chunks::<LANES>();
+    for block in blocks {
+        for lane in 0..LANES {
+            let value = block[lane];
+            let is_finite = value.to_bits() & EXPONENT != EXPONENT;
+            let low = if is_finite { value } else { f64::INFINITY };
+            let high = if is_finite { value } else { f64::NEG_INFINITY };
+            mins[lane] = if low < mins[lane] { low } else { mins[lane] };
+            maxs[lane] = if high > maxs[lane] { high } else { maxs[lane] };
+        }
+    }
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for &v in data {
-        if !v.is_nan() && v.is_finite() {
-            min = min.min(v);
-            max = max.max(v);
+    for lane in 0..LANES {
+        min = min.min(mins[lane]);
+        max = max.max(maxs[lane]);
+    }
+    for &value in tail {
+        if value.is_finite() {
+            min = min.min(value);
+            max = max.max(value);
         }
     }
     (min, max)
@@ -182,18 +218,29 @@ fn scan_channels(channels: u32) -> u32 {
     }
 }
 
-/// Min/max only, over the same scanned channels as `compute_image_range_f32`,
-/// without the valid/non-finite counts.
+/// Min/max only, over the same scanned channels as `compute_image_range_f32`.
 ///
-/// Kept separate because the counting version cannot vectorize: `f32::min` has
-/// NaN-propagation semantics and `is_finite()` adds a per-sample branch, which
-/// together measured ~90ms on a 26M-sample mono image -- slower than the
-/// JavaScript scan it was meant to replace. This version uses plain `<`/`>`
-/// comparisons, which are false for NaN (so NaN is skipped exactly as
-/// `Number.isFinite` skips it) and which LLVM turns into SIMD min/max. The rare
-/// infinity case is fixed up with a second, careful pass rather than paid for on
-/// every sample.
+/// NaN and infinities are excluded, exactly as `Number.isFinite` excludes them
+/// in the JavaScript scan this replaces. An image with no finite sample yields
+/// `(inf, -inf)` as `compute_image_range_f32` does.
+#[must_use]
 pub fn compute_min_max_f32(data: &[f32], width: u32, height: u32, channels: u32) -> (f64, f64) {
+    // The ordered-comparison scan this used to be could not vectorize, and
+    // every case it handled (NaN ignored, infinities excluded by a rescan)
+    // yields exactly the finite range, which the lane-parallel pass computes
+    // several times faster.
+    let range = compute_image_range_f32(data, width, height, channels);
+    (range.min, range.max)
+}
+
+/// The scalar original of `compute_min_max_f32`, kept as the test oracle.
+#[cfg(test)]
+fn compute_min_max_f32_reference(
+    data: &[f32],
+    width: u32,
+    height: u32,
+    channels: u32,
+) -> (f64, f64) {
     let pixels = (width as usize).saturating_mul(height as usize);
     let stride = channels as usize;
     let scanned = scan_channels(channels) as usize;
@@ -255,6 +302,19 @@ pub fn compute_image_range_f32(data: &[f32], width: u32, height: u32, channels: 
         max = hi;
         valid_count = finite;
         non_finite_count = present - finite + expected.saturating_sub(present);
+    } else if (stride == 2 || stride == 4) && data.len() / stride >= pixels {
+        // Gray+alpha and RGBA with every pixel present: one masked flat pass
+        // that leaves the alpha samples out.
+        let whole = &data[..pixels * stride];
+        let (lo, hi, finite) = if stride == 2 {
+            finite_range_masked_f32::<2, 1>(whole)
+        } else {
+            finite_range_masked_f32::<4, 3>(whole)
+        };
+        min = lo;
+        max = hi;
+        valid_count = finite;
+        non_finite_count = pixels * scanned - finite;
     } else {
         for pixel in data.chunks(stride.max(1)).take(pixels) {
             for &value in pixel.iter().take(scanned) {
@@ -286,21 +346,81 @@ pub fn compute_image_range_f32(data: &[f32], width: u32, height: u32, channels: 
     }
 }
 
+/// Finite min/max and finite count of the first `SCANNED` of every `STRIDE`
+/// samples of `data` (whole pixels only), using the same lane-parallel scheme
+/// as `finite_range_mono_f32`. The block width of 16 is a multiple of
+/// `STRIDE`, so lane `l` always holds channel `l % STRIDE`; lanes beyond
+/// `SCANNED` are treated as non-finite and neither counted nor ranged.
+fn finite_range_masked_f32<const STRIDE: usize, const SCANNED: usize>(
+    data: &[f32],
+) -> (f32, f32, usize) {
+    const LANES: usize = 16;
+    const EXPONENT: u32 = 0x7f80_0000;
+    debug_assert!(LANES.is_multiple_of(STRIDE) && data.len().is_multiple_of(STRIDE));
+    let mut mins = [f32::INFINITY; LANES];
+    let mut maxs = [f32::NEG_INFINITY; LANES];
+    let mut finite = [0u32; LANES];
+    let (blocks, tail) = data.as_chunks::<LANES>();
+    for block in blocks {
+        for lane in 0..LANES {
+            let value = block[lane];
+            // Integer AND, not `&&`: a short-circuit branch keeps the loop scalar.
+            let in_scan = u32::from(lane % STRIDE < SCANNED);
+            let is_finite = u32::from(value.to_bits() & EXPONENT != EXPONENT);
+            let keep = in_scan & is_finite != 0;
+            finite[lane] += u32::from(keep);
+            let low = if keep { value } else { f32::INFINITY };
+            let high = if keep { value } else { f32::NEG_INFINITY };
+            mins[lane] = if low < mins[lane] { low } else { mins[lane] };
+            maxs[lane] = if high > maxs[lane] { high } else { maxs[lane] };
+        }
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut count: usize = finite.iter().map(|&lane| lane as usize).sum();
+    for lane in 0..LANES {
+        if mins[lane] < min {
+            min = mins[lane];
+        }
+        if maxs[lane] > max {
+            max = maxs[lane];
+        }
+    }
+    for (i, &value) in tail.iter().enumerate() {
+        if i % STRIDE < SCANNED && value.is_finite() {
+            count += 1;
+            if value < min {
+                min = value;
+            }
+            if value > max {
+                max = value;
+            }
+        }
+    }
+    (min, max, count)
+}
+
 /// Finite min/max and finite count of `data`, branch-free so it vectorizes.
 ///
-/// Eight independent lanes, each replacing a non-finite sample by the
+/// Sixteen independent lanes, each replacing a non-finite sample by the
 /// identity of the reduction (`+inf` for min, `-inf` for max) through a select
 /// rather than a branch, and counting finite samples with an integer test of
 /// the exponent bits. The per-sample branch it replaces kept LLVM from
 /// vectorizing and dominated the decode of large float arrays.
 pub(crate) fn finite_range_mono_f32(data: &[f32]) -> (f32, f32, usize) {
-    const LANES: usize = 8;
+    // Sixteen lanes: enough independent min/max chains to hide the latency of
+    // the vector min/max instructions (eight left the loop latency-bound).
+    // Compare-and-select, not `f32::min`/`max`: in WebAssembly the latter keep
+    // their NaN-ignoring semantics with extra instructions per sample, which
+    // measured ten times slower there (5 ms -> 53 ms on a 26M-sample image)
+    // even though natively they are a single vector instruction.
+    const LANES: usize = 16;
     const EXPONENT: u32 = 0x7f80_0000;
     let mut mins = [f32::INFINITY; LANES];
     let mut maxs = [f32::NEG_INFINITY; LANES];
     let mut finite = [0u32; LANES];
-    let mut blocks = data.chunks_exact(LANES);
-    for block in &mut blocks {
+    let (blocks, tail) = data.as_chunks::<LANES>();
+    for block in blocks {
         for lane in 0..LANES {
             let value = block[lane];
             let is_finite = value.to_bits() & EXPONENT != EXPONENT;
@@ -322,7 +442,53 @@ pub(crate) fn finite_range_mono_f32(data: &[f32]) -> (f32, f32, usize) {
             max = maxs[lane];
         }
     }
-    for &value in blocks.remainder() {
+    for &value in tail {
+        if value.is_finite() {
+            count += 1;
+            if value < min {
+                min = value;
+            }
+            if value > max {
+                max = value;
+            }
+        }
+    }
+    (min, max, count)
+}
+
+/// The eight-lane compare-and-select original of `finite_range_mono_f32`,
+/// kept as the test oracle.
+#[cfg(test)]
+fn finite_range_mono_f32_reference(data: &[f32]) -> (f32, f32, usize) {
+    const LANES: usize = 8;
+    const EXPONENT: u32 = 0x7f80_0000;
+    let mut mins = [f32::INFINITY; LANES];
+    let mut maxs = [f32::NEG_INFINITY; LANES];
+    let mut finite = [0u32; LANES];
+    let (blocks, tail) = data.as_chunks::<LANES>();
+    for block in blocks {
+        for lane in 0..LANES {
+            let value = block[lane];
+            let is_finite = value.to_bits() & EXPONENT != EXPONENT;
+            finite[lane] += u32::from(is_finite);
+            let low = if is_finite { value } else { f32::INFINITY };
+            let high = if is_finite { value } else { f32::NEG_INFINITY };
+            mins[lane] = if low < mins[lane] { low } else { mins[lane] };
+            maxs[lane] = if high > maxs[lane] { high } else { maxs[lane] };
+        }
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut count: usize = finite.iter().map(|&lane| lane as usize).sum();
+    for lane in 0..LANES {
+        if mins[lane] < min {
+            min = mins[lane];
+        }
+        if maxs[lane] > max {
+            max = maxs[lane];
+        }
+    }
+    for &value in tail {
         if value.is_finite() {
             count += 1;
             if value < min {
@@ -478,7 +644,8 @@ pub fn compute_image_stats_f32_impl(
 ///
 /// `rgb_as_24bit` (only takes effect when `channels >= 3`, matching the TS
 /// `rgbAs24Bit && channels >= 3` guard) packs the first three channels of
-/// each pixel into one value as `(r << 16) | (g << 8) | b`, ignoring any
+/// each pixel into one value as `(r << 16) | (g << 8) | b` after rounding
+/// 16-bit samples to the nearest byte (divide by 257), ignoring any
 /// 4th (alpha) channel — the same packing `calculateIntegerStats` uses for
 /// the depth-as-RGB24 render mode. Otherwise the plain `scan_channels`
 /// convention applies, same as the float path.
@@ -507,7 +674,14 @@ where
                 (Some(&r), Some(&g), Some(&b)) => (r, g, b),
                 _ => continue,
             };
-            let val24 = ((r.into()) << 16) | ((g.into()) << 8) | (b.into());
+            let byte = |v: T| {
+                if std::mem::size_of::<T>() == 2 {
+                    (v.into() + 128) / 257
+                } else {
+                    v.into()
+                }
+            };
+            let val24 = (byte(r) << 16) | (byte(g) << 8) | byte(b);
             let v64 = val24 as f64;
             if v64 < min {
                 min = v64;
@@ -580,5 +754,219 @@ where
         valid_count,
         non_finite_count: 0.0,
         total_count: valid_count,
+    }
+}
+
+#[cfg(test)]
+mod finite_range_tests {
+    use super::{
+        compute_min_max_f32, compute_min_max_f32_reference, compute_stats_f32, compute_stats_f64,
+        finite_range_mono_f32, finite_range_mono_f32_reference,
+    };
+
+    /// The per-pixel scalar semantics `compute_image_range_f32` must keep.
+    #[allow(clippy::cast_precision_loss, reason = "test counts are tiny")]
+    fn range_reference(data: &[f32], w: u32, h: u32, ch: u32) -> (f64, f64, f64, f64) {
+        let pixels = (w * h) as usize;
+        let stride = ch as usize;
+        let scanned = if ch <= 2 { 1 } else { stride.min(3) };
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut valid, mut bad) = (0usize, 0usize);
+        for pixel in data.chunks(stride).take(pixels) {
+            for &v in pixel.iter().take(scanned) {
+                if v.is_finite() {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                    valid += 1;
+                } else {
+                    bad += 1;
+                }
+            }
+            bad += scanned.saturating_sub(pixel.len());
+        }
+        let present = data.len().div_ceil(stride).min(pixels);
+        bad += (pixels - present) * scanned;
+        (f64::from(lo), f64::from(hi), valid as f64, bad as f64)
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn image_range_matches_scalar_semantics_for_all_strides() {
+        let pool = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            1.0e-40,
+            f32::MAX,
+            f32::MIN,
+            -3.5,
+            42.25,
+        ];
+        let mut state = 7u32;
+        for channels in 1..=5u32 {
+            for (width, height) in [(1u32, 1u32), (3, 2), (17, 5), (64, 9)] {
+                let full = (width * height * channels) as usize;
+                for len in [full, full.saturating_sub(3), full / 2, full + 5] {
+                    for specials in [pool.len(), 1] {
+                        let data: Vec<f32> = (0..len)
+                            .map(|i| {
+                                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                                if specials == 1 {
+                                    (i as f32).sin() * 100.0
+                                } else {
+                                    pool[(state >> 16) as usize % specials]
+                                }
+                            })
+                            .collect();
+                        let r = super::compute_image_range_f32(&data, width, height, channels);
+                        let e = range_reference(&data, width, height, channels);
+                        assert!(
+                            (r.min, r.max, r.valid_count, r.non_finite_count) == e,
+                            "{width}x{height}x{channels} len {len}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn min_max_matches_scalar_reference() {
+        let pool = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.0,
+            1.0e-40,
+            f32::MAX,
+            f32::MIN,
+            -3.5,
+            42.25,
+            7.0,
+        ];
+        let mut state = 0x9e37_79b9_u32;
+        for channels in 1..=5u32 {
+            for (width, height) in [(1u32, 1u32), (3, 2), (17, 5), (64, 9)] {
+                let full = (width * height * channels) as usize;
+                // Full, short, and over-long buffers; with and without specials.
+                for len in [full, full.saturating_sub(3), full / 2, full + 5] {
+                    for specials in [pool.len(), 4] {
+                        let data: Vec<f32> = (0..len)
+                            .map(|i| {
+                                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                                if specials == 4 {
+                                    (i as f32).sin() * 100.0
+                                } else {
+                                    pool[(state >> 16) as usize % specials]
+                                }
+                            })
+                            .collect();
+                        let fast = compute_min_max_f32(&data, width, height, channels);
+                        let slow = compute_min_max_f32_reference(&data, width, height, channels);
+                        assert!(
+                            fast.0 == slow.0 && fast.1 == slow.1,
+                            "{width}x{height}x{channels} len {len} specials {specials}: {fast:?} vs {slow:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        clippy::float_cmp,
+        reason = "deterministic test data; zero extremes compare by value on purpose"
+    )]
+    fn mono_range_matches_reference_on_special_values() {
+        let specials = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.0,
+            1.0e-40,
+            -1.0e-40,
+            f32::MAX,
+            f32::MIN,
+            f32::from_bits(0x7fc0_0001),
+            -3.5,
+            42.25,
+        ];
+        let mut state = 0x2545_f491_u32;
+        for len in (0..70usize).chain([255, 1000, 4097]) {
+            for pool in [specials.len(), 3, 1] {
+                let data: Vec<f32> = (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        specials[(state >> 16) as usize % pool]
+                    })
+                    .collect();
+                let (lo, hi, n) = finite_range_mono_f32(&data);
+                let (rlo, rhi, rn) = finite_range_mono_f32_reference(&data);
+                // Equal as numbers; the sign of a zero extreme is not defined.
+                assert!(lo == rlo && hi == rhi && n == rn, "len {len} pool {pool}");
+            }
+        }
+    }
+
+    #[test]
+    fn float_ranges_skip_non_finite_samples_in_blocks_and_tails() {
+        // Lengths around the lane widths, with the extremes at every position.
+        for len in 0..40usize {
+            for extreme in 0..len {
+                let mut f64s: Vec<f64> = (0..len).map(|i| i as f64).collect();
+                f64s[extreme] = -1e300;
+                let mut f32s: Vec<f32> = f64s.iter().map(|&v| v.max(-1e30) as f32).collect();
+                for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    let other = (extreme + 1) % len;
+                    let mut with_bad = f64s.clone();
+                    with_bad[other] = bad;
+                    let expected_min = with_bad
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .fold(f64::INFINITY, f64::min);
+                    let expected_max = with_bad
+                        .iter()
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    assert_eq!(
+                        compute_stats_f64(&with_bad),
+                        (expected_min, expected_max),
+                        "f64 {len} {extreme}"
+                    );
+                    let mut bad32 = f32s.clone();
+                    bad32[other] = bad as f32;
+                    let finite = bad32.iter().copied().filter(|v| v.is_finite());
+                    let want = (
+                        f64::from(finite.clone().fold(f32::INFINITY, f32::min)),
+                        f64::from(finite.fold(f32::NEG_INFINITY, f32::max)),
+                    );
+                    assert_eq!(compute_stats_f32(&bad32), want, "f32 {len} {extreme}");
+                }
+                f32s[extreme] = 0.0;
+            }
+        }
+        assert_eq!(compute_stats_f64(&[]), (f64::INFINITY, f64::NEG_INFINITY));
     }
 }

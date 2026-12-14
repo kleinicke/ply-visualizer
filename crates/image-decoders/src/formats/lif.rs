@@ -76,7 +76,9 @@ fn utf16_at(data: &SparseFile<'_>, offset: usize, units: usize) -> Result<String
     // first memory block's header, for a block name nothing is wasted.
     let bytes = data.slice_want(offset, len, len.saturating_add(HEADER_WANT), "LIF name")?;
     let code_units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     Ok(String::from_utf16_lossy(&code_units))
@@ -145,25 +147,25 @@ fn parse_attributes(body: &str) -> Vec<(String, String)> {
     let bytes = body.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         let start = i;
-        while i < bytes.len() && bytes[i] != b'=' && !(bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if start == i {
             break;
         }
         let key = body[start..i].to_string();
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
             continue;
         }
         i += 1;
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
@@ -693,24 +695,21 @@ pub(crate) fn decode_lif_sparse(
         "LIF memory block",
     )?;
     // `read_sample` addresses the fetched piece, so rebase every offset.
-    for row in 0..height {
-        let row_base = add(plane_offset, mul(row, row_stride)?)?;
-        let target_row = mul(mul(row, width)?, output_channels)?;
-        for column in 0..width {
-            let base = add(row_base, mul(column, column_stride)?)?;
-            if is_rgb {
-                for channel in 0..3 {
-                    let offset = add(base, series.channels[channel].bytes_inc)?;
-                    out[target_row + column * 3 + channel] =
-                        read_sample(block, offset - base_offset, bytes_per_sample, is_float)?;
-                }
-            } else {
-                let offset = add(base, series.channels[requested_channel].bytes_inc)?;
-                out[target_row + column] =
-                    read_sample(block, offset - base_offset, bytes_per_sample, is_float)?;
-            }
-        }
-    }
+    let layout = PlaneLayout {
+        width,
+        height,
+        plane_offset,
+        row_stride,
+        column_stride,
+        channel_offsets: &used_channels
+            .iter()
+            .map(|&c| series.channels[c].bytes_inc)
+            .collect::<Vec<_>>(),
+        base_offset,
+        bytes_per_sample,
+        is_float,
+    };
+    fill_rows(block, &layout, &mut out)?;
 
     // --- Metadata --------------------------------------------------------
     // Only names the FILE supplied. A synthesized "Channel 3" is not a name —
@@ -849,6 +848,145 @@ pub(crate) fn decode_lif_sparse(
     })
 }
 
+/// Where a plane's samples sit in the fetched `block`, which starts
+/// `base_offset` bytes into the series' memory block. Output pixel
+/// `(row, column)` holds one sample per entry of `channel_offsets` (one for a
+/// single channel, three for RGB), at block offset
+/// `plane_offset + row * row_stride + column * column_stride + channel offset`.
+struct PlaneLayout<'a> {
+    width: usize,
+    height: usize,
+    plane_offset: usize,
+    row_stride: usize,
+    column_stride: usize,
+    channel_offsets: &'a [usize],
+    base_offset: usize,
+    bytes_per_sample: usize,
+    is_float: bool,
+}
+
+/// Convert the whole plane into `out`, row by row. A row whose samples all lie
+/// inside `block` is converted from fixed-width chunks, one channel at a
+/// time; any other row (overflowing offsets, strides narrower than a sample,
+/// reads past the block) goes through [`fill_row_per_sample`], which reads
+/// sample by sample and reports the same error as ever.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "u32 samples are widened to f32 exactly as the per-sample path does"
+)]
+fn fill_rows(block: &[u8], layout: &PlaneLayout, out: &mut [f32]) -> Result<(), DecodeError> {
+    let channels = layout.channel_offsets.len();
+    let row_len = layout.width * channels;
+    if row_len == 0 {
+        return Ok(());
+    }
+    let bytes = layout.bytes_per_sample;
+    let chunked =
+        layout.column_stride >= bytes && matches!((bytes, layout.is_float), (1 | 2 | 4, _));
+    for (row, target) in out
+        .chunks_exact_mut(row_len)
+        .take(layout.height)
+        .enumerate()
+    {
+        let windows = chunked.then(|| row_windows(block, layout, row)).flatten();
+        if let Some(windows) = windows {
+            for (channel, start) in windows.into_iter().enumerate() {
+                let slots = target[channel..].iter_mut().step_by(channels);
+                let src = &block[start..];
+                match (bytes, layout.is_float) {
+                    (1, _) => {
+                        convert_run::<1>(src, layout.column_stride, slots, |b| f32::from(b[0]));
+                    }
+                    (2, false) => convert_run::<2>(src, layout.column_stride, slots, |b| {
+                        f32::from(u16::from_le_bytes(b))
+                    }),
+                    (2, true) => convert_run::<2>(src, layout.column_stride, slots, |b| {
+                        f16_to_f32(u16::from_le_bytes(b))
+                    }),
+                    (4, true) => convert_run::<4>(src, layout.column_stride, slots, |b| {
+                        f32::from_bits(u32::from_le_bytes(b))
+                    }),
+                    _ => convert_run::<4>(src, layout.column_stride, slots, |b| {
+                        u32::from_le_bytes(b) as f32
+                    }),
+                }
+            }
+        } else {
+            fill_row_per_sample(block, layout, row, target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Start offsets (into `block`) of each channel's first sample in `row`, when
+/// every sample of the row lies inside `block` and no offset overflows.
+fn row_windows(block: &[u8], layout: &PlaneLayout, row: usize) -> Option<Vec<usize>> {
+    let row_base = layout
+        .plane_offset
+        .checked_add(row.checked_mul(layout.row_stride)?)?;
+    let span = (layout.width - 1).checked_mul(layout.column_stride)?;
+    layout
+        .channel_offsets
+        .iter()
+        .map(|&channel| {
+            let start = row_base
+                .checked_add(channel)?
+                .checked_sub(layout.base_offset)?;
+            let end = start
+                .checked_add(span)?
+                .checked_add(layout.bytes_per_sample)?;
+            (end <= block.len()).then_some(start)
+        })
+        .collect()
+}
+
+/// Convert samples `stride` bytes apart starting at `src[0]` into `slots`.
+fn convert_run<'a, const B: usize>(
+    src: &[u8],
+    stride: usize,
+    slots: impl Iterator<Item = &'a mut f32>,
+    convert: impl Fn([u8; B]) -> f32,
+) {
+    if stride == B {
+        for (slot, chunk) in slots.zip(src.as_chunks::<B>().0) {
+            *slot = convert(*chunk);
+        }
+    } else {
+        for (slot, chunk) in slots.zip(src.chunks(stride)) {
+            *slot = convert(
+                chunk[..B]
+                    .try_into()
+                    .expect("window ends with a whole sample"),
+            );
+        }
+    }
+}
+
+/// One output row, sample by sample with every offset checked: the reference
+/// for [`fill_rows`] and its fallback for rows the chunked path declines.
+fn fill_row_per_sample(
+    block: &[u8],
+    layout: &PlaneLayout,
+    row: usize,
+    target: &mut [f32],
+) -> Result<(), DecodeError> {
+    let channels = layout.channel_offsets.len();
+    let row_base = add(layout.plane_offset, mul(row, layout.row_stride)?)?;
+    for column in 0..layout.width {
+        let base = add(row_base, mul(column, layout.column_stride)?)?;
+        for (channel, &channel_offset) in layout.channel_offsets.iter().enumerate() {
+            let offset = add(base, channel_offset)?;
+            target[column * channels + channel] = read_sample(
+                block,
+                offset - layout.base_offset,
+                layout.bytes_per_sample,
+                layout.is_float,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn read_sample(
     block: &[u8],
     offset: usize,
@@ -872,6 +1010,102 @@ fn read_sample(
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// U+0085 and U+00A0 are Unicode whitespace, and their low bytes are UTF-8
+    /// continuation bytes: testing single bytes as chars split `ą` (C4 85) and
+    /// sliced the header mid-character, a panic that trapped the WASM module.
+    #[test]
+    fn attributes_with_non_ascii_names_do_not_split_characters() {
+        let attributes = parse_attributes("a=\"1\" \u{0105}b=\"2\" c\u{00e0}=\"\u{00e0}\"");
+        assert_eq!(attributes[0], ("a".to_string(), "1".to_string()));
+        assert_eq!(attributes[1], ("\u{0105}b".to_string(), "2".to_string()));
+        assert_eq!(
+            attributes[2],
+            ("c\u{00e0}".to_string(), "\u{00e0}".to_string())
+        );
+    }
+
+    /// Per-sample reference for a whole plane.
+    fn fill_reference(
+        block: &[u8],
+        layout: &PlaneLayout,
+        out: &mut [f32],
+    ) -> Result<(), DecodeError> {
+        let row_len = layout.width * layout.channel_offsets.len();
+        for row in 0..layout.height {
+            fill_row_per_sample(
+                block,
+                layout,
+                row,
+                &mut out[row * row_len..(row + 1) * row_len],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chunked_rows_match_per_sample_reads() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let block: Vec<u8> = (0..4096).map(|_| (next() >> 24) as u8).collect();
+        for (bytes, is_float) in [
+            (1usize, false),
+            (2, false),
+            (2, true),
+            (4, false),
+            (4, true),
+        ] {
+            for channel_offsets in [
+                vec![0usize],
+                vec![bytes],
+                vec![0, 1, 2],
+                vec![0, bytes, 2 * bytes],
+            ] {
+                for width in [1usize, 2, 7, 16] {
+                    for height in [1usize, 3] {
+                        for column_stride in [0usize, 1, bytes, bytes * 3, bytes * 3 + 1] {
+                            for row_stride in [0usize, width * column_stride + 5, 1000] {
+                                for (plane_offset, base_offset) in [(0, 0), (7, 7), (7, 3)] {
+                                    for block_len in [block.len(), 90, 40, 5, 0] {
+                                        let layout = PlaneLayout {
+                                            width,
+                                            height,
+                                            plane_offset,
+                                            row_stride,
+                                            column_stride,
+                                            channel_offsets: &channel_offsets,
+                                            base_offset,
+                                            bytes_per_sample: bytes,
+                                            is_float,
+                                        };
+                                        let n = width * height * channel_offsets.len();
+                                        let (mut a, mut b) = (vec![0f32; n], vec![0f32; n]);
+                                        let got = fill_rows(&block[..block_len], &layout, &mut a);
+                                        let want =
+                                            fill_reference(&block[..block_len], &layout, &mut b);
+                                        assert_eq!(got.is_ok(), want.is_ok());
+                                        if let (Err(g), Err(w)) = (&got, &want) {
+                                            assert_eq!(g.message(), w.message());
+                                        }
+                                        if got.is_ok() {
+                                            for (x, y) in a.iter().zip(&b) {
+                                                assert_eq!(x.to_bits(), y.to_bits());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn find_lifs(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {

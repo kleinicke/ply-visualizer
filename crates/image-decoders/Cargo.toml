@@ -115,7 +115,7 @@ psd = []
 pfm = []
 netpbm = []
 npy = ["dep:flate2"]
-fits = []
+fits = ["dep:flate2"]
 netcdf = []
 # `jpeg` is not optional here: DICOM's JPEG Baseline transfer syntax is decoded
 # by the same zune-jpeg the TIFF path uses, rather than by a second JPEG crate.
@@ -155,7 +155,6 @@ weezl = { version = "0.1.12", optional = true }
 flate2 = { version = "1.1", optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 hayro-ccitt = { version = "0.3", optional = true }
-wide = "0.7"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
