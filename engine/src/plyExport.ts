@@ -112,6 +112,11 @@ export function generatePlyFileContent(
     content += 'property float nz\n';
   }
 
+  const fields = exportedScalarFields(spatialData, vertexCount);
+  for (const field of fields) {
+    content += `property ${field.type} ${field.name}\n`;
+  }
+
   // Face element definition (if any)
   if (faceLines.length > 0) {
     content += `element face ${faceLines.length}\n`;
@@ -167,6 +172,10 @@ export function generatePlyFileContent(
       content += ` ${transformedNormal(worldNormal, normalMatrix)}`;
     }
 
+    for (const field of fields) {
+      content += ` ${field.values[i]}`;
+    }
+
     content += '\n';
   }
 
@@ -175,6 +184,62 @@ export function generatePlyFileContent(
   }
 
   return content;
+}
+
+/** PLY property names the vertex element already uses, or that would read as them. */
+const RESERVED_PROPERTIES = new Set([
+  'x',
+  'y',
+  'z',
+  'red',
+  'green',
+  'blue',
+  'r',
+  'g',
+  'b',
+  'alpha',
+  'nx',
+  'ny',
+  'nz',
+  'diffuse_red',
+  'diffuse_green',
+  'diffuse_blue',
+  'normal_x',
+  'normal_y',
+  'normal_z',
+]);
+
+/**
+ * Per-point scalar fields (intensity, labels, confidence, ...) saved as vertex
+ * properties in their own type, so a saved file keeps them. Fields whose
+ * length does not match the written vertices are left out.
+ */
+function exportedScalarFields(
+  spatialData: SpatialData,
+  vertexCount: number
+): { name: string; type: string; values: ArrayLike<number> }[] {
+  const used = new Set<string>();
+  const fields: { name: string; type: string; values: ArrayLike<number> }[] = [];
+  for (const [field, values] of Object.entries(spatialData.scalarFields ?? {})) {
+    if (!values || values.length !== vertexCount) {
+      continue;
+    }
+    let name = field.trim().replace(/\s+/g, '_') || 'scalar';
+    while (RESERVED_PROPERTIES.has(name.toLowerCase()) || used.has(name)) {
+      name = `scalar_${name}`;
+    }
+    used.add(name);
+    const type =
+      values instanceof Uint8Array
+        ? 'uchar'
+        : values instanceof Uint16Array
+          ? 'ushort'
+          : values instanceof Int16Array
+            ? 'short'
+            : 'float';
+    fields.push({ name, type, values });
+  }
+  return fields;
 }
 
 /**
