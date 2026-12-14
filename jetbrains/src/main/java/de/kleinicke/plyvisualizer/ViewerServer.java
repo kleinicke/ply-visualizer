@@ -76,6 +76,18 @@ public final class ViewerServer implements AutoCloseable {
                 exchange.getResponseBody().write(name);
                 return;
             }
+            if (relative.startsWith("companion/")) {
+                // Decode each segment once, from the raw path, so `%2F` stays inside a name.
+                String raw = exchange.getRequestURI().getRawPath();
+                Path companion = companion(raw.substring(raw.indexOf("/companion/") + "/companion/".length()));
+                if (companion == null) { exchange.sendResponseHeaders(404, -1); return; }
+                exchange.getResponseHeaders().set("Content-Type", mime(companion.getFileName().toString()));
+                try (InputStream input = Files.newInputStream(companion)) {
+                    exchange.sendResponseHeaders(200, Files.size(companion));
+                    input.transferTo(exchange.getResponseBody());
+                }
+                return;
+            }
             if (relative.equals(kind + "/index.html")) {
                 try (InputStream input = ViewerServer.class.getResourceAsStream("/viewers/" + relative)) {
                     if (input == null) { exchange.sendResponseHeaders(404, -1); return; }
@@ -102,6 +114,35 @@ public final class ViewerServer implements AutoCloseable {
                 exchange.sendResponseHeaders(200, 0);
                 input.transferTo(exchange.getResponseBody());
             }
+        }
+    }
+    private static final java.util.regex.Pattern COMPANION =
+        java.util.regex.Pattern.compile(".*\\.(bin|png|jpe?g|tga|bmp|webp|gif|mtl|ktx2)$", java.util.regex.Pattern.CASE_INSENSITIVE);
+    /**
+     * A model's buffers and textures: a regular file with a companion suffix at or
+     * below the opened file's folder, reached without following a link out of it.
+     */
+    Path companion(String encoded) {
+        Path directory = file.getParent();
+        if (directory == null) return null;
+        List<String> segments = new ArrayList<>();
+        for (String part : encoded.split("/", -1)) {
+            String segment;
+            try { segment = URLDecoder.decode(part.replace("+", "%2B"), StandardCharsets.UTF_8); }
+            catch (IllegalArgumentException invalid) { return null; }
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..") || segment.startsWith(".")
+                    || segment.contains("/") || segment.contains("\\") || segment.contains("\0")) return null;
+            segments.add(segment);
+        }
+        if (segments.isEmpty() || segments.size() > 8 || !COMPANION.matcher(segments.get(segments.size() - 1)).matches()) return null;
+        try {
+            Path candidate = directory;
+            for (String segment : segments) candidate = candidate.resolve(segment);
+            Path real = candidate.toRealPath();
+            if (!real.startsWith(directory) || !Files.isRegularFile(real)) return null;
+            return real;
+        } catch (IOException | InvalidPathException error) {
+            return null;
         }
     }
     /** Same-origin page writes only, bounded; the content is the page's own and never interpreted here. */

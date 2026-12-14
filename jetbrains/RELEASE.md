@@ -19,9 +19,10 @@ preview; the release gates below remain open.
    session; camera and scene state are not restored on reopen.
 3. Verify representative samples from every advertised format family, including
    point clouds, meshes, splats, LiDAR and scan archives. Registration is not
-   verification. Resolve companion files or explicitly narrow support for glTF,
-   OBJ materials/textures and detached volumes. Add explicit import actions for
-   ambiguous KITTI BIN, JSON and depth images, or list these as unavailable.
+   verification. glTF/FBX/DAE/3DS/WRL companions resolve from the model's
+   folder; resolve or explicitly narrow support for OBJ materials/textures and
+   detached volumes. Add explicit import actions for ambiguous KITTI BIN, JSON
+   and depth images, or list these as unavailable.
 4. Run JetBrains Plugin Verifier against the advertised IDE versions and install
    on each advertised OS. So far the live IDE check is PyCharm Community
    2024.3.5 on macOS ARM64; plugin-structure validation alone is insufficient.

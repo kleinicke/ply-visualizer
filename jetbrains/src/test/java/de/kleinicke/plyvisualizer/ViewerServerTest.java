@@ -41,4 +41,30 @@ public class ViewerServerTest {
             assertFalse(script.contains("</script><b>"));
         } finally { ViewerSessionStorage.clear(); Files.deleteIfExists(source); }
     }
+
+    @Test public void servesOnlyModelCompanionsInsideTheModelFolder() throws Exception {
+        Path root = Files.createTempDirectory("viewer-companions-");
+        Path folder = Files.createDirectory(root.resolve("model"));
+        Path model = Files.writeString(folder.resolve("scene.gltf"), "{}");
+        Files.createDirectory(folder.resolve("textures"));
+        Files.write(folder.resolve("textures").resolve("albedo map.png"), new byte[]{1, 2, 3});
+        Files.write(folder.resolve("scene.bin"), new byte[]{4});
+        Files.writeString(folder.resolve("notes.txt"), "private");
+        Files.write(root.resolve("outside.png"), new byte[]{9});
+        try (ViewerServer server = new ViewerServer(model, "ply")) {
+            HttpClient client = HttpClient.newHttpClient();
+            URI base = URI.create(server.url()).resolve("../companion/");
+            var texture = client.send(HttpRequest.newBuilder(base.resolve("textures/albedo%20map.png")).build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, texture.statusCode());
+            assertArrayEquals(new byte[]{1, 2, 3}, texture.body());
+            assertEquals(200, client.send(HttpRequest.newBuilder(base.resolve("scene.bin")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            for (String rejected : new String[]{"notes.txt", "scene.gltf", "%2E%2E/outside.png", "textures/..%2F..%2Foutside.png", "missing.png", ".hidden.png"}) {
+                assertEquals(rejected, 404, client.send(HttpRequest.newBuilder(URI.create(base + rejected)).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+            }
+            assertNull(server.companion("textures%5C..%5C..%5Coutside.png"));
+            assertNull(server.companion("textures%2F..%2F..%2Foutside.png"));
+            Files.write(folder.resolve("100%.png"), new byte[]{7});
+            assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "100%25.png")).build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+    }
 }

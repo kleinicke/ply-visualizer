@@ -1,4 +1,5 @@
-import { isWebExtension } from './hosts/ideEnvironment';
+import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
+import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
 import {
   saveBrowserCameraConvention,
   saveBrowserDefaultDepthSettings,
@@ -558,6 +559,7 @@ export async function handleBrowserFiles(
         bytes: new Uint8Array(await file.arrayBuffer()),
         fileName: file.name,
         files,
+        readResource: isJetBrainsHost ? readJetBrainsCompanion : undefined,
       });
       await host.displayFiles([model]);
     }

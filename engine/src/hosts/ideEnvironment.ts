@@ -9,3 +9,8 @@ export const isIdeHost =
 export const isWebExtension =
   typeof window !== 'undefined' &&
   (window as Window & { __PLY_WEB_HOST__?: boolean }).__PLY_WEB_HOST__ === true;
+
+/** The JetBrains plugin: the standalone viewer served by the IDE's loopback host. */
+export const isJetBrainsHost =
+  typeof location !== 'undefined' &&
+  new URLSearchParams(location.search).get('host') === 'jetbrains';

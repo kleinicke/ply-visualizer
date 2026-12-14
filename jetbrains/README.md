@@ -65,11 +65,15 @@ Registration is not a claim that every format is release-validated.
 - Local selected files are delivered to the existing Svelte/Three.js viewer.
 - Website legal links, analytics and installation metadata are removed from the
   embedded build only.
-- Separate files referenced by glTF, OBJ materials/textures and detached volumes
-  are not resolved by the host. Prefer self-contained fixtures for testing.
+- Buffers and textures referenced by glTF, FBX, DAE, 3DS and WRL models are read
+  from the model's folder or its subfolders (`companion/` endpoint, limited to
+  companion suffixes). OBJ materials and detached volumes are not resolved yet;
+  prefer self-contained fixtures for those.
 - Generic BIN and detached NHDR associations are deferred. Image/depth and JSON
   interpretation are not automatically registered in this plugin.
-- View state is not restored when an editor is closed and reopened.
+- Viewer preferences (theme, default depth settings, camera convention) carry
+  across editors for the IDE session; camera and scene state are not restored
+  when an editor is closed and reopened.
 - File picking, multi-object workflows, save/export/cancel/overwrite, large
   files and all claimed format families need explicit release-candidate
   validation.
