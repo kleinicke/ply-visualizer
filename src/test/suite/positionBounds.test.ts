@@ -1,0 +1,56 @@
+import * as assert from 'assert';
+import {
+  boundsAroundBox,
+  decoderBox,
+  positionBounds,
+} from '../../../engine/src/visualization/positionBounds';
+
+/** Compares numbers bit for bit, so -0 and +0 differ. */
+function identical(actual: unknown, expected: unknown): void {
+  const tag = (_key: string, value: unknown) => (Object.is(value, -0) ? '-0' : value);
+  assert.strictEqual(JSON.stringify(actual, tag), JSON.stringify(expected, tag));
+}
+
+/** A box the way the Rust decoder tracks it: `<`/`>` from an empty box. */
+function comparedBox(values: Float32Array): Float32Array {
+  const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  for (let i = 0; i < values.length; i++) {
+    const axis = i % 3;
+    if (values[i] < box[axis]) {
+      box[axis] = values[i];
+    }
+    if (values[i] > box[axis + 3]) {
+      box[axis + 3] = values[i];
+    }
+  }
+  return box;
+}
+
+suite('Decoder-supplied position bounds', () => {
+  test('a decoder box gives the same bounds as the full pass', () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const values = Float32Array.from({ length: 30000 }, (_, i) =>
+      i % 3 === 0 ? random() * 200 - 100 : i % 3 === 1 ? random() * 1e5 + 3 : -random() - 1e-6
+    );
+    const count = values.length / 3;
+    const box = decoderBox(comparedBox(values), count);
+    assert.ok(box);
+    identical(boundsAroundBox(values, count, box.min, box.max), positionBounds(values, count));
+  });
+
+  test('a zero extreme falls back, since the decoder may keep +0 where Math.min keeps -0', () => {
+    // +0 first, then -0: `<` keeps +0, Math.min ends on -0.
+    const values = new Float32Array([0, 1, 2, -0, 3, 4, 5, 6, 7]);
+    assert.ok(Object.is(comparedBox(values)[0], 0));
+    assert.ok(Object.is(positionBounds(values, 3).min[0], -0));
+    assert.strictEqual(decoderBox(comparedBox(values), 3), null);
+  });
+
+  test('empty, short or non-finite boxes are refused', () => {
+    assert.strictEqual(decoderBox(new Float32Array(6), 0), null);
+    assert.strictEqual(decoderBox(new Float32Array([1, 2, 3]), 1), null);
+    assert.strictEqual(decoderBox([1, 1, 1, Infinity, 2, 2], 1), null);
+    assert.strictEqual(decoderBox(undefined, 1), null);
+  });
+});

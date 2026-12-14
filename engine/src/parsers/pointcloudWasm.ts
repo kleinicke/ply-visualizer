@@ -127,6 +127,8 @@ interface RawPlyStream {
   readonly scalar_field_names: string[];
   readonly decoded: number;
   readonly first_non_finite: number;
+  /** [minX, minY, minZ, maxX, maxY, maxZ] over the records decoded so far. */
+  bbox(): Float32Array;
   input_ptr(): number;
   decode(records: number): number;
   positions_ptr(): number;
@@ -370,6 +372,11 @@ export interface PlyParseResult {
   format: 'ascii' | 'binary_little_endian' | 'binary_big_endian';
   version: string;
   comments: string[];
+  /**
+   * [minX, minY, minZ, maxX, maxY, maxZ] of the positions, where the decoder
+   * tracked it; see `decoderBox` before trusting it as `Math.min`'s result.
+   */
+  positionBox?: Float32Array;
 }
 
 /**
@@ -672,7 +679,12 @@ async function decodeRecordsInto(
   return decoded;
 }
 
-function plyStreamResult(stream: RawPlyStream, out: PlyOutputs, count: number): PlyParseResult {
+function plyStreamResult(
+  stream: RawPlyStream,
+  out: PlyOutputs,
+  count: number,
+  positionBox: Float32Array
+): PlyParseResult {
   const header = JSON.parse(stream.metadata_json) as {
     format: PlyParseResult['format'];
     version: string;
@@ -701,7 +713,21 @@ function plyStreamResult(stream: RawPlyStream, out: PlyOutputs, count: number): 
     format: header.format,
     version: header.version,
     comments: header.comments,
+    positionBox,
   };
+}
+
+/** One box around every stream's: each covers its own range of records. */
+function mergedBox(streams: RawPlyStream[]): Float32Array {
+  const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  for (const stream of streams) {
+    const part = stream.bbox();
+    for (let axis = 0; axis < 3; axis++) {
+      box[axis] = Math.min(box[axis], part[axis]);
+      box[axis + 3] = Math.max(box[axis + 3], part[axis + 3]);
+    }
+  }
+  return box;
 }
 
 function truncatedError(count: number, decoded: number): Error {
@@ -824,7 +850,7 @@ export async function parsePlyFromRanges(
         );
       }
     }
-    return plyStreamResult(first, out, count);
+    return plyStreamResult(first, out, count, mergedBox(streams));
   } finally {
     for (const stream of opened) {
       stream.free?.();
@@ -865,7 +891,7 @@ async function streamPlyVertices(
       `PLY contains a non-finite x/y/z coordinate at vertex ${stream.first_non_finite}`
     );
   }
-  return plyStreamResult(stream, out, count);
+  return plyStreamResult(stream, out, count, stream.bbox());
 }
 
 /**

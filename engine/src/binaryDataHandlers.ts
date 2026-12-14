@@ -2,6 +2,7 @@ import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
+import { boundsAroundBox, decoderBox } from './visualization/positionBounds';
 import {
   parsePlyBytes,
   parsePlyFromRanges,
@@ -245,6 +246,17 @@ export async function handleUltimateRawBinaryData(
   (spatialData as any).normalsArray = parsed.normalsArray;
   (spatialData as any).intensityArray = parsed.intensityArray;
   (spatialData as any).scalarFields = parsed.scalarFields;
+  // The decoder already tracked the box, so the geometry builder runs only
+  // the radius pass over the positions instead of two.
+  const box = decoderBox(parsed.positionBox, parsed.vertexCount);
+  if (box) {
+    spatialData.positionBounds = boundsAroundBox(
+      parsed.positionsArray,
+      parsed.vertexCount,
+      box.min,
+      box.max
+    );
+  }
 
   console.log(`Load: total ${(performance.now() - startTime).toFixed(1)}ms`);
 
