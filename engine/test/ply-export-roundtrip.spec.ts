@@ -136,3 +136,40 @@ test.describe('PLY export round trip', () => {
     });
   }
 });
+
+test('per-point scalar fields and intensity survive a PLY round trip', async ({ page }) => {
+  const rows = Array.from(
+    { length: 50 },
+    (_, i) => `${i} ${i % 7} ${i / 4} ${(i * 0.37).toFixed(2)} ${i % 5} ${i * 40 - 1000}`
+  );
+  const source = Buffer.from(
+    'ply\nformat ascii 1.0\nelement vertex 50\n' +
+      'property float x\nproperty float y\nproperty float z\n' +
+      'property float confidence\nproperty int label\nproperty float intensity\nend_header\n' +
+      rows.join('\n') +
+      '\n'
+  );
+  const fields = () =>
+    page.evaluate(() => {
+      const data = (window as any).visualizer.spatialFiles[0];
+      return Object.fromEntries(
+        Object.entries(data.scalarFields ?? {}).map(([name, values]) => [
+          name,
+          Array.from(values as ArrayLike<number>),
+        ])
+      );
+    });
+  await open(page, { name: 'fields.ply', mimeType: 'application/octet-stream', buffer: source });
+  const original = await fields();
+  expect(Object.keys(original).sort()).toEqual(['confidence', 'intensity', 'label']);
+  const ply: string = await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0);
+  });
+  await open(page, {
+    name: 'exported.ply',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(ply),
+  });
+  expect(await fields()).toEqual(original);
+});
