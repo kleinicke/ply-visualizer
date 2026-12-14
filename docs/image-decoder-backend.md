@@ -22,6 +22,14 @@ Local patches to preserve when updating:
 - Format-specific examples declare their required features, and public API tests
   enable only the formats present in the selected build; `tests/public_api.rs`
   also checks that `decode_png_samples_fast` keeps stored 8/16-bit values.
+- `decode_exr_depth_fast` and `exr_zip_f32_depth_plan` select a channel named
+  `Z`, `depth` or `distance` (by base name, so `ViewLayer.Depth.Z` too) alone,
+  even beside RGB(A). The upstream display selection drops such a channel when
+  RGB is present, so an RGBA+Z render projected its red channel. The adapter's
+  `decode_exr_fast` and `exr_zip_plan` use these depth variants.
+- `tiff_gdal_nodata` reads the first page's GDAL_NODATA sentinel from the
+  headers; the depth reader drops those pixels. The image viewer reads the same
+  tag from its tag list in TypeScript.
 - `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
   this build never enables JPEG XL.
 

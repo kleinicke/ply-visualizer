@@ -118,6 +118,15 @@ pub(crate) fn extract_exr_tags_json(
 /// the compatibility path for multipart, tiled, deep, multi-channel, half,
 /// uint, subsampled, and non-ZIP16 images.
 pub(crate) fn zip_f32_plan(data: &[u8]) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    zip_f32_plan_with(data, false)
+}
+
+/// [`zip_f32_plan`]; with `depth`, a channel named as depth is selected
+/// alone (see [`select_exr_depth_channel`]).
+pub(crate) fn zip_f32_plan_with(
+    data: &[u8],
+    depth: bool,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
     use exr::meta::attribute::{LineOrder, SampleType};
     use exr::prelude::Compression;
 
@@ -164,7 +173,7 @@ pub(crate) fn zip_f32_plan(data: &[u8]) -> Result<Option<crate::ExrZipPlan>, Dec
         .map(|channel| channel.name.to_string())
         .collect();
     // The same channels, in the same order, as `decode_exr_impl` shows.
-    let selection = select_exr_display_channels(&channel_names);
+    let selection = select_exr_channels(&channel_names, depth);
     if selection.source_indices.is_empty() {
         return Ok(None);
     }
@@ -513,6 +522,16 @@ fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
 }
 
 pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, DecodeError> {
+    decode_exr_with(data, planar, false)
+}
+
+/// [`decode_exr_impl`]; with `depth`, a channel named as depth is selected
+/// alone (see [`select_exr_depth_channel`]).
+pub(crate) fn decode_exr_with(
+    data: &[u8],
+    planar: bool,
+    depth: bool,
+) -> Result<ExrResult, DecodeError> {
     use exr::prelude::*;
 
     let start_time = crate::time::now_ms();
@@ -552,7 +571,7 @@ pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, De
         .iter()
         .map(|channel| channel.name.to_string())
         .collect();
-    let selection = select_exr_display_channels(&channel_names);
+    let selection = select_exr_channels(&channel_names, depth);
     if selection.source_indices.is_empty() {
         return Err(DecodeError::new("EXR has no displayable channels"));
     }
@@ -728,6 +747,30 @@ fn newer_exr_compression(data: &[u8]) -> Option<&'static str> {
 struct ExrChannelSelection {
     source_indices: Vec<Option<usize>>,
     displayed_names: Vec<String>,
+}
+
+fn select_exr_channels(channel_names: &[String], depth: bool) -> ExrChannelSelection {
+    if depth {
+        if let Some(selection) = select_exr_depth_channel(channel_names) {
+            return selection;
+        }
+    }
+    select_exr_display_channels(channel_names)
+}
+
+/// The depth pass of a render: the first channel whose base name is `Z`,
+/// `depth` or `distance` (any case; `ViewLayer.Depth.Z` and `depth.Z` too).
+/// Display selection drops such a channel whenever RGB is present, so a 3D
+/// viewer reading an RGBA+Z file took red as the depth.
+fn select_exr_depth_channel(channel_names: &[String]) -> Option<ExrChannelSelection> {
+    let index = channel_names.iter().position(|name| {
+        let base = exr_base_channel_name(name).to_ascii_lowercase();
+        matches!(base.as_str(), "z" | "depth" | "distance")
+    })?;
+    Some(ExrChannelSelection {
+        source_indices: vec![Some(index)],
+        displayed_names: vec![channel_names[index].clone()],
+    })
 }
 
 fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection {
@@ -1014,6 +1057,74 @@ fn fill_exr_interleaved_channel(
 mod tests {
     use super::*;
     use exr::prelude::f16;
+
+    #[test]
+    fn depth_selection_takes_a_named_depth_channel_over_rgb() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let rgbaz = names(&["A", "B", "G", "R", "Z"]);
+        assert_eq!(
+            select_exr_channels(&rgbaz, true).source_indices,
+            vec![Some(4)]
+        );
+        assert_eq!(select_exr_channels(&rgbaz, false).source_indices.len(), 4);
+        let blender = names(&["ViewLayer.Combined.R", "ViewLayer.Depth.Z"]);
+        assert_eq!(
+            select_exr_channels(&blender, true).displayed_names,
+            names(&["ViewLayer.Depth.Z"])
+        );
+        let plain = names(&["B", "G", "R"]);
+        assert_eq!(select_exr_channels(&plain, true).source_indices.len(), 3);
+    }
+
+    /// An RGB + Z render, written by the exr crate with `compression`.
+    fn rgbz_file(compression: exr::prelude::Compression) -> Vec<u8> {
+        use exr::prelude::*;
+        let channel =
+            |name: &str, values: Vec<f32>| AnyChannel::new(name, FlatSamples::F32(values));
+        let channels = AnyChannels::sort(
+            vec![
+                channel("R", vec![0.25; 1024]),
+                channel("G", vec![0.5; 1024]),
+                channel("B", vec![0.75; 1024]),
+                channel("Z", (0..1024u16).map(|i| f32::from(i) + 0.5).collect()),
+            ]
+            .into(),
+        );
+        let encoding = Encoding {
+            compression,
+            line_order: LineOrder::Increasing,
+            blocks: Blocks::ScanLines,
+        };
+        // 32x32: big enough that ZIP blocks are stored compressed.
+        let layer = Layer::new((32, 32), LayerAttributes::default(), encoding, channels);
+        let mut file = std::io::Cursor::new(Vec::new());
+        Image::from_layer(layer)
+            .write()
+            .to_buffered(&mut file)
+            .expect("writes");
+        file.into_inner()
+    }
+
+    #[test]
+    fn depth_decoding_reads_the_z_channel_of_an_rgbz_render() {
+        use exr::prelude::Compression;
+        for compression in [Compression::Uncompressed, Compression::ZIP16] {
+            let file = rgbz_file(compression);
+            let mut display = decode_exr_impl(&file, false).expect("decodes");
+            assert_eq!(display.displayed_channels_csv, "R,G,B");
+            let mut depth = decode_exr_with(&file, false, true).expect("decodes");
+            assert_eq!(depth.displayed_channels_csv, "Z");
+            let z: Vec<f32> = (0..1024u16).map(|i| f32::from(i) + 0.5).collect();
+            assert_eq!(depth.take_data_as_f32(), z);
+            assert_eq!(display.take_data_as_f32().len(), 3 * 1024);
+        }
+        let file = rgbz_file(Compression::ZIP16);
+        let plan = zip_f32_plan_with(&file, true)
+            .expect("plan")
+            .expect("eligible");
+        assert_eq!(plan.displayed_names, vec!["Z".to_string()]);
+        assert_eq!(plan.selection.len(), 1);
+    }
 
     #[test]
     fn rgb_without_alpha_selects_three_channels() {

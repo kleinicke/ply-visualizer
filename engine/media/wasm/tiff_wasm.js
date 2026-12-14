@@ -1380,6 +1380,9 @@ let wasm_bindgen = (function(exports) {
     exports.decode_depth_pfm = decode_depth_pfm;
 
     /**
+     * Every EXR here is a depth source: a channel named `Z`, `depth` or
+     * `distance` is decoded alone even beside RGB(A); otherwise the displayed
+     * channels, as the image viewer shows them.
      * @param {Uint8Array | number[]} data
      * @returns {ExrResult}
      */
@@ -1854,6 +1857,19 @@ let wasm_bindgen = (function(exports) {
         return DepthProjectResult.__wrap(ret[0]);
     }
     exports.project_depth_inspection = project_depth_inspection;
+
+    /**
+     * The GDAL_NODATA sentinel of a TIFF's first page, or undefined.
+     * @param {Uint8Array | number[]} data
+     * @returns {number | undefined}
+     */
+    function tiff_gdal_nodata(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.tiff_gdal_nodata(ptr0, len0);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    exports.tiff_gdal_nodata = tiff_gdal_nodata;
 
     /**
      * @param {Uint8Array | number[]} data
