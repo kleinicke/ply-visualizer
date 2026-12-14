@@ -228,6 +228,7 @@ import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
+import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jetbrainsSource';
 
 // Large text clouds decoded in the page (website, JetBrains) parse their
 // rows on workers; the extension host splits its own.
@@ -259,6 +260,8 @@ binaryDataHandlers.startPlyPrefetch(
   (window as any).__PLY_PREFETCH_SIZE__,
   (window as any).__PLY_PREFETCH_HEADER__
 );
+// The JetBrains host's file: a binary PLY decodes while it downloads.
+claimJetBrainsSource();
 depthConversionPipeline.startDepthPrefetch(
   (window as any).__DEPTH_PREFETCH__,
   (window as any).__DEPTH_PREFETCH_SIZE__
@@ -792,6 +795,7 @@ export class PointCloudVisualizer {
         }
         await browserFileDragDrop.handleDroppedFiles(this, files);
       }
+      await displayClaimedJetBrainsSource(this);
     } catch (error) {
       releaseStartupListeners();
       pendingFiles.length = 0;

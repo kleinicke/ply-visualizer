@@ -45,23 +45,29 @@ window.jetbrainsScroll = (xRatio, yRatio, dx, dy) => {
  * existing file input. No decoder, renderer or privileged browser API is added.
  * The bytes are requested as soon as this script runs, so the transfer overlaps
  * the viewer's own start-up instead of following it. */
-const sourceRequest = Promise.all([fetch('../source'), fetch('../filename')]).then(
-  async ([source, filename]) => {
-    if (!source.ok || !filename.ok)
-      throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
-    // JCEF can reject large response.blob() reads despite a successful HTTP response.
-    const bytes = await source.arrayBuffer();
-    // Built as soon as the bytes arrive, while the viewer may still be starting.
-    const file = new File([bytes], await filename.text());
-    // The viewer reads these instead of copying the file's bytes back out of it
-    // (takeHeldBytes in the engine); the key ties them to this one file.
-    window.__plyHeldFileBytes = {
-      key: `${file.name}\0${file.size}\0${file.lastModified}`,
-      bytes,
-    };
-    return file;
-  }
-);
+// Built as soon as the bytes arrive, while the viewer may still be starting.
+const toFile = (bytes, name) => {
+  const file = new File([bytes], name);
+  // The viewer reads these instead of copying the file's bytes back out of it
+  // (takeHeldBytes in the engine); the key ties them to this one file.
+  window.__plyHeldFileBytes = {
+    key: `${file.name}\0${file.size}\0${file.lastModified}`,
+    bytes,
+  };
+  return file;
+};
+// The 3D viewer may already have claimed the source (window.jetbrainsSource) to
+// decode a binary PLY while it downloads; it then displays that file itself.
+const sourceRequest = window.jetbrainsSource
+  ? window.jetbrainsSource.then(source =>
+      source.handled ? source : toFile(source.bytes, source.name)
+    )
+  : Promise.all([fetch('../source'), fetch('../filename')]).then(async ([source, filename]) => {
+      if (!source.ok || !filename.ok)
+        throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
+      // JCEF can reject large response.blob() reads despite a successful HTTP response.
+      return toFile(await source.arrayBuffer(), await filename.text());
+    });
 // Reported through the delivery stage below, not as an unhandled rejection.
 sourceRequest.catch(() => {});
 window.addEventListener(
@@ -91,6 +97,10 @@ window.addEventListener(
       }
       stage = 'requesting file';
       const file = await sourceRequest;
+      if (file.handled) {
+        document.documentElement.dataset.jetbrainsFileDelivered = 'true';
+        return;
+      }
       const transfer = new DataTransfer();
       transfer.items.add(file);
       stage = 'delivering file to viewer';

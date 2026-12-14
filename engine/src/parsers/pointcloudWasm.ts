@@ -700,6 +700,60 @@ async function parsePlyFromReader(
 }
 
 /**
+ * For hosts that hand the page one file whose name is all they know about it
+ * (JetBrains): a binary point cloud is decoded while it downloads, exactly as
+ * `parsePlyFromResponse` does; anything else (ASCII, meshes, other formats)
+ * comes back as its bytes so the normal file route - with its worker-split
+ * text parsing - takes it.
+ */
+export async function streamBinaryPlyOrCollect(
+  response: Response
+): Promise<{ parsed: PlyParseResult } | { bytes: Uint8Array }> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.memory || !wasm.PlyVertexStream || !response.body) {
+    return { bytes: new Uint8Array(await response.arrayBuffer()) };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  let headerEnd = -1;
+  while (headerEnd < 0 && length <= 1 << 20) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    chunks.push(value);
+    length += value.byteLength;
+    headerEnd = findHeaderEnd(chunks, length);
+  }
+  const prefix = concatChunks(chunks, length);
+  const stream =
+    headerEnd >= 0 ? wasm.PlyVertexStream.open(prefix.subarray(0, headerEnd)) : undefined;
+  if (stream) {
+    try {
+      return { parsed: await streamPlyVertices(wasm, stream, prefix, reader) };
+    } finally {
+      stream.free?.();
+    }
+  }
+  const declared = Number(response.headers.get('content-length'));
+  const rest: Uint8Array[] = [prefix];
+  let total = prefix.byteLength;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    rest.push(value);
+    total += value.byteLength;
+  }
+  if (Number.isFinite(declared) && declared > 0 && declared !== total) {
+    throw new Error(`source truncated: ${total} of ${declared} bytes`);
+  }
+  return { bytes: concatChunks(rest, total) };
+}
+
+/**
  * Parse a PLY already held in memory (bytes posted by the extension host, as
  * for "+ Add Point Cloud"). A binary point cloud goes through the same chunked
  * decoder as a streamed fetch, so the file is never copied into wasm memory
