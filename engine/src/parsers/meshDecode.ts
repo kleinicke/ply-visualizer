@@ -94,7 +94,8 @@ export interface StlMesh extends WasmMesh {
 }
 
 export interface OffMesh extends WasmMesh {
-  offVariant: 'OFF' | 'COFF' | 'NOFF' | 'CNOFF';
+  /** Geomview's `[ST][C][N][4]OFF` keyword, `BINARY` appended for that form. */
+  offVariant: string;
   comments: string[];
 }
 
