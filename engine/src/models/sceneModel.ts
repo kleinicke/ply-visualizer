@@ -140,23 +140,8 @@ export function modelSpatialData(model: SceneModel, fileName: string, size: numb
     model.dispose();
     throw new Error('The model contains no mesh, line or point geometry.');
   }
-  const positionsArray = new Float32Array(vertexCount * 3);
-  const point = new THREE.Vector3();
-  let at = 0;
-  for (const object of geometryObjects) {
-    const attribute = object.geometry.getAttribute('position');
-    for (let i = 0; i < attribute.count; i++) {
-      if (object instanceof THREE.Mesh) {
-        object.getVertexPosition(i, point);
-      } else {
-        point.fromBufferAttribute(attribute, i);
-      }
-      point.applyMatrix4(object.matrixWorld);
-      positionsArray[at++] = point.x;
-      positionsArray[at++] = point.y;
-      positionsArray[at++] = point.z;
-    }
-  }
+  const positionsArray =
+    plainWorldPositions(geometryObjects) ?? worldPositions(geometryObjects, vertexCount);
   return {
     vertices: [],
     faces: [],
@@ -173,6 +158,61 @@ export function modelSpatialData(model: SceneModel, fileName: string, size: numb
     fileSizeInBytes: size,
     sceneModel: model,
   };
+}
+
+/** A lone mesh whose positions already sit in world space (identity world
+ * matrix, a plain float attribute, no skin or morph targets) is its own
+ * snapshot: sharing the array keeps one copy of every position instead of two.
+ * Nothing writes snapshot positions in place (only LiDAR scans shift theirs). */
+function plainWorldPositions(
+  objects: readonly (THREE.Mesh | THREE.Points | THREE.Line)[]
+): Float32Array | null {
+  if (objects.length !== 1) {
+    return null;
+  }
+  const [object] = objects;
+  const geometry = object.geometry;
+  const attribute = geometry.getAttribute('position');
+  const plain =
+    attribute instanceof THREE.BufferAttribute &&
+    !(attribute instanceof THREE.InterleavedBufferAttribute) &&
+    attribute.array instanceof Float32Array &&
+    attribute.itemSize === 3 &&
+    !attribute.normalized &&
+    attribute.array.length === attribute.count * 3;
+  const deformed =
+    object instanceof THREE.SkinnedMesh || Object.keys(geometry.morphAttributes).length > 0;
+  if (!plain || deformed || !object.matrixWorld.equals(IDENTITY)) {
+    return null;
+  }
+  return attribute.array as Float32Array;
+}
+
+const IDENTITY = new THREE.Matrix4();
+
+/** Every vertex in world space, written straight into its typed array. */
+function worldPositions(
+  objects: readonly (THREE.Mesh | THREE.Points | THREE.Line)[],
+  vertexCount: number
+): Float32Array {
+  const positionsArray = new Float32Array(vertexCount * 3);
+  const point = new THREE.Vector3();
+  let at = 0;
+  for (const object of objects) {
+    const attribute = object.geometry.getAttribute('position');
+    for (let i = 0; i < attribute.count; i++) {
+      if (object instanceof THREE.Mesh) {
+        object.getVertexPosition(i, point);
+      } else {
+        point.fromBufferAttribute(attribute, i);
+      }
+      point.applyMatrix4(object.matrixWorld);
+      positionsArray[at++] = point.x;
+      positionsArray[at++] = point.y;
+      positionsArray[at++] = point.z;
+    }
+  }
+  return positionsArray;
 }
 
 export function updateModelPlayback(
