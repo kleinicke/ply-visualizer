@@ -94,10 +94,14 @@ export function generatePlyFileContent(
   }
 
   // Vertex element definition
+  // Georeferenced clouds keep their source origin: float32 cannot hold
+  // coordinates like 600000.01, so those are written as doubles.
+  const wide = sourceOrigin.some(value => value !== 0);
+  const coordinate = wide ? (value: number) => String(value) : float32Text;
   content += `element vertex ${vertexCount}\n`;
-  content += 'property float x\n';
-  content += 'property float y\n';
-  content += 'property float z\n';
+  content += wide
+    ? 'property double x\nproperty double y\nproperty double z\n'
+    : 'property float x\nproperty float y\nproperty float z\n';
 
   const hasColors = !!colorAttribute;
   if (hasColors) {
@@ -149,7 +153,7 @@ export function generatePlyFileContent(
     worldPoint.z += sourceOrigin[2];
     const { x, y, z } = worldPoint;
 
-    content += `${x} ${y} ${z}`;
+    content += `${coordinate(x)} ${coordinate(y)} ${coordinate(z)}`;
 
     if (hasColors) {
       const r = Math.round(colorAttribute.array[i3] * colorScale);
@@ -173,7 +177,7 @@ export function generatePlyFileContent(
     }
 
     for (const field of fields) {
-      content += ` ${field.values[i]}`;
+      content += ` ${field.type === 'float' ? float32Text(field.values[i]) : field.values[i]}`;
     }
 
     content += '\n';
@@ -184,6 +188,24 @@ export function generatePlyFileContent(
   }
 
   return content;
+}
+
+/**
+ * A value for a `float` property in at most nine significant digits, which a
+ * reader rounds to the same float32 as the full double. JavaScript's own
+ * formatting prints a float32 such as 0.1 as 0.10000000149011612: twice the
+ * text, and on a few million points enough to pass the largest string a
+ * browser can build.
+ */
+export function float32Text(value: number): string {
+  if (!Number.isFinite(value) || Number.isInteger(value)) {
+    return String(value);
+  }
+  const text = value.toPrecision(9);
+  const exponent = text.indexOf('e');
+  const mantissa = exponent < 0 ? text : text.slice(0, exponent);
+  const trimmed = mantissa.includes('.') ? mantissa.replace(/\.?0+$/, '') : mantissa;
+  return exponent < 0 ? trimmed : trimmed + text.slice(exponent).replace('e+', 'e');
 }
 
 /** PLY property names the vertex element already uses, or that would read as them. */
@@ -251,7 +273,7 @@ function transformedNormal(normal: THREE.Vector3, normalMatrix: THREE.Matrix3): 
   if (length > 0) {
     normal.applyMatrix3(normalMatrix).setLength(length);
   }
-  return `${normal.x} ${normal.y} ${normal.z}`;
+  return `${float32Text(normal.x)} ${float32Text(normal.y)} ${float32Text(normal.z)}`;
 }
 
 /** Merges a scene model's visible triangle meshes in their current world placement. */
@@ -280,7 +302,7 @@ function sceneModelPlyContent(root: THREE.Object3D, spatialData: SpatialData): s
     normalMatrix.getNormalMatrix(part.matrixWorld);
     for (let i = 0; i < positions.count; i++) {
       point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
-      let line = `${point.x} ${point.y} ${point.z}`;
+      let line = `${float32Text(point.x)} ${float32Text(point.y)} ${float32Text(point.z)}`;
       if (hasColors) {
         // getX/Y/Z return normalized integer colours in 0..1.
         const channel = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);

@@ -173,3 +173,24 @@ test('per-point scalar fields and intensity survive a PLY round trip', async ({ 
   });
   expect(await fields()).toEqual(original);
 });
+
+test('georeferenced LiDAR is saved with double coordinates', async ({ page }) => {
+  await open(page, path.join(__dirname, 'fixtures/lidar/chunks.laz'));
+  const ply: string = await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0);
+  });
+  const [header, body] = ply.split('end_header\n');
+  expect(header).toContain('property double x\nproperty double y\nproperty double z\n');
+  // laspy reads 600000.00/600000.25/600000.50 at y 5200000; float32 has a
+  // 0.0625 step there, so a float header would quietly round every point.
+  const first = body
+    .split('\n')
+    .slice(0, 3)
+    .map(line => line.split(' ').slice(0, 2).map(Number));
+  expect(first).toEqual([
+    [600000, 5200000],
+    [600000.25, 5200000],
+    [600000.5, 5200000],
+  ]);
+});

@@ -138,14 +138,20 @@ test('STL, OFF and OBJ decode the same on the worker as on the page', async ({ p
     hooks.useMesh(null);
     const onPage = await message(hooks.parseObjWasm(broken));
     hooks.useMesh(hooks.decodeMeshOnWorker);
-    return { results, errors: [onWorker, onPage] };
+    // Face colours split each vertex once per distinct colour around it.
+    const offVertices = new Set(
+      quads.flatMap((quad, face) => quad.map(index => `${index}:${face % 256}`))
+    ).size;
+    return { results, errors: [onWorker, onPage], offVertices };
   });
   for (const entry of result.results) {
     expect(entry.bytes, entry.name).toBeGreaterThan(8 * 1024 * 1024);
     expect(entry.used, entry.name).toBe(1);
     expect(entry.keys, entry.name).toBe(true);
     expect(entry.differing, entry.name).toEqual([]);
-    expect(entry.vertexCount, entry.name).toBe(400 * 400);
+    expect(entry.vertexCount, entry.name).toBe(
+      entry.name === 'off' ? result.offVertices : 400 * 400
+    );
   }
   expect(result.errors[0]).not.toBe('resolved');
   expect(result.errors[0]).toBe(result.errors[1]);
