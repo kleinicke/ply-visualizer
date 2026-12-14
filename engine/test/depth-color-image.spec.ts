@@ -1,11 +1,14 @@
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * Colour images for depth files are decoded by content, not by the MIME type
  * the host attached: VS Code for the Web sends none, so the viewer used to
  * treat every pick as `image/png` and hand TIFFs to the browser. NetPBM
  * (binary as well as ASCII, PGM/PBM/PAM as well as PPM) decodes in Rust and
- * is scaled by its own maxval.
+ * is scaled by its own maxval. EXR and PFM are scene-linear and are encoded
+ * to sRGB in Rust.
  */
 
 async function loadColor(
@@ -96,4 +99,39 @@ test('a truncated or mismatched NetPBM image is refused', async ({ page }) => {
   expect(await loadColor(page, truncated, 'cut.ppm', '', { width: 4, height: 4 })).toBeNull();
   const small = [...ascii('P6\n2 1\n255\n'), 1, 2, 3, 4, 5, 6];
   expect(await loadColor(page, small, 'small.ppm', '', { width: 4, height: 4 })).toBeNull();
+});
+
+test('PFM and EXR colour images are encoded to sRGB', async ({ page }) => {
+  // Bottom row first in the file: the top pixel is 18% gray, the bottom red.
+  const pfm = Buffer.concat([
+    Buffer.from('PF\n1 2\n-1.0\n', 'latin1'),
+    Buffer.from(new Float32Array([1, 0, 0, 0.18, 0.18, 0.18]).buffer),
+  ]);
+  expect((await loadColor(page, [...pfm], 'color.pfm', '', { width: 1, height: 2 }))?.rgba).toEqual(
+    [118, 118, 118, 255, 255, 0, 0, 255]
+  );
+
+  const exr = readFileSync(join(__dirname, '../../test-samples/exr_zip_rgba_half_id.exr'));
+  const result = await page.evaluate(
+    async bytes => {
+      const loader = (window as any).visualizer.colorImageLoader;
+      const messages: string[] = [];
+      loader.setStatusCallback((message: string) => messages.push(message));
+      const load = (size: { width: number; height: number }) =>
+        loader.loadAndValidate(new File([new Uint8Array(bytes)], 'render.exr'), size);
+      await load({ width: 1, height: 1 });
+      const [, width, height] = /\((\d+)×(\d+)\)/.exec(messages[0] ?? '') ?? [];
+      const image = await load({ width: Number(width), height: Number(height) });
+      let colored = 0;
+      for (let i = 0; image && i < image.data.length; i += 4) {
+        if (image.data[i] !== image.data[i + 1] || image.data[i + 1] !== image.data[i + 2]) {
+          colored++;
+        }
+      }
+      return { size: image ? `${image.width}x${image.height}` : messages.join('; '), colored };
+    },
+    [...exr]
+  );
+  expect(result.size).toMatch(/^\d+x\d+$/);
+  expect(result.colored).toBeGreaterThan(0);
 });

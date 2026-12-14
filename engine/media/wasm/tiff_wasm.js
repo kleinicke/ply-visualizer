@@ -1502,6 +1502,22 @@ let wasm_bindgen = (function(exports) {
     exports.decode_exr_zip_blocks = decode_exr_zip_blocks;
 
     /**
+     * Decode an EXR or PFM colour image to 8-bit sRGB RGBA for depth colouring.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {ColorRgba}
+     */
+    function decode_float_color_rgba(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_float_color_rgba(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ColorRgba.__wrap(ret[0]);
+    }
+    exports.decode_float_color_rgba = decode_float_color_rgba;
+
+    /**
      * Decode a NetPBM/PAM colour image to 8-bit RGBA for depth colouring.
      * @param {Uint8Array | number[]} bytes
      * @returns {ColorRgba}

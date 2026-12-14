@@ -12,9 +12,10 @@ and camera operations remain in `wasm/tiff-decoder`.
 
 The 3D adapter enables `tiff`, `exr`, `png`, `pfm`, `netpbm` and `codec-webp`.
 NetPBM serves colour images for depth files (`decode_netpbm_rgba`), which the
-browser cannot decode itself. WebP stays in this build to preserve existing TIFF
-support: this viewer does not use the image viewer's lazy heavy-codec retry
-path. JPEG XR remains disabled.
+browser cannot decode itself; EXR and PFM colour images use the display channel
+selection, encoded to sRGB (`decode_float_color_rgba`). WebP stays in this build
+to preserve existing TIFF support: this viewer does not use the image viewer's
+lazy heavy-codec retry path. JPEG XR remains disabled.
 
 Local patches to preserve when updating:
 
