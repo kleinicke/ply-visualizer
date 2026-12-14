@@ -171,6 +171,21 @@ export class NpyArrayResult {
 }
 
 /**
+ * A NumPy image as 8-bit RGBA, for colouring a depth file.
+ */
+export class NpyColorRgba {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * One-shot move of the RGBA bytes (width * height * 4).
+     */
+    take_rgba(): Uint8Array;
+    height: number;
+    width: number;
+}
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 export class NrrdVolume {
@@ -792,6 +807,16 @@ export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color:
 export function las_range_plan(data: Uint8Array | number[], parts: number): string;
 
 /**
+ * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
+ * C = 1 to 4, channel-last when both would fit) to RGBA. Byte and bool arrays are taken as they are, 16-bit
+ * integers span 0..65535. Wider integers and floats are display values:
+ * floats within [0, 1] span that range, anything above it 0..255 (or, past
+ * that, 0..65535 and then 0..max). `name` picks an `.npz` member as in
+ * `npy_read`.
+ */
+export function npy_color_rgba(data: Uint8Array | number[], name: string): NpyColorRgba;
+
+/**
  * Convert a run of whole elements of dtype `descr` to f32.
  */
 export function npy_convert(descr: string, body: Uint8Array | number[]): Float32Array;
@@ -1120,6 +1145,8 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_e57imageresult_free: (a: number, b: number) => void;
     readonly __wbg_e57scanjobresult_free: (a: number, b: number) => void;
+    readonly __wbg_get_npycolorrgba_height: (a: number) => number;
+    readonly __wbg_get_npycolorrgba_width: (a: number) => number;
     readonly __wbg_isosurfacemesh_free: (a: number, b: number) => void;
     readonly __wbg_lascolorbytes_free: (a: number, b: number) => void;
     readonly __wbg_lasrangeresult_free: (a: number, b: number) => void;
@@ -1127,6 +1154,7 @@ export interface InitOutput {
     readonly __wbg_lidarscanresult_free: (a: number, b: number) => void;
     readonly __wbg_meshresult_free: (a: number, b: number) => void;
     readonly __wbg_npyarrayresult_free: (a: number, b: number) => void;
+    readonly __wbg_npycolorrgba_free: (a: number, b: number) => void;
     readonly __wbg_nrrdvolume_free: (a: number, b: number) => void;
     readonly __wbg_objresult_free: (a: number, b: number) => void;
     readonly __wbg_objstream_free: (a: number, b: number) => void;
@@ -1135,6 +1163,8 @@ export interface InitOutput {
     readonly __wbg_plyvertexstream_free: (a: number, b: number) => void;
     readonly __wbg_pointcloudresult_free: (a: number, b: number) => void;
     readonly __wbg_registrationresult_free: (a: number, b: number) => void;
+    readonly __wbg_set_npycolorrgba_height: (a: number, b: number) => void;
+    readonly __wbg_set_npycolorrgba_width: (a: number, b: number) => void;
     readonly __wbg_stlstream_free: (a: number, b: number) => void;
     readonly __wbg_stonexcolourresult_free: (a: number, b: number) => void;
     readonly __wbg_stonexcoloursession_free: (a: number, b: number) => void;
@@ -1225,6 +1255,7 @@ export interface InitOutput {
     readonly meshresult_take_positions: (a: number) => [number, number];
     readonly meshresult_triangle_count: (a: number) => number;
     readonly meshresult_vertex_count: (a: number) => number;
+    readonly npy_color_rgba: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly npy_convert: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly npy_inspect: (a: number, b: number) => [number, number, number, number];
     readonly npy_layout: (a: number, b: number, c: number) => [number, number, number, number];
@@ -1235,6 +1266,7 @@ export interface InitOutput {
     readonly npyarrayresult_take_colors: (a: number) => [number, number];
     readonly npyarrayresult_take_intensity: (a: number) => [number, number];
     readonly npyarrayresult_take_values: (a: number) => [number, number];
+    readonly npycolorrgba_take_rgba: (a: number) => [number, number];
     readonly nrrdvolume_channels: (a: number) => number;
     readonly nrrdvolume_ijk_to_world: (a: number) => [number, number];
     readonly nrrdvolume_metadata_json: (a: number) => [number, number];

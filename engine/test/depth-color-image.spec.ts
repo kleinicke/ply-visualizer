@@ -135,3 +135,31 @@ test('PFM and EXR colour images are encoded to sRGB', async ({ page }) => {
   expect(result.size).toMatch(/^\d+x\d+$/);
   expect(result.colored).toBeGreaterThan(0);
 });
+
+/** A NumPy v1 file the way numpy writes it, header padded to 64 bytes. */
+function npy(descr: string, shape: number[], body: Buffer) {
+  const dims = shape.length === 1 ? `${shape[0]},` : shape.join(', ');
+  let header = `{'descr': '${descr}', 'fortran_order': False, 'shape': (${dims}), }`;
+  while ((header.length + 11) % 64 !== 0) {
+    header += ' ';
+  }
+  header += '\n';
+  const head = Buffer.alloc(10);
+  head.write('\x93NUMPY', 0, 'latin1');
+  head[6] = 1;
+  head.writeUInt16LE(header.length, 8);
+  return Buffer.concat([head, Buffer.from(header, 'latin1'), body]);
+}
+
+test('NumPy image arrays colour depth files', async ({ page }) => {
+  const hwc = npy('|u1', [1, 2, 3], Buffer.from([255, 0, 0, 0, 128, 255]));
+  expect((await loadColor(page, [...hwc], 'rgb.npy', '', { width: 2, height: 1 }))?.rgba).toEqual([
+    255, 0, 0, 255, 0, 128, 255, 255,
+  ]);
+  const gray = npy('<f4', [1, 2], Buffer.from(new Float32Array([1, 0.5]).buffer));
+  expect((await loadColor(page, [...gray], 'gray.npy', '', { width: 2, height: 1 }))?.rgba).toEqual(
+    [255, 255, 255, 255, 128, 128, 128, 255]
+  );
+  const wrongShape = npy('|u1', [2, 2, 6], Buffer.alloc(24));
+  expect(await loadColor(page, [...wrongShape], 'x.npy', '', { width: 2, height: 2 })).toBeNull();
+});
