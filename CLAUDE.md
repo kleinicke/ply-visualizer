@@ -80,10 +80,12 @@ this repository.
   Mocha output — `| tail -40` to see results. Half of `src/test/suite/` is pure
   logic over engine parsers and needs no VS Code at all; `npm run test:node`
   runs exactly those headless in seconds. Reach for it first, and fall back to
-  `npm test` for the four files that import `vscode` (`extension`,
-  `extensionAdvanced`, `integration`, `pointCloudEditorProviderAdvanced`). Keep
-  the `--ignore` list in the `test:node` script in sync if a new test file
-  imports `vscode`.
+  `npm test` for the files that import `vscode` (`extension`,
+  `extensionAdvanced`, `integration`, `pointCloudEditorProviderAdvanced`,
+  `nativeAgent`, `formatMatrix`). `formatMatrix` opens each committed engine
+  format-matrix fixture in the real custom editor and checks vertex counts
+  against `engine/test/goldens/format-matrix.json`. Keep the `--ignore` list in
+  the `test:node` script in sync if a new test file imports `vscode`.
 - Integration tests and VS Code benchmarks prune old completed downloads from
   `.vscode-test/` after selecting their runtime. They retain that runtime, the
   minimum supported version, the newest cached release, any version still

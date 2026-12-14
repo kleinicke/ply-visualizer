@@ -7,10 +7,13 @@ on:
   push:
   workflow_dispatch:
 
-# A new push to the same branch supersedes the previous run.
+# A new push to the same branch supersedes the previous run, except on shared
+# dev-* branches: several sessions push there within minutes, and cancelling
+# meant no run ever finished. There a running build completes and only the
+# newest waiting push runs after it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/dev-') }}
 
 jobs:
   # Build, static analysis, and the tests that need no browser or VS Code.
