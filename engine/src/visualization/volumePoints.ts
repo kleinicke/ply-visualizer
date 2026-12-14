@@ -1,6 +1,7 @@
 import type { SpatialData } from '../interfaces';
 import type { VolumeData } from '../parsers/nrrdParser';
 import { volumeGreyByteForSlice, type VolumeBrightnessRequest } from './volumePresentation';
+import { buildVolumePointsWasm } from './volumeWasm';
 
 export interface VolumePointsRequest extends VolumeBrightnessRequest {
   threshold: number;
@@ -46,7 +47,8 @@ export function buildVolumePoints(
     for (let j = 0; j < ny; j += sy) {
       for (let i = 0; i < nx; i += sx) {
         const value = volume.samples[i + j * nx + k * nx * ny];
-        if (value < request.threshold) {
+        // NaN is never kept, as the count decides.
+        if (!(value >= request.threshold)) {
           continue;
         }
         const p = point * 3;
@@ -80,6 +82,31 @@ export async function buildVolumePointsAsync(
   const base = request.step ?? [1, 1, 1];
   const maxPoints =
     request.maxPoints === undefined ? Number.POSITIVE_INFINITY : Math.max(1, request.maxPoints);
+  // The Rust kernel: one call instead of timer-sliced layers (a 256^3 volume
+  // took about 0.8 s here). The loop below stays for a build without it.
+  const kernel = await buildVolumePointsWasm(
+    volume.samples,
+    volume.sizes,
+    volume.ijkToWorld,
+    request.threshold,
+    base as [number, number, number],
+    Number.isFinite(maxPoints) ? Math.min(maxPoints, 0xffffffff) : 0,
+    kernelBrightness(volume, request)
+  );
+  if (isCancelled()) {
+    return null;
+  }
+  if (kernel) {
+    request.onProgress?.(1);
+    return packageVolumePoints(
+      volume,
+      request,
+      kernel.step,
+      kernel.positions,
+      kernel.intensity,
+      kernel.colors
+    );
+  }
   let multiplier = 1;
   let count: number | null = 0;
   let step: [number, number, number] = [...base];
@@ -103,7 +130,8 @@ export async function buildVolumePointsAsync(
     for (let j = 0; j < ny; j += sy) {
       for (let i = 0; i < nx; i += sx) {
         const value = volume.samples[i + j * nx + k * nx * ny];
-        if (value < request.threshold) {
+        // NaN is never kept, as the count decides.
+        if (!(value >= request.threshold)) {
           continue;
         }
         const p = point * 3;
@@ -235,4 +263,29 @@ function countPoints(
     }
   }
   return count;
+}
+
+/** The request's presentation as the Rust kernels take it (see `volumeVoxels.ts`). */
+function kernelBrightness(volume: VolumeData, request: VolumePointsRequest) {
+  const mode = request.brightnessMode ?? 'dicom-window';
+  const photometric = (volume.header['photometric interpretation'] ?? '').trim().toUpperCase();
+  return {
+    // The kernels call the whole-volume mode 'volume-auto'.
+    mode: mode === 'volume-range' ? 'volume-auto' : mode,
+    windowCenter: request.windowCenter ?? 0,
+    windowWidth: request.windowWidth ?? 1,
+    sliceRanges:
+      mode === 'slice-auto' && request.sliceRanges
+        ? Float64Array.from(
+            request.sliceRanges.flatMap(range =>
+              range ? [range.min, range.max] : [Number.NaN, Number.NaN]
+            )
+          )
+        : new Float64Array(0),
+    volumeRange:
+      mode === 'volume-range' && request.volumeRange
+        ? Float64Array.from([request.volumeRange.min, request.volumeRange.max])
+        : new Float64Array(0),
+    monochrome1: photometric === 'MONOCHROME1',
+  };
 }

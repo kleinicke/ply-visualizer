@@ -49,7 +49,8 @@ pub use stonex::{
     stonex_decode_frame, stonex_decode_scan, StonexRgbImage, StonexScanPoints, StonexStationSession,
 };
 pub use volume::{
-    build_volume_voxels, extract_isosurface, parse_nrrd, IsosurfaceMesh, NrrdVolume, VoxelMesh,
+    build_volume_points, build_volume_voxels, extract_isosurface, parse_nrrd, IsosurfaceMesh,
+    NrrdVolume, VolumePoints, VoxelMesh,
 };
 
 /// Parsed point cloud, returned to JS. Large buffers are moved out with the

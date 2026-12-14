@@ -235,3 +235,83 @@ export async function buildVolumeVoxelsWasm(
   raw.free?.();
   return mesh;
 }
+
+/* eslint-disable @typescript-eslint/naming-convention -- the wasm-bindgen surface. */
+interface RawVolumePoints {
+  point_count: number;
+  step: Uint32Array;
+  take_positions(): Float32Array;
+  take_colors(): Uint8Array;
+  take_intensity(): Float32Array;
+  free?(): void;
+}
+/* eslint-enable @typescript-eslint/naming-convention */
+
+export interface WasmVolumePoints {
+  positions: Float32Array;
+  colors: Uint8Array;
+  intensity: Float32Array;
+  step: [number, number, number];
+}
+
+/**
+ * One point per retained voxel (`build_volume_points`), or null where the
+ * kernel is missing and the caller keeps its own loop. `maxPoints` 0 is no
+ * limit; the brightness is `buildVolumeVoxelsWasm`'s.
+ */
+export async function buildVolumePointsWasm(
+  samples: ArrayLike<number>,
+  sizes: readonly number[],
+  ijkToWorld: readonly number[],
+  threshold: number,
+  step: readonly [number, number, number],
+  maxPoints: number,
+  brightness: VoxelBrightness
+): Promise<WasmVolumePoints | null> {
+  const wasm = (await loadVolumeWasm()) as
+    | (VolumeWasm & {
+        build_volume_points?(
+          samples: Float32Array,
+          sizes: Uint32Array,
+          ijkToWorld: Float64Array,
+          threshold: number,
+          step: Uint32Array,
+          maxPoints: number,
+          brightnessMode: string,
+          windowCenter: number,
+          windowWidth: number,
+          sliceRanges: Float64Array,
+          volumeRange: Float64Array,
+          monochrome1: boolean
+        ): RawVolumePoints;
+      })
+    | null;
+  if (!wasm || typeof wasm.build_volume_points !== 'function') {
+    return null;
+  }
+  const values = samples instanceof Float32Array ? samples : Float32Array.from(samples);
+  const raw = wasm.build_volume_points(
+    values,
+    Uint32Array.from(sizes),
+    Float64Array.from(ijkToWorld),
+    threshold,
+    Uint32Array.from(step),
+    maxPoints,
+    brightness.mode,
+    brightness.windowCenter,
+    brightness.windowWidth,
+    brightness.sliceRanges,
+    brightness.volumeRange,
+    brightness.monochrome1
+  );
+  try {
+    return {
+      step: Array.from(raw.step) as [number, number, number],
+      positions: raw.take_positions(),
+      colors: raw.take_colors(),
+      intensity: raw.take_intensity(),
+    };
+  } finally {
+    raw.free?.();
+  }
+}

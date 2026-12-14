@@ -508,6 +508,23 @@ export class StreamParser {
 }
 
 /**
+ * Points, their greys and their original sample values.
+ */
+export class VolumePoints {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_colors(): Uint8Array;
+    take_intensity(): Float32Array;
+    take_positions(): Float32Array;
+    readonly point_count: number;
+    /**
+     * The stride actually used: it grows until the points fit `max_points`.
+     */
+    readonly step: Uint32Array;
+}
+
+/**
  * A voxel-shell mesh, ready for a `BufferGeometry`.
  */
 export class VoxelMesh {
@@ -541,6 +558,16 @@ export class VoxelMesh {
  * passes it to `parse_at`, then releases it with `dealloc`.
  */
 export function alloc(len: number): number;
+
+/**
+ * Emit one world-space point for every voxel at or above `threshold`.
+ *
+ * `step` is the starting stride; it is multiplied by 2, 3, ... until the
+ * point count fits `max_points` (0 = no limit), as the TypeScript did, so a
+ * low threshold cannot allocate an unbounded buffer. The brightness arguments
+ * are `build_volume_voxels`'s.
+ */
+export function build_volume_points(samples: Float32Array, sizes: Uint32Array, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, max_points: number, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VolumePoints;
 
 /**
  * Build the exposed shell of every retained voxel.

@@ -508,6 +508,23 @@ export class StreamParser {
 }
 
 /**
+ * Points, their greys and their original sample values.
+ */
+export class VolumePoints {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_colors(): Uint8Array;
+    take_intensity(): Float32Array;
+    take_positions(): Float32Array;
+    readonly point_count: number;
+    /**
+     * The stride actually used: it grows until the points fit `max_points`.
+     */
+    readonly step: Uint32Array;
+}
+
+/**
  * A voxel-shell mesh, ready for a `BufferGeometry`.
  */
 export class VoxelMesh {
@@ -541,6 +558,16 @@ export class VoxelMesh {
  * passes it to `parse_at`, then releases it with `dealloc`.
  */
 export function alloc(len: number): number;
+
+/**
+ * Emit one world-space point for every voxel at or above `threshold`.
+ *
+ * `step` is the starting stride; it is multiplied by 2, 3, ... until the
+ * point count fits `max_points` (0 = no limit), as the TypeScript did, so a
+ * low threshold cannot allocate an unbounded buffer. The brightness arguments
+ * are `build_volume_voxels`'s.
+ */
+export function build_volume_points(samples: Float32Array, sizes: Uint32Array, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, max_points: number, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VolumePoints;
 
 /**
  * Build the exposed shell of every retained voxel.
@@ -888,7 +915,9 @@ export interface InitOutput {
     readonly __wbg_stonexscanpoints_free: (a: number, b: number) => void;
     readonly __wbg_stonexstationsession_free: (a: number, b: number) => void;
     readonly __wbg_streamparser_free: (a: number, b: number) => void;
+    readonly __wbg_volumepoints_free: (a: number, b: number) => void;
     readonly __wbg_voxelmesh_free: (a: number, b: number) => void;
+    readonly build_volume_points: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number];
     readonly build_volume_voxels: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number) => [number, number, number];
     readonly camera_project_points_indexed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
     readonly cloud_position_conditioning: (a: number, b: number, c: number) => number;
@@ -1073,26 +1102,25 @@ export interface InitOutput {
     readonly streamparser_finish: (a: number) => number;
     readonly streamparser_new: (a: number, b: number, c: number, d: number) => number;
     readonly streamparser_push: (a: number, b: number, c: number) => void;
+    readonly volumepoints_point_count: (a: number) => number;
+    readonly volumepoints_step: (a: number) => [number, number];
     readonly voxelmesh_face_count: (a: number) => number;
     readonly voxelmesh_step: (a: number) => [number, number];
     readonly voxelmesh_vertex_count: (a: number) => number;
     readonly voxelmesh_voxel_count: (a: number) => number;
     readonly voxelmesh_voxel_size: (a: number) => [number, number];
+    readonly dealloc: (a: number, b: number) => void;
     readonly meshresult_take_colors: (a: number) => [number, number];
     readonly plyresult_take_colors: (a: number) => [number, number];
     readonly pointcloudresult_take_colors: (a: number) => [number, number];
     readonly stonexcolourresult_take_colours: (a: number) => [number, number];
     readonly stonexpreview_take_rgba: (a: number) => [number, number];
     readonly stonexrgbimage_take_data: (a: number) => [number, number];
+    readonly volumepoints_take_colors: (a: number) => [number, number];
     readonly voxelmesh_take_colors: (a: number) => [number, number];
-    readonly alloc: (a: number) => number;
     readonly stonexrgbimage_height: (a: number) => number;
     readonly stonexrgbimage_width: (a: number) => number;
     readonly stonexstationsession_recolored: (a: number) => number;
-    readonly objresult_vertex_count: (a: number) => number;
-    readonly stonexscanpoints_point_count: (a: number) => number;
-    readonly __wbg_stonexpreview_free: (a: number, b: number) => void;
-    readonly __wbg_stonexrgbimage_free: (a: number, b: number) => void;
     readonly meshresult_take_indices: (a: number) => [number, number];
     readonly meshresult_take_normals: (a: number) => [number, number];
     readonly meshresult_take_positions: (a: number) => [number, number];
@@ -1116,10 +1144,16 @@ export interface InitOutput {
     readonly stonexscanpoints_take_intensity: (a: number) => [number, number];
     readonly stonexscanpoints_take_points_per_column: (a: number) => [number, number];
     readonly stonexscanpoints_take_positions: (a: number) => [number, number];
+    readonly volumepoints_take_intensity: (a: number) => [number, number];
+    readonly volumepoints_take_positions: (a: number) => [number, number];
     readonly voxelmesh_take_indices: (a: number) => [number, number];
     readonly voxelmesh_take_intensity: (a: number) => [number, number];
     readonly voxelmesh_take_positions: (a: number) => [number, number];
-    readonly dealloc: (a: number, b: number) => void;
+    readonly alloc: (a: number) => number;
+    readonly objresult_vertex_count: (a: number) => number;
+    readonly stonexscanpoints_point_count: (a: number) => number;
+    readonly __wbg_stonexpreview_free: (a: number, b: number) => void;
+    readonly __wbg_stonexrgbimage_free: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
