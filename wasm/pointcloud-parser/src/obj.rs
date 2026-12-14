@@ -395,12 +395,33 @@ pub fn parse_obj_native(data: &[u8]) -> Result<ObjResult, String> {
     let estimate = data.len() / 64;
     builder.result.positions.reserve(estimate * 3);
     builder.result.indices.reserve(estimate * 3);
+    // A line ending in a backslash continues on the next one (long face
+    // lists from some exporters). Only those lines are copied.
+    let mut continued: Vec<u8> = Vec::new();
     for line in data.split(|&b| b == b'\n') {
         let line = line.trim_ascii();
-        if line.is_empty() || line[0] == b'#' {
+        if let Some(head) = line.strip_suffix(b"\\") {
+            continued.extend_from_slice(head);
+            continued.push(b' ');
             continue;
         }
-        builder.line_of(line)?;
+        let line = if continued.is_empty() {
+            line
+        } else {
+            continued.extend_from_slice(line);
+            continued.as_slice()
+        };
+        let line = line.trim_ascii();
+        if !line.is_empty() && line[0] != b'#' {
+            builder.line_of(line)?;
+        }
+        continued.clear();
+    }
+    if !continued.is_empty() {
+        let line = continued.trim_ascii();
+        if !line.is_empty() && line[0] != b'#' {
+            builder.line_of(line)?;
+        }
     }
     Ok(builder.finish())
 }
@@ -476,5 +497,13 @@ mod tests {
             parse_obj_native(b"# comment\nv 0 0 0\nvn 0 0 1\nvt 0.5 0.5\nvt 1\n").unwrap();
         assert_eq!(obj.take_normals(), vec![0.0, 0.0, 1.0]);
         assert_eq!(obj.texcoord_count(), 2);
+    }
+    #[test]
+    fn backslash_continues_a_line() {
+        let text = b"v 0 0 0\nv 1 0 0\nv 1 1 0\r\nv 0 1 \\\n  0\nf 1 2 \\\r\n 3 4\n";
+        let mut obj = parse_obj_native(text).unwrap();
+        assert_eq!(obj.vertex_count(), 4);
+        assert_eq!(obj.take_positions()[9..], [0.0, 1.0, 0.0]);
+        assert_eq!(obj.take_indices(), vec![0, 1, 2, 0, 2, 3]);
     }
 }

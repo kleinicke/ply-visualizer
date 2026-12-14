@@ -1511,22 +1511,32 @@ export class StonexX3aParser {
     });
 
     markPhase('point decode');
+    let geometryDelivery: Promise<void> | null = null;
     if (onGeometryReady) {
       counters.geometryReadyMs = performance.now() - startedAt;
       // The same shape the call returns, minus colour: positions, intensity and
-      // the scan ranges are all final by now.
-      await onGeometryReady(
-        buildResult({
-          colors: null,
-          rawColors: null,
-          frameIndices: null,
-          colorCalibration: undefined,
-          photographicallyColoredPoints: 0,
-          stationSources: null,
-          cameraFrames: [],
-        })
+      // the scan ranges are all final by now. Colouring does not wait for the
+      // handover: in VS Code, posting 42M points to the webview took 1.7 s of
+      // the extension host's time while the colour workers sat idle. The pass
+      // below only reads positions (shared views, or copies it makes), and the
+      // delivery is awaited before the coloured result is returned, so the
+      // caller still sees geometry strictly before colour.
+      geometryDelivery = Promise.resolve(
+        onGeometryReady(
+          buildResult({
+            colors: null,
+            rawColors: null,
+            frameIndices: null,
+            colorCalibration: undefined,
+            photographicallyColoredPoints: 0,
+            stationSources: null,
+            cameraFrames: [],
+          })
+        )
       );
-      markPhase('geometry delivery');
+      // Observed here so a failed handover cannot surface as an unhandled
+      // rejection while colouring runs; the await below still rethrows it.
+      geometryDelivery.catch(() => undefined);
     }
 
     // Rust colour pass. Points, raw planes and frame descriptions cross once;
@@ -1713,6 +1723,10 @@ export class StonexX3aParser {
     }
     const cameraMetadata = cameraFrames.map(frame => cameraFrameMetadata(data, frame));
     markPhase(`camera previews (${cameraFrames.length})`);
+    if (geometryDelivery) {
+      await geometryDelivery;
+      markPhase('geometry delivery (overlapped)');
+    }
 
     const result = buildResult({
       colors,
