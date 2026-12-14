@@ -3632,7 +3632,7 @@ function parse_obj(data) {
 exports.parse_obj = parse_obj;
 
 /**
- * Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
+ * Parse an OFF mesh (Geomview `[ST][C][N][4]OFF`; text or `BINARY`).
  *
  * # Errors
  * Rejects a malformed header, counts, vertex row or face with the message the

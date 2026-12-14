@@ -630,7 +630,7 @@ fn color_channel(value: f64) -> u8 {
     }
 }
 
-/// Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
+/// Parse an OFF mesh (Geomview `[ST][C][N][4]OFF`; text or `BINARY`).
 ///
 /// # Errors
 /// Rejects a malformed header, counts, vertex row or face with the message the
@@ -640,11 +640,75 @@ pub fn parse_off(data: &[u8]) -> Result<MeshResult, JsValue> {
     parse_off_native(data).map_err(|message| JsValue::from_str(&message))
 }
 
-/// What an OFF header declares.
-struct OffHeader {
-    variant: &'static str,
+/// The columns Geomview's `[ST][C][N][4]OFF` keyword declares for each vertex
+/// row: `x y z [w] [nx ny nz] [r g b [a]] [s t]`.
+#[derive(Clone)]
+struct OffVariant {
+    name: String,
     has_colors: bool,
     has_normals: bool,
+    /// `4OFF`: a homogeneous `w` follows `z`, and the position is `xyz / w`.
+    homogeneous: bool,
+    /// `STOFF`: texture coordinates end each row (read past, not shown).
+    has_texture: bool,
+}
+
+impl OffVariant {
+    /// The variant a header keyword names, `Ok(None)` for something that is
+    /// not an OFF keyword, or an error for `nOFF`, whose dimension is not 3.
+    fn parse(keyword: &str) -> Result<Option<OffVariant>, String> {
+        let Some(prefix) = keyword
+            .len()
+            .checked_sub(3)
+            .filter(|&at| keyword.is_char_boundary(at) && keyword[at..].eq_ignore_ascii_case("OFF"))
+            .map(|at| &keyword[..at])
+        else {
+            return Ok(None);
+        };
+        // Case matters for one letter only: `n` (any dimension) against `N`
+        // (normals).
+        if prefix.ends_with('n') {
+            return Err(format!(
+                "OFF file: \"{keyword}\" declares a vertex dimension other than 3, which is not supported"
+            ));
+        }
+        let mut rest = prefix.to_ascii_uppercase();
+        let has_texture = rest.starts_with("ST");
+        if has_texture {
+            rest.drain(..2);
+        }
+        let homogeneous = rest.ends_with('4');
+        if homogeneous {
+            rest.pop();
+        }
+        let (has_colors, has_normals) = match rest.as_str() {
+            "" => (false, false),
+            "C" => (true, false),
+            "N" => (false, true),
+            "CN" | "NC" => (true, true),
+            _ => return Ok(None),
+        };
+        Ok(Some(OffVariant {
+            name: keyword.to_ascii_uppercase(),
+            has_colors,
+            has_normals,
+            homogeneous,
+            has_texture,
+        }))
+    }
+
+    /// Floats per vertex row in the binary form, where colours are RGBA.
+    fn binary_floats(&self) -> usize {
+        3 + usize::from(self.homogeneous)
+            + if self.has_normals { 3 } else { 0 }
+            + if self.has_colors { 4 } else { 0 }
+            + if self.has_texture { 2 } else { 0 }
+    }
+}
+
+/// What an OFF header declares.
+struct OffHeader {
+    variant: OffVariant,
     vertex_count: usize,
     face_count: usize,
 }
@@ -655,36 +719,35 @@ fn display_count(value: Option<i64>) -> String {
 
 /// The variant a text OFF's first data line names, and its counts when the
 /// writer put them on that line too.
-type OffFirstLine = (&'static str, bool, bool, Option<Vec<Option<i64>>>);
+type OffFirstLine = (OffVariant, Option<Vec<Option<i64>>>);
 
 fn parse_off_first_line(line: &[u8]) -> Result<OffFirstLine, String> {
     let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
-    let first = String::from_utf8_lossy(line).to_uppercase();
+    let first = String::from_utf8_lossy(line);
     let first_tokens: Vec<&str> = first.split_whitespace().collect();
+    let invalid = || {
+        format!(
+            "Invalid OFF file: expected OFF header, got \"{}\"",
+            first.to_uppercase()
+        )
+    };
     // Some writers put the counts on the header line itself.
     if first_tokens.len() != 1 && first_tokens.len() < 4 {
-        return Err(format!(
-            "Invalid OFF file: expected OFF header, got \"{first}\""
-        ));
+        return Err(invalid());
     }
-    let (variant, has_colors, has_normals) = match first_tokens.first().copied() {
-        Some("OFF") => ("OFF", false, false),
-        Some("COFF") => ("COFF", true, false),
-        Some("NOFF") => ("NOFF", false, true),
-        Some("CNOFF") => ("CNOFF", true, true),
-        _ => {
-            return Err(format!(
-                "Invalid OFF file: expected OFF header, got \"{first}\""
-            ))
-        }
-    };
+    let variant = first_tokens
+        .first()
+        .map(|keyword| OffVariant::parse(keyword))
+        .transpose()?
+        .flatten()
+        .ok_or_else(invalid)?;
     let counts = (first_tokens.len() >= 4).then(|| {
         first_tokens[1..4]
             .iter()
             .map(|t| parse_int_prefix(t.as_bytes()))
             .collect()
     });
-    Ok((variant, has_colors, has_normals, counts))
+    Ok((variant, counts))
 }
 
 fn parse_off_counts(line: &[u8]) -> Result<Vec<Option<i64>>, String> {
@@ -708,11 +771,7 @@ fn float3(parts: &[&[u8]], at: usize) -> [f32; 3] {
 /// rows; anything after the last face is ignored.
 enum OffPhase {
     Header,
-    Counts {
-        variant: &'static str,
-        has_colors: bool,
-        has_normals: bool,
-    },
+    Counts(OffVariant),
     Body,
 }
 
@@ -792,26 +851,19 @@ impl OffText {
         self.seen += 1;
         match self.phase {
             OffPhase::Header => {
-                let (variant, has_colors, has_normals, counts) = parse_off_first_line(content)?;
+                let (variant, counts) = parse_off_first_line(content)?;
                 match counts {
-                    Some(counts) => self.begin_body(variant, has_colors, has_normals, &counts),
+                    Some(counts) => self.begin_body(variant, &counts),
                     None => {
-                        self.phase = OffPhase::Counts {
-                            variant,
-                            has_colors,
-                            has_normals,
-                        };
+                        self.phase = OffPhase::Counts(variant);
                         Ok(())
                     }
                 }
             }
-            OffPhase::Counts {
-                variant,
-                has_colors,
-                has_normals,
-            } => {
+            OffPhase::Counts(ref variant) => {
                 let counts = parse_off_counts(content)?;
-                self.begin_body(variant, has_colors, has_normals, &counts)
+                let variant = variant.clone();
+                self.begin_body(variant, &counts)
             }
             OffPhase::Body => {
                 let header = self.header.as_ref().expect("body after header");
@@ -826,13 +878,7 @@ impl OffText {
         }
     }
 
-    fn begin_body(
-        &mut self,
-        variant: &'static str,
-        has_colors: bool,
-        has_normals: bool,
-        counts: &[Option<i64>],
-    ) -> Result<(), String> {
+    fn begin_body(&mut self, variant: OffVariant, counts: &[Option<i64>]) -> Result<(), String> {
         let (Some(vertices), Some(faces)) = (counts[0], counts[1]) else {
             return Err(format!(
                 "OFF file: invalid counts - vertices: {}, faces: {}",
@@ -840,10 +886,9 @@ impl OffText {
                 display_count(counts[1])
             ));
         };
+        let (has_colors, has_normals) = (variant.has_colors, variant.has_normals);
         let header = OffHeader {
             variant,
-            has_colors,
-            has_normals,
             vertex_count: vertices.max(0) as usize,
             face_count: faces.max(0) as usize,
         };
@@ -871,14 +916,16 @@ impl OffText {
     /// buffers the viewer built from the old vertex objects.
     fn vertex(&mut self, content: &[u8], row: usize) -> Result<(), String> {
         let header = self.header.as_ref().expect("vertex after header");
-        let (normal_at, color_at, needed) = match (header.has_normals, header.has_colors) {
-            (true, false) => (Some(3), None, 6),
-            (true, true) => (Some(3), Some(6), 9),
-            (false, true) => (None, Some(3), 6),
-            (false, false) => (None, None, 3),
-        };
-        // The first nine tokens (the most a row uses) and how many there are.
-        let mut parts = [&[][..]; 9];
+        let variant = &header.variant;
+        let position_len = 3 + usize::from(variant.homogeneous);
+        let normal_at = variant.has_normals.then_some(position_len);
+        let color_at = variant
+            .has_colors
+            .then_some(position_len + if variant.has_normals { 3 } else { 0 });
+        let needed = color_at.or(normal_at).map_or(position_len, |at| at + 3);
+        let homogeneous = variant.homogeneous;
+        // The first ten tokens (the most a row uses) and how many there are.
+        let mut parts = [&[][..]; 10];
         let mut count = 0usize;
         for token in tokens(content) {
             if let Some(slot) = parts.get_mut(count) {
@@ -886,13 +933,20 @@ impl OffText {
             }
             count += 1;
         }
-        if count < 3 {
+        if count < position_len {
             return Err(format!(
-                "OFF file: invalid vertex at line {} - expected at least 3 coordinates, got {count}",
+                "OFF file: invalid vertex at line {} - expected at least {position_len} coordinates, got {count}",
                 row + 1
             ));
         }
-        self.mesh.positions.extend(float3(&parts, 0));
+        let mut position = float3(&parts, 0);
+        if homogeneous {
+            let w = parse_float_prefix(parts[3]) as f32;
+            if w != 0.0 && w.is_finite() {
+                position = position.map(|v| v / w);
+            }
+        }
+        self.mesh.positions.extend(position);
         let complete = count >= needed;
         if let Some(at) = normal_at {
             self.mesh.normals.extend(if complete {
@@ -1006,7 +1060,7 @@ impl OffText {
         let comment_json: Vec<String> = self.comments.iter().map(|c| json_string(c)).collect();
         mesh.metadata = format!(
             "{{\"variant\":\"{}\",\"comments\":[{}]}}",
-            header.variant,
+            header.variant.name,
             comment_json.join(",")
         );
         Ok(mesh)
@@ -1059,7 +1113,7 @@ fn split_vertices_by_triangle_color(mesh: &mut MeshResult, colors: &[[u8; 3]]) {
 
 /// The variant, colour and normal flags and header length of Geomview's
 /// binary OFF, or None for the text form.
-fn off_binary_header(data: &[u8]) -> Option<(String, bool, bool, usize)> {
+fn off_binary_header(data: &[u8]) -> Option<(OffVariant, usize)> {
     let line_end = data.iter().take(64).position(|&b| b == b'\n')?;
     let first = String::from_utf8_lossy(&data[..line_end]).to_uppercase();
     let mut words = first.split_whitespace();
@@ -1067,22 +1121,21 @@ fn off_binary_header(data: &[u8]) -> Option<(String, bool, bool, usize)> {
     if words.next() != Some("BINARY") || words.next().is_some() {
         return None;
     }
-    let (has_colors, has_normals) = match variant {
-        "OFF" => (false, false),
-        "COFF" => (true, false),
-        "NOFF" => (false, true),
-        "CNOFF" | "NCOFF" => (true, true),
-        _ => return None,
-    };
-    Some((variant.to_string(), has_colors, has_normals, line_end))
+    // The original case, so that `nOFF` is not read as `NOFF`.
+    let original = String::from_utf8_lossy(&data[..line_end]);
+    let keyword = original.split_whitespace().next()?;
+    debug_assert!(keyword.eq_ignore_ascii_case(variant));
+    let variant = OffVariant::parse(keyword).ok().flatten()?;
+    Some((variant, line_end))
 }
 
-/// Geomview's binary OFF: an `[C][N]OFF BINARY` line, then big-endian i32
+/// Geomview's binary OFF: an `[ST][C][N][4]OFF BINARY` line, then big-endian i32
 /// counts, f32 vertex rows (position, normal, RGBA colour as the variant
 /// declares) and faces of `n, i0..in-1, colour count, colours...`. Returns
 /// None for the text form.
 fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
-    let (variant, has_colors, has_normals, line_end) = off_binary_header(data)?;
+    let (variant, line_end) = off_binary_header(data)?;
+    let (has_colors, has_normals) = (variant.has_colors, variant.has_normals);
     Some((|| {
         let body = &data[line_end + 1..];
         let mut at = 0usize;
@@ -1099,8 +1152,7 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
         let (Some(vertex_count), Some(face_count)) = (vertex_count, face_count) else {
             return Err("OFF BINARY file: negative vertex or face count".into());
         };
-        let floats_per_vertex =
-            3 + if has_normals { 3 } else { 0 } + if has_colors { 4 } else { 0 };
+        let floats_per_vertex = variant.binary_floats();
         let remaining = body.len() / 4;
         if vertex_count
             .checked_mul(floats_per_vertex)
@@ -1119,13 +1171,21 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
             indices: Vec::with_capacity(face_count.min(remaining / 5) * 3),
             has_normals,
             has_colors,
-            metadata: format!("{{\"variant\":\"{variant} BINARY\",\"comments\":[]}}"),
+            metadata: format!(
+                "{{\"variant\":\"{} BINARY\",\"comments\":[]}}",
+                variant.name
+            ),
         };
         let float = |at: &mut usize| word(at).map(f32::from_be_bytes);
         for _ in 0..vertex_count {
-            for _ in 0..3 {
-                mesh.positions.push(float(&mut at)?);
+            let mut position = [float(&mut at)?, float(&mut at)?, float(&mut at)?];
+            if variant.homogeneous {
+                let w = float(&mut at)?;
+                if w != 0.0 && w.is_finite() {
+                    position = position.map(|v| v / w);
+                }
             }
+            mesh.positions.extend(position);
             if has_normals {
                 for _ in 0..3 {
                     mesh.normals.push(float(&mut at)?);
@@ -1143,6 +1203,10 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
                         mesh.colors.push(scaled as u8);
                     }
                 }
+            }
+            if variant.has_texture {
+                float(&mut at)?;
+                float(&mut at)?;
             }
         }
         let mut polygon: Vec<u32> = Vec::with_capacity(16);
@@ -1548,6 +1612,41 @@ mod tests {
         assert_eq!(mesh.triangle_count(), 1);
         assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
         assert!(parse_off_native(b"OFF 3 1\n").is_err());
+    }
+
+    #[test]
+    fn off_reads_texture_and_homogeneous_columns() {
+        let text = b"STCOFF\n3 1 0\n0 0 0 255 0 0 255 0.5 0.5\n1 0 0 0 255 0 255 1 0\n0 1 0 0 0 255 255 0 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        assert!(mesh.metadata_json().contains("\"variant\":\"STCOFF\""));
+        let text = b"4OFF\n3 1 0\n0 0 0 1\n2 0 0 2\n0 4 0 2\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(
+            mesh.take_positions(),
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+        );
+        let text = b"N4OFF\n3 1 0\n0 0 0 1 0 0 1\n2 0 0 2 0 0 1\n0 4 0 2 0 0 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_normals()[..3], [0.0, 0.0, 1.0]);
+        let error = parse_off_native(b"nOFF\n4\n1 0 0\n0 0 0 0\n")
+            .err()
+            .unwrap();
+        assert!(error.contains("dimension other than 3"), "{error}");
+        assert!(parse_off_native(b"XOFF\n1 0 0\n0 0 0\n").is_err());
+    }
+
+    #[test]
+    fn binary_off_reads_texture_and_homogeneous_columns() {
+        let f = |v: f32| v.to_bits();
+        let mut words = vec![3, 1, 0];
+        for (x, y) in [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)] {
+            words.extend([f(x), f(y), f(0.0), f(2.0), f(0.25), f(0.75)]);
+        }
+        words.extend([3, 0, 1, 2, 0]);
+        let mut mesh = parse_off_native(&off_binary("ST4OFF BINARY\n", &words)).unwrap();
+        assert_eq!(mesh.take_positions()[3..6], [1.0, 0.0, 0.0]);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2]);
     }
 
     #[test]

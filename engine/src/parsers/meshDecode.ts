@@ -94,7 +94,8 @@ export interface StlMesh extends WasmMesh {
 }
 
 export interface OffMesh extends WasmMesh {
-  offVariant: 'OFF' | 'COFF' | 'NOFF' | 'CNOFF';
+  /** Geomview's `[ST][C][N][4]OFF` keyword, plus ` BINARY` for that form. */
+  offVariant: string;
   comments: string[];
 }
 
@@ -217,7 +218,7 @@ function decodeMeshUnwrapped<K extends MeshKind>(
   }
   return {
     ...mesh,
-    offVariant: metadata.variant as OffMesh['offVariant'],
+    offVariant: metadata.variant,
     comments: (metadata.comments as string[]) ?? [],
   } as DecodedMesh<K>;
 }
