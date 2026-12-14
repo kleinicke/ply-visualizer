@@ -25,8 +25,10 @@ async function renderWelcome(scratch) {
     return file;
   };
   const state = 'src/state/ui.svelte.js';
-  write(
-    state,
+  // Written as .mjs: the engine package is CommonJS, so a .js file of ESM
+  // makes Node warn and reparse it.
+  const stateModule = write(
+    `${state.slice(0, -3)}.mjs`,
     compileModule(fs.readFileSync(path.join(engine, state), 'utf8'), {
       filename: state,
       generate: 'server',
@@ -38,11 +40,11 @@ async function renderWelcome(scratch) {
     generate: 'server',
     css: 'external',
     dev: false,
-  }).js.code.replace(/(['"])\.\.\/state\/ui\.svelte\1/, "'../state/ui.svelte.js'");
+  }).js.code.replace(/(['"])\.\.\/state\/ui\.svelte\1/, "'../state/ui.svelte.mjs'");
   const entry = write(`${component}.mjs`, compiled);
   // The page shows the welcome until a file arrives; the server copy of the
   // state starts hidden like the client's, so open it for this render.
-  const { uiState } = await import(pathToFileURL(path.join(scratch, state)).href);
+  const { uiState } = await import(pathToFileURL(stateModule).href);
   uiState.showWelcomeMessage = true;
   const { default: WelcomeMessage } = await import(pathToFileURL(entry).href);
   const noop = () => Promise.resolve();
