@@ -312,6 +312,19 @@ export interface TiffStripPlanInfo {
   fields: Float64Array;
 }
 
+/**
+ * The GDAL_NODATA sentinel of a TIFF's first page (headers only), or
+ * undefined when there is none or the module predates the binding.
+ */
+export async function tiffGdalNodata(bytes: Uint8Array): Promise<number | undefined> {
+  const ok = await initTiffWasm();
+  const wasmApi = getWasmBindgen();
+  if (!ok || typeof wasmApi?.tiff_gdal_nodata !== 'function') {
+    return undefined;
+  }
+  return wasmApi.tiff_gdal_nodata(bytes) ?? undefined;
+}
+
 /** Null when the module is not ready or the file is not a plain strip layout. */
 export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
   const wasmApi = getWasmBindgen();

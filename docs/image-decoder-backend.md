@@ -27,6 +27,9 @@ Local patches to preserve when updating:
   even beside RGB(A). The upstream display selection drops such a channel when
   RGB is present, so an RGBA+Z render projected its red channel. The adapter's
   `decode_exr_fast` and `exr_zip_plan` use these depth variants.
+- `tiff_gdal_nodata` reads the first page's GDAL_NODATA sentinel from the
+  headers; the depth reader drops those pixels. The image viewer reads the same
+  tag from its tag list in TypeScript.
 - `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
   this build never enables JPEG XL.
 

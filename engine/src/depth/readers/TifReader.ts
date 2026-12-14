@@ -1,6 +1,6 @@
 import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata } from '../types';
 import { Rgb24Converter } from './Rgb24Reader';
-import { decodeTiffWasm } from './tiffWasm';
+import { decodeTiffWasm, tiffGdalNodata } from './tiffWasm';
 import { decodeTiffInStrips } from '../depthProjectionPool';
 
 export interface TifDepthConfig {
@@ -31,6 +31,8 @@ export class TifReader implements DepthReader {
   }
 
   async read(arrayBuffer: ArrayBuffer): Promise<DepthReaderResult> {
+    // Headers only, and before the strip pool may take the buffer.
+    const nodata = await tiffGdalNodata(new Uint8Array(arrayBuffer));
     // Large stripped files decode on the projection pool, a run of strips per
     // worker; anything else (or a page without workers) in one call.
     const wasm =
@@ -68,6 +70,18 @@ export class TifReader implements DepthReader {
           )
         : this.extractFirstChannel(data, pixelCount, channels);
 
+    // GDAL_NODATA marks pixels without a measurement (often -9999 or
+    // -3.4e38). Projected as depths they formed a plane far behind, or in
+    // front of, the scene; NaN is what the projection drops.
+    if (nodata !== undefined) {
+      const sentinel = Math.fround(nodata);
+      for (let i = 0; i < depthData.length; i++) {
+        if (depthData[i] === sentinel) {
+          depthData[i] = NaN;
+        }
+      }
+    }
+
     const image: DepthImage = { width, height, data: depthData };
     const meta: DepthMetadata = {
       kind: 'depth',
@@ -75,7 +89,8 @@ export class TifReader implements DepthReader {
       decodeInfo:
         `${width}x${height} ${channels}ch ${wasm.bitsPerSample}bit ` +
         `sampleFormat=${wasm.sampleFormat} compression=${wasm.compression} ` +
-        `predictor=${wasm.predictor}`,
+        `predictor=${wasm.predictor}` +
+        (nodata !== undefined ? ` nodata=${nodata}` : ''),
     };
     return { image, meta };
   }

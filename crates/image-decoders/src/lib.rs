@@ -1137,6 +1137,24 @@ pub fn cfa_safe_bytes(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Borrowed(data)
 }
 
+/// The first page's GDAL_NODATA sentinel (tag 42113, an ASCII number), when
+/// it has a finite one. Reads headers only. `nan` and absent tags are `None`:
+/// NaN samples are already missing data.
+#[cfg(feature = "tiff")]
+#[must_use]
+pub fn tiff_gdal_nodata(data: &[u8]) -> Option<f64> {
+    let bytes = cfa_safe_bytes(data);
+    let mut decoder = Decoder::new(Cursor::new(bytes.as_ref())).ok()?;
+    let text = decoder
+        .get_tag_ascii_string(tiff::tags::Tag::GdalNodata)
+        .ok()?;
+    text.trim()
+        .trim_end_matches('\0')
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
 /// Return the number of top-level image file directories (pages) in a TIFF.
 #[cfg(feature = "tiff")]
 pub fn tiff_page_count(data: &[u8]) -> Result<u32, DecodeError> {

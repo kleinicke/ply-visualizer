@@ -119,3 +119,53 @@ test('a 16-bit RGB depth TIFF packs the high byte of each channel', async ({ pag
     Array.from({ length: 16 }, (_, i) => Math.round(((256 + i + 1) / 1000) * 1e5) / 1e5)
   );
 });
+
+/** Uncompressed 4x4 float32 TIFF with a GDAL_NODATA tag. */
+function nodataTiff(values: number[], nodata: string) {
+  const pixels = Buffer.alloc(64);
+  values.forEach((value, i) => pixels.writeFloatLE(value, i * 4));
+  const text = Buffer.from(`${nodata}\0`, 'latin1');
+  const entries = 11;
+  const ifdOffset = 8;
+  const textOffset = ifdOffset + 2 + entries * 12 + 4;
+  const dataOffset = textOffset + text.length + (text.length % 2);
+  const tags: Array<[number, number, number, number]> = [
+    [256, 3, 1, 4],
+    [257, 3, 1, 4],
+    [258, 3, 1, 32],
+    [259, 3, 1, 1],
+    [262, 3, 1, 1],
+    [273, 4, 1, dataOffset],
+    [277, 3, 1, 1],
+    [278, 3, 1, 4],
+    [279, 4, 1, pixels.length],
+    [339, 3, 1, 3],
+    [42113, 2, text.length, textOffset],
+  ];
+  const head = Buffer.alloc(dataOffset);
+  head.write('II', 0, 'latin1');
+  head.writeUInt16LE(42, 2);
+  head.writeUInt32LE(ifdOffset, 4);
+  head.writeUInt16LE(entries, ifdOffset);
+  tags.forEach(([tag, type, count, value], index) => {
+    const at = ifdOffset + 2 + index * 12;
+    head.writeUInt16LE(tag, at);
+    head.writeUInt16LE(type, at + 2);
+    head.writeUInt32LE(count, at + 4);
+    if (type === 3) {
+      head.writeUInt16LE(value, at + 8);
+    } else {
+      head.writeUInt32LE(value, at + 8);
+    }
+  });
+  text.copy(head, textOffset);
+  return Buffer.concat([head, pixels]);
+}
+
+// GDAL rasters mark missing pixels with a sentinel; projected as depths they
+// formed a plane 9999 m away (negative ones were dropped already). They are dropped like NaN now.
+test('GDAL_NODATA pixels of a depth TIFF are dropped', async ({ page }) => {
+  const values = Array.from({ length: 16 }, (_, i) => (i % 4 === 0 ? 9999 : i));
+  const distances = await depthDistances(page, nodataTiff(values, '9999'));
+  expect(distances).toEqual([1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15]);
+});

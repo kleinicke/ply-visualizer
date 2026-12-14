@@ -281,6 +281,13 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
         .map_err(js_error)
 }
 
+/// The GDAL_NODATA sentinel of a TIFF's first page, or undefined.
+#[wasm_bindgen]
+#[must_use]
+pub fn tiff_gdal_nodata(data: &[u8]) -> Option<f64> {
+    core::tiff_gdal_nodata(data)
+}
+
 #[wasm_bindgen]
 pub fn tiff_page_count(data: &[u8]) -> Result<u32, JsValue> {
     prepare();

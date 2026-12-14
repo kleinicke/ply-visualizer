@@ -1859,6 +1859,19 @@ let wasm_bindgen = (function(exports) {
     exports.project_depth_inspection = project_depth_inspection;
 
     /**
+     * The GDAL_NODATA sentinel of a TIFF's first page, or undefined.
+     * @param {Uint8Array | number[]} data
+     * @returns {number | undefined}
+     */
+    function tiff_gdal_nodata(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.tiff_gdal_nodata(ptr0, len0);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    exports.tiff_gdal_nodata = tiff_gdal_nodata;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {number}
      */
