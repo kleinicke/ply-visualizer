@@ -11,15 +11,24 @@ export async function runCadInBrowserWorker(
   script: string,
   wasmBinary: ArrayBuffer,
   bytes: Uint8Array,
-  format: CadFormat
+  format: CadFormat,
+  /**
+   * A host worker that evaluates the code it is sent first, for hosts whose
+   * page CSP forbids eval (a blob worker inherits it). See the JetBrains
+   * plugin's cad-worker.js.
+   */
+  hostWorkerUrl?: string
 ): Promise<CadResult> {
-  const url = URL.createObjectURL(
-    new Blob([script, '\n', cadWorkerSource], { type: 'text/javascript' })
-  );
+  const url = hostWorkerUrl
+    ? undefined
+    : URL.createObjectURL(new Blob([script, '\n', cadWorkerSource], { type: 'text/javascript' }));
   let worker: Worker | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    worker = new Worker(url);
+    worker = new Worker(url ?? hostWorkerUrl!);
+    if (!url) {
+      worker.postMessage({ code: script + '\n' + cadWorkerSource });
+    }
     const activeWorker = worker;
     return await new Promise<CadResult>((resolve, reject) => {
       timeout = setTimeout(
@@ -43,6 +52,8 @@ export async function runCadInBrowserWorker(
   } finally {
     clearTimeout(timeout);
     worker?.terminate();
-    URL.revokeObjectURL(url);
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
   }
 }

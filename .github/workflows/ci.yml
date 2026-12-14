@@ -121,6 +121,15 @@ jobs:
         run: npm exec -- playwright test --project=load-time --workers=1
         working-directory: engine
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # The same matrix through the JetBrains plugin's real Java viewer server.
+      - name: Format matrix in the JetBrains host
+        run: node jetbrains/scripts/format-matrix.mjs
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
