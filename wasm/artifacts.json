@@ -144,15 +144,16 @@
     "wasm/pointcloud-parser/src/volume/tables.rs": "6f2f080c8e628816e9a6756e74aae22b5701730d5885de642be3e3030d9b1996",
     "wasm/pointcloud-parser/src/volume/voxels.rs": "fbbbca3fa29a2b896c64dcc43d058112c73f9954ae965ca9e2a60a68a80fc56e",
     "wasm/tiff-decoder/Cargo.lock": "0dee7c58f18617526c78315bf341ccaddd965fb7c9d6d033d9a74c6c1a0c2f8d",
-    "wasm/tiff-decoder/Cargo.toml": "b65788183d005cb695bfc43457b240d7fad8f82929a43fcdccfe45c139c6c257",
+    "wasm/tiff-decoder/Cargo.toml": "16e320541d1c61003ac42f86596072e581e79603711abb913109b239776d41b2",
+    "wasm/tiff-decoder/src/color_image.rs": "34825fc5e3795e4b83ad9e7d4ed91952c2e8353d6b455581e1398f1ccb6d10bf",
     "wasm/tiff-decoder/src/decoder_bindings.rs": "faad3b5a12e6b6fb5532cf3c357f8fb3b756c9de1f5a3570d18319f0d307c8f7",
     "wasm/tiff-decoder/src/depth_camera.rs": "c71a0042bac35218cbe42a365c6aba5fb7b08f7fc77ab3ae38c4d48bd5f76fbf",
     "wasm/tiff-decoder/src/depth_raster.rs": "fd191e7e87706da008b84d34eb198735c6c04de396becef8cc7809d2204f9940",
-    "wasm/tiff-decoder/src/lib.rs": "65dfed711980dc5016d65cd5c6ee77d45568f2d71c12502f436931f72dc3c33e"
+    "wasm/tiff-decoder/src/lib.rs": "876df75232d31b81bd1d0577215a9af1b4f1304afbd8c992477e0dc7e85b6b30"
   },
   "outputs": {
-    "engine/media/wasm/tiff_wasm.js": "6d9374f81409a029c42d8fc01a0b417eb9489284eea5eb2e7ca97e99f27384d9",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "29df53b8ce2ba14c25073bacb9f10c60afe92fb54e5f50e17a03436ad2c7bcce",
+    "engine/media/wasm/tiff_wasm.js": "82e9b6befd25df89eb87954c52be05ae7513d7453af30f381fe321dc91d33abb",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "d2597bf03694093015bb742e73e69aac86840ebe19e3f2752f67ee68f504a1a1",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "6fa5ef5d47fb9e05c12f97d247415cd7bad0bdac46ff9e3ea90975ca574af1c3",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "25e555cfb82a87c652a8e5aef921e5bc859e0c7798338038be35c4bdfffa0564",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "ae788283d05428b355d13e8ed3e07baef1bf6648492b8b892382db28a9a3de58",

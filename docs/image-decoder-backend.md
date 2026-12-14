@@ -10,9 +10,11 @@ The crate owns format parsing, decompression, predictors, decoded samples,
 demosaicing, and decoder statistics. JavaScript bindings and 3D-specific depth
 and camera operations remain in `wasm/tiff-decoder`.
 
-The 3D adapter enables `tiff`, `exr`, `png`, `pfm`, and `codec-webp`. WebP stays
-in this build to preserve existing TIFF support: this viewer does not use the
-image viewer's lazy heavy-codec retry path. JPEG XR remains disabled.
+The 3D adapter enables `tiff`, `exr`, `png`, `pfm`, `netpbm` and `codec-webp`.
+NetPBM serves colour images for depth files (`decode_netpbm_rgba`), which the
+browser cannot decode itself. WebP stays in this build to preserve existing TIFF
+support: this viewer does not use the image viewer's lazy heavy-codec retry
+path. JPEG XR remains disabled.
 
 Local patches to preserve when updating:
 
