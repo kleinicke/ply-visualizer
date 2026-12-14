@@ -11,6 +11,7 @@
 // relative request itself always resolves to a real module, so a missed build
 // mapping cannot turn into an activation-time missing-module stub.
 import { loadRegistrationWasm } from '../registration/wasmLoader';
+import type { PositionBounds } from '../visualization/positionBounds';
 
 export interface StonexColourSession {
   colour_scan(
@@ -79,6 +80,8 @@ export interface StonexWasm {
     take_intensity(): Float32Array;
     take_column_azimuths(): Float64Array;
     take_points_per_column(): Uint32Array;
+    /** Box, centre and radius as `positionBounds` computes them; empty if unknown. */
+    bounds?(): Float64Array;
     free?(): void;
   };
   stonex_decode_scan_known_layout(
@@ -299,6 +302,25 @@ export interface StonexDecodeScanResult {
   placed?: boolean;
   azimuths: Float64Array;
   counts: Uint32Array;
+  /** The decoded positions' `positionBounds`, when the decoder could promise them. */
+  bounds?: PositionBounds;
+}
+
+/** `StonexScanPoints.bounds()` as `PositionBounds`, or undefined when it has none. */
+function decodedBounds(
+  decoded: ReturnType<StonexWasm['stonex_decode_scan']>
+): PositionBounds | undefined {
+  const b = decoded.bounds?.();
+  if (!b || b.length !== 10) {
+    return undefined;
+  }
+  return {
+    min: [b[0], b[1], b[2]],
+    max: [b[3], b[4], b[5]],
+    center: [b[6], b[7], b[8]],
+    radius: b[9],
+    count: decoded.point_count,
+  };
 }
 
 /** Decodes scans concurrently, or returns null so the caller decodes them itself. */
@@ -322,6 +344,8 @@ export function runStonexDecodeScanJob(
     job.validPoints
   );
   try {
+    // Before take_positions, which leaves the decoder without them.
+    const bounds = decodedBounds(decoded);
     const positions = decoded.take_positions();
     const intensity = decoded.take_intensity();
     const azimuths = decoded.take_column_azimuths();
@@ -340,9 +364,10 @@ export function runStonexDecodeScanJob(
         placed: true,
         azimuths,
         counts,
+        bounds,
       };
     }
-    return { positions, intensity, azimuths, counts };
+    return { positions, intensity, azimuths, counts, bounds };
   } finally {
     decoded.free?.();
   }
