@@ -415,6 +415,9 @@ export async function loadDocumentContent(
         scalarFields: cloud.scalarFields,
         useTypedArrays: true,
         sourceOrigin: Array.from(cloud.sourceOrigin) as [number, number, number],
+        // The decoder's box over these (origin-relative) positions, so the
+        // webview takes one bounds pass instead of two (boundsFromDecoder).
+        positionBox: Array.from(cloud.bbox),
         metadata: cloud.metadata,
       }));
       host.logPerf(
