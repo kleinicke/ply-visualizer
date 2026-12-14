@@ -604,6 +604,7 @@ fn display_count(value: Option<i64>) -> String {
 type OffFirstLine = (&'static str, bool, bool, Option<Vec<Option<i64>>>);
 
 fn parse_off_first_line(line: &[u8]) -> Result<OffFirstLine, String> {
+    let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
     let first = String::from_utf8_lossy(line).to_uppercase();
     let first_tokens: Vec<&str> = first.split_whitespace().collect();
     // Some writers put the counts on the header line itself.
