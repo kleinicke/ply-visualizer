@@ -1231,6 +1231,52 @@ mod tests {
     }
 
     #[test]
+    /// Formats 0-10, with extra bytes after the standard fields, LAS and LAZ.
+    fn every_point_format_with_and_without_extra_bytes_decodes() {
+        for format in 0u8..=10 {
+            for extra in [0u16, 6] {
+                for compressed in [false, true] {
+                    let layout = las::point::Format::new(format).unwrap();
+                    let mut builder = Builder::from((1, 4));
+                    builder.point_format = layout;
+                    builder.point_format.extra_bytes = extra;
+                    builder.point_format.is_compressed = compressed;
+                    let header = builder.into_header().unwrap();
+                    let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
+                    for i in 0..3u16 {
+                        writer
+                            .write_point(Point {
+                                x: f64::from(i),
+                                y: 2.0,
+                                z: -1.5,
+                                intensity: 10 * i,
+                                color: layout.has_color.then_some(las::Color::new(65535, 0, 32896)),
+                                gps_time: layout.has_gps_time.then_some(1.0),
+                                nir: layout.has_nir.then_some(7),
+                                waveform: layout.has_waveform.then(Default::default),
+                                extra_bytes: vec![i as u8; usize::from(extra)],
+                                ..Default::default()
+                            })
+                            .unwrap();
+                    }
+                    writer.close().unwrap();
+                    let bytes = writer.into_inner().unwrap().into_inner();
+                    let label = format!("format {format}, extra {extra}, laz {compressed}");
+                    let collection =
+                        parse_las(bytes, "f.las").unwrap_or_else(|_| panic!("{label} failed"));
+                    let scan = collection.scans[0].as_ref().unwrap();
+                    assert_eq!(scan.positions.len(), 9, "{label}");
+                    assert_eq!(scan.intensity, vec![0.0, 10.0, 20.0], "{label}");
+                    assert_eq!(scan.colors.is_empty(), !layout.has_color, "{label}");
+                    if layout.has_color {
+                        assert_eq!(&scan.colors[..3], &[255, 0, 128], "{label}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn decodes_las_and_laz_with_attributes_and_rebased_positions() {
         for compressed in [false, true] {
             let collection = parse_las(las_fixture(compressed), "fixture.las").unwrap();
