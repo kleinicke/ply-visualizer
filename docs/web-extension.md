@@ -9,20 +9,23 @@ registration with the existing Rust/WASM kernels. The desktop host retains its
 Node worker pool and streaming paths.
 
 Web support includes opening files, opening multiple files together, depth
-conversion, ordinary point-cloud alignment, model companion resources, workspace
-sequences, settings, and save dialogs. COLMAP folder opening looks in the
-selected directory, `sparse`, and numbered subdirectories. HTTP downloads
-require a server that permits browser access through CORS. For models with
-separate buffers or textures, open the model and its companion files from a
-workspace; URL downloads retrieve only the selected file.
+conversion, CAD import (STEP, IGES, BREP), ordinary point-cloud alignment, model
+companion resources, workspace sequences, settings, and save dialogs. COLMAP
+folder opening looks in the selected directory, `sparse`, and numbered
+subdirectories. HTTP downloads require a server that permits browser access
+through CORS. For models with separate buffers or textures, open the model and
+its companion files from a workspace; URL downloads retrieve only the selected
+file.
+
+CAD files convert in a worker started by the web extension host. The upstream
+decoder generates JavaScript bindings at runtime, which the webview CSP does not
+allow but the extension host's worker does; the desktop host uses a Node worker
+for the same reason.
 
 Browser limitations:
 
 - Native dataset downloading/extraction and DICOM folder assembly remain desktop
   commands. Open individual supported files or prebuilt volumes in web VS Code.
-- CAD conversion (STEP, IGES, BREP) requires desktop VS Code. The upstream
-  decoder generates JavaScript bindings at runtime, which the webview CSP does
-  not allow. GLB, OBJ, and STL exports work in the browser.
 - Native language-model tools and the archive station recoloring pipeline remain
   desktop integrations. Ordinary point-cloud registration runs in the browser.
 - Browser memory limits apply: the web host transfers whole files, unlike the

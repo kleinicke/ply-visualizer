@@ -8,6 +8,7 @@ import * as vscode from 'vscode';
 import { renderWebviewHtml } from '../webviewHtml';
 import { createWebviewReadyGate } from '../providerHandlers/webviewReadyGate';
 import { readHostMessage } from '../../engine/src/hosts/hostProtocol';
+import { decodeCadInWebHost } from './cad';
 
 interface Viewer {
   panel: vscode.WebviewPanel;
@@ -158,11 +159,6 @@ export class WebPointCloudEditorProvider
         .map(({ name, data }) => ({ name, data }));
       const files = [];
       for (const { uri, name, data } of selected) {
-        if (/\.(step|stp|iges|igs|brep)$/i.test(name)) {
-          throw new Error(
-            'CAD conversion requires desktop VS Code. Export the model as GLB, OBJ or STL to view it here.'
-          );
-        }
         if (isSceneModel(name)) {
           const sourceId = crypto.randomUUID();
           viewer.sources.set(sourceId, uri);
@@ -402,6 +398,23 @@ export class WebPointCloudEditorProvider
                 content: new TextDecoder().decode(data),
               }
         );
+        break;
+      }
+      case 'cadDecodeRequest': {
+        try {
+          const result = await decodeCadInWebHost(
+            this.context.extensionUri,
+            message.bytes,
+            message.format
+          );
+          await post({ type: 'cadDecodeResult', requestId: message.requestId, result });
+        } catch (error) {
+          await post({
+            type: 'cadDecodeResult',
+            requestId: message.requestId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         break;
       }
       case 'modelResourceRequest': {
