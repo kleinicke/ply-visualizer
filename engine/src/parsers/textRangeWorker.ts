@@ -57,6 +57,58 @@ export interface MeshRequest {
   bytes: Uint8Array;
 }
 
+/** Plan a LAS/LAZ split, as the extension host's `lasPlan` job does. */
+export interface LasPlanRequest {
+  type: 'lasPlan';
+  id: number;
+  bytes: Uint8Array;
+  parts: number;
+}
+
+/** One chunk-aligned point range: the header, the tail and its own body bytes. */
+export interface LasRangeRequest {
+  type: 'lasRange';
+  id: number;
+  head: Uint8Array;
+  tail: Uint8Array;
+  body: Uint8Array;
+  job: string;
+  gpsOffset: number;
+}
+
+/** The whole file's 16-bit colours to bytes, decided over every range together. */
+export interface LasColorsRequest {
+  type: 'lasColors';
+  id: number;
+  colors16: Uint16Array;
+  maxColor: number;
+  aboveByte: number;
+}
+
+export interface LasRangePart {
+  positions: Float32Array;
+  colors16: Uint16Array;
+  maxColor: number;
+  colorChannelsAboveByte: number;
+  bounds: Float32Array;
+  intensity: Float32Array;
+  classification: Float32Array;
+  returnNumber: Float32Array;
+  numberOfReturns: Float32Array;
+  scanAngle: Float32Array;
+  gpsTime: Float32Array;
+  userData: Float32Array;
+  pointSourceId: Float32Array;
+}
+
+export type PoolRequest =
+  | TextRangeRequest
+  | PcdRangeRequest
+  | MeshRequest
+  | LasPlanRequest
+  | LasRangeRequest
+  | LasColorsRequest;
+
 export interface TextRangeReply {
   id: number;
   ok: boolean;
@@ -68,6 +120,9 @@ export interface TextRangeReply {
   bbox?: Float32Array;
   part?: PcdRangePart;
   mesh?: unknown;
+  plan?: string;
+  las?: LasRangePart;
+  lasColors?: { colors: Uint8Array; encoding: string };
 }
 
 const workerScope: any = self;
@@ -115,9 +170,41 @@ function parsePcdRange(message: PcdRangeRequest): void {
   workerScope.postMessage({ id: message.id, ok: true, part } satisfies TextRangeReply, transfer);
 }
 
-workerScope.onmessage = async (
-  event: MessageEvent<TextRangeInit | TextRangeRequest | PcdRangeRequest | MeshRequest>
-) => {
+function lasRange(message: LasRangeRequest): void {
+  const raw = wasm.parse_las_range(
+    message.head,
+    message.tail,
+    message.body,
+    message.job,
+    message.gpsOffset
+  );
+  let las: LasRangePart;
+  try {
+    las = {
+      maxColor: raw.max_color,
+      colorChannelsAboveByte: raw.color_channels_above_byte,
+      bounds: raw.bounds(),
+      positions: raw.take_positions(),
+      colors16: raw.take_colors16(),
+      intensity: raw.take_intensity(),
+      classification: raw.take_classification(),
+      returnNumber: raw.take_return_number(),
+      numberOfReturns: raw.take_number_of_returns(),
+      scanAngle: raw.take_scan_angle(),
+      gpsTime: raw.take_gps_time(),
+      userData: raw.take_user_data(),
+      pointSourceId: raw.take_point_source_id(),
+    };
+  } finally {
+    raw.free();
+  }
+  const transfer = Object.values(las)
+    .filter((value): value is Float32Array | Uint16Array => ArrayBuffer.isView(value))
+    .map(array => array.buffer);
+  workerScope.postMessage({ id: message.id, ok: true, las } satisfies TextRangeReply, transfer);
+}
+
+workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>) => {
   const message = event.data;
   if (message.type === 'initialize') {
     ready = initWasm({ module_or_path: message.module });
@@ -130,6 +217,28 @@ workerScope.onmessage = async (
     await ready;
     if (message.type === 'pcdRange') {
       parsePcdRange(message);
+      return;
+    }
+    if (message.type === 'lasPlan') {
+      const plan = wasm.las_range_plan(message.bytes, message.parts);
+      workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
+      return;
+    }
+    if (message.type === 'lasRange') {
+      lasRange(message);
+      return;
+    }
+    if (message.type === 'lasColors') {
+      const converted = wasm.las_colors_to_bytes(
+        message.colors16,
+        message.maxColor,
+        message.aboveByte
+      );
+      const lasColors = { encoding: converted.encoding, colors: converted.take_colors() };
+      converted.free();
+      workerScope.postMessage({ id: message.id, ok: true, lasColors } satisfies TextRangeReply, [
+        lasColors.colors.buffer,
+      ]);
       return;
     }
     if (message.type === 'mesh') {

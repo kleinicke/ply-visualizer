@@ -211,7 +211,13 @@ import {
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
-import { decodeMeshOnWorker, parsePcdRanges, parseRowSlices } from './parsers/textRangePool';
+import {
+  decodeLasOnWorkers,
+  decodeMeshOnWorker,
+  parsePcdRanges,
+  parseRowSlices,
+} from './parsers/textRangePool';
+import { parseLidarFile, setParallelLasDecoder } from './parsers/lidarParser';
 import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
@@ -224,6 +230,7 @@ import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setMeshDecoder(decodeMeshOnWorker);
+setParallelLasDecoder(decodeLasOnWorkers);
 
 // Hosts that decode in the page start the decoder's download and compile now
 // rather than after the file has been read: JetBrains and VS Code for the Web
@@ -4581,6 +4588,9 @@ export class PointCloudVisualizer {
   parseOffWasm,
   decodeMeshOnWorker,
   useMesh: setMeshDecoder,
+  parseLidarFile,
+  decodeLasOnWorkers,
+  useLas: setParallelLasDecoder,
 };
 // Same reason: the NumPy reader's dtype and shape handling is worth testing
 // directly, not only through a depth panel that shows one pixel of the result.

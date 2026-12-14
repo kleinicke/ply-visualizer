@@ -16,13 +16,7 @@
  */
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
-import type {
-  MeshRequest,
-  PcdRangePart,
-  PcdRangeRequest,
-  TextRangeReply,
-  TextRangeRequest,
-} from './textRangeWorker';
+import type { LasRangePart, PcdRangePart, PoolRequest, TextRangeReply } from './textRangeWorker';
 import type {
   MeshDecoder,
   ParallelPcdParser,
@@ -31,6 +25,8 @@ import type {
   RowsOutput,
 } from './pointcloudWasm';
 import type { DecodedMesh, MeshKind } from './meshDecode';
+import type { SpatialData } from '../interfaces';
+import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
 
 /** Below this much row data, one thread finishes before a pool would help. */
 const MIN_PARALLEL_BYTES = 32 * 1024 * 1024;
@@ -127,14 +123,18 @@ function releaseWhenIdle(): void {
   }, IDLE_RELEASE_MS);
 }
 
-function run(
-  worker: Worker,
-  request: TextRangeRequest | PcdRangeRequest | MeshRequest
-): Promise<TextRangeReply> {
+function run(worker: Worker, request: PoolRequest): Promise<TextRangeReply> {
   clearTimeout(idleTimer);
+  // Every request's arrays are the pool's own copies: hand them over.
+  const transfer = new Set<ArrayBuffer>();
+  for (const value of Object.values(request)) {
+    if (ArrayBuffer.isView(value) && value.buffer instanceof ArrayBuffer) {
+      transfer.add(value.buffer);
+    }
+  }
   return new Promise<TextRangeReply>(resolve => {
     pending.set(request.id, resolve);
-    worker.postMessage(request, [request.bytes.buffer]);
+    worker.postMessage(request, [...transfer]);
   });
 }
 
@@ -397,3 +397,179 @@ export const decodeMeshOnWorker: MeshDecoder = async <K extends MeshKind>(
   }
   return reply.mesh as DecodedMesh<K>;
 };
+
+/** Below this, the one-worker decoder finishes before a split would help (as the extension host). */
+const MIN_PARALLEL_LAS_POINTS = 500_000;
+
+interface LasRangePlan {
+  pointCount: number;
+  headEnd: number;
+  tailStart: number;
+  gpsOffset: number | null;
+  sourceOrigin: [number, number, number];
+  metadata: Record<string, unknown>;
+  ranges: Array<{ first: number; count: number; byteStart: number; byteEnd: number }>;
+}
+
+function concatParts<T extends Float32Array | Uint16Array>(
+  parts: T[],
+  make: (length: number) => T
+): T {
+  const out = make(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/**
+ * Decode a LAS or LAZ file in chunk-aligned point ranges on the page's
+ * workers, as the extension host does on its decoder threads
+ * (`parallelLidarParse.ts`): the crate plans the ranges (`las_range_plan`),
+ * each worker decodes one from the header, the chunk table and its own bytes
+ * (`parse_las_range`), and the ranges are joined in order. Everything that
+ * depends on the whole file (the position origin, the GPS time offset, the
+ * 16-bit colour decision) is decided once, so the result is what the
+ * one-worker `parse_las` gives. LAZ decompression runs at about 2.5 million
+ * points a second on one thread, which this divides by the pool size.
+ *
+ * Returns the cloud as `parseLidarFile` would, or null (small file, no
+ * workers, any failure) to decode on one worker.
+ */
+export async function decodeLasOnWorkers(
+  data: Uint8Array,
+  fileName: string,
+  minPoints = MIN_PARALLEL_LAS_POINTS
+): Promise<SpatialData | null> {
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return null;
+  }
+  try {
+    const planned = await run(workers[0], {
+      type: 'lasPlan',
+      id: nextId++,
+      bytes: data.slice(),
+      parts: workers.length,
+    }).finally(releaseWhenIdle);
+    if (!planned.ok || !planned.plan) {
+      throw new Error(planned.error ?? 'LAS plan failed');
+    }
+    const plan = JSON.parse(planned.plan) as LasRangePlan;
+    if (plan.pointCount < minPoints || plan.ranges.length < 2) {
+      return null;
+    }
+    const fileLen = data.byteLength;
+    const replies = await Promise.all(
+      plan.ranges.map((range, index) =>
+        run(workers[index % workers.length], {
+          type: 'lasRange',
+          id: nextId++,
+          head: data.slice(0, plan.headEnd),
+          tail: data.slice(plan.tailStart),
+          body: data.slice(range.byteStart, range.byteEnd),
+          job: JSON.stringify({
+            fileLen,
+            tailStart: plan.tailStart,
+            bodyStart: range.byteStart,
+            first: range.first,
+            count: range.count,
+          }),
+          gpsOffset: plan.gpsOffset ?? Number.NaN,
+        })
+      )
+    ).finally(releaseWhenIdle);
+    const failed = replies.find(reply => !reply.ok || !reply.las);
+    if (failed) {
+      throw new Error(failed.error ?? 'LAS range failed');
+    }
+    const parts = replies.map(reply => reply.las as LasRangePart);
+
+    const floats = (pick: (part: LasRangePart) => Float32Array) =>
+      concatParts(parts.map(pick), n => new Float32Array(n));
+    const positions = floats(part => part.positions);
+    const colors16 = concatParts(
+      parts.map(part => part.colors16),
+      n => new Uint16Array(n)
+    );
+    const hasColors = colors16.length > 0;
+    let colors: Uint8Array | null = null;
+    let colorEncoding: string | null = null;
+    if (hasColors) {
+      const converted = await run(workers[0], {
+        type: 'lasColors',
+        id: nextId++,
+        colors16,
+        maxColor: Math.max(...parts.map(part => part.maxColor)),
+        aboveByte: parts.reduce((sum, part) => sum + part.colorChannelsAboveByte, 0),
+      }).finally(releaseWhenIdle);
+      if (!converted.ok || !converted.lasColors) {
+        throw new Error(converted.error ?? 'LAS colours failed');
+      }
+      colors = converted.lasColors.colors;
+      colorEncoding = converted.lasColors.encoding;
+    }
+
+    const scalarFields: Record<string, Float32Array> = {};
+    const fields: Array<[string, (part: LasRangePart) => Float32Array]> = [
+      ['intensity', part => part.intensity],
+      ['classification', part => part.classification],
+      ['returnNumber', part => part.returnNumber],
+      ['numberOfReturns', part => part.numberOfReturns],
+      ['scanAngle', part => part.scanAngle],
+      ['gpsTime', part => part.gpsTime],
+      ['userData', part => part.userData],
+      ['pointSourceId', part => part.pointSourceId],
+    ];
+    for (const [name, pick] of fields) {
+      const values = floats(pick);
+      if (values.length > 0) {
+        scalarFields[name] = values;
+      }
+    }
+
+    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const part of parts) {
+      for (let axis = 0; axis < 3; axis++) {
+        box[axis] = Math.min(box[axis], part.bounds[axis]);
+        box[axis + 3] = Math.max(box[axis + 3], part.bounds[axis + 3]);
+      }
+    }
+    const vertexCount = positions.length / 3;
+    const metadata: Record<string, unknown> = {
+      ...plan.metadata,
+      colorEncoding,
+      gpsTimeOffset: plan.gpsOffset,
+    };
+    return {
+      vertices: [],
+      faces: [],
+      format: 'binary_little_endian',
+      version: '1.0',
+      comments: [`Imported from ${String(metadata.format ?? 'LiDAR')}`],
+      vertexCount,
+      sourcePointCount: plan.pointCount,
+      faceCount: 0,
+      hasColors,
+      hasNormals: false,
+      hasIntensity: !!scalarFields.intensity,
+      fileName,
+      positionsArray: positions,
+      positionBounds:
+        boundsFromDecoder(positions, vertexCount, box) ?? positionBounds(positions, vertexCount),
+      colorsArray: colors,
+      normalsArray: null,
+      intensityArray: scalarFields.intensity ?? null,
+      scalarFields,
+      useTypedArrays: true,
+      sourceOrigin: [...plan.sourceOrigin],
+      metadata,
+    };
+  } catch (error) {
+    console.warn('[pointcloud-wasm] parallel LAS decode failed, decoding on one worker:', error);
+    return null;
+  }
+}

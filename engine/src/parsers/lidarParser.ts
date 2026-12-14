@@ -194,11 +194,30 @@ function associateE57Images(scans: SpatialData[], images: E57EmbeddedImage[]): v
   }
 }
 
+/** Decodes a large LAS/LAZ on several workers, or resolves null to use the one below. */
+export type ParallelLasDecoder = (
+  data: Uint8Array,
+  fileName: string
+) => Promise<SpatialData | null>;
+
+let parallelLasDecoder: ParallelLasDecoder | null = null;
+
+/** Registered by the page (`textRangePool.ts`), as the text and PCD splits are. */
+export function setParallelLasDecoder(decoder: ParallelLasDecoder | null): void {
+  parallelLasDecoder = decoder;
+}
+
 export async function parseLidarFile(
   data: Uint8Array,
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<SpatialData[]> {
+  if (extension !== 'e57' && parallelLasDecoder) {
+    const cloud = await parallelLasDecoder(data, fileName);
+    if (cloud) {
+      return [cloud];
+    }
+  }
   // Compiled once in the page and handed to each worker, so restarting one
   // after an idle release (WORKER_IDLE_MS) does not compile the crate again.
   const module = await (

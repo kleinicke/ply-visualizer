@@ -1,0 +1,124 @@
+import { expect, test } from '@playwright/test';
+import { readFileSync } from 'fs';
+import path from 'path';
+
+/**
+ * Browser hosts decode large LAS and LAZ files in chunk-aligned point ranges
+ * on the page's workers (`decodeLasOnWorkers` in `parsers/textRangePool.ts`).
+ * The split must be invisible: every array, the metadata, the origin and the
+ * bounds equal to the one-worker `parse_las` of the same bytes. The LAZ
+ * fixture holds three compressed chunks with 16-bit colours and GPS times;
+ * the LAS file is written in the page.
+ */
+
+const chunksLaz = readFileSync(path.resolve('test/fixtures/lidar/chunks.laz'));
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyTextRows);
+});
+
+for (const kind of ['laz', 'las'] as const) {
+  test(`${kind.toUpperCase()}: the worker ranges equal the one-worker decode`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const result = await page.evaluate(
+      async ({ kind, laz }) => {
+        const hooks = (window as any).__plyTextRows;
+        let bytes: Uint8Array;
+        if (kind === 'laz') {
+          bytes = Uint8Array.from(laz);
+        } else {
+          // LAS 1.2, point format 3 (GPS time and RGB), 60,000 records.
+          const n = 60_000;
+          const headerSize = 227;
+          const recordLength = 34;
+          bytes = new Uint8Array(headerSize + n * recordLength);
+          const view = new DataView(bytes.buffer);
+          bytes.set([76, 65, 83, 70], 0); // LASF
+          view.setUint8(24, 1);
+          view.setUint8(25, 2);
+          view.setUint16(94, headerSize, true);
+          view.setUint32(96, headerSize, true);
+          view.setUint8(104, 3);
+          view.setUint16(105, recordLength, true);
+          view.setUint32(107, n, true);
+          view.setUint32(111, n, true);
+          const scale = 0.01;
+          const offset = [312000, 5810000, 20];
+          [scale, scale, scale, ...offset].forEach((v, i) => view.setFloat64(131 + i * 8, v, true));
+          const lo = [Infinity, Infinity, Infinity];
+          const hi = [-Infinity, -Infinity, -Infinity];
+          for (let i = 0; i < n; i++) {
+            const o = headerSize + i * recordLength;
+            const xyz = [(i % 300) * 25 - 3000, Math.floor(i / 300) * 25, (i % 977) - 400];
+            xyz.forEach((v, axis) => {
+              view.setInt32(o + axis * 4, v, true);
+              const world = v * scale + offset[axis];
+              lo[axis] = Math.min(lo[axis], world);
+              hi[axis] = Math.max(hi[axis], world);
+            });
+            view.setUint16(o + 12, (i * 13) % 65536, true);
+            view.setUint8(o + 14, 1 | ((1 + (i % 3)) << 3));
+            view.setUint8(o + 15, i % 7);
+            view.setInt8(o + 16, (i % 61) - 30);
+            view.setUint8(o + 17, i % 200);
+            view.setUint16(o + 18, 1 + (i % 4), true);
+            view.setFloat64(o + 20, 400000 + i * 0.002, true);
+            // 8-bit values in 16-bit fields: the whole-file colour decision.
+            view.setUint16(o + 28, i % 256, true);
+            view.setUint16(o + 30, (i * 3) % 256, true);
+            view.setUint16(o + 32, 255 - (i % 256), true);
+          }
+          [hi[0], lo[0], hi[1], lo[1], hi[2], lo[2]].forEach((v, i) =>
+            view.setFloat64(179 + i * 8, v, true)
+          );
+        }
+        const name = `chunks.${kind}`;
+        const split = await hooks.decodeLasOnWorkers(bytes, name, 1);
+        hooks.useLas(null);
+        const [whole] = await hooks.parseLidarFile(bytes.slice(), kind, name);
+        hooks.useLas(hooks.decodeLasOnWorkers);
+        if (!split) {
+          return { split: false };
+        }
+        const same = (a: unknown, b: unknown): boolean => {
+          if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) {
+            const x = a as unknown as ArrayLike<number>;
+            const y = b as unknown as ArrayLike<number>;
+            if (x.length !== y.length || a.constructor !== b.constructor) {
+              return false;
+            }
+            for (let i = 0; i < x.length; i++) {
+              if (!Object.is(x[i], y[i])) {
+                return false;
+              }
+            }
+            return true;
+          }
+          return JSON.stringify(a) === JSON.stringify(b);
+        };
+        const keys = [...new Set([...Object.keys(split), ...Object.keys(whole)])].sort();
+        const scalarNames = Object.keys(whole.scalarFields).sort();
+        return {
+          split: true,
+          vertexCount: whole.vertexCount,
+          missing: keys.filter(key => !(key in split) || !(key in whole)),
+          differing: keys.filter(key => key !== 'scalarFields' && !same(split[key], whole[key])),
+          scalarNames: [Object.keys(split.scalarFields).sort(), scalarNames],
+          scalarDiffering: scalarNames.filter(
+            key => !same(split.scalarFields[key], whole.scalarFields[key])
+          ),
+          colorEncoding: whole.metadata.colorEncoding,
+        };
+      },
+      { kind, laz: Array.from(chunksLaz) }
+    );
+    expect(result.split).toBe(true);
+    expect(result.vertexCount).toBe(kind === 'laz' ? 120_000 : 60_000);
+    expect(result.missing).toEqual([]);
+    expect(result.differing).toEqual([]);
+    expect(result.scalarNames![0]).toEqual(result.scalarNames![1]);
+    expect(result.scalarDiffering).toEqual([]);
+    expect(result.colorEncoding).toBeTruthy();
+  });
+}
