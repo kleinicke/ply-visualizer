@@ -559,6 +559,10 @@ fn las_colors_to_u8(colors16: Vec<u16>, color_is_16_bit: bool) -> Vec<u8> {
 /// decode within the wasm memory limit.
 #[wasm_bindgen]
 pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult, JsValue> {
+    // The layout check rejects a corrupt LAZ chunk count before the reader
+    // reserves memory for it.
+    let layout = las_layout(&data).map_err(|e| JsValue::from_str(&e))?;
+    let body_limit = layout.max_points();
     let cursor = Cursor::new(data);
     let mut reader = LasReader::new(cursor).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let header = reader.header().clone();
@@ -568,7 +572,10 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
         .map_err(|error| JsValue::from_str(&error))?;
     let origin = las_origin(&header);
     let mut metadata = las_header_metadata(&header, origin);
-    let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, count);
+    // Reserve for the points the body can hold, not the header's claim, so a
+    // corrupt count does not leave a huge reservation behind in wasm memory.
+    let reserve = usize::try_from(body_limit).map_or(count, |limit| count.min(limit));
+    let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, reserve);
     for point in reader.points() {
         let p = point.map_err(|e| JsValue::from_str(&e.to_string()))?;
         points.push(&p);
@@ -1055,6 +1062,26 @@ pub fn parse_e57(data: &[u8], file_name: &str) -> Result<LidarCollectionResult, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_a_laz_chunk_count_the_file_cannot_hold() {
+        let mut laz = las_fixture(true);
+        let layout = las_layout(&laz).unwrap();
+        let table = usize::try_from(layout.table_start.unwrap()).unwrap();
+        laz[table + 4..table + 8].copy_from_slice(&0xff00_0001u32.to_le_bytes());
+        let error = las_layout(&laz).err().unwrap();
+        assert!(error.contains("chunk table lists"), "{error}");
+        // The uncorrupted file still has a plausible count.
+        assert!(las_layout(&las_fixture(true)).is_ok());
+    }
+
+    #[test]
+    fn bounds_reservation_by_the_body_not_the_header_count() {
+        let las = las_fixture(false);
+        let layout = las_layout(&las).unwrap();
+        let records = (las.len() as u64 - layout.data_start) / layout.record_len;
+        assert_eq!(layout.max_points(), records);
+    }
     use las::{Builder, Color, Point, Writer};
 
     fn las_fixture(compressed: bool) -> Vec<u8> {
@@ -1758,6 +1785,46 @@ struct LasLayout {
     tail_start: u64,
 }
 
+/// Refuse a LAZ chunk table that claims more chunks than its file could hold.
+///
+/// The `laz` crate reserves a table entry per declared chunk before decoding
+/// any of them, so one corrupt count asks for up to 64 GiB and aborts the
+/// WebAssembly instance. Every chunk occupies at least one byte between the
+/// chunk-table pointer and the table itself.
+fn check_laz_chunk_count(data: &[u8], data_start: u64, table: u64) -> Result<(), String> {
+    let Some(compressed_bytes) = table.checked_sub(data_start + 8) else {
+        return Ok(()); // no usable table; the decompressor reports that itself
+    };
+    let count_at = table.saturating_add(4);
+    let Some(bytes) = usize::try_from(count_at)
+        .ok()
+        .and_then(|at| data.get(at..at.checked_add(4)?))
+    else {
+        return Ok(()); // truncated table; the decompressor reports that itself
+    };
+    let chunks = u32::from_le_bytes(bytes.try_into().expect("four bytes"));
+    if u64::from(chunks) > compressed_bytes {
+        return Err(format!(
+            "LAZ chunk table lists {chunks} chunks but the file holds only {compressed_bytes} bytes of compressed points; the file is corrupt"
+        ));
+    }
+    Ok(())
+}
+
+impl LasLayout {
+    /// The most point records the file body could hold. Uncompressed records
+    /// have a fixed length; a LAZ point is taken to need at least one
+    /// compressed byte, which real files exceed several times over.
+    fn max_points(&self) -> u64 {
+        let body = self.tail_start.saturating_sub(self.data_start);
+        if self.compressed {
+            body
+        } else {
+            body / self.record_len.max(1)
+        }
+    }
+}
+
 fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
     let raw = las::raw::Header::read_from(data).map_err(|e| e.to_string())?;
     let data_start = u64::from(raw.offset_to_point_data);
@@ -1779,7 +1846,9 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
             at = read_i64_at(data, file_len.saturating_sub(8))
                 .ok_or("missing chunk table offset")?;
         }
-        Some(u64::try_from(at).map_err(|_| "invalid chunk table offset")?)
+        let table = u64::try_from(at).map_err(|_| "invalid chunk table offset")?;
+        check_laz_chunk_count(data, data_start, table)?;
+        Some(table)
     } else {
         None
     };

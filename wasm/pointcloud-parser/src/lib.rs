@@ -799,7 +799,7 @@ impl PcdHeader {
         if self.points > 0 {
             self.points
         } else {
-            self.width * self.height
+            self.width.saturating_mul(self.height)
         }
     }
 
@@ -1046,10 +1046,25 @@ struct PcdFieldDesc {
 }
 
 /// Field descriptors plus the per-point record stride.
+/// The largest PCD record accepted. PCL's widest descriptors (SHOT colour,
+/// 1344 floats) stay far below it.
+const MAX_PCD_RECORD_BYTES: usize = 1 << 20;
+
 fn pcd_field_descs(header: &PcdHeader) -> Result<(Vec<PcdFieldDesc>, usize), String> {
     let nf = header.fields.len();
     if header.sizes.len() != nf || header.types.len() != nf {
         return Err("incomplete pcd header".into());
+    }
+    // SIZE and COUNT come straight from the header. Bound the record before
+    // looping over its components, so a corrupt COUNT cannot spin through
+    // billions of them or wrap the stride on 32-bit WebAssembly.
+    let mut stride = 0usize;
+    for i in 0..nf {
+        stride = header.sizes[i]
+            .checked_mul(header.count_at(i))
+            .and_then(|bytes| stride.checked_add(bytes))
+            .filter(|&total| total <= MAX_PCD_RECORD_BYTES)
+            .ok_or("PCD record is implausibly large; SIZE or COUNT is corrupt")?;
     }
     let mut descs = Vec::with_capacity(nf);
     let mut stride = 0usize;
@@ -1560,7 +1575,12 @@ fn parse_pcd_binary_compressed(
         data[start + 7],
     ]) as usize;
     let body_start = start + 8;
-    let body_end = (body_start + compressed_size).min(data.len());
+    let body_end = body_start.saturating_add(compressed_size).min(data.len());
+    // One LZF back-reference (3 bytes) expands to at most 264, so a larger
+    // claim is a corrupt length; refuse it before allocating the output.
+    if uncompressed_size > (body_end - body_start).saturating_mul(88).max(64) {
+        return Err("binary_compressed: declared size does not fit the compressed data".into());
+    }
     let block = lzf_decompress(&data[body_start..body_end], uncompressed_size)?;
 
     let n = header.vertex_count();
@@ -1571,7 +1591,11 @@ fn parse_pcd_binary_compressed(
     let mut offset = 0usize;
     for i in 0..header.fields.len() {
         column_start.push(offset);
-        offset += header.sizes[i] * header.count_at(i) * n;
+        offset = header.sizes[i]
+            .checked_mul(header.count_at(i))
+            .and_then(|bytes| bytes.checked_mul(n))
+            .and_then(|bytes| bytes.checked_add(offset))
+            .ok_or("binary_compressed: declared columns overflow")?;
     }
     if offset > block.len() {
         return Err("binary_compressed: block shorter than the declared columns".into());
@@ -2013,6 +2037,25 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_pcd_counts_and_compressed_lengths_are_errors() {
+        let mut data = b"FIELDS x y z extra\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 4294967295\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA binary\n".to_vec();
+        data.extend([0u8; 16]);
+        let error = parse_pcd_binary_records(&data, &parse_pcd_header(&data).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains("implausibly large"), "{error}");
+
+        let mut data = b"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA binary_compressed\n".to_vec();
+        data.extend(4u32.to_le_bytes());
+        data.extend(u32::MAX.to_le_bytes());
+        data.extend([0u8; 4]);
+        let error = parse_pcd_binary_compressed(&data, &parse_pcd_header(&data).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains("declared size"), "{error}");
+    }
 
     /// The layouts the TypeScript PTS parser used to detect, kept here because
     /// this crate is now the only implementation of them.
