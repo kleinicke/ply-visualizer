@@ -1135,23 +1135,50 @@ fn read_ascii_body(
                 continue;
             }
             if element.name == "vertex" {
+                // One value per property, as the binary reader produces: a
+                // list contributes its length, so later properties keep their
+                // positions.
                 values.clear();
-                values.extend_from_slice(&line);
-                sink.push(&values);
-            } else if element.name == "face" {
-                // The first number is the vertex count of this face.
-                let n = line[0].max(0.0) as usize;
-                let take = n.min(line.len().saturating_sub(1));
-                if take >= 3 {
-                    face_sizes.push(take as u32);
-                    for v in &line[1..=take] {
-                        face_indices.push(*v as u32);
+                let mut at = 0;
+                for property in &element.properties {
+                    let Some(&value) = line.get(at) else { break };
+                    values.push(value);
+                    at += 1;
+                    if let Property::List { .. } = property {
+                        at += value.max(0.0) as usize;
                     }
                 }
+                sink.push(&values);
+            } else if element.name == "face" {
+                read_ascii_face(&line, element, face_indices, face_sizes);
             }
         }
     }
     Ok(())
+}
+
+/// The polygon of one ASCII face record: the `vertex_indices` list wherever it
+/// sits among the face's properties, as `read_face_record` reads binary ones.
+fn read_ascii_face(
+    line: &[f64],
+    element: &Element,
+    face_indices: &mut Vec<u32>,
+    face_sizes: &mut Vec<u32>,
+) {
+    let mut at = 0;
+    for property in &element.properties {
+        let Some(&first) = line.get(at) else { return };
+        at += 1;
+        if let Property::List { name, .. } = property {
+            let n = first.max(0.0) as usize;
+            let take = n.min(line.len() - at);
+            if (name == "vertex_indices" || name == "vertex_index") && take >= 3 {
+                face_sizes.push(take as u32);
+                face_indices.extend(line[at..at + take].iter().map(|v| *v as u32));
+            }
+            at += take;
+        }
+    }
 }
 
 /// One line's numbers. Blank lines are skipped so a record is never split.
@@ -1784,6 +1811,24 @@ mod tests {
         assert_eq!(result.colors, vec![10, 20, 30]);
         assert_eq!(result.normals, vec![0.0, 0.0, 1.0]);
         assert!(result.scalar_names.is_empty(), "{:?}", result.scalar_names);
+    }
+
+    #[test]
+    fn ascii_properties_after_lists_keep_their_positions() {
+        // A face whose index list is not its first property, and a vertex with a
+        // list before its colour: both read the same as their binary form.
+        let data = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty list uchar int neighbours\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 2\nproperty uchar flags\nproperty list uchar float texcoord\nproperty list uchar int vertex_indices\nend_header\n0 0 2 1 3 0 10 20 30\n1 0 0 0 40 50 60\n1 1 1 5 0 70 80 90\n0 1 3 0 1 2 1 100 110 120\n7 2 0.5 0.5 3 0 1 2\n7 0 4 0 2 3 1\n";
+        let result = parse_ply_inner(data).unwrap();
+        assert_eq!(
+            result.positions,
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            result.colors,
+            vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
+        );
+        assert_eq!(result.face_sizes, vec![3, 4]);
+        assert_eq!(result.face_indices, vec![0, 1, 2, 0, 2, 3, 1]);
     }
 
     #[test]
