@@ -25,7 +25,7 @@ const adapt = {
       path: path.join(desktop, 'image-engine/native-png.ts'),
     }));
     api.onLoad(
-      { filter: /\/(layered-preview-decoders|png-processor|decode-worker)\.ts$/ },
+      { filter: /\/layered-preview-decoders\.ts$/ },
       async args => ({
         contents: withoutUpng(args.path, await readFile(args.path, 'utf8')),
         loader: 'ts',
@@ -37,10 +37,11 @@ const adapt = {
       const marker = '\t// Start the application\n\tinitialize();';
       if (contents.split(marker).length !== 2)
         throw new Error('Image engine initialization boundary changed');
-      contents = contents.replace(
-        'loadImageByType(src, resourceUri, _loadGeneration, settings.formatHint);',
-        'if (src) loadImageByType(src, resourceUri, _loadGeneration, settings.formatHint);'
-      );
+      const initialLoad =
+        'loadImageByType(src, resourceUri, navigation.generation, settings.formatHint);';
+      if (contents.split(initialLoad).length !== 2)
+        throw new Error('Image engine initial load boundary changed');
+      contents = contents.replace(initialLoad, `if (src) ${initialLoad}`);
       contents = contents.replace(marker, `${hook}\n${marker}`);
       return { contents, loader: 'ts', resolveDir: path.dirname(args.path) };
     });

@@ -55,23 +55,6 @@ export function withoutUpng(file, input) {
       'result = await archivePreviewResult('
     );
     replace('result = decodeAffinityPreview(', 'result = await decodeAffinityPreview(');
-  } else if (file.endsWith('/png-processor.ts')) {
-    replace(
-      'async (b) => (await loadUpng()).decode(b)',
-      "async () => { throw new Error('Precise PNG decoding failed in the Rust decoder'); }"
-    );
-    replace(
-      "console.error('UPNG.js processing failed, falling back to browser Image API:', error);\n            return this._processWithNativeAPI(src);",
-      'throw error;'
-    );
-  } else if (file.endsWith('/decode-worker.ts')) {
-    const start = source.indexOf('function decodePng16Upng(');
-    const end = source.indexOf('\nasync function decodePng16(', start);
-    if (start < 0 || end < 0) throw new Error('PNG worker boundary changed');
-    source =
-      source.slice(0, start) +
-      "function decodePng16Upng(_buffer: ArrayBuffer, error = '') { throw new Error(error || 'Rust PNG decoder unavailable'); }\n" +
-      source.slice(end);
   }
   return source;
 }

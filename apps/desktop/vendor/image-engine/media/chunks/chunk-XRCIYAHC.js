@@ -63,9 +63,62 @@ function M() {
     l
   );
 }
+function u(e, t) {
+  let n = t(e.length * 1, 1) >>> 0;
+  return (g().set(e, n / 1), (o = e.length), n);
+}
 function d(e) {
   let t = r.__wbindgen_externrefs.get(e);
   return (r.__externref_table_dealloc(e), t);
+}
+function v(e) {
+  let t = u(e, r.__wbindgen_malloc),
+    n = o,
+    _ = r.decode_jxl_fast(t, n);
+  if (_[2]) throw d(_[1]);
+  return w.__wrap(_[0]);
+}
+function R(e, t) {
+  let n = u(e, r.__wbindgen_malloc),
+    _ = o,
+    s = r.decode_dicom_fast(n, _, t);
+  if (s[2]) throw d(s[1]);
+  return w.__wrap(s[0]);
+}
+function F(e) {
+  let t = u(e, r.__wbindgen_malloc),
+    n = o,
+    _ = r.decode_tiff(t, n);
+  if (_[2]) throw d(_[1]);
+  return f.__wrap(_[0]);
+}
+function T(e) {
+  let t = u(e, r.__wbindgen_malloc),
+    n = o,
+    _ = r.decode_tiff_fast(t, n);
+  if (_[2]) throw d(_[1]);
+  return f.__wrap(_[0]);
+}
+function O(e, t) {
+  let n = u(e, r.__wbindgen_malloc),
+    _ = o,
+    s = r.decode_tiff_page(n, _, t);
+  if (s[2]) throw d(s[1]);
+  return f.__wrap(s[0]);
+}
+function D(e, t) {
+  let n = u(e, r.__wbindgen_malloc),
+    _ = o,
+    s = r.decode_tiff_page_fast(n, _, t);
+  if (s[2]) throw d(s[1]);
+  return f.__wrap(s[0]);
+}
+function U(e) {
+  let t = u(e, r.__wbindgen_malloc),
+    n = o,
+    _ = r.tiff_page_count(t, n);
+  if (_[2]) throw d(_[1]);
+  return _[0] >>> 0;
 }
 var y = null;
 function J() {
@@ -76,59 +129,6 @@ function W(e, t) {
 }
 function V(e, t) {
   return ((e = e >>> 0), g().subarray(e / 1, e / 1 + t));
-}
-function u(e, t) {
-  let n = t(e.length * 1, 1) >>> 0;
-  return (g().set(e, n / 1), (o = e.length), n);
-}
-function v(e) {
-  let t = u(e, r.__wbindgen_malloc),
-    n = o,
-    _ = r.decode_tiff_fast(t, n);
-  if (_[2]) throw d(_[1]);
-  return f.__wrap(_[0]);
-}
-function R(e) {
-  let t = u(e, r.__wbindgen_malloc),
-    n = o,
-    _ = r.decode_jxl_fast(t, n);
-  if (_[2]) throw d(_[1]);
-  return w.__wrap(_[0]);
-}
-function F(e, t) {
-  let n = u(e, r.__wbindgen_malloc),
-    _ = o,
-    s = r.decode_tiff_page(n, _, t);
-  if (s[2]) throw d(s[1]);
-  return f.__wrap(s[0]);
-}
-function T(e, t) {
-  let n = u(e, r.__wbindgen_malloc),
-    _ = o,
-    s = r.decode_tiff_page_fast(n, _, t);
-  if (s[2]) throw d(s[1]);
-  return f.__wrap(s[0]);
-}
-function O(e) {
-  let t = u(e, r.__wbindgen_malloc),
-    n = o,
-    _ = r.decode_tiff(t, n);
-  if (_[2]) throw d(_[1]);
-  return f.__wrap(_[0]);
-}
-function D(e, t) {
-  let n = u(e, r.__wbindgen_malloc),
-    _ = o,
-    s = r.decode_dicom_fast(n, _, t);
-  if (s[2]) throw d(s[1]);
-  return w.__wrap(s[0]);
-}
-function U(e) {
-  let t = u(e, r.__wbindgen_malloc),
-    n = o,
-    _ = r.tiff_page_count(t, n);
-  if (_[2]) throw d(_[1]);
-  return _[0] >>> 0;
 }
 var S =
     typeof FinalizationRegistry > 'u'
@@ -469,12 +469,12 @@ async function H() {
         return (
           await I({ module_or_path: await _.arrayBuffer() }),
           (j = {
-            decode_jxl_fast: R,
-            decode_dicom_fast: D,
-            decode_tiff: O,
-            decode_tiff_fast: v,
-            decode_tiff_page: F,
-            decode_tiff_page_fast: T,
+            decode_jxl_fast: v,
+            decode_dicom_fast: R,
+            decode_tiff: F,
+            decode_tiff_fast: T,
+            decode_tiff_page: O,
+            decode_tiff_page_fast: D,
             tiff_page_count: U,
           }),
           j

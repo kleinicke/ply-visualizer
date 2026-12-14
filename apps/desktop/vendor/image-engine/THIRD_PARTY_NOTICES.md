@@ -4,6 +4,16 @@ This extension incorporates components from the following open source projects.
 
 ---
 
+## Tapirscan
+
+Used for barcode and QR code scanning (`Scan Barcodes`).
+
+- **Homepage**: https://tapirscan.dev
+- **Source**: https://github.com/kleinicke/tapirscan
+- **License**: MIT OR Apache-2.0
+
+---
+
 ## libjxl (JPEG XL Reference Implementation)
 
 Used via `@jsquash/jxl` for decoding JPEG XL (`.jxl`) images.

@@ -25,6 +25,8 @@ body img {
   padding: 0;
   display: flex;
   box-sizing: border-box;
+  /* Pinch is handled by ZoomController; leave one-finger pan to the browser. */
+  touch-action: pan-x pan-y;
 }
 
 .container.image img {
@@ -200,12 +202,9 @@ body img {
   margin: 0;
 }
 
-.container.ready.zoom-in {
-  cursor: zoom-in;
-}
-
-.container.ready.zoom-out {
-  cursor: zoom-out;
+.container.ready.panning {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .container .embedded-link,
@@ -461,7 +460,7 @@ body img {
 
 .dataset-resolution:not([hidden]) {
   display: grid;
-  grid-template-columns: 13ch 12ch;
+  grid-template-columns: 13ch;
   align-items: center;
   justify-content: center;
   gap: 8px;
@@ -476,10 +475,6 @@ body img {
   color: var(--vscode-editor-foreground, #ccc);
 }
 
-/* Reserve detail space even before finer pixels arrive; loading never recentres it. */
-.dataset-detail--empty {
-  visibility: hidden;
-}
 .dataset-axis-controls:empty {
   display: none;
 }
@@ -1029,6 +1024,10 @@ body img {
 }
 
 .histogram-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: #cccccc;
   width: 300px;
   margin: 0 12px 8px;
   box-sizing: border-box;
@@ -1375,6 +1374,11 @@ body img {
 }
 
 .context-menu-item {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
   padding: 6px 16px;
   cursor: pointer;
   color: var(--vscode-menu-foreground, #cccccc);
@@ -1382,7 +1386,8 @@ body img {
   font-size: var(--vscode-font-size, 13px);
 }
 
-.context-menu-item:hover {
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
   background: var(--vscode-menu-selectionBackground, #094771);
   color: var(--vscode-menu-selectionForeground, #ffffff);
 }
@@ -2309,6 +2314,15 @@ body img {
   cursor: crosshair;
 }
 
+/* Height kept free along the bottom of the viewer for the scale bar, which sits
+   in the lower-left corner. Floating panels that grow down the left edge (the
+   Channels window) stop above it. The Xenium viewer lifts the bar above its
+   readout, which is the tallest case: the bar's top edge is 64px from the bottom
+   there. test/scale-bar-test.js keeps this value in step with the bar's placement. */
+:root {
+  --scale-bar-reserved-height: 72px;
+}
+
 .measure-scale-bar-handle {
   position: fixed;
   display: none;
@@ -2869,12 +2883,19 @@ body img {
    own tint, range and opacity. Same construction as the other floating panels.
 --------------------------------------------------------------------------- */
 
+/* Tweak here: the tallest the Channels list may grow before it scrolls, so the Cells
+   section below it stays in view for long channel lists. */
 .channels-panel {
+  --channels-list-max-height: 30vh;
   position: fixed;
   top: 20px;
   left: 20px;
   width: 300px;
-  max-height: calc(100vh - 40px);
+  /* Stop above the scale bar. The Cells and Transcripts sections shrink and scroll to fit. */
+  max-height: calc(
+    100vh - 20px - var(--scale-bar-reserved-height, 72px) -
+      var(--measure-scale-bar-bottom-inset, 0px)
+  );
   background: var(--vscode-editor-background, #1e1e1e);
   border: 1px solid var(--vscode-panel-border, #3c3c3c);
   border-radius: 6px;
@@ -2889,7 +2910,8 @@ body img {
   user-select: none;
 }
 
-.channels-header {
+.channels-header,
+.cells-header {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2899,20 +2921,252 @@ body img {
   border-radius: 6px 6px 0 0;
 }
 
-.channels-title {
+.channels-title,
+.cells-title {
   font-weight: 600;
   font-size: 13px;
+}
+
+/* The Cells section is a second header-and-body block in the Channels window. */
+.cells-section {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  border-top: 1px solid var(--vscode-panel-border, #3c3c3c);
+}
+
+.cells-header {
+  border-radius: 0 0 6px 6px;
+  border-bottom: none;
+}
+
+.cells-section:has(.cells-body) > .cells-header {
+  border-radius: 0;
+  border-bottom: 1px solid var(--vscode-panel-border, #3c3c3c);
+}
+
+.cells-body {
+  text-align: left;
+  overflow-y: auto;
+  max-height: 50vh;
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cells-toggle {
+  display: flex;
+  gap: 4px;
+}
+
+.cells-toggle .measure-chip {
+  flex: 1;
+}
+
+.cells-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cells-field > span {
+  flex: 0 0 auto;
+}
+
+.cells-field > select {
+  flex: 1;
+  min-width: 0;
+}
+
+.cells-legend-tools {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.cells-legend-list {
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.cells-legend-row.dimmed {
+  opacity: 0.5;
+}
+
+.cells-colormap {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.cells-selection-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.cells-kv-list {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.cells-kv {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  font-size: 11px;
+  padding: 1px 0;
+}
+
+.cells-kv-label {
+  text-align: left;
+  flex: 0 1 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.cells-kv-value {
+  flex: 1 1 55%;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
 }
 
 .channels-spacer {
   flex: 1;
 }
 
+/* The Channels list; its height cap is --channels-list-max-height on .channels-panel. */
 .channels-body {
   overflow-y: auto;
+  max-height: var(--channels-list-max-height);
   padding: 8px 12px;
   flex: 1;
   min-height: 0;
+}
+
+/* Whole-panel actions stay put while the channel list scrolls. */
+.channels-global {
+  padding: 8px 12px 10px;
+  border-bottom: 1px solid var(--vscode-panel-border, #3c3c3c);
+}
+
+.channels-section-title,
+.channel-groups > summary {
+  text-align: left;
+  font-weight: 600;
+}
+
+.channels-section-title {
+  padding: 0 0 6px;
+  cursor: pointer;
+}
+
+.channels-global:not([open]) > .channels-section-title {
+  padding-bottom: 0;
+}
+
+.channel-fold {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  width: 16px;
+  opacity: 0.7;
+}
+
+.channels-toolbar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+/* Outlined, like the Solo chips, so they read as buttons in every theme. */
+.channels-toolbar .measure-button {
+  width: 100%;
+  white-space: nowrap;
+  background: transparent;
+  border: 1px solid var(--vscode-panel-border, #3c3c3c);
+  margin: 0;
+}
+
+.channels-toolbar .measure-button:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, #ffffff14);
+}
+
+.channel-groups {
+  text-align: left;
+  margin: 0 0 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--vscode-panel-border, #33333380);
+}
+
+.channel-groups > summary {
+  cursor: pointer;
+  padding: 2px 0 4px;
+}
+
+.channel-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 6px;
+}
+
+.channel-search input {
+  flex: 1;
+  min-width: 0;
+}
+
+.channel-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+}
+
+.channel-group-row.disabled {
+  opacity: 0.45;
+}
+
+.group-filter {
+  display: inline-flex;
+  align-items: center;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+  opacity: 0.6;
+}
+
+.group-filter:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.group-filter.active {
+  opacity: 1;
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+}
+
+.group-filter:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.channel-group-count {
+  opacity: 0.65;
+  font-size: 0.9em;
 }
 
 .channel-row {
@@ -2928,6 +3182,12 @@ body img {
    jump and it stays obvious that they are still configured. */
 .channel-row.dimmed {
   opacity: 0.45;
+}
+
+/* The channel the selector overlay is showing while the composite is off. */
+.channel-row.current {
+  box-shadow: inset 3px 0 0 var(--vscode-focusBorder, #007fd4);
+  padding-left: 6px;
 }
 
 .channel-row-top {
@@ -2990,4 +3250,448 @@ body img {
   margin-top: 4px;
   font-size: 10px;
   padding: 2px 6px;
+}
+
+.histogram-tooltip {
+  position: absolute;
+  display: none;
+  background-color: rgba(0, 0, 0, 0.8);
+  color: white;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 1000;
+}
+
+.range-slider {
+  margin-top: 4px;
+  --range-thumb: 10px;
+}
+
+.range-body {
+  padding: 0 calc(var(--range-thumb) / 2);
+}
+
+.range-histogram {
+  display: block;
+  width: 100%;
+  height: 32px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.range-track {
+  position: relative;
+  height: 16px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.range-rail,
+.range-fill {
+  position: absolute;
+  top: 6px;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.range-rail {
+  left: 0;
+  right: 0;
+  background: var(--vscode-input-background, #3c3c3c);
+}
+
+.range-fill {
+  background: var(--vscode-button-background, #0e639c);
+}
+
+.range-handle {
+  position: absolute;
+  top: 1px;
+  width: var(--range-thumb);
+  height: 14px;
+  margin-left: calc(var(--range-thumb) / -2);
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: var(--vscode-button-foreground, #fff);
+  border: 2px solid var(--vscode-button-background, #0e639c);
+  cursor: ew-resize;
+}
+
+.range-handle:focus-visible,
+.range-handle.active {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+}
+
+.range-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.range-readout {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.range-log {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.cells-add {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.cells-add .measure-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cells-source-error {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.cells-source-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cells-source {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  min-width: 0;
+}
+
+.cells-source.active {
+  background: var(--vscode-list-inactiveSelectionBackground, rgba(255, 255, 255, 0.08));
+}
+
+.cells-source.table {
+  padding-left: 18px;
+}
+
+.cells-source.unavailable .cells-source-name,
+.cells-source.unavailable .cells-source-detail {
+  opacity: 0.6;
+}
+
+.cells-source-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: none;
+  flex: none;
+}
+
+.cells-source-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cells-source-name.plain {
+  cursor: default;
+}
+
+.cells-source.active .cells-source-name {
+  font-weight: 600;
+}
+
+.cells-source-kind {
+  flex: none;
+  font-size: 9px;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.cells-source-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  text-align: right;
+}
+
+.cells-source-remove {
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.cells-source-remove:hover {
+  color: var(--vscode-foreground, #ccc);
+}
+
+.cell-set {
+  border-top: 1px solid var(--vscode-panel-border, #33333380);
+  padding: 6px 0;
+}
+
+.cell-set.dimmed .cell-set-body {
+  opacity: 0.55;
+}
+
+.cell-set-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 19px;
+}
+
+.cell-set-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 0 0 6px 4px;
+}
+
+.cells-tables {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cells-table-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  min-height: 22px;
+  min-width: 0;
+}
+
+.cells-table-row.unavailable .cells-source-name,
+.cells-table-row.unavailable .cells-source-detail {
+  opacity: 0.6;
+}
+
+/* Transcripts section: gene list, group rows, searchable pickers. */
+.transcripts-section .cells-body {
+  max-height: 60vh;
+}
+
+/* The cells body already pads the sides; line the bulk bar up with Groups. */
+.transcripts-section .channels-global {
+  margin: 0 0 6px;
+  padding: 0 0 6px;
+}
+
+.transcript-group-options {
+  display: flex;
+  gap: 6px;
+  padding: 2px 0 6px 28px;
+}
+
+.transcript-new {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.group-rename {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+}
+
+.group-rename.invalid {
+  outline: 1px solid var(--vscode-inputValidation-errorBorder, #be1100);
+}
+
+.transcript-genes {
+  flex-shrink: 0;
+  max-height: 14em;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.transcript-gene.dimmed .channel-name {
+  opacity: 0.5;
+}
+
+.transcript-dot {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-panel-border, #3c3c3c);
+}
+
+.search-picker {
+  position: relative;
+  margin-top: 4px;
+}
+
+.search-picker > input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.search-picker-list {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  list-style: none;
+  max-height: 14em;
+  overflow-y: auto;
+  background: var(--vscode-dropdown-background, #3c3c3c);
+  border: 1px solid var(--vscode-dropdown-border, #454545);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.search-picker-list li > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 8px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-picker-list li.active > button,
+.search-picker-list li > button:hover {
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+
+.search-picker-note {
+  padding: 3px 8px;
+  opacity: 0.7;
+  font-size: 11px;
+}
+
+/* Cells overlay: below all chrome (like .measure-overlay) and never takes clicks. */
+.cells-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 16;
+  pointer-events: none;
+}
+
+/* Barcode results: follows the image, below all chrome, only the labels take clicks. */
+.barcode-overlay {
+  position: fixed;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.barcode-overlay svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.barcode-overlay polygon {
+  fill: rgba(0, 200, 90, 0.15);
+  stroke: #00c85a;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.barcode-overlay polygon.active {
+  fill: rgba(0, 200, 90, 0.4);
+  stroke-width: 4;
+}
+
+.barcode-card {
+  position: absolute;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 130px;
+  max-width: min(280px, calc(100vw - 8px));
+  padding: 3px 6px 5px;
+  border: 1px solid #00c85a;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: 11px;
+  text-align: left;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.barcode-card:hover {
+  /* Neighbouring codes can have overlapping cards. */
+  z-index: 1;
+}
+
+.barcode-card .barcode-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #7fe0ac;
+}
+
+.barcode-card button {
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.barcode-card .barcode-text {
+  margin-top: 3px;
+  max-height: 6em;
+  overflow: auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  /* One click selects the whole code. */
+  -webkit-user-select: all;
+  user-select: all;
 }
