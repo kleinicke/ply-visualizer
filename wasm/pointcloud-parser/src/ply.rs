@@ -1601,6 +1601,16 @@ fn read_vertices_generic(
     sink.max = max;
 }
 
+/// Where a list of `n` items of `size` bytes starting at `pos` ends, if it
+/// fits in the `len`-byte file. A corrupt count must not wrap the product: on
+/// wasm32 `0x7fffffff * 4` wraps to just under 2^32, the sum wraps back below
+/// the file length, and the reader then pushed indices until memory ran out.
+fn list_end(pos: usize, n: usize, size: usize, len: usize) -> Option<usize> {
+    n.checked_mul(size)
+        .and_then(|bytes| pos.checked_add(bytes))
+        .filter(|&end| end <= len)
+}
+
 /// Walks one record property by property. Returns false when the buffer ends.
 fn read_record_sequential(
     data: &[u8],
@@ -1626,11 +1636,10 @@ fn read_record_sequential(
                 }
                 let n = read_scalar(data, *pos, *count_ty, little).max(0.0) as usize;
                 *pos += count_ty.size();
-                let bytes = n * index_ty.size();
-                if *pos + bytes > data.len() {
+                let Some(end) = list_end(*pos, n, index_ty.size(), data.len()) else {
                     return false;
-                }
-                *pos += bytes;
+                };
+                *pos = end;
                 // The list itself has no vertex target; only its length was
                 // needed to stay aligned.
                 values.push(n as f64);
@@ -1666,7 +1675,7 @@ fn read_face_record(
                 }
                 let n = read_scalar(data, *pos, *count_ty, little).max(0.0) as usize;
                 *pos += count_ty.size();
-                if *pos + n * index_ty.size() > data.len() {
+                if list_end(*pos, n, index_ty.size(), data.len()).is_none() {
                     return false;
                 }
                 let is_vertex_list = name == "vertex_indices" || name == "vertex_index";
@@ -1688,6 +1697,16 @@ fn read_face_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_lengths_that_overflow_are_out_of_bounds() {
+        assert_eq!(list_end(10, 3, 4, 100), Some(22));
+        assert_eq!(list_end(10, 30, 4, 100), None);
+        // On wasm32 a count of 0x7fffffff int32 indices wrapped to an end just
+        // before `pos`, which passed the bounds test.
+        assert_eq!(list_end(10, usize::MAX / 2, 4, 100), None);
+        assert_eq!(list_end(usize::MAX - 2, 1, 4, 100), None);
+    }
 
     #[test]
     fn colour_and_normal_aliases_read_as_channels() {
