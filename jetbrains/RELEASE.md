@@ -15,7 +15,8 @@ preview; the release gates below remain open.
    and reopening files, file picking, drag/drop, multiple objects, camera
    controls, measurements, visibility, export/save/cancel/overwrite, and useful
    loading/error feedback. Choose an explicit settings/view-state persistence
-   policy and verify it. The current editor does not restore state on reopen.
+   policy and verify it. Viewer preferences carry across editors for the IDE
+   session; camera and scene state are not restored on reopen.
 3. Verify representative samples from every advertised format family, including
    point clouds, meshes, splats, LiDAR and scan archives. Registration is not
    verification. Resolve companion files or explicitly narrow support for glTF,

@@ -40,14 +40,18 @@ public final class ViewerServer implements AutoCloseable {
                     || "cross-site".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Site"))) {
                 exchange.sendResponseHeaders(403, -1); return;
             }
-            if (!"GET".equals(exchange.getRequestMethod())) {
-                exchange.sendResponseHeaders(405, -1); return;
-            }
             String path = exchange.getRequestURI().getPath();
             if (!path.startsWith(prefix)) { exchange.sendResponseHeaders(404, -1); return; }
             String relative = path.substring(prefix.length());
             if (relative.contains("..") || relative.contains("\\") || relative.contains("\0")) {
                 exchange.sendResponseHeaders(404, -1); return;
+            }
+            if ("PUT".equals(exchange.getRequestMethod()) && relative.equals("storage")) {
+                saveStorage(exchange);
+                return;
+            }
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(405, -1); return;
             }
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
@@ -72,6 +76,22 @@ public final class ViewerServer implements AutoCloseable {
                 exchange.getResponseBody().write(name);
                 return;
             }
+            if (relative.equals(kind + "/index.html")) {
+                try (InputStream input = ViewerServer.class.getResourceAsStream("/viewers/" + relative)) {
+                    if (input == null) { exchange.sendResponseHeaders(404, -1); return; }
+                    String html = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                    // Restore storage before any viewer script reads it.
+                    int head = html.indexOf("<head>");
+                    if (head >= 0) {
+                        html = html.substring(0, head + 6) + ViewerSessionStorage.script() + html.substring(head + 6);
+                    }
+                    byte[] body = html.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", mime(relative));
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+                return;
+            }
             String resource = relative.equals("bridge.js") ? "/bridge.js" : "/viewers/" + relative;
             if (!relative.equals("bridge.js") && !relative.startsWith(kind + "/")) {
                 exchange.sendResponseHeaders(404, -1); return;
@@ -83,6 +103,19 @@ public final class ViewerServer implements AutoCloseable {
                 input.transferTo(exchange.getResponseBody());
             }
         }
+    }
+    /** Same-origin page writes only, bounded; the content is the page's own and never interpreted here. */
+    private void saveStorage(HttpExchange exchange) throws IOException {
+        if (!"same-origin".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Site"))) {
+            exchange.sendResponseHeaders(403, -1); return;
+        }
+        byte[] body = exchange.getRequestBody().readNBytes(ViewerSessionStorage.MAX_BYTES + 1);
+        String json = new String(body, StandardCharsets.UTF_8);
+        if (body.length > ViewerSessionStorage.MAX_BYTES || !ViewerSessionStorage.acceptable(json)) {
+            exchange.sendResponseHeaders(413, -1); return;
+        }
+        ViewerSessionStorage.snapshot(json.strip());
+        exchange.sendResponseHeaders(204, -1);
     }
     private static String mime(String path) {
         String extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
