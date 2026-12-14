@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/naming-convention -- Match the public MCP schemas. */
 import * as vscode from 'vscode';
-import Ajv from 'ajv/dist/2020';
+import type { ValidateFunction } from 'ajv/dist/2020';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { gunzipSync } from 'zlib';
@@ -26,11 +26,27 @@ export const operations: Record<string, string> = {
   preview_3d_views: 'multi_view',
 };
 const limit = 256 * 1024 * 1024;
-const ajv = new Ajv({ strict: false, strictNumbers: true, useDefaults: true, allErrors: true });
 const contributions: any[] = require('../../package.json').contributes.languageModelTools;
-const validators = new Map(
-  contributions.map(t => [t.toolReferenceName, ajv.compile(t.inputSchema)])
-);
+// Ajv and the tool schemas are only needed once an agent calls a tool; compiling
+// all of them used to cost about 40 ms of every activation.
+let ajv: import('ajv/dist/2020').default | undefined;
+const validators = new Map<string, ValidateFunction>();
+function validatorFor(name: string): ValidateFunction | undefined {
+  let validate = validators.get(name);
+  if (!validate) {
+    const schema = contributions.find(t => t.toolReferenceName === name)?.inputSchema;
+    if (!schema) {
+      return undefined;
+    }
+    if (!ajv) {
+      const Ajv: typeof import('ajv/dist/2020').default = require('ajv/dist/2020').default;
+      ajv = new Ajv({ strict: false, strictNumbers: true, useDefaults: true, allErrors: true });
+    }
+    validate = ajv.compile(schema);
+    validators.set(name, validate);
+  }
+  return validate;
+}
 
 async function allowedPath(value: string, writing = false): Promise<string> {
   const roots = await Promise.all(
@@ -142,9 +158,9 @@ export async function invokeNativeTool(
     throw new vscode.CancellationError();
   }
   const a = structuredClone(input);
-  const validate = validators.get(name);
+  const validate = validatorFor(name);
   if (!validate || !validate(a)) {
-    throw new Error('Invalid tool arguments: ' + ajv.errorsText(validate?.errors));
+    throw new Error('Invalid tool arguments: ' + (ajv?.errorsText(validate?.errors) ?? name));
   }
   for (const key of Object.keys(a)) {
     if (a[key] === null) {
