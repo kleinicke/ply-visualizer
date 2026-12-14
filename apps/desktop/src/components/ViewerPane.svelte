@@ -148,7 +148,13 @@
       const adapter = await api();
       if (name === 'export') {
         const blob = await adapter.exportPng();
-        return saveExport(`${doc.name.replace(/\.[^.]+$/, '')}-view.png`, blob);
+        // Composed documents are named like "Layers · 2"; Chromium refuses a
+        // download name with "·" and saves the file as "download".
+        const base = doc.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/\s*·\s*/g, '-')
+          .replace(/[^\p{L}\p{N}._ -]+/gu, '_');
+        return saveExport(`${base}-view.png`, blob);
       }
       if (name === 'fit') return adapter.fit();
       if (name === 'settings') return adapter.settings(args[0]);
