@@ -42,6 +42,9 @@ const FILES = [
   'testfiles/open3d/sample_mesh.gltf',
   'testfiles/open3d/sample_mesh.glb',
   'engine/test/fixtures/square.step',
+  'engine/test/fixtures/colors/face-colors.ply',
+  'engine/test/fixtures/colors/u16-colors.ply',
+  'engine/test/fixtures/colors/geomview.off',
 ];
 
 /** Depth fixtures and their raster size (width x height). */
