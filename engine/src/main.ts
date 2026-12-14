@@ -2799,7 +2799,7 @@ export class PointCloudVisualizer {
           this.handleMtlData(message);
         },
         calibrationFileSelected: async message => {
-          this.handleCalibrationFileSelected(message);
+          await this.handleCalibrationFileSelected(message);
         },
         poseData: async message => {
           try {
@@ -3628,7 +3628,7 @@ export class PointCloudVisualizer {
     } else if (reply.type === 'colorImageData') {
       await this.handleColorImageData(reply);
     } else if (reply.type === 'calibrationFileSelected') {
-      this.handleCalibrationFileSelected(reply);
+      await this.handleCalibrationFileSelected(reply);
     }
   }
 
@@ -3869,8 +3869,8 @@ export class PointCloudVisualizer {
     calibrationForm.onCameraSelectionChange(this, fileIndex, selectedCamera);
   }
 
-  private handleCalibrationFileSelected(message: any): void {
-    calibrationForm.handleCalibrationFileSelected(this, message);
+  private handleCalibrationFileSelected(message: any): Promise<void> {
+    return calibrationForm.handleCalibrationFileSelected(this, message);
   }
 
   private populateFormFromCalibration(cameraData: any, fileIndex: number): void {
