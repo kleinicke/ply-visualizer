@@ -1453,6 +1453,8 @@ export function toPointCloudPayload(
     comments,
     format,
     useTypedArrays: true,
+    // The decoder's box over these positions, for `boundsFromDecoder`.
+    positionBox: Array.from(result.bbox),
   };
 }
 

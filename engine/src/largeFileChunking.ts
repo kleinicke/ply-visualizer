@@ -1,6 +1,7 @@
 import { ScalarArray, SpatialData, SpatialVertex } from './interfaces';
 import { allocateScalarArray, scalarArrayFromBuffer, scalarArrayType } from './utils/scalarFields';
 import { noteContainerScanLoaded } from './utils/containerPerf';
+import { boundsFromDecoder } from './visualization/positionBounds';
 import { uiState } from './state/ui.svelte';
 
 export interface LargeFileChunkingHost {
@@ -34,6 +35,7 @@ export interface LargeFileChunkingHost {
       hasIntensity?: boolean;
       sourcePointCount?: number;
       sourceOrigin?: [number, number, number];
+      positionBox?: number[];
       metadata?: Record<string, unknown>;
       fileSizeInBytes?: number;
       container?: unknown;
@@ -104,6 +106,7 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
     hasIntensity: message.hasIntensity,
     sourcePointCount: message.sourcePointCount,
     sourceOrigin: message.sourceOrigin,
+    positionBox: message.positionBox,
     metadata: message.metadata,
     fileSizeInBytes: message.fileSizeInBytes,
     container: message.container,
@@ -230,6 +233,10 @@ export async function handleLargeFileComplete(
     shortPath: fileState.shortPath,
     fileIndex: 0,
     positionsArray: fileState.positionsArray,
+    // The host decoder's box, where it sent one (see boundsFromDecoder).
+    positionBounds: fileState.positionsArray
+      ? boundsFromDecoder(fileState.positionsArray, fileState.totalVertices, fileState.positionBox)
+      : undefined,
     colorsArray: fileState.colorsArray ?? null,
     normalsArray: fileState.normalsArray ?? null,
     // Intensity is never compacted (see compactScalarFields).

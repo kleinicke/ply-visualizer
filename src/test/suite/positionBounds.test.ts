@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import {
   boundsAroundBox,
+  boundsFromDecoder,
   decoderBox,
   positionBounds,
 } from '../../../engine/src/visualization/positionBounds';
@@ -52,5 +53,29 @@ suite('Decoder-supplied position bounds', () => {
     assert.strictEqual(decoderBox(new Float32Array([1, 2, 3]), 1), null);
     assert.strictEqual(decoderBox([1, 1, 1, Infinity, 2, 2], 1), null);
     assert.strictEqual(decoderBox(undefined, 1), null);
+  });
+
+  test('a NaN coordinate falls back, since the decoder box skips what Math.min keeps', () => {
+    const values = new Float32Array([1, 2, 3, NaN, 5, 6, 7, 8, 9]);
+    // The decoder's box ignores the NaN; the full pass does not.
+    assert.ok(decoderBox(comparedBox(values), 3));
+    assert.ok(Number.isNaN(positionBounds(values, 3).min[0]));
+    assert.strictEqual(boundsFromDecoder(values, 3, comparedBox(values)), undefined);
+  });
+
+  test('the shared point-cloud payload carries a box that matches its positions', async () => {
+    const { parseXyzWasm, toPointCloudPayload } =
+      await import('../../../engine/src/parsers/pointcloudWasm');
+    const text = '1.5 2 3\n-4 5.25 6\n7 -8 9.5\n';
+    const parsed = await parseXyzWasm(new TextEncoder().encode(text), 'xyz');
+    const payload = toPointCloudPayload(parsed, 'ascii') as {
+      positionsArray: Float32Array;
+      vertexCount: number;
+      positionBox: number[];
+    };
+    identical(
+      boundsFromDecoder(payload.positionsArray, payload.vertexCount, payload.positionBox),
+      positionBounds(payload.positionsArray, payload.vertexCount)
+    );
   });
 });

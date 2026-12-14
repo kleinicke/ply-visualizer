@@ -100,7 +100,9 @@ export function decoderBox(
 /**
  * Bounds from a decoder's box when it is usable (`decoderBox`), so the
  * geometry builder runs only the radius pass; undefined otherwise, and the
- * builder takes both passes as before.
+ * builder takes both passes as before. A NaN coordinate also falls back: a
+ * decoder's box skips it where `Math.min`/`Math.max` would not, and the
+ * radius pass reveals one by coming out NaN.
  */
 export function boundsFromDecoder(
   values: Float32Array,
@@ -108,5 +110,9 @@ export function boundsFromDecoder(
   box: ArrayLike<number> | null | undefined
 ): PositionBounds | undefined {
   const usable = decoderBox(box, count);
-  return usable ? boundsAroundBox(values, count, usable.min, usable.max) : undefined;
+  if (!usable) {
+    return undefined;
+  }
+  const bounds = boundsAroundBox(values, count, usable.min, usable.max);
+  return Number.isNaN(bounds.radius) ? undefined : bounds;
 }

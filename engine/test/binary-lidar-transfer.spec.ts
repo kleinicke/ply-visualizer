@@ -64,3 +64,45 @@ test('extension binary transfer preserves typed LiDAR arrays and metadata', asyn
   expect(received?.sourceOrigin).toEqual([4_000_000, 500_000, 100]);
   expect(received?.metadata?.format).toBe('LAS');
 });
+
+test('a host decoder box becomes the geometry bounds, and a NaN point falls back', async () => {
+  Object.defineProperty(globalThis, 'window', {
+    value: { loadingStartTime: performance.now(), absoluteStartTime: performance.now() },
+    configurable: true,
+  });
+  const receive = async (positions: Float32Array) => {
+    let received: SpatialData | undefined;
+    await handleBinarySpatialData(
+      {
+        vscode: { postMessage: () => undefined },
+        lastAbsoluteMs: 0,
+        addNewFiles: () => undefined,
+        displayFiles: async files => {
+          received = files[0];
+        },
+        handleUltimateRawBinaryData: async () => undefined,
+      },
+      {
+        messageType: 'multiSpatialData',
+        fileName: 'points.xyz',
+        format: 'ascii',
+        comments: [],
+        vertexCount: 2,
+        faceCount: 0,
+        hasColors: false,
+        hasNormals: false,
+        positionBuffer: positions.buffer,
+        // As toPointCloudPayload sends it: the decoder's box over finite points.
+        positionBox: [1, 2, 3, 4, 5, 6],
+      }
+    );
+    return received;
+  };
+  const bounds = (await receive(new Float32Array([1, 2, 3, 4, 5, 6])))?.positionBounds;
+  expect(bounds?.min).toEqual([1, 2, 3]);
+  expect(bounds?.max).toEqual([4, 5, 6]);
+  expect(bounds?.center).toEqual([2.5, 3.5, 4.5]);
+  expect(bounds?.count).toBe(2);
+  const nan = await receive(new Float32Array([1, NaN, 3, 4, 5, 6]));
+  expect(nan?.positionBounds).toBeUndefined();
+});
