@@ -271,9 +271,11 @@ export async function processFiles(
       }
 
       if (fileType.extension === 'x3a') {
+        // The scans stay on this page, so views of the decoded arrays do;
+        // copying them was ~0.5 s and ~700 MB of peak on a 42M-point archive.
         const scans = await (
           await createStonexParser()
-        ).parseAll(file.data, file.name, timingCallback);
+        ).parseAll(file.data, file.name, timingCallback, undefined, undefined, true);
         for (const scan of scans) {
           scan.fileIndex = results.length;
           results.push({ data: scan, type: 'spatialData' });

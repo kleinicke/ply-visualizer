@@ -1751,7 +1751,13 @@ export class StonexX3aParser {
     timingCallback?: (message: string) => void,
     pipeline?: StonexStationPipelineOptions,
     /** Per-scan geometry, handed over before any photograph is decoded. */
-    onGeometryReady?: (scans: StonexX3aData[]) => void | Promise<void>
+    onGeometryReady?: (scans: StonexX3aData[]) => void | Promise<void>,
+    /**
+     * Split into views of the combined arrays instead of copies. Only for a
+     * caller that keeps the scans in this realm: posting a view clones its
+     * whole underlying buffer, so a host that sends the scans on needs copies.
+     */
+    splitAsViews = false
   ): Promise<StonexX3aData[]> {
     const combined = await this.parse(
       data,
@@ -1785,7 +1791,7 @@ export class StonexX3aParser {
     const scans = splitByScan(
       combined,
       stationTransforms,
-      !onGeometryReady,
+      !onGeometryReady && !splitAsViews,
       !!pipeline?.scopeScanStems?.length
     );
     const splitMs = performance.now() - splitStartedAt;
