@@ -14,7 +14,13 @@ module.exports = {
   },
   entry: './src/main.ts',
   output: {
+    // index.html names bundle.js and the extension rewrites that name, so the
+    // entry keeps it and is revalidated. Everything loaded later carries a
+    // content hash and lives under chunks/ or assets/, which netlify.toml
+    // serves as immutable: a returning visitor reuses them without asking.
     filename: 'bundle.js',
+    chunkFilename: 'chunks/[name].[contenthash:10].js',
+    assetModuleFilename: 'assets/[contenthash:20][ext]',
     path: path.resolve(__dirname, 'dist'),
     clean: true,
   },
