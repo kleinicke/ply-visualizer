@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,4 +30,10 @@ if (bytes.byteLength !== EXAMPLE.byteLength || sha256 !== EXAMPLE.sha256) {
 
 await mkdir(outputDirectory, { recursive: true });
 await writeFile(resolve(outputDirectory, EXAMPLE.outputFileName), bytes);
+// The host serves .ply uncompressed; the page prefers this copy
+// (engine/src/utils/fetchCompressedExample.ts).
+await writeFile(
+  resolve(outputDirectory, `${EXAMPLE.outputFileName}.gz`),
+  gzipSync(bytes, { level: 9 })
+);
 console.log(`Added verified example asset ${EXAMPLE.outputFileName} (${bytes.byteLength} bytes)`);

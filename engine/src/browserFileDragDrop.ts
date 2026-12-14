@@ -29,6 +29,7 @@ import {
 import { SPLAT_CONTAINER_REGEX } from './visualization/splatMode';
 import { isCameraProfileData } from './cameraProfile';
 import { filmState } from './state/film.svelte';
+import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import type { FilmManager } from './film/FilmManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -624,12 +625,8 @@ export async function loadExamplePointCloud(
 
   if (kind === 'basic') {
     try {
-      const response = await fetch('examples/example-point-cloud.ply');
-      if (!response.ok) {
-        throw new Error(`download returned ${response.status}`);
-      }
-
-      const file = new File([await response.arrayBuffer()], 'example-point-cloud.ply', {
+      const bytes = await fetchCompressedExample('examples/example-point-cloud.ply');
+      const file = new File([bytes], 'example-point-cloud.ply', {
         type: 'application/octet-stream',
       });
       await handleBrowserFiles(host, [file]);
@@ -643,14 +640,13 @@ export async function loadExamplePointCloud(
   }
 
   try {
-    const [pointCloudResponse, cameraPathResponse, measurementPathResponse] = await Promise.all([
-      fetch('/examples/test_pc2_binary-v1.7.0.ply'),
+    const [pointCloudBytes, cameraPathResponse, measurementPathResponse] = await Promise.all([
+      fetchCompressedExample('/examples/test_pc2_binary-v1.7.0.ply').catch(error => {
+        throw new Error(`point-cloud ${error instanceof Error ? error.message : String(error)}`);
+      }),
       fetch('examples/camera-path-2026-08-27-14-27-47.json'),
       fetch('examples/measurement-paths-2026-08-27-15-49-45.json'),
     ]);
-    if (!pointCloudResponse.ok) {
-      throw new Error(`point-cloud download returned ${pointCloudResponse.status}`);
-    }
     if (!cameraPathResponse.ok) {
       throw new Error(`camera-path download returned ${cameraPathResponse.status}`);
     }
@@ -659,7 +655,7 @@ export async function loadExamplePointCloud(
     }
 
     const firstExampleIndex = host.spatialFiles.length;
-    const file = new File([await pointCloudResponse.arrayBuffer()], 'test_pc2_binary.ply', {
+    const file = new File([pointCloudBytes], 'test_pc2_binary.ply', {
       type: 'application/octet-stream',
     });
     await handleBrowserFiles(host, [file]);
