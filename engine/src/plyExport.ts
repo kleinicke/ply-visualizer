@@ -47,14 +47,38 @@ export function generatePlyFileContent(
 ): string {
   // Get current transformed vertices from the actual geometry
   const mesh = host.meshes[fileIndex];
+  mesh.updateWorldMatrix(true, true);
+  // A glTF/GLB or CAD scene model is drawn by the meshes under a position-only
+  // proxy; its colours, normals and triangles live on those meshes.
+  if (spatialData.sceneModel) {
+    return sceneModelPlyContent(mesh, spatialData);
+  }
   const geometry = mesh.geometry as THREE.BufferGeometry;
   const positionAttribute = geometry.getAttribute('position') as THREE.BufferAttribute;
   const colorAttribute = geometry.getAttribute('color') as THREE.BufferAttribute;
-  mesh.updateWorldMatrix(true, false);
   const worldPoint = new THREE.Vector3();
+  const worldNormal = new THREE.Vector3();
+  const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
   const sourceOrigin = spatialData.sourceOrigin ?? [0, 0, 0];
 
   const vertexCount = positionAttribute.count;
+
+  // Faces don't change with transformations. Packed meshes (STL, OBJ, OFF)
+  // keep their triangles in `indicesArray`. The header states the faces that
+  // are actually written, so a file is never shorter than its header.
+  const faceLines: string[] = [];
+  const triangles =
+    spatialData.faces.length === 0
+      ? (spatialData.indicesArray ?? (mesh instanceof THREE.Mesh ? geometry.index?.array : null))
+      : null;
+  if (triangles) {
+    for (let i = 0; i + 2 < triangles.length; i += 3) {
+      faceLines.push(`3 ${triangles[i]} ${triangles[i + 1]} ${triangles[i + 2]}`);
+    }
+  }
+  spatialData.faces.forEach(face => {
+    faceLines.push(`${face.indices.length} ${face.indices.join(' ')}`);
+  });
 
   // PLY header
   let content = 'ply\n';
@@ -89,8 +113,8 @@ export function generatePlyFileContent(
   }
 
   // Face element definition (if any)
-  if (spatialData.faceCount > 0) {
-    content += `element face ${spatialData.faceCount}\n`;
+  if (faceLines.length > 0) {
+    content += `element face ${faceLines.length}\n`;
     content += 'property list uchar int vertex_indices\n';
   }
 
@@ -136,30 +160,97 @@ export function generatePlyFileContent(
       if (normals) {
         // Packed point-cloud normals are snorm16 (utils/normals.ts).
         const scale = normals instanceof Int16Array ? 1 / 32767 : 1;
-        content += ` ${normals[i3] * scale} ${normals[i3 + 1] * scale} ${normals[i3 + 2] * scale}`;
+        worldNormal.set(normals[i3] * scale, normals[i3 + 1] * scale, normals[i3 + 2] * scale);
       } else {
-        content += ` ${vertex?.nx || 0} ${vertex?.ny || 0} ${vertex?.nz || 0}`;
+        worldNormal.set(vertex?.nx || 0, vertex?.ny || 0, vertex?.nz || 0);
       }
+      content += ` ${transformedNormal(worldNormal, normalMatrix)}`;
     }
 
     content += '\n';
   }
 
-  // Face data (if any) - these don't change with transformations. Packed
-  // meshes (STL, OBJ, OFF) keep their triangles in `indicesArray`.
-  const triangles = spatialData.faces.length === 0 ? spatialData.indicesArray : null;
-  if (triangles) {
-    for (let i = 0; i < triangles.length; i += 3) {
-      content += `3 ${triangles[i]} ${triangles[i + 1]} ${triangles[i + 2]}\n`;
-    }
+  for (const line of faceLines) {
+    content += `${line}\n`;
   }
-  spatialData.faces.forEach(face => {
-    content += `${face.indices.length}`;
-    face.indices.forEach(index => {
-      content += ` ${index}`;
-    });
-    content += '\n';
-  });
 
   return content;
+}
+
+/**
+ * Rotates a normal with the file's transform, keeping its stored length: the
+ * positions are saved in the transformed frame, so the normals must be too.
+ */
+function transformedNormal(normal: THREE.Vector3, normalMatrix: THREE.Matrix3): string {
+  const length = normal.length();
+  if (length > 0) {
+    normal.applyMatrix3(normalMatrix).setLength(length);
+  }
+  return `${normal.x} ${normal.y} ${normal.z}`;
+}
+
+/** Merges a scene model's visible triangle meshes in their current world placement. */
+function sceneModelPlyContent(root: THREE.Object3D, spatialData: SpatialData): string {
+  const parts: THREE.Mesh[] = [];
+  root.traverse(object => {
+    const part = object as THREE.Mesh;
+    if (part !== root && part.isMesh && part.geometry?.getAttribute('position')) {
+      parts.push(part);
+    }
+  });
+  const hasColors = parts.length > 0 && parts.every(part => !!part.geometry.getAttribute('color'));
+  const hasNormals =
+    parts.length > 0 && parts.every(part => !!part.geometry.getAttribute('normal'));
+  const point = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  const normalMatrix = new THREE.Matrix3();
+  const vertexLines: string[] = [];
+  const faceLines: string[] = [];
+  for (const part of parts) {
+    const geometry = part.geometry;
+    const positions = geometry.getAttribute('position');
+    const colors = geometry.getAttribute('color');
+    const normals = geometry.getAttribute('normal');
+    const base = vertexLines.length;
+    normalMatrix.getNormalMatrix(part.matrixWorld);
+    for (let i = 0; i < positions.count; i++) {
+      point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
+      let line = `${point.x} ${point.y} ${point.z}`;
+      if (hasColors) {
+        // getX/Y/Z return normalized integer colours in 0..1.
+        const channel = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+        line += ` ${channel(colors.getX(i))} ${channel(colors.getY(i))} ${channel(colors.getZ(i))}`;
+      }
+      if (hasNormals) {
+        normal.fromBufferAttribute(normals, i);
+        line += ` ${transformedNormal(normal, normalMatrix)}`;
+      }
+      vertexLines.push(line);
+    }
+    const index = geometry.index;
+    const corners = index ? index.count : positions.count;
+    for (let i = 0; i + 2 < corners; i += 3) {
+      const [a, b, c] = index
+        ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)]
+        : [i, i + 1, i + 2];
+      faceLines.push(`3 ${base + a} ${base + b} ${base + c}`);
+    }
+  }
+
+  let content = 'ply\nformat ascii 1.0\n';
+  content += `comment Generated from ${spatialData.fileName || 'scene model'}\n`;
+  content += `comment Coordinate system: OpenGL (Y-up, Z-backward)\n`;
+  content += `element vertex ${vertexLines.length}\n`;
+  content += 'property float x\nproperty float y\nproperty float z\n';
+  if (hasColors) {
+    content += 'property uchar red\nproperty uchar green\nproperty uchar blue\n';
+  }
+  if (hasNormals) {
+    content += 'property float nx\nproperty float ny\nproperty float nz\n';
+  }
+  if (faceLines.length > 0) {
+    content += `element face ${faceLines.length}\nproperty list uchar int vertex_indices\n`;
+  }
+  content += 'end_header\n';
+  return `${content}${vertexLines.join('\n')}${vertexLines.length ? '\n' : ''}${faceLines.join('\n')}${faceLines.length ? '\n' : ''}`;
 }

@@ -931,6 +931,41 @@ suite('Volume points kernel', () => {
     }
   }
 
+  test('Rust matches the TypeScript loop across several slabs and a k stride', async () => {
+    // 128 x 128 x 45 voxels: several kernel slabs, with a stride that does not
+    // divide the slab, so slab boundaries and layer steps must line up.
+    const sizes: [number, number, number] = [128, 128, 45];
+    const samples = new Float32Array(sizes[0] * sizes[1] * sizes[2]);
+    for (let index = 0; index < samples.length; index++) {
+      samples[index] = ((index * 7919) % 1009) - 300 + (index % 5 === 0 ? Number.NaN : 0);
+    }
+    const volume: VolumeData = {
+      sizes,
+      samples,
+      ijkToWorld: [0.5, 0, 0.1, 1, 0, 0.5, 0, -2, 0, 0.05, 1.5, 7, 0, 0, 0, 1],
+      spaceUnits: 'mm',
+      channels: 1,
+      header: {},
+    };
+    for (const request of [
+      { threshold: 100, windowCenter: 300, windowWidth: 600 },
+      {
+        threshold: 0,
+        step: [1, 2, 3] as [number, number, number],
+        windowCenter: 200,
+        windowWidth: 900,
+      },
+    ]) {
+      const expected = buildVolumePoints(volume, request);
+      const actual = await buildVolumePointsAsync(volume, request, () => false);
+      assert.ok(actual);
+      assert.ok(expected.data.vertexCount > 20_000);
+      assert.deepStrictEqual(actual.data.positionsArray, expected.data.positionsArray);
+      assert.deepStrictEqual(actual.data.colorsArray, expected.data.colorsArray);
+      assert.deepStrictEqual(actual.data.intensityArray, expected.data.intensityArray);
+    }
+  });
+
   test('NaN samples are skipped rather than taking the place of real points', () => {
     const volume = makeBall(2, 1);
     volume.samples = new Float32Array([5, Number.NaN, 7, Number.NaN, 9, 1, 2, 3]);

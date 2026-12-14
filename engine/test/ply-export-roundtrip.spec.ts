@@ -1,0 +1,138 @@
+import { expect, test, type Page } from '@playwright/test';
+import path from 'node:path';
+
+/**
+ * Saving any opened file as PLY must produce a file the viewer (and other
+ * tools) can read back to the same geometry. For one representative file per
+ * format, export through the viewer's own save path, check the ASCII PLY is
+ * well formed (the header's counts match the body, every index is in range),
+ * reopen it and compare vertex and face counts, bounds and colour presence.
+ */
+const repo = path.join(__dirname, '../..');
+const CASES: { file: string; companions?: string[] }[] = [
+  { file: 'testfiles/open3d/sample_pointcloud.ply' },
+  { file: 'testfiles/open3d/sample_pointcloud.pcd' },
+  { file: 'testfiles/open3d/sample_pointcloud.xyz' },
+  { file: 'testfiles/open3d/sample_pointcloud_25x50x3.npy' },
+  { file: 'engine/test/fixtures/kitti/mini.bin' },
+  { file: 'testfiles/open3d/sample_mesh.ply' },
+  { file: 'testfiles/open3d/sample_mesh.obj' },
+  { file: 'testfiles/obj/minimal_objects.obj' },
+  { file: 'testfiles/open3d/sample_mesh.stl' },
+  { file: 'testfiles/open3d/sample_mesh.off' },
+  { file: 'testfiles/open3d/sample_mesh.gltf' },
+  { file: 'testfiles/open3d/sample_mesh.glb' },
+  {
+    file: 'engine/test/fixtures/draco-box/Box.gltf',
+    companions: ['engine/test/fixtures/draco-box/Box.bin'],
+  },
+  { file: 'engine/test/fixtures/square.step' },
+];
+
+async function open(page: Page, files: Parameters<Page['setInputFiles']>[1]) {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page.locator('#hiddenFileInput').setInputFiles(files);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length), {
+      timeout: 45_000,
+    })
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+}
+
+/** Counts and bounds of what the viewer shows, read from its scene objects. */
+function describe(page: Page) {
+  return page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    const data = viewer.spatialFiles[0];
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    let colored = false;
+    let triangles = 0;
+    const root = viewer.meshes[0];
+    root.updateWorldMatrix(true, true);
+    const point = new root.position.constructor();
+    root.traverse((object: any) => {
+      const geometry = object.geometry;
+      const positions = geometry?.getAttribute('position');
+      // A scene model's root is a position-only proxy for what its children draw.
+      if (!positions || (data.sceneModel && object === root)) {
+        return;
+      }
+      if (geometry.getAttribute('color')) {
+        colored = true;
+      }
+      // OBJ material groups draw through child meshes while the root's own
+      // material is hidden, so count only the triangles actually drawn.
+      const drawn =
+        object.visible && !Array.isArray(object.material) && object.material?.visible !== false;
+      if (object.isMesh && drawn) {
+        triangles += (geometry.index ? geometry.index.count : positions.count) / 3;
+      }
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i).applyMatrix4(object.matrixWorld);
+        ['x', 'y', 'z'].forEach((axis, a) => {
+          min[a] = Math.min(min[a], point[axis]);
+          max[a] = Math.max(max[a], point[axis]);
+        });
+      }
+    });
+    return { vertices: data.vertexCount, faces: data.faceCount, triangles, colored, min, max };
+  });
+}
+
+test.describe('PLY export round trip', () => {
+  test.describe.configure({ mode: 'parallel' });
+  for (const testCase of CASES) {
+    test(path.basename(testCase.file), async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await open(
+        page,
+        [testCase.file, ...(testCase.companions || [])].map(file => path.join(repo, file))
+      );
+      const original = await describe(page);
+      const ply: string = await page.evaluate(() => {
+        const viewer = (window as any).visualizer;
+        return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0);
+      });
+
+      const [header, body = ''] = ply.split('end_header\n');
+      const vertexCount = Number(/^element vertex (\d+)$/m.exec(header)?.[1]);
+      const faceCount = Number(/^element face (\d+)$/m.exec(header)?.[1] ?? 0);
+      const scalarProperties = (header.match(/^property (?!list)\S+ \S+$/gm) || []).length;
+      const lines = body.split('\n').filter(Boolean);
+      expect(lines.length, 'body lines match the header counts').toBe(vertexCount + faceCount);
+      for (const line of lines.slice(0, vertexCount)) {
+        const values = line.split(' ').map(Number);
+        expect(values.length).toBe(scalarProperties);
+        expect(values.every(Number.isFinite)).toBe(true);
+      }
+      for (const line of lines.slice(vertexCount)) {
+        const [count, ...indices] = line.split(' ').map(Number);
+        expect(indices.length).toBe(count);
+        expect(
+          indices.every(index => Number.isInteger(index) && index >= 0 && index < vertexCount)
+        ).toBe(true);
+      }
+      expect(faceCount > 0, 'faces are kept').toBe(original.faces > 0);
+
+      await open(page, {
+        name: 'exported.ply',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from(ply),
+      });
+      const reopened = await describe(page);
+      if (original.triangles > 0) {
+        expect(reopened.triangles).toBe(original.triangles);
+      }
+      expect(reopened.colored, 'colours are kept').toBe(original.colored);
+      for (let axis = 0; axis < 3; axis++) {
+        expect(reopened.min[axis]).toBeCloseTo(original.min[axis], 4);
+        expect(reopened.max[axis]).toBeCloseTo(original.max[axis], 4);
+      }
+      expect(errors).toEqual([]);
+    });
+  }
+});

@@ -432,9 +432,9 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
             } else {
                 cursor += 1;
             }
-        } else if starts_with_ignore_case(line, b"endsolid") {
-            break;
         } else {
+            // `endsolid` closes one body; CAD exports often write several
+            // `solid ... endsolid` blocks to one file, so keep reading.
             cursor += 1;
         }
     }
@@ -502,19 +502,21 @@ fn display_count(value: Option<i64>) -> String {
     value.map_or_else(|| "NaN".to_string(), |v| v.to_string())
 }
 
-fn parse_off_header(lines: &[&[u8]]) -> Result<OffHeader, String> {
+fn parse_off_header(lines: &[&[u8]], comments: Vec<String>) -> Result<OffHeader, String> {
     let first_line = lines.first().ok_or("Empty OFF file")?;
     let first = String::from_utf8_lossy(first_line).to_uppercase();
     let first_tokens: Vec<&str> = first.split_whitespace().collect();
-    let (variant, has_colors, has_normals) = match first.as_str() {
-        "OFF" => ("OFF", false, false),
-        "COFF" => ("COFF", true, false),
-        "NOFF" => ("NOFF", false, true),
-        "CNOFF" => ("CNOFF", true, true),
-        // Some writers put the counts on the header line itself.
-        _ if first_tokens.first() == Some(&"OFF") && first_tokens.len() >= 4 => {
-            ("OFF", false, false)
-        }
+    // Some writers put the counts on the header line itself.
+    if first_tokens.len() != 1 && first_tokens.len() < 4 {
+        return Err(format!(
+            "Invalid OFF file: expected OFF header, got \"{first}\""
+        ));
+    }
+    let (variant, has_colors, has_normals) = match first_tokens.first().copied() {
+        Some("OFF") => ("OFF", false, false),
+        Some("COFF") => ("COFF", true, false),
+        Some("NOFF") => ("NOFF", false, true),
+        Some("CNOFF") => ("CNOFF", true, true),
         _ => {
             return Err(format!(
                 "Invalid OFF file: expected OFF header, got \"{first}\""
@@ -522,15 +524,6 @@ fn parse_off_header(lines: &[&[u8]]) -> Result<OffHeader, String> {
         }
     };
     let mut cursor = 1usize;
-    let mut comments = Vec::new();
-    while cursor < lines.len() && lines[cursor].first() == Some(&b'#') {
-        comments.push(
-            String::from_utf8_lossy(&lines[cursor][1..])
-                .trim()
-                .to_string(),
-        );
-        cursor += 1;
-    }
     let counts: Vec<Option<i64>> = if first_tokens.len() >= 4 {
         first_tokens[1..4]
             .iter()
@@ -785,12 +778,33 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
 ///
 /// # Errors
 /// See [`parse_off`].
+/// The data lines of a text OFF file, without `#` comments (whole lines or
+/// the end of a line, which Geomview allows anywhere). Comments that come
+/// before the counts are kept for the metadata panel.
+fn off_lines(data: &[u8]) -> (Vec<&[u8]>, Vec<String>) {
+    let mut lines = Vec::new();
+    let mut comments = Vec::new();
+    for line in trimmed_lines(data) {
+        let (content, comment) = match line.iter().position(|&b| b == b'#') {
+            Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
+            None => (line, None),
+        };
+        if let Some(comment) = comment.filter(|_| lines.len() < 2) {
+            comments.push(String::from_utf8_lossy(comment).trim().to_string());
+        }
+        if !content.is_empty() {
+            lines.push(content);
+        }
+    }
+    (lines, comments)
+}
+
 pub fn parse_off_native(data: &[u8]) -> Result<MeshResult, String> {
     if let Some(binary) = parse_off_binary(data) {
         return binary;
     }
-    let lines: Vec<&[u8]> = trimmed_lines(data).collect();
-    let header = parse_off_header(&lines)?;
+    let (lines, comments) = off_lines(data);
+    let header = parse_off_header(&lines, comments)?;
     // Every vertex and face takes a line, so the header's counts cannot
     // reserve more than the file holds (a corrupt count would otherwise
     // overflow or claim gigabytes of WebAssembly memory that never shrinks).
@@ -949,6 +963,37 @@ mod tests {
         let text = b"OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 3\n";
         let error = parse_off_native(text).err().unwrap();
         assert!(error.contains("invalid vertex index 3"), "{error}");
+    }
+
+    #[test]
+    fn ascii_stl_reads_every_solid_in_the_file() {
+        let solid = |z: &str| {
+            format!("solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 {z}\nvertex 1 0 {z}\nvertex 0 1 {z}\nendloop\nendfacet\nendsolid part\n")
+        };
+        let text = solid("0") + &solid("5");
+        let mut mesh = parse_stl(text.as_bytes());
+        assert_eq!(mesh.triangle_count(), 2);
+        assert_eq!(mesh.take_positions()[9..12], [0.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn off_skips_comments_anywhere() {
+        let text = b"# written by hand\nOFF\n# counts follow\n4 2 0\n0 0 0\n1 0 0 # corner\n\n# the far side\n1 1 0\n0 1 0\n4 0 1 2 3 # quad\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(mesh.take_positions()[3..6], [1.0, 0.0, 0.0]);
+        assert!(mesh
+            .metadata_json()
+            .contains("\"comments\":[\"written by hand\",\"counts follow\"]"));
+    }
+
+    #[test]
+    fn off_variants_accept_counts_on_the_header_line() {
+        let text = b"COFF 3 1 0\n0 0 0 255 0 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        assert!(parse_off_native(b"OFF 3 1\n").is_err());
     }
 
     #[test]
