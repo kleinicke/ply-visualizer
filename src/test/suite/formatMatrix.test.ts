@@ -10,8 +10,9 @@ import * as vscode from 'vscode';
  * opened with the custom editor, so the extension host reads and decodes it
  * (parse workers, WASM, chunked transfer) and the real webview draws it. The
  * vertex counts must equal the browser goldens, and a capture of the view must
- * succeed. Depth images are left to the browser matrix: they need the
- * conversion dialog.
+ * succeed. Depth images go through the native depth tool with an explicit
+ * pinhole calibration instead of the conversion dialog; their valid-pixel
+ * counts do not depend on the intrinsics, so they match the same goldens.
  */
 
 const repo = path.resolve(__dirname, '../../../..');
@@ -41,6 +42,15 @@ const FILES = [
   'testfiles/open3d/sample_mesh.gltf',
   'testfiles/open3d/sample_mesh.glb',
   'engine/test/fixtures/square.step',
+];
+
+/** Depth fixtures and their raster size (width x height). */
+const DEPTH_FILES: [string, number, number][] = [
+  ['testfiles/tif/depth.tif', 75, 50],
+  ['testfiles/png/test_depth_16bit_mm.png', 100, 100],
+  ['testfiles/pfm/test_depth.pfm', 20, 20],
+  ['testfiles/np/test_depth_small.npy', 160, 120],
+  ['engine/test/fixtures/npy/compressed_depth.npz', 4, 3],
 ];
 
 async function call(name: string, input: Record<string, unknown> = {}) {
@@ -98,6 +108,38 @@ suite('Format matrix in the VS Code extension', function () {
       ) as vscode.LanguageModelDataPart | undefined;
       assert.ok(png && png.data.length > 1000, `${file}: the view captures a PNG`);
       await call('close_3d_scene', { scene_id: scene.scene_id });
+    });
+  }
+
+  for (const [file, width, height] of DEPTH_FILES) {
+    test(`${path.basename(file)} projects through the native depth tool`, async () => {
+      const golden = goldens[file];
+      assert.ok(golden, `${file} has a browser golden`);
+      const result = (
+        await call('open_depth_image', {
+          path: path.join(repo, file),
+          calibration: {
+            width,
+            height,
+            fx: 500,
+            fy: 500,
+            cx: width / 2,
+            cy: height / 2,
+            kind: 'z',
+          },
+        })
+      ).data;
+      assert.deepStrictEqual(
+        result.objects.map((object: { vertices: number }) => object.vertices),
+        golden.data.map(entry => entry.vertices),
+        `${file}: projected point counts match the browser golden`
+      );
+      const capture = await call('capture_3d_view', { scene_id: result.scene_id });
+      const png = capture.content.find(
+        part => part instanceof vscode.LanguageModelDataPart && part.mimeType === 'image/png'
+      ) as vscode.LanguageModelDataPart | undefined;
+      assert.ok(png && png.data.length > 1000, `${file}: the view captures a PNG`);
+      await call('close_3d_scene', { scene_id: result.scene_id });
     });
   }
 });
