@@ -60,6 +60,8 @@ export interface BrowserFileDragDropHost {
   filmManager: FilmManager | null;
   defaultDepthSettings: CameraParams;
   showImmediateLoading(message: any): void;
+  /** Ends the loading state if nothing displayed ended it (all cancelled or failed). */
+  endImmediateLoading(): void;
   showError(message: string): void;
   removeFileByIndex(fileIndex: number): void;
   deliverBrowserFileReply(message: any): Promise<void>;
@@ -1004,5 +1006,9 @@ export async function handleBrowserFiles(
     host.showError(
       `Failed to load files: ${error instanceof Error ? error.message : String(error)}`
     );
+  } finally {
+    // A cancelled camera dialog (or a batch that failed) displays nothing, and
+    // displaying is what normally ends the loading row or spinner.
+    host.endImmediateLoading();
   }
 }
