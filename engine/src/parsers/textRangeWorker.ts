@@ -317,7 +317,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       return;
     }
     if (message.type === 'nrrd') {
-      const volume = decodeNrrd(wasm as unknown as NrrdWasm, message.bytes, message.detached);
+      const volume = decodeNrrd(wasm as unknown as NrrdWasm, message.bytes, message.detached, true);
       workerScope.postMessage({ id: message.id, ok: true, volume } satisfies TextRangeReply, [
         volume.samples.buffer,
       ]);

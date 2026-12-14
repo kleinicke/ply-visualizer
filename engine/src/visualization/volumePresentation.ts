@@ -29,6 +29,9 @@ export function defaultVolumeBrightnessMode(volume: VolumeData): VolumeBrightnes
 
 /** Actual scalar range of each original k layer, matching the 2D image viewer. */
 export function volumeSliceRanges(volume: VolumeData): VolumeValueRange[] {
+  if (volume.sliceRanges) {
+    return volume.sliceRanges.map(range => ({ ...range }));
+  }
   const [nx, ny, nz] = volume.sizes;
   const sliceSize = nx * ny;
   return Array.from({ length: nz }, (_, k) => {

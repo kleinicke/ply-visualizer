@@ -564,7 +564,7 @@ async function run(
       return { result, transfer: [] };
     }
     case 'nrrd': {
-      const result = decodeNrrd(wasm as unknown as NrrdWasm, job.bytes, job.detached);
+      const result = decodeNrrd(wasm as unknown as NrrdWasm, job.bytes, job.detached, true);
       return { result, transfer: [result.samples.buffer as ArrayBuffer] };
     }
     case 'lasColors': {

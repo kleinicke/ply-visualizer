@@ -4,6 +4,8 @@
  * No loader and no DOM.
  */
 
+import { measureVolume, type VolumeStats } from '../visualization/volumeStats';
+
 /* eslint-disable @typescript-eslint/naming-convention -- the wasm-bindgen surface. */
 export interface RawNrrdVolume {
   sizes: Uint32Array;
@@ -25,10 +27,28 @@ export interface WasmNrrdVolume {
   ijkToWorld: number[];
   channels: number;
   header: Record<string, string>;
+  /** Measured by a decoder worker, so the receiving thread skips those passes. */
+  stats?: VolumeStats;
 }
 
-/** Decode on the calling thread. Throws with the reader's message on a malformed file. */
-export function decodeNrrd(wasm: NrrdWasm, data: Uint8Array, detached: Uint8Array): WasmNrrdVolume {
+/**
+ * Decode on the calling thread. Throws with the reader's message on a
+ * malformed file. A worker passes `withStats` to measure the volume too.
+ */
+export function decodeNrrd(
+  wasm: NrrdWasm,
+  data: Uint8Array,
+  detached: Uint8Array,
+  withStats = false
+): WasmNrrdVolume {
+  const volume = decodeNrrdRaw(wasm, data, detached);
+  if (withStats) {
+    volume.stats = measureVolume(volume);
+  }
+  return volume;
+}
+
+function decodeNrrdRaw(wasm: NrrdWasm, data: Uint8Array, detached: Uint8Array): WasmNrrdVolume {
   const raw = wasm.parse_nrrd(data, detached);
   try {
     return {

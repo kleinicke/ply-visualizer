@@ -50,8 +50,12 @@ export interface VolumeData {
    * Microscopy has no such scale and leaves this undefined.
    */
   intensityUnits?: string;
-  /** Inclusive sample range, when the producer measured it. */
+  /** Inclusive sample range, when the producer or the decoder measured it. */
   range?: { min: number; max: number };
+  /** The 256-bin histogram, when the decoder measured it (`volumeStats.ts`). */
+  histogram?: { min: number; max: number; bins: number[] };
+  /** Each k-layer's finite range, when the decoder measured it. */
+  sliceRanges?: Array<{ min: number; max: number }>;
   /** Channel/component count; only channel 0 is used for isosurfacing today. */
   channels: number;
   /** Everything from the header, including `key:=value` pairs. */
@@ -102,13 +106,18 @@ export class NrrdParser {
     );
 
     const header = volume.header;
+    // A declared range wins, and the histogram is binned over it; the worker
+    // measured both without it, so they are kept only when none is declared.
+    const declared = readRange(header);
     return {
       sizes: volume.sizes,
       samples: volume.samples,
       ijkToWorld: volume.ijkToWorld,
       spaceUnits: readSpaceUnits(header),
       intensityUnits: readIntensityUnits(header),
-      range: readRange(header),
+      range: declared ?? volume.stats?.range,
+      histogram: declared ? undefined : volume.stats?.histogram,
+      sliceRanges: volume.stats?.sliceRanges,
       channels: volume.channels,
       header,
       fileName,
