@@ -498,6 +498,7 @@ version = "0.1.0"
 dependencies = [
  "camera-models",
  "console_error_panic_hook",
+ "png",
  "scientific-image-decoders",
  "wasm-bindgen",
  "wasm-bindgen-test",
