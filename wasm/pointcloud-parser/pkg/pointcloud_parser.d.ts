@@ -902,6 +902,15 @@ export function pcd_ascii_plan(head: Uint8Array | number[]): string;
 export function pcd_binary_plan(head: Uint8Array | number[]): string;
 
 /**
+ * Visit `positions` (xyz f32 triples whose first point has cloud index
+ * `first_index`) and update `state` with the front-most point whose rendered
+ * footprint covers the cursor. `mvp` and `world` are column-major 4x4
+ * matrices; `planes` holds clipping planes as (nx, ny, nz, constant) and a
+ * point on the negative side of any plane is skipped.
+ */
+export function pick_points_screen_space(positions: Float32Array | number[], first_index: number, mvp: Float64Array | number[], world: Float64Array | number[], planes: Float64Array | number[], params: Float64Array | number[], state: Float64Array): void;
+
+/**
  * Decide how a text point cloud's rows are read, from the start of the file.
  *
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`

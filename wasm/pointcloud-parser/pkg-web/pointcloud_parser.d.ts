@@ -902,6 +902,15 @@ export function pcd_ascii_plan(head: Uint8Array | number[]): string;
 export function pcd_binary_plan(head: Uint8Array | number[]): string;
 
 /**
+ * Visit `positions` (xyz f32 triples whose first point has cloud index
+ * `first_index`) and update `state` with the front-most point whose rendered
+ * footprint covers the cursor. `mvp` and `world` are column-major 4x4
+ * matrices; `planes` holds clipping planes as (nx, ny, nz, constant) and a
+ * point on the negative side of any plane is skipped.
+ */
+export function pick_points_screen_space(positions: Float32Array | number[], first_index: number, mvp: Float64Array | number[], world: Float64Array | number[], planes: Float64Array | number[], params: Float64Array | number[], state: Float64Array): void;
+
+/**
  * Decide how a text point cloud's rows are read, from the start of the file.
  *
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
@@ -1127,6 +1136,7 @@ export interface InitOutput {
     readonly parse_xyz: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly pcd_ascii_plan: (a: number, b: number) => [number, number];
     readonly pcd_binary_plan: (a: number, b: number) => [number, number];
+    readonly pick_points_screen_space: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: any) => void;
     readonly plan_rows: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly plyresult_bbox: (a: number) => [number, number];
     readonly plyresult_face_count: (a: number) => number;
