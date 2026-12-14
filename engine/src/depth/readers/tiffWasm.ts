@@ -946,8 +946,13 @@ export function decodeFloatColorRgbaWasm(bytes: Uint8Array) {
   return decodeColorRgba('decode_float_color_rgba', bytes);
 }
 
+/** TIFF colour image as 8-bit RGBA (Rust `decode_tiff_color_rgba`). */
+export function decodeTiffColorRgbaWasm(bytes: Uint8Array) {
+  return decodeColorRgba('decode_tiff_color_rgba', bytes);
+}
+
 async function decodeColorRgba(
-  binding: 'decode_netpbm_rgba' | 'decode_float_color_rgba',
+  binding: 'decode_netpbm_rgba' | 'decode_float_color_rgba' | 'decode_tiff_color_rgba',
   bytes: Uint8Array
 ) {
   if (!(await initTiffWasm())) {
