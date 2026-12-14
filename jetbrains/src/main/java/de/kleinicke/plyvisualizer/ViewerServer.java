@@ -64,7 +64,8 @@ public final class ViewerServer implements AutoCloseable {
             if (relative.equals("source")) {
                 exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
                 try (InputStream input = Files.newInputStream(file)) {
-                    exchange.sendResponseHeaders(200, 0);
+                    // A known length lets the page size its buffer once instead of growing it.
+                    exchange.sendResponseHeaders(200, Files.size(file));
                     input.transferTo(exchange.getResponseBody());
                 }
                 return;
