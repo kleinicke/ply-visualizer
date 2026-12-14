@@ -21,7 +21,7 @@ import {
   decodeTiffStripRangeSync,
   ensureTiffWasmGlueLoaded,
   initTiffWasm,
-  projectDepthBandSessionSync,
+  projectDepthBandSessionInRunsSync,
   projectDepthBandWasmSync,
 } from './readers/tiffWasm';
 import type { DepthBandRequest, DepthBandResponse } from './depthProjectionPool';
@@ -31,7 +31,11 @@ const workerScope: any = self;
 /** This worker's band, when the pool asked it to keep one. */
 let session: {
   key: string;
-  handle: { free(): void; project(...args: unknown[]): unknown };
+  handle: {
+    free(): void;
+    project(...args: unknown[]): unknown;
+    project_rows?(...args: unknown[]): unknown;
+  };
 } | null = null;
 
 workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
@@ -93,8 +97,10 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
       if (!session || session.key !== request.bandKey) {
         throw new Error(BAND_ROWS_MISSING);
       }
-      band = projectDepthBandSessionSync(
+      band = projectDepthBandSessionInRunsSync(
         session.handle,
+        request.width,
+        request.height,
         request.depthMin,
         request.depthMax,
         request.params

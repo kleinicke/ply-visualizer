@@ -108,6 +108,28 @@ impl DepthProjectResult {
     pub fn take_pixel_coords(&mut self) -> Vec<u16> {
         mem::take(&mut self.pixel_coords)
     }
+
+    /// Where the positions start in wasm memory (`depth_wasm_memory`), for a
+    /// caller that copies runs straight into one array: a `take_*` copy per
+    /// run would leave the band's whole output behind as garbage, and a
+    /// `&mut [f32]` argument copies the destination in and out again. Valid
+    /// until the next call into the module.
+    #[wasm_bindgen]
+    pub fn positions_ptr(&self) -> *const f32 {
+        self.positions.as_ptr()
+    }
+
+    /// `positions_ptr` for the colours.
+    #[wasm_bindgen]
+    pub fn colors_ptr(&self) -> *const u8 {
+        self.colors.as_ptr()
+    }
+
+    /// `positions_ptr` for the pixel coordinates.
+    #[wasm_bindgen]
+    pub fn pixel_coords_ptr(&self) -> *const u16 {
+        self.pixel_coords.as_ptr()
+    }
 }
 
 #[wasm_bindgen]
@@ -247,6 +269,7 @@ pub fn project_depth_band(
         width,
         height,
         row_offset,
+        0,
         Some((depth_min, depth_max)),
         kind,
         camera_model,
@@ -314,6 +337,7 @@ impl DepthBandSession {
             self.width,
             self.height,
             self.row_offset,
+            0,
             Some((depth_min, depth_max)),
             kind,
             camera_model,
@@ -326,6 +350,89 @@ impl DepthBandSession {
             false,
         )
     }
+
+    /// `project` over `row_count` of the session's rows from `first_row`: the
+    /// same points, in the same order, as that stretch of a whole-band call.
+    ///
+    /// The kernel's output vectors live in wasm memory, which never shrinks, so
+    /// a whole-band call left every band worker holding its band's full point
+    /// output (76 MB of a four-megapixel band) until the pool was released. A
+    /// caller that projects in row runs and copies each run out keeps that to
+    /// one run's output.
+    ///
+    /// # Errors
+    ///
+    /// As `project`.
+    #[allow(clippy::too_many_arguments)] // Preserve the JavaScript calling convention.
+    pub fn project_rows(
+        &self,
+        first_row: u32,
+        row_count: u32,
+        depth_min: f32,
+        depth_max: f32,
+        kind: &str,
+        camera_model: &str,
+        convention: &str,
+        fx: f32,
+        fy: f32,
+        cx: f32,
+        cy: f32,
+        coefficients: &[f64],
+    ) -> Result<DepthProjectResult, JsValue> {
+        let width = self.width as usize;
+        let pixels = width
+            .checked_mul(self.height as usize)
+            .ok_or_else(|| JsValue::from_str("Depth dimensions overflow"))?;
+        if self.data.len() < pixels {
+            return Err(JsValue::from_str("Depth data is smaller than width*height"));
+        }
+        let first = first_row.min(self.height);
+        let end = first_row.saturating_add(row_count).min(self.height);
+        // Without a usable supplied range a whole-band call falls back to the
+        // band's own; a run has to measure the same rows to agree with it.
+        let range = if depth_min.is_finite() && depth_max.is_finite() && depth_max > 0.0 {
+            (depth_min, depth_max)
+        } else {
+            positive_depth_range(&self.data[..pixels])
+        };
+        project_depth_impl(
+            &self.data[first as usize * width..end as usize * width],
+            self.width,
+            end - first,
+            self.row_offset,
+            first,
+            Some(range),
+            kind,
+            camera_model,
+            convention,
+            fx,
+            fy,
+            cx,
+            cy,
+            coefficients,
+            false,
+        )
+    }
+}
+
+/// The module's memory, which the `*_ptr` getters point into.
+#[wasm_bindgen]
+#[must_use]
+pub fn depth_wasm_memory() -> JsValue {
+    wasm_bindgen::memory()
+}
+
+/// The range of the finite, positive depths: (inf, -inf) when there are none.
+fn positive_depth_range(data: &[f32]) -> (f32, f32) {
+    let mut min_depth = f32::INFINITY;
+    let mut max_depth = f32::NEG_INFINITY;
+    for &v in data {
+        if v.is_finite() && v > 0.0 {
+            min_depth = min_depth.min(v);
+            max_depth = max_depth.max(v);
+        }
+    }
+    (min_depth, max_depth)
 }
 
 #[wasm_bindgen]
@@ -348,6 +455,7 @@ pub fn project_depth_fast(
         width,
         height,
         0,
+        0,
         None,
         kind,
         camera_model,
@@ -367,6 +475,7 @@ fn project_depth_impl(
     width: u32,
     height: u32,
     row_offset: u32,
+    first_row: u32,
     depth_range: Option<(f32, f32)>,
     kind: &str,
     camera_model: &str,
@@ -461,7 +570,8 @@ fn project_depth_impl(
             if !depth_value.is_finite() || depth_value <= 0.0 {
                 continue;
             }
-            let pixel = [u as f64, v as f64];
+            let row = v + first_row as usize;
+            let pixel = [u as f64, row as f64];
             let ray = match &opencv {
                 Some(distortion) => {
                     camera_models::unproject_opencv_pinhole(intrinsics, distortion, pixel)
@@ -503,7 +613,7 @@ fn project_depth_impl(
             colors.extend_from_slice(&[gray, gray, gray]);
             if needs_pixel_coords {
                 pixel_coords.push(u.min(u16::MAX as usize) as u16);
-                pixel_coords.push((v + row_offset as usize).min(u16::MAX as usize) as u16);
+                pixel_coords.push((row + row_offset as usize).min(u16::MAX as usize) as u16);
             }
             if retain_indices {
                 source_indices.push((v * width as usize + u) as u32);
@@ -545,6 +655,7 @@ pub fn project_depth_inspection(
         data,
         width,
         height,
+        0,
         0,
         None,
         kind,
@@ -660,4 +771,88 @@ pub fn camera_unproject(
         result.value[1],
         result.value[2],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows_of(width: u32, height: u32) -> Vec<f32> {
+        (0..width * height)
+            .map(|index| {
+                if index % 7 == 0 {
+                    f32::NAN
+                } else if index % 11 == 0 {
+                    0.0
+                } else {
+                    0.5 + (index % 97) as f32 * 0.137
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn row_runs_stack_into_the_whole_band() {
+        let (width, height, row_offset) = (37u32, 29u32, 113u32);
+        let session = DepthBandSession::new(rows_of(width, height), width, height, row_offset);
+        // Pinhole-OpenCV gives pixel coordinates; the odd cy needs f32 rounding
+        // to agree between the whole band and its runs.
+        let coefficients = [0.01, -0.002, 0.0005, 0.0003, 0.0001];
+        for (min, max) in [(0.4f32, 14.0f32), (f32::NAN, f32::NAN)] {
+            let whole = session
+                .project(
+                    min,
+                    max,
+                    "z",
+                    "pinhole-opencv",
+                    "opengl",
+                    40.3,
+                    41.7,
+                    18.21,
+                    -98.37,
+                    &coefficients,
+                )
+                .unwrap();
+            assert!(whole.point_count > 0);
+            let (mut positions, mut colors, mut pixel_coords) = (vec![], vec![], vec![]);
+            let (mut points, mut rejected) = (0, 0);
+            let mut first = 0;
+            for run in [1u32, 5, 3, 64] {
+                let part = session
+                    .project_rows(
+                        first,
+                        run,
+                        min,
+                        max,
+                        "z",
+                        "pinhole-opencv",
+                        "opengl",
+                        40.3,
+                        41.7,
+                        18.21,
+                        -98.37,
+                        &coefficients,
+                    )
+                    .unwrap();
+                positions.extend_from_slice(&part.positions);
+                colors.extend_from_slice(&part.colors);
+                pixel_coords.extend_from_slice(&part.pixel_coords);
+                points += part.point_count;
+                rejected += part.rejected_count;
+                first += run;
+            }
+            assert_eq!(points, whole.point_count);
+            assert_eq!(rejected, whole.rejected_count);
+            assert_eq!(colors, whole.colors);
+            assert_eq!(pixel_coords, whole.pixel_coords);
+            assert_eq!(
+                positions.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                whole
+                    .positions
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
 }

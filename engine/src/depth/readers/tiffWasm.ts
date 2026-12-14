@@ -520,6 +520,112 @@ export function projectDepthBandSessionSync(
   }
 }
 
+/** Pixels per row run of `projectDepthBandSessionInRunsSync`. */
+const SESSION_RUN_PIXELS = 1 << 19;
+
+/**
+ * `projectDepthBandSessionSync` in row runs (`DepthBandSession.project_rows`),
+ * each copied straight into arrays sized for the whole band, trimmed at the end.
+ * The same points in the same order, but the worker's wasm memory, which never
+ * shrinks, grows to one run's output instead of the band's. Opening a
+ * 12-megapixel depth image on three workers: 87 MB (deflate TIFF, whose strip
+ * decode already sized the workers) to 150 MB (PNG) less renderer memory, and
+ * no slower. Falls back to a whole-band call on a module without row runs.
+ */
+export function projectDepthBandSessionInRunsSync(
+  session: { project(...args: unknown[]): unknown; project_rows?(...args: unknown[]): unknown },
+  width: number,
+  height: number,
+  depthMin: number,
+  depthMax: number,
+  params: DepthProjectWasmParams
+): DepthProjectWasmResult | null {
+  const wasmApi = getWasmBindgen();
+  if (
+    typeof session.project_rows !== 'function' ||
+    typeof wasmApi?.depth_wasm_memory !== 'function'
+  ) {
+    return projectDepthBandSessionSync(session, depthMin, depthMax, params);
+  }
+  const rowsPerRun = Math.max(1, Math.floor(SESSION_RUN_PIXELS / Math.max(1, width)));
+  const coefficients = new Float64Array(params.coefficients);
+  const pixels = width * height;
+  let vertices = new Float32Array(pixels * 3);
+  let colors = new Uint8Array(pixels * 3);
+  let pixelCoords: Uint16Array | undefined;
+  let pointCount = 0;
+  let rejectedCount = 0;
+  let nonConvergedCount = 0;
+  for (let firstRow = 0; firstRow < height; firstRow += rowsPerRun) {
+    let result: any = null;
+    try {
+      result = session.project_rows(
+        firstRow,
+        Math.min(rowsPerRun, height - firstRow),
+        depthMin,
+        depthMax,
+        params.kind || 'depth',
+        params.cameraModel,
+        params.convention || 'opengl',
+        params.fx,
+        params.fy,
+        params.cx,
+        params.cy,
+        coefficients
+      );
+      const points: number = result.point_count;
+      if (points > 0) {
+        // Straight from wasm memory into the band's arrays: a `take_*` copy per
+        // run would leave the band's whole output behind as garbage on this
+        // worker's heap.
+        const memory: ArrayBuffer = wasmApi.depth_wasm_memory().buffer;
+        vertices.set(new Float32Array(memory, result.positions_ptr(), points * 3), pointCount * 3);
+        colors.set(new Uint8Array(memory, result.colors_ptr(), points * 3), pointCount * 3);
+        if (result.has_pixel_coords) {
+          pixelCoords ??= new Uint16Array(pixels * 2);
+          pixelCoords.set(
+            new Uint16Array(memory, result.pixel_coords_ptr(), points * 2),
+            pointCount * 2
+          );
+        }
+      }
+      pointCount += points;
+      rejectedCount += result.rejected_count;
+      nonConvergedCount += result.non_converged_count;
+    } catch (error) {
+      console.warn('[TiffWasm] band projection failed:', error);
+      return null;
+    } finally {
+      freeQuietly(result);
+    }
+  }
+  vertices = trimTo(vertices, pointCount * 3);
+  colors = trimTo(colors, pointCount * 3);
+  return {
+    vertices,
+    colors,
+    pointCount,
+    width,
+    height,
+    // A whole-band call reports pixel coordinates only when it has points.
+    pixelCoords: pixelCoords && pointCount > 0 ? trimTo(pixelCoords, pointCount * 2) : undefined,
+    rejectedCount,
+    nonConvergedCount,
+  };
+}
+
+/** The first `length` elements, moved rather than copied where supported. */
+function trimTo<T extends Float32Array | Uint8Array | Uint16Array>(array: T, length: number): T {
+  if (array.length === length) {
+    return array;
+  }
+  const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  const arrayType = array.constructor as new (buffer: ArrayBuffer) => T;
+  return typeof buffer.transfer === 'function'
+    ? new arrayType(buffer.transfer(length * array.BYTES_PER_ELEMENT))
+    : (array.slice(0, length) as T);
+}
+
 export function projectCameraRayWasmSync(
   ray: readonly [number, number, number],
   params: CameraSolveWasmParams

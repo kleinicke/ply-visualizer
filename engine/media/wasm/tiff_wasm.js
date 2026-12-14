@@ -91,6 +91,65 @@ let wasm_bindgen = (function(exports) {
             }
             return DepthProjectResult.__wrap(ret[0]);
         }
+        /**
+         * `project` over `row_count` of the session's rows from `first_row`: the
+         * same points, in the same order, as that stretch of a whole-band call.
+         *
+         * The kernel's output vectors live in wasm memory, which never shrinks, so
+         * a whole-band call left every band worker holding its band's full point
+         * output (76 MB of a four-megapixel band) until the pool was released. A
+         * caller that projects in row runs and copies each run out keeps that to
+         * one run's output.
+         *
+         * # Errors
+         *
+         * As `project`.
+         * @param {number} first_row
+         * @param {number} row_count
+         * @param {number} depth_min
+         * @param {number} depth_max
+         * @param {string} kind
+         * @param {string} camera_model
+         * @param {string} convention
+         * @param {number} fx
+         * @param {number} fy
+         * @param {number} cx
+         * @param {number} cy
+         * @param {Float64Array | number[]} coefficients
+         * @returns {DepthProjectResult}
+         */
+        project_rows(first_row, row_count, depth_min, depth_max, kind, camera_model, convention, fx, fy, cx, cy, coefficients) {
+            const val5 = +first_row;
+            const val6 = +row_count;
+            const val7 = +depth_min;
+            const val8 = +depth_max;
+            const val9 = +fx;
+            const val10 = +fy;
+            const val11 = +cx;
+            const val12 = +cy;
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+            try {
+                ptr0 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(camera_model, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(convention, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passArrayF64ToWasm0(coefficients, wasm.__wbindgen_malloc);
+                len3 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 8, 8); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.depthbandsession_project_rows(this.__wbg_ptr, val5, val6, val7, val8, ptr0, len0, ptr1, len1, ptr2, len2, val9, val10, val11, val12, ptr3, len3);
+            if (ret[2]) {
+                throw takeFromExternrefTable0(ret[1]);
+            }
+            return DepthProjectResult.__wrap(ret[0]);
+        }
     }
     if (Symbol.dispose) DepthBandSession.prototype[Symbol.dispose] = DepthBandSession.prototype.free;
     exports.DepthBandSession = DepthBandSession;
@@ -111,6 +170,14 @@ let wasm_bindgen = (function(exports) {
         free() {
             const ptr = this.__destroy_into_raw();
             wasm.__wbg_depthprojectresult_free(ptr, 0);
+        }
+        /**
+         * `positions_ptr` for the colours.
+         * @returns {number}
+         */
+        colors_ptr() {
+            const ret = wasm.depthprojectresult_colors_ptr(this.__wbg_ptr);
+            return ret >>> 0;
         }
         /**
          * @returns {boolean}
@@ -134,10 +201,30 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
+         * `positions_ptr` for the pixel coordinates.
+         * @returns {number}
+         */
+        pixel_coords_ptr() {
+            const ret = wasm.depthprojectresult_pixel_coords_ptr(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
          * @returns {number}
          */
         get point_count() {
             const ret = wasm.depthprojectresult_point_count(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * Where the positions start in wasm memory (`depth_wasm_memory`), for a
+         * caller that copies runs straight into one array: a `take_*` copy per
+         * run would leave the band's whole output behind as garbage, and a
+         * `&mut [f32]` argument copies the destination in and out again. Valid
+         * until the next call into the module.
+         * @returns {number}
+         */
+        positions_ptr() {
+            const ret = wasm.depthprojectresult_positions_ptr(this.__wbg_ptr);
             return ret >>> 0;
         }
         /**
@@ -1413,6 +1500,16 @@ let wasm_bindgen = (function(exports) {
     exports.decode_tiff_strip_range = decode_tiff_strip_range;
 
     /**
+     * The module's memory, which the `*_ptr` getters point into.
+     * @returns {any}
+     */
+    function depth_wasm_memory() {
+        const ret = wasm.depth_wasm_memory();
+        return ret;
+    }
+    exports.depth_wasm_memory = depth_wasm_memory;
+
+    /**
      * # Errors
      *
      * A malformed EXR header.
@@ -1697,6 +1794,10 @@ let wasm_bindgen = (function(exports) {
     function __wbg_get_imports() {
         const import0 = {
             __proto__: null,
+            __wbg___wbindgen_memory_17a1178bc3328ea3: function() {
+                const ret = wasm.memory;
+                return ret;
+            },
             __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
                 throw new Error(getStringFromWasm0(arg0, arg1));
             },
