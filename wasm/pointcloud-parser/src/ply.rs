@@ -778,20 +778,16 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     let body_bytes = data.len().saturating_sub(header.data_start);
     let reserve = vertex_count.min(body_bytes / vertex_element.min_record_bytes(header.encoding));
     let mut sink = VertexSink::new(plan, reserve);
-    let mut face_indices: Vec<u32> = Vec::new();
-    let mut face_sizes: Vec<u32> = Vec::new();
+    let mut faces = Faces::default();
 
     match header.encoding {
-        Encoding::Ascii => {
-            read_ascii_body(data, &header, &mut sink, &mut face_indices, &mut face_sizes)?
-        }
+        Encoding::Ascii => read_ascii_body(data, &header, &mut sink, &mut faces)?,
         _ => read_binary_body(
             data,
             &header,
             header.encoding == Encoding::BinaryLittleEndian,
             &mut sink,
-            &mut face_indices,
-            &mut face_sizes,
+            &mut faces,
         )?,
     }
 
@@ -803,6 +799,14 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     sink.full_scale_colors = Vec::new();
 
     let actual = sink.positions.len() / 3;
+    if actual == vertex_count && !faces.colors.is_empty() && !sink.plan.has_colors {
+        split_vertices_by_face_color(&mut sink, &mut faces);
+    }
+    let Faces {
+        indices: face_indices,
+        sizes: face_sizes,
+        ..
+    } = faces;
     if actual != vertex_count {
         return Err(format!(
             "PLY vertex data is truncated: header declares {vertex_count} vertices, but only {actual} complete records are present"
@@ -822,7 +826,7 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
 
     let metadata = metadata_json(&header);
 
-    let actual = actual as u32;
+    let actual = (sink.positions.len() / 3) as u32;
     let (min, max) = if actual == 0 {
         ([0.0; 3], [0.0; 3])
     } else {
@@ -847,6 +851,69 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         max,
         metadata,
     })
+}
+
+/// Gives faces their own colour the only way a vertex-coloured mesh can: a
+/// vertex shared by faces of different colours is repeated once per extra
+/// colour, with its position, normal, intensity and scalar values, and those
+/// faces point at their copy. Vertices no face uses stay black.
+fn split_vertices_by_face_color(sink: &mut VertexSink, faces: &mut Faces) {
+    let count = sink.positions.len() / 3;
+    let mut owner: Vec<Option<[u8; 3]>> = vec![None; count];
+    let mut copies: std::collections::HashMap<(u32, [u8; 3]), u32> =
+        std::collections::HashMap::new();
+    let mut sources: Vec<u32> = Vec::new();
+    let mut corner = 0;
+    for (face, &size) in faces.sizes.iter().enumerate() {
+        let color = [
+            faces.colors[face * 3],
+            faces.colors[face * 3 + 1],
+            faces.colors[face * 3 + 2],
+        ];
+        for index in &mut faces.indices[corner..corner + size as usize] {
+            let vertex = *index as usize;
+            // Out-of-range indices are left for validation to report.
+            let Some(slot) = owner.get_mut(vertex) else {
+                continue;
+            };
+            match slot {
+                None => *slot = Some(color),
+                Some(first) if *first == color => {}
+                Some(_) => {
+                    *index = *copies.entry((*index, color)).or_insert_with(|| {
+                        sources.push(vertex as u32);
+                        (count + sources.len() - 1) as u32
+                    });
+                }
+            }
+        }
+        corner += size as usize;
+    }
+
+    let mut colors = Vec::with_capacity((count + sources.len()) * 3);
+    for slot in &owner {
+        colors.extend(slot.unwrap_or([0; 3]));
+    }
+    let mut extra_colors = vec![[0u8; 3]; sources.len()];
+    for (&(_, color), &index) in &copies {
+        extra_colors[index as usize - count] = color;
+    }
+    colors.extend(extra_colors.into_iter().flatten());
+    for &source in &sources {
+        let s = source as usize;
+        sink.positions.extend_from_within(s * 3..s * 3 + 3);
+        if sink.plan.has_normals {
+            sink.normals.extend_from_within(s * 3..s * 3 + 3);
+        }
+        if sink.plan.has_intensity {
+            sink.intensity.push(sink.intensity[s]);
+        }
+        for scalar in &mut sink.scalars {
+            scalar.push(scalar[s]);
+        }
+    }
+    sink.colors = colors;
+    sink.plan.has_colors = true;
 }
 
 /// Header facts as JSON: format, version and comments.
@@ -1114,14 +1181,18 @@ fn read_ascii_body(
     data: &[u8],
     header: &PlyHeader,
     sink: &mut VertexSink,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
+    faces: &mut Faces,
 ) -> Result<(), String> {
     let mut pos = header.data_start;
     let mut values: Vec<f64> = Vec::new();
     let mut line: Vec<f64> = Vec::new();
 
     for element in &header.elements {
+        let face_color = if element.name == "face" {
+            face_color_scale(element)
+        } else {
+            None
+        };
         for _ in 0..element.count {
             if pos >= data.len() {
                 return Err(format!(
@@ -1150,34 +1221,89 @@ fn read_ascii_body(
                 }
                 sink.push(&values);
             } else if element.name == "face" {
-                read_ascii_face(&line, element, face_indices, face_sizes);
+                read_ascii_face(&line, element, face_color, faces);
             }
         }
     }
     Ok(())
 }
 
+/// Polygons as they are read: flattened indices, each face's length, and an
+/// RGB per face when the face element declares colour channels.
+#[derive(Default)]
+struct Faces {
+    indices: Vec<u32>,
+    sizes: Vec<u32>,
+    colors: Vec<u8>,
+}
+
+/// Which colour channel a face property is, if any.
+fn face_color_channel(name: &str) -> Option<usize> {
+    match channel_alias(&name.to_ascii_lowercase()) {
+        "red" => Some(0),
+        "green" => Some(1),
+        "blue" => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether a face element carries colour, and if so whether as 0..1 floats.
+fn face_color_scale(element: &Element) -> Option<bool> {
+    let mut found = None;
+    for property in &element.properties {
+        if let Property::Scalar { name, ty } = property {
+            if face_color_channel(name).is_some() {
+                found = Some(found.unwrap_or(false) || ty.is_float());
+            }
+        }
+    }
+    found
+}
+
+impl Faces {
+    /// Records the colour of the polygon just pushed.
+    fn push_color(&mut self, rgb: [f64; 3], unit: bool) {
+        self.colors.extend(rgb.map(|v| {
+            if v.is_nan() {
+                0
+            } else {
+                encode_color(v, false, unit)
+            }
+        }));
+    }
+}
+
 /// The polygon of one ASCII face record: the `vertex_indices` list wherever it
 /// sits among the face's properties, as `read_face_record` reads binary ones.
-fn read_ascii_face(
-    line: &[f64],
-    element: &Element,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
-) {
+fn read_ascii_face(line: &[f64], element: &Element, color: Option<bool>, faces: &mut Faces) {
     let mut at = 0;
+    let mut pushed = false;
+    let mut rgb = [f64::NAN; 3];
     for property in &element.properties {
-        let Some(&first) = line.get(at) else { return };
+        let Some(&first) = line.get(at) else { break };
         at += 1;
-        if let Property::List { name, .. } = property {
-            let n = first.max(0.0) as usize;
-            let take = n.min(line.len() - at);
-            if (name == "vertex_indices" || name == "vertex_index") && take >= 3 {
-                face_sizes.push(take as u32);
-                face_indices.extend(line[at..at + take].iter().map(|v| *v as u32));
+        match property {
+            Property::List { name, .. } => {
+                let n = first.max(0.0) as usize;
+                let take = n.min(line.len() - at);
+                if (name == "vertex_indices" || name == "vertex_index") && take >= 3 && !pushed {
+                    faces.sizes.push(take as u32);
+                    faces
+                        .indices
+                        .extend(line[at..at + take].iter().map(|v| *v as u32));
+                    pushed = true;
+                }
+                at += take;
             }
-            at += take;
+            Property::Scalar { name, .. } => {
+                if let Some(channel) = face_color_channel(name) {
+                    rgb[channel] = first;
+                }
+            }
         }
+    }
+    if let (true, Some(unit)) = (pushed, color) {
+        faces.push_color(rgb, unit);
     }
 }
 
@@ -1345,8 +1471,7 @@ fn read_binary_body(
     header: &PlyHeader,
     little: bool,
     sink: &mut VertexSink,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
+    faces: &mut Faces,
 ) -> Result<(), String> {
     let mut pos = header.data_start;
     let mut values: Vec<f64> = Vec::new();
@@ -1402,8 +1527,9 @@ fn read_binary_body(
                 }
             }
         } else if element.name == "face" {
+            let color = face_color_scale(element);
             for _ in 0..element.count {
-                if !read_face_record(data, &mut pos, element, little, face_indices, face_sizes) {
+                if !read_face_record(data, &mut pos, element, little, color, faces) {
                     return Err(format!(
                         "PLY face data is truncated: header declares {} faces",
                         element.count
@@ -1749,14 +1875,21 @@ fn read_face_record(
     pos: &mut usize,
     element: &Element,
     little: bool,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
+    color: Option<bool>,
+    faces: &mut Faces,
 ) -> bool {
+    let mut pushed = false;
+    let mut rgb = [f64::NAN; 3];
     for property in &element.properties {
         match property {
-            Property::Scalar { ty, .. } => {
+            Property::Scalar { ty, name } => {
                 if *pos + ty.size() > data.len() {
                     return false;
+                }
+                if color.is_some() {
+                    if let Some(channel) = face_color_channel(name) {
+                        rgb[channel] = read_scalar(data, *pos, *ty, little);
+                    }
                 }
                 *pos += ty.size();
             }
@@ -1774,17 +1907,23 @@ fn read_face_record(
                     return false;
                 }
                 let is_vertex_list = name == "vertex_indices" || name == "vertex_index";
-                if is_vertex_list && n >= 3 {
-                    face_sizes.push(n as u32);
+                if is_vertex_list && n >= 3 && !pushed {
+                    faces.sizes.push(n as u32);
                     for _ in 0..n {
-                        face_indices.push(read_scalar(data, *pos, *index_ty, little) as u32);
+                        faces
+                            .indices
+                            .push(read_scalar(data, *pos, *index_ty, little) as u32);
                         *pos += index_ty.size();
                     }
+                    pushed = true;
                 } else {
                     *pos += n * index_ty.size();
                 }
             }
         }
+    }
+    if let (true, Some(unit)) = (pushed, color) {
+        faces.push_color(rgb, unit);
     }
     true
 }
@@ -1829,6 +1968,39 @@ mod tests {
         );
         assert_eq!(result.face_sizes, vec![3, 4]);
         assert_eq!(result.face_indices, vec![0, 1, 2, 0, 2, 3, 1]);
+    }
+
+    #[test]
+    fn face_colours_split_shared_vertices() {
+        // Two triangles sharing the edge 0-2, one red and one green, with an
+        // intensity that must follow the copied vertices.
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nelement face 2\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n0 0 0 1\n1 0 0 2\n1 1 0 3\n0 1 0 4\n3 0 1 2 255 0 0\n3 0 2 3 0 255 0\n";
+        let mut binary = b"ply\nformat binary_little_endian 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nelement face 2\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n".to_vec();
+        for (i, xy) in [[0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .iter()
+            .enumerate()
+        {
+            for v in [xy[0], xy[1], 0.0, (i + 1) as f32] {
+                binary.extend(v.to_le_bytes());
+            }
+        }
+        for (corners, rgb) in [([0i32, 1, 2], [255u8, 0, 0]), ([0, 2, 3], [0, 255, 0])] {
+            binary.push(3);
+            binary.extend(corners.iter().flat_map(|v| v.to_le_bytes()));
+            binary.extend(rgb);
+        }
+        for data in [&ascii[..], &binary[..]] {
+            let result = parse_ply_inner(data).unwrap();
+            assert!(result.has_colors);
+            assert_eq!(result.vertex_count, 6);
+            assert_eq!(result.face_indices, vec![0, 1, 2, 4, 5, 3]);
+            assert_eq!(
+                result.colors,
+                vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0]
+            );
+            assert_eq!(&result.positions[12..], &[0.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+            assert_eq!(result.intensity, vec![1.0, 2.0, 3.0, 4.0, 1.0, 3.0]);
+        }
     }
 
     #[test]

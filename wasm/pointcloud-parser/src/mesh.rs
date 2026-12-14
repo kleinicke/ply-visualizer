@@ -639,6 +639,10 @@ fn parse_off_faces(
 ) -> Result<(), String> {
     let mut polygon: Vec<u32> = Vec::with_capacity(16);
     let end = lines.len().min(start + header.face_count);
+    // Per-triangle RGB as written after the indices, while every face has one.
+    let mut triangle_colors: Vec<[f64; 3]> = Vec::new();
+    let mut every_face_colored = !header.has_colors;
+    let mut fractional_colors = false;
     for (row, line) in lines.iter().enumerate().take(end).skip(start) {
         let line_number = row + 1;
         let mut it = tokens(line);
@@ -663,12 +667,77 @@ fn parse_off_faces(
                 }
             }
         }
+        if every_face_colored && polygon.len() >= 3 {
+            let rest: Vec<&[u8]> = it.collect();
+            if rest.len() >= 3 {
+                fractional_colors |= rest[..3]
+                    .iter()
+                    .any(|token| token.iter().any(|b| matches!(b, b'.' | b'e' | b'E')));
+                let rgb = [0, 1, 2].map(|c| parse_float_prefix(rest[c]));
+                triangle_colors.extend(std::iter::repeat_n(rgb, polygon.len() - 2));
+            } else {
+                every_face_colored = false;
+            }
+        }
         for k in 1..polygon.len().saturating_sub(1) {
             mesh.indices
                 .extend([polygon[0], polygon[k], polygon[k + 1]]);
         }
     }
+    if every_face_colored && !triangle_colors.is_empty() {
+        // The same 0..1 versus 0..255 decision as vertex colours.
+        let unit = fractional_colors && triangle_colors.iter().flatten().all(|v| !(*v > 1.0));
+        let colors: Vec<[u8; 3]> = triangle_colors
+            .iter()
+            .map(|rgb| rgb.map(|v| color_channel(if unit { v * 255.0 } else { v })))
+            .collect();
+        split_vertices_by_triangle_color(mesh, &colors);
+    }
     Ok(())
+}
+
+/// Gives triangles their own colour on a vertex-coloured mesh: a vertex
+/// shared by triangles of different colours is repeated (with its normal)
+/// once per extra colour. Vertices no triangle uses stay black.
+fn split_vertices_by_triangle_color(mesh: &mut MeshResult, colors: &[[u8; 3]]) {
+    let count = mesh.positions.len() / 3;
+    let mut owner: Vec<Option<[u8; 3]>> = vec![None; count];
+    let mut copies: std::collections::HashMap<(u32, [u8; 3]), u32> =
+        std::collections::HashMap::new();
+    let mut sources: Vec<(u32, [u8; 3])> = Vec::new();
+    for (triangle, corners) in mesh.indices.chunks_exact_mut(3).enumerate() {
+        let color = colors[triangle];
+        for index in corners {
+            let Some(slot) = owner.get_mut(*index as usize) else {
+                continue;
+            };
+            match slot {
+                None => *slot = Some(color),
+                Some(first) if *first == color => {}
+                Some(_) => {
+                    let vertex = *index;
+                    *index = *copies.entry((vertex, color)).or_insert_with(|| {
+                        sources.push((vertex, color));
+                        (count + sources.len() - 1) as u32
+                    });
+                }
+            }
+        }
+    }
+    let mut vertex_colors = Vec::with_capacity((count + sources.len()) * 3);
+    for slot in &owner {
+        vertex_colors.extend(slot.unwrap_or([0; 3]));
+    }
+    for &(source, color) in &sources {
+        let s = source as usize;
+        mesh.positions.extend_from_within(s * 3..s * 3 + 3);
+        if mesh.has_normals {
+            mesh.normals.extend_from_within(s * 3..s * 3 + 3);
+        }
+        vertex_colors.extend(color);
+    }
+    mesh.colors = vertex_colors;
+    mesh.has_colors = true;
 }
 
 /// Geomview's binary OFF: an `[C][N]OFF BINARY` line, then big-endian i32
@@ -977,6 +1046,27 @@ mod tests {
         let text = b"COFF\n3 1 0\n0 0 0 1 0 0\n1 0 0 0 1 0\n0 1 0 0 0 1\n3 0 1 2\n";
         let mut mesh = parse_off_native(text).unwrap();
         assert_eq!(mesh.take_colors(), vec![1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn off_face_colours_split_shared_vertices() {
+        let text = b"OFF\n4 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2 255 0 0\n3 0 2 3 0 255 0\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.vertex_count(), 6);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2, 4, 5, 3]);
+        assert_eq!(
+            mesh.take_colors(),
+            vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0]
+        );
+        // Geomview's 0..1 floats, with alpha, on a quad.
+        let text = b"OFF\n4 1 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3 0.0 0.5 1.0 1.0\n";
+        assert_eq!(
+            &parse_off_native(text).unwrap().take_colors()[..3],
+            &[0, 128, 255]
+        );
+        // A face without colour leaves the mesh uncoloured.
+        let text = b"OFF\n4 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2 255 0 0\n3 0 2 3\n";
+        assert!(!parse_off_native(text).unwrap().has_colors());
     }
 
     #[test]
