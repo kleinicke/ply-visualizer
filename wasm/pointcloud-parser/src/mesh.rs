@@ -586,24 +586,25 @@ pub fn parse_off(data: &[u8]) -> Result<MeshResult, JsValue> {
     parse_off_native(data).map_err(|message| JsValue::from_str(&message))
 }
 
-/// What an OFF header declares, and where the vertex rows begin.
+/// What an OFF header declares.
 struct OffHeader {
     variant: &'static str,
     has_colors: bool,
     has_normals: bool,
     vertex_count: usize,
     face_count: usize,
-    comments: Vec<String>,
-    body: usize,
 }
 
 fn display_count(value: Option<i64>) -> String {
     value.map_or_else(|| "NaN".to_string(), |v| v.to_string())
 }
 
-fn parse_off_header(lines: &[&[u8]], comments: Vec<String>) -> Result<OffHeader, String> {
-    let first_line = lines.first().ok_or("Empty OFF file")?;
-    let first = String::from_utf8_lossy(first_line).to_uppercase();
+/// The variant a text OFF's first data line names, and its counts when the
+/// writer put them on that line too.
+type OffFirstLine = (&'static str, bool, bool, Option<Vec<Option<i64>>>);
+
+fn parse_off_first_line(line: &[u8]) -> Result<OffFirstLine, String> {
+    let first = String::from_utf8_lossy(line).to_uppercase();
     let first_tokens: Vec<&str> = first.split_whitespace().collect();
     // Some writers put the counts on the header line itself.
     if first_tokens.len() != 1 && first_tokens.len() < 4 {
@@ -622,39 +623,21 @@ fn parse_off_header(lines: &[&[u8]], comments: Vec<String>) -> Result<OffHeader,
             ))
         }
     };
-    let mut cursor = 1usize;
-    let counts: Vec<Option<i64>> = if first_tokens.len() >= 4 {
+    let counts = (first_tokens.len() >= 4).then(|| {
         first_tokens[1..4]
             .iter()
             .map(|t| parse_int_prefix(t.as_bytes()))
             .collect()
-    } else {
-        let line = lines
-            .get(cursor)
-            .ok_or("OFF file: missing vertex/face/edge counts")?;
-        let parts: Vec<&[u8]> = tokens(line).collect();
-        if parts.len() < 3 {
-            return Err("OFF file: invalid vertex/face/edge counts".into());
-        }
-        cursor += 1;
-        parts[..3].iter().map(|t| parse_int_prefix(t)).collect()
-    };
-    let (Some(vertices), Some(faces)) = (counts[0], counts[1]) else {
-        return Err(format!(
-            "OFF file: invalid counts - vertices: {}, faces: {}",
-            display_count(counts[0]),
-            display_count(counts[1])
-        ));
-    };
-    Ok(OffHeader {
-        variant,
-        has_colors,
-        has_normals,
-        vertex_count: vertices.max(0) as usize,
-        face_count: faces.max(0) as usize,
-        comments,
-        body: cursor,
-    })
+    });
+    Ok((variant, has_colors, has_normals, counts))
+}
+
+fn parse_off_counts(line: &[u8]) -> Result<Vec<Option<i64>>, String> {
+    let parts: Vec<&[u8]> = tokens(line).collect();
+    if parts.len() < 3 {
+        return Err("OFF file: invalid vertex/face/edge counts".into());
+    }
+    Ok(parts[..3].iter().map(|t| parse_int_prefix(t)).collect())
 }
 
 #[inline]
@@ -666,42 +649,198 @@ fn float3(parts: &[&[u8]], at: usize) -> [f32; 3] {
     ]
 }
 
-/// Vertex rows: positions, plus normals and colours where the variant declares
-/// them. Returns the cursor just past the last vertex row.
-fn parse_off_vertices(
-    lines: &[&[u8]],
-    header: &OffHeader,
-    mesh: &mut MeshResult,
-) -> Result<usize, String> {
-    // Column positions per variant, and how many columns a complete row has.
-    // Missing optional columns stay zero, as they did in the typed buffers the
-    // viewer built from the old vertex objects.
-    let (normal_at, color_at, needed) = match (header.has_normals, header.has_colors) {
-        (true, false) => (Some(3), None, 6),
-        (true, true) => (Some(3), Some(6), 9),
-        (false, true) => (None, Some(3), 6),
-        (false, false) => (None, None, 3),
-    };
-    let mut cursor = header.body;
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(16);
-    let end = lines.len().min(header.body + header.vertex_count);
-    // Colour tokens as written; their scale is decided once all are seen.
-    let mut color_tokens: Vec<f64> = Vec::new();
-    let mut fractional_colors = false;
-    while cursor < end {
-        parts.clear();
-        parts.extend(tokens(lines[cursor]));
-        if parts.len() < 3 {
+/// Where a text OFF parse is: the header, then the vertex rows, then the face
+/// rows; anything after the last face is ignored.
+enum OffPhase {
+    Header,
+    Counts {
+        variant: &'static str,
+        has_colors: bool,
+        has_normals: bool,
+    },
+    Body,
+}
+
+/// A text OFF, a data line at a time, so the whole file and a list of its
+/// lines never need to sit in WebAssembly memory together with the mesh.
+struct OffText {
+    /// The file's length in bytes, which bounds what a header count may
+    /// reserve.
+    total_len: usize,
+    /// Data lines seen so far (blank and comment-only lines do not count).
+    seen: usize,
+    comments: Vec<String>,
+    phase: OffPhase,
+    header: Option<OffHeader>,
+    mesh: MeshResult,
+    vertices_read: usize,
+    faces_read: usize,
+    // Vertex colour tokens as written; their scale is decided once all are
+    // seen.
+    color_tokens: Vec<f64>,
+    fractional_colors: bool,
+    polygon: Vec<u32>,
+    // Per-triangle RGB as written after the indices, while every face has one.
+    triangle_colors: Vec<[f64; 3]>,
+    every_face_colored: bool,
+    fractional_face_colors: bool,
+}
+
+impl OffText {
+    fn new(total_len: usize) -> OffText {
+        OffText {
+            total_len,
+            seen: 0,
+            comments: Vec::new(),
+            phase: OffPhase::Header,
+            header: None,
+            mesh: MeshResult {
+                positions: Vec::new(),
+                normals: Vec::new(),
+                colors: Vec::new(),
+                indices: Vec::new(),
+                has_normals: false,
+                has_colors: false,
+                metadata: String::new(),
+            },
+            vertices_read: 0,
+            faces_read: 0,
+            color_tokens: Vec::new(),
+            fractional_colors: false,
+            polygon: Vec::with_capacity(16),
+            triangle_colors: Vec::new(),
+            every_face_colored: true,
+            fractional_face_colors: false,
+        }
+    }
+
+    /// One line of the file, without its newline. `#` comments may end any
+    /// line (Geomview allows them anywhere); those before the counts are kept
+    /// for the metadata panel.
+    fn line(&mut self, line: &[u8]) -> Result<(), String> {
+        let line = line.trim_ascii();
+        if line.is_empty() {
+            return Ok(());
+        }
+        let (content, comment) = match line.iter().position(|&b| b == b'#') {
+            Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
+            None => (line, None),
+        };
+        if let Some(comment) = comment.filter(|_| self.seen < 2) {
+            self.comments
+                .push(String::from_utf8_lossy(comment).trim().to_string());
+        }
+        if content.is_empty() {
+            return Ok(());
+        }
+        let row = self.seen;
+        self.seen += 1;
+        match self.phase {
+            OffPhase::Header => {
+                let (variant, has_colors, has_normals, counts) = parse_off_first_line(content)?;
+                match counts {
+                    Some(counts) => self.begin_body(variant, has_colors, has_normals, &counts),
+                    None => {
+                        self.phase = OffPhase::Counts {
+                            variant,
+                            has_colors,
+                            has_normals,
+                        };
+                        Ok(())
+                    }
+                }
+            }
+            OffPhase::Counts {
+                variant,
+                has_colors,
+                has_normals,
+            } => {
+                let counts = parse_off_counts(content)?;
+                self.begin_body(variant, has_colors, has_normals, &counts)
+            }
+            OffPhase::Body => {
+                let header = self.header.as_ref().expect("body after header");
+                if self.vertices_read < header.vertex_count {
+                    self.vertex(content, row)
+                } else if self.faces_read < header.face_count {
+                    self.face(content, row + 1)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn begin_body(
+        &mut self,
+        variant: &'static str,
+        has_colors: bool,
+        has_normals: bool,
+        counts: &[Option<i64>],
+    ) -> Result<(), String> {
+        let (Some(vertices), Some(faces)) = (counts[0], counts[1]) else {
             return Err(format!(
-                "OFF file: invalid vertex at line {} - expected at least 3 coordinates, got {}",
-                cursor + 1,
-                parts.len()
+                "OFF file: invalid counts - vertices: {}, faces: {}",
+                display_count(counts[0]),
+                display_count(counts[1])
+            ));
+        };
+        let header = OffHeader {
+            variant,
+            has_colors,
+            has_normals,
+            vertex_count: vertices.max(0) as usize,
+            face_count: faces.max(0) as usize,
+        };
+        // A vertex row takes at least 6 bytes ("0 0 0\n") and a face that
+        // adds a triangle at least 8 ("3 0 1 2\n"), so a corrupt count cannot
+        // reserve more than the file holds (it would otherwise overflow or
+        // claim gigabytes of WebAssembly memory that never shrinks).
+        let vertex_rows = header.vertex_count.min(self.total_len / 6 + 1);
+        let face_rows = header.face_count.min(self.total_len / 8 + 1);
+        let optional = |enabled: bool| if enabled { vertex_rows * 3 } else { 0 };
+        self.mesh.positions.reserve_exact(vertex_rows * 3);
+        self.mesh.normals.reserve_exact(optional(has_normals));
+        self.mesh.colors.reserve_exact(optional(has_colors));
+        self.mesh.indices.reserve_exact(face_rows * 3);
+        self.mesh.has_normals = has_normals;
+        self.mesh.has_colors = has_colors;
+        self.every_face_colored = !has_colors;
+        self.header = Some(header);
+        self.phase = OffPhase::Body;
+        Ok(())
+    }
+
+    /// A vertex row: its position, plus the normal and colour the variant
+    /// declares. Missing optional columns stay zero, as they did in the typed
+    /// buffers the viewer built from the old vertex objects.
+    fn vertex(&mut self, content: &[u8], row: usize) -> Result<(), String> {
+        let header = self.header.as_ref().expect("vertex after header");
+        let (normal_at, color_at, needed) = match (header.has_normals, header.has_colors) {
+            (true, false) => (Some(3), None, 6),
+            (true, true) => (Some(3), Some(6), 9),
+            (false, true) => (None, Some(3), 6),
+            (false, false) => (None, None, 3),
+        };
+        // The first nine tokens (the most a row uses) and how many there are.
+        let mut parts = [&[][..]; 9];
+        let mut count = 0usize;
+        for token in tokens(content) {
+            if let Some(slot) = parts.get_mut(count) {
+                *slot = token;
+            }
+            count += 1;
+        }
+        if count < 3 {
+            return Err(format!(
+                "OFF file: invalid vertex at line {} - expected at least 3 coordinates, got {count}",
+                row + 1
             ));
         }
-        mesh.positions.extend(float3(&parts, 0));
-        let complete = parts.len() >= needed;
+        self.mesh.positions.extend(float3(&parts, 0));
+        let complete = count >= needed;
         if let Some(at) = normal_at {
-            mesh.normals.extend(if complete {
+            self.mesh.normals.extend(if complete {
                 float3(&parts, at)
             } else {
                 [0.0; 3]
@@ -710,43 +849,27 @@ fn parse_off_vertices(
         if let Some(at) = color_at {
             if complete {
                 for token in &parts[at..at + 3] {
-                    fractional_colors |= token.iter().any(|b| matches!(b, b'.' | b'e' | b'E'));
-                    color_tokens.push(parse_float_prefix(token));
+                    self.fractional_colors |= token.iter().any(|b| matches!(b, b'.' | b'e' | b'E'));
+                    self.color_tokens.push(parse_float_prefix(token));
                 }
             } else {
-                color_tokens.extend([0.0; 3]);
+                self.color_tokens.extend([0.0; 3]);
             }
         }
-        cursor += 1;
+        self.vertices_read += 1;
+        Ok(())
     }
-    // Geomview writes colours as 0..1 floats, other tools as 0..255 integers.
-    // Written as decimals and none above 1, they are the 0..1 convention.
-    let unit = fractional_colors && color_tokens.iter().all(|v| !(*v > 1.0));
-    mesh.colors.extend(
-        color_tokens
-            .iter()
-            .map(|v| color_channel(if unit { v * 255.0 } else { *v })),
-    );
-    Ok(cursor)
-}
 
-/// Face rows, fan-triangulated into `mesh.indices`.
-fn parse_off_faces(
-    lines: &[&[u8]],
-    start: usize,
-    header: &OffHeader,
-    mesh: &mut MeshResult,
-) -> Result<(), String> {
-    let mut polygon: Vec<u32> = Vec::with_capacity(16);
-    let end = lines.len().min(start + header.face_count);
-    // Per-triangle RGB as written after the indices, while every face has one.
-    let mut triangle_colors: Vec<[f64; 3]> = Vec::new();
-    let mut every_face_colored = !header.has_colors;
-    let mut fractional_colors = false;
-    for (row, line) in lines.iter().enumerate().take(end).skip(start) {
-        let line_number = row + 1;
-        let mut it = tokens(line);
+    /// A face row, fan-triangulated into `mesh.indices`.
+    fn face(&mut self, content: &[u8], line_number: usize) -> Result<(), String> {
+        let vertex_count = self
+            .header
+            .as_ref()
+            .expect("face after header")
+            .vertex_count;
+        let mut it = tokens(content);
         let size = it.next().and_then(parse_int_prefix).unwrap_or(0).max(0) as usize;
+        let polygon = &mut self.polygon;
         polygon.clear();
         for _ in 0..size {
             let Some(token) = it.next() else {
@@ -756,7 +879,7 @@ fn parse_off_faces(
                 ));
             };
             match parse_int_prefix(token) {
-                Some(index) if index >= 0 && (index as usize) < header.vertex_count => {
+                Some(index) if index >= 0 && (index as usize) < vertex_count => {
                     polygon.push(index as u32);
                 }
                 other => {
@@ -767,33 +890,72 @@ fn parse_off_faces(
                 }
             }
         }
-        if every_face_colored && polygon.len() >= 3 {
-            let rest: Vec<&[u8]> = it.collect();
-            if rest.len() >= 3 {
-                fractional_colors |= rest[..3]
+        if self.every_face_colored && polygon.len() >= 3 {
+            let mut rest = [&[][..]; 3];
+            let mut found = 0;
+            for token in it.by_ref().take(3) {
+                rest[found] = token;
+                found += 1;
+            }
+            if found == 3 {
+                self.fractional_face_colors |= rest
                     .iter()
                     .any(|token| token.iter().any(|b| matches!(b, b'.' | b'e' | b'E')));
                 let rgb = [0, 1, 2].map(|c| parse_float_prefix(rest[c]));
-                triangle_colors.extend(std::iter::repeat_n(rgb, polygon.len() - 2));
+                self.triangle_colors
+                    .extend(std::iter::repeat_n(rgb, polygon.len() - 2));
             } else {
-                every_face_colored = false;
+                self.every_face_colored = false;
             }
         }
         for k in 1..polygon.len().saturating_sub(1) {
-            mesh.indices
+            self.mesh
+                .indices
                 .extend([polygon[0], polygon[k], polygon[k + 1]]);
         }
+        self.faces_read += 1;
+        Ok(())
     }
-    if every_face_colored && !triangle_colors.is_empty() {
-        // The same 0..1 versus 0..255 decision as vertex colours.
-        let unit = fractional_colors && triangle_colors.iter().flatten().all(|v| !(*v > 1.0));
-        let colors: Vec<[u8; 3]> = triangle_colors
-            .iter()
-            .map(|rgb| rgb.map(|v| color_channel(if unit { v * 255.0 } else { v })))
-            .collect();
-        split_vertices_by_triangle_color(mesh, &colors);
+
+    fn finish(mut self) -> Result<MeshResult, String> {
+        let header = match self.phase {
+            OffPhase::Header => return Err("Empty OFF file".into()),
+            OffPhase::Counts { .. } => {
+                return Err("OFF file: missing vertex/face/edge counts".into())
+            }
+            OffPhase::Body => self.header.take().expect("body after header"),
+        };
+        let mut mesh = self.mesh;
+        // Geomview writes colours as 0..1 floats, other tools as 0..255
+        // integers. Written as decimals and none above 1, they are the 0..1
+        // convention.
+        let unit = self.fractional_colors && self.color_tokens.iter().all(|v| !(*v > 1.0));
+        mesh.colors.extend(
+            self.color_tokens
+                .iter()
+                .map(|v| color_channel(if unit { v * 255.0 } else { *v })),
+        );
+        drop(self.color_tokens);
+        if self.every_face_colored && !self.triangle_colors.is_empty() {
+            // The same 0..1 versus 0..255 decision as vertex colours.
+            let unit = self.fractional_face_colors
+                && self.triangle_colors.iter().flatten().all(|v| !(*v > 1.0));
+            let colors: Vec<[u8; 3]> = self
+                .triangle_colors
+                .iter()
+                .map(|rgb| rgb.map(|v| color_channel(if unit { v * 255.0 } else { v })))
+                .collect();
+            drop(self.triangle_colors);
+            split_vertices_by_triangle_color(&mut mesh, &colors);
+        }
+        let comment_json: Vec<String> = self.comments.iter().map(|c| json_string(c)).collect();
+        mesh.metadata = format!(
+            "{{\"variant\":\"{}\",\"comments\":[{}]}}",
+            header.variant,
+            comment_json.join(",")
+        );
+        Ok(mesh)
     }
-    Ok(())
 }
 
 /// Gives triangles their own colour on a vertex-coloured mesh: a vertex
@@ -840,11 +1002,9 @@ fn split_vertices_by_triangle_color(mesh: &mut MeshResult, colors: &[[u8; 3]]) {
     mesh.has_colors = true;
 }
 
-/// Geomview's binary OFF: an `[C][N]OFF BINARY` line, then big-endian i32
-/// counts, f32 vertex rows (position, normal, RGBA colour as the variant
-/// declares) and faces of `n, i0..in-1, colour count, colours...`. Returns
-/// None for the text form.
-fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
+/// The variant, colour and normal flags and header length of Geomview's
+/// binary OFF, or None for the text form.
+fn off_binary_header(data: &[u8]) -> Option<(String, bool, bool, usize)> {
     let line_end = data.iter().take(64).position(|&b| b == b'\n')?;
     let first = String::from_utf8_lossy(&data[..line_end]).to_uppercase();
     let mut words = first.split_whitespace();
@@ -859,7 +1019,15 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
         "CNOFF" | "NCOFF" => (true, true),
         _ => return None,
     };
-    let variant = variant.to_string();
+    Some((variant.to_string(), has_colors, has_normals, line_end))
+}
+
+/// Geomview's binary OFF: an `[C][N]OFF BINARY` line, then big-endian i32
+/// counts, f32 vertex rows (position, normal, RGBA colour as the variant
+/// declares) and faces of `n, i0..in-1, colour count, colours...`. Returns
+/// None for the text form.
+fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
+    let (variant, has_colors, has_normals, line_end) = off_binary_header(data)?;
     Some((|| {
         let body = &data[line_end + 1..];
         let mut at = 0usize;
@@ -952,60 +1120,94 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
     })())
 }
 
+/// A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
+/// of the whole file in WebAssembly memory. Made by [`off_stream`].
+#[wasm_bindgen]
+pub struct OffStream {
+    text: OffText,
+    /// The start of a line whose end has not arrived yet.
+    partial: Vec<u8>,
+}
+
+/// A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
+/// or None for Geomview's binary form, which [`parse_off`] reads whole.
+#[wasm_bindgen]
+#[must_use]
+pub fn off_stream(head: &[u8], total_len: f64) -> Option<OffStream> {
+    if off_binary_header(head).is_some() {
+        return None;
+    }
+    let total_len = if total_len.is_finite() && total_len > 0.0 {
+        total_len.min(usize::MAX as f64) as usize
+    } else {
+        0
+    };
+    Some(OffStream {
+        text: OffText::new(total_len),
+        partial: Vec::new(),
+    })
+}
+
+#[wasm_bindgen]
+impl OffStream {
+    /// The next bytes of the file.
+    ///
+    /// # Errors
+    /// As [`parse_off`], at the line that fails.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.push_native(bytes)
+            .map_err(|message| JsValue::from_str(&message))
+    }
+
+    /// The parsed mesh.
+    ///
+    /// # Errors
+    /// As [`parse_off`].
+    pub fn finish(self) -> Result<MeshResult, JsValue> {
+        self.finish_native()
+            .map_err(|message| JsValue::from_str(&message))
+    }
+}
+
+impl OffStream {
+    fn push_native(&mut self, mut bytes: &[u8]) -> Result<(), String> {
+        while let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+            if self.partial.is_empty() {
+                self.text.line(&bytes[..end])?;
+            } else {
+                self.partial.extend_from_slice(&bytes[..end]);
+                let line = std::mem::take(&mut self.partial);
+                let result = self.text.line(&line);
+                self.partial = line;
+                self.partial.clear();
+                result?;
+            }
+            bytes = &bytes[end + 1..];
+        }
+        self.partial.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn finish_native(mut self) -> Result<MeshResult, String> {
+        let last = std::mem::take(&mut self.partial);
+        self.text.line(&last)?;
+        self.text.finish()
+    }
+}
+
 /// [`parse_off`] for native callers and tests.
 ///
 /// # Errors
 /// See [`parse_off`].
-/// The data lines of a text OFF file, without `#` comments (whole lines or
-/// the end of a line, which Geomview allows anywhere). Comments that come
-/// before the counts are kept for the metadata panel.
-fn off_lines(data: &[u8]) -> (Vec<&[u8]>, Vec<String>) {
-    let mut lines = Vec::new();
-    let mut comments = Vec::new();
-    for line in trimmed_lines(data) {
-        let (content, comment) = match line.iter().position(|&b| b == b'#') {
-            Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
-            None => (line, None),
-        };
-        if let Some(comment) = comment.filter(|_| lines.len() < 2) {
-            comments.push(String::from_utf8_lossy(comment).trim().to_string());
-        }
-        if !content.is_empty() {
-            lines.push(content);
-        }
-    }
-    (lines, comments)
-}
-
 pub fn parse_off_native(data: &[u8]) -> Result<MeshResult, String> {
     if let Some(binary) = parse_off_binary(data) {
         return binary;
     }
-    let (lines, comments) = off_lines(data);
-    let header = parse_off_header(&lines, comments)?;
-    // Every vertex and face takes a line, so the header's counts cannot
-    // reserve more than the file holds (a corrupt count would otherwise
-    // overflow or claim gigabytes of WebAssembly memory that never shrinks).
-    let vertex_rows = header.vertex_count.min(lines.len());
-    let face_rows = header.face_count.min(lines.len());
-    let optional = |enabled: bool| if enabled { vertex_rows * 3 } else { 0 };
-    let comment_json: Vec<String> = header.comments.iter().map(|c| json_string(c)).collect();
-    let mut mesh = MeshResult {
-        positions: Vec::with_capacity(vertex_rows * 3),
-        normals: Vec::with_capacity(optional(header.has_normals)),
-        colors: Vec::with_capacity(optional(header.has_colors)),
-        indices: Vec::with_capacity(face_rows * 3),
-        has_normals: header.has_normals,
-        has_colors: header.has_colors,
-        metadata: format!(
-            "{{\"variant\":\"{}\",\"comments\":[{}]}}",
-            header.variant,
-            comment_json.join(",")
-        ),
-    };
-    let faces_start = parse_off_vertices(&lines, &header, &mut mesh)?;
-    parse_off_faces(&lines, faces_start, &header, &mut mesh)?;
-    Ok(mesh)
+    let mut text = OffText::new(data.len());
+    for line in data.split(|&b| b == b'\n') {
+        text.line(line)?;
+    }
+    text.finish()
 }
 
 #[cfg(test)]
@@ -1290,6 +1492,41 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("claims 1000000000 vertices"), "{error}");
+    }
+
+    fn off_summary(mut mesh: MeshResult) -> String {
+        format!(
+            "{:?} {:?} {:?} {:?} {}",
+            mesh.take_positions(),
+            mesh.take_normals(),
+            mesh.take_colors(),
+            mesh.take_indices(),
+            mesh.metadata_json()
+        )
+    }
+
+    #[test]
+    fn a_streamed_off_matches_the_whole_file_parse() {
+        let files: [&[u8]; 4] = [
+            b"# written by hand\r\nCNOFF\r\n# counts follow\r\n4 2 0 # trailing\r\n0 0 0 0 0 1 255 0 0\r\n1 0 0 0 0 1 0 255 0 # corner\r\n\r\n1 1 0 0 0 1 0 0 255\r\n0 1 0\r\n4 0 1 2 3 # quad\r\n3 0 2 3",
+            b"OFF\n4 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2 255 0 0\n3 0 2 3 0 255 0\n",
+            b"COFF 3 1 0\n0 0 0 1.0 0 0 1\n1 0 0 0 0.5 0 1\n0 1 0 0 0 1 1\n3 0 1 2\n",
+            b"OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 7\n",
+        ];
+        for text in files {
+            let whole = parse_off_native(text).map(off_summary);
+            for piece in [1, 2, 3, 7, 64] {
+                let mut stream = off_stream(text, text.len() as f64).unwrap();
+                let streamed = text
+                    .chunks(piece)
+                    .try_for_each(|chunk| stream.push_native(chunk))
+                    .and_then(|()| stream.finish_native())
+                    .map(off_summary);
+                assert_eq!(streamed, whole, "piece {piece}");
+            }
+        }
+        assert!(off_stream(b"OFF BINARY\n", 100.0).is_none());
+        assert!(off_stream(b"OFF\n", 0.0).unwrap().finish_native().is_err());
     }
 
     #[test]

@@ -242,6 +242,30 @@ export class ObjStream {
 }
 
 /**
+ * A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
+ * of the whole file in WebAssembly memory. Made by [`off_stream`].
+ */
+export class OffStream {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The parsed mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     */
+    finish(): MeshResult;
+    /**
+     * The next bytes of the file.
+     *
+     * # Errors
+     * As [`parse_off`], at the line that fails.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
  */
 export class PlyResult {
@@ -751,6 +775,12 @@ export function npy_layout(header: Uint8Array | number[], total_len: number): st
  * a plain `.npy`, and an empty name takes the archive's first array.
  */
 export function npy_read(data: Uint8Array | number[], name: string): NpyArrayResult;
+
+/**
+ * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
+ * or None for Geomview's binary form, which [`parse_off`] reads whole.
+ */
+export function off_stream(head: Uint8Array | number[], total_len: number): OffStream | undefined;
 
 /**
  * Parse an ASCII PLY: read the header to learn the vertex count + property

@@ -82,9 +82,19 @@ test('the WebGL viewer is ready before the optional WebGPU helpers finish', asyn
   }
 });
 
-test('an unavailable optional picker chunk keeps the WebGL viewer usable', async ({ page }) => {
+test('an unavailable optional picker chunk keeps the WebGL viewer usable', async ({
+  page,
+  baseURL,
+}) => {
   let blocked = false;
+  const origin = new URL(baseURL ?? 'http://localhost:8001').origin;
   await page.route(/\.[jt]s(?:\?.*)?$/, async route => {
+    // Only the viewer's own modules: a third-party script (the deployment's
+    // analytics) may be unreachable, and fetching it here would fail the test.
+    if (new URL(route.request().url()).origin !== origin) {
+      await route.continue();
+      return;
+    }
     const response = await route.fetch();
     const body = await response.text();
     // Match the module contents across webpack chunks and Vite development URLs.

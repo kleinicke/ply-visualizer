@@ -242,6 +242,30 @@ export class ObjStream {
 }
 
 /**
+ * A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
+ * of the whole file in WebAssembly memory. Made by [`off_stream`].
+ */
+export class OffStream {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The parsed mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     */
+    finish(): MeshResult;
+    /**
+     * The next bytes of the file.
+     *
+     * # Errors
+     * As [`parse_off`], at the line that fails.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
  */
 export class PlyResult {
@@ -753,6 +777,12 @@ export function npy_layout(header: Uint8Array | number[], total_len: number): st
 export function npy_read(data: Uint8Array | number[], name: string): NpyArrayResult;
 
 /**
+ * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
+ * or None for Geomview's binary form, which [`parse_off`] reads whole.
+ */
+export function off_stream(head: Uint8Array | number[], total_len: number): OffStream | undefined;
+
+/**
  * Parse an ASCII PLY: read the header to learn the vertex count + property
  * order, then parse the vertex rows. Falls back to an error string the JS side
  * can catch (and use its own parser) on anything unexpected.
@@ -1054,6 +1084,7 @@ export interface InitOutput {
     readonly __wbg_nrrdvolume_free: (a: number, b: number) => void;
     readonly __wbg_objresult_free: (a: number, b: number) => void;
     readonly __wbg_objstream_free: (a: number, b: number) => void;
+    readonly __wbg_offstream_free: (a: number, b: number) => void;
     readonly __wbg_plyresult_free: (a: number, b: number) => void;
     readonly __wbg_plyvertexstream_free: (a: number, b: number) => void;
     readonly __wbg_pointcloudresult_free: (a: number, b: number) => void;
@@ -1179,6 +1210,9 @@ export interface InitOutput {
     readonly objstream_finish: (a: number) => [number, number, number];
     readonly objstream_new: (a: number) => number;
     readonly objstream_push: (a: number, b: number, c: number) => [number, number];
+    readonly off_stream: (a: number, b: number, c: number) => number;
+    readonly offstream_finish: (a: number) => [number, number, number];
+    readonly offstream_push: (a: number, b: number, c: number) => [number, number];
     readonly parse_ascii_ply: (a: number, b: number) => [number, number, number];
     readonly parse_at: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];

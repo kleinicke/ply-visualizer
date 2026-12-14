@@ -63,6 +63,9 @@ const CASES: Case[] = [
     note: 'Draco',
   },
   { file: 'engine/test/fixtures/square.step', note: 'CAD' },
+  { file: 'engine/test/fixtures/colors/face-colors.ply', note: 'per-face colours' },
+  { file: 'engine/test/fixtures/colors/u16-colors.ply', note: '16-bit colours' },
+  { file: 'engine/test/fixtures/colors/geomview.off', note: '0..1 colours' },
   // Depth images, converted with the default camera.
   { file: 'testfiles/tif/depth.tif', depth: true },
   { file: 'testfiles/png/test_depth_16bit_mm.png', depth: true },

@@ -1144,6 +1144,60 @@ export class ObjStream {
 if (Symbol.dispose) ObjStream.prototype[Symbol.dispose] = ObjStream.prototype.free;
 
 /**
+ * A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
+ * of the whole file in WebAssembly memory. Made by [`off_stream`].
+ */
+export class OffStream {
+    static __wrap(ptr) {
+        const obj = Object.create(OffStream.prototype);
+        obj.__wbg_ptr = ptr;
+        OffStreamFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OffStreamFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_offstream_free(ptr, 0);
+    }
+    /**
+     * The parsed mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     * @returns {MeshResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.offstream_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return MeshResult.__wrap(ret[0]);
+    }
+    /**
+     * The next bytes of the file.
+     *
+     * # Errors
+     * As [`parse_off`], at the line that fails.
+     * @param {Uint8Array | number[]} bytes
+     */
+    push(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.offstream_push(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+}
+if (Symbol.dispose) OffStream.prototype[Symbol.dispose] = OffStream.prototype.free;
+
+/**
  * Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
  */
 export class PlyResult {
@@ -3157,6 +3211,21 @@ export function npy_read(data, name) {
 }
 
 /**
+ * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
+ * or None for Geomview's binary form, which [`parse_off`] reads whole.
+ * @param {Uint8Array | number[]} head
+ * @param {number} total_len
+ * @returns {OffStream | undefined}
+ */
+export function off_stream(head, total_len) {
+    const val2 = +total_len;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_stream(ptr0, len0, val2);
+    return ret === 0 ? undefined : OffStream.__wrap(ret);
+}
+
+/**
  * Parse an ASCII PLY: read the header to learn the vertex count + property
  * order, then parse the vertex rows. Falls back to an error string the JS side
  * can catch (and use its own parser) on anything unexpected.
@@ -4151,6 +4220,9 @@ const ObjResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const ObjStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_objstream_free(ptr, 1));
+const OffStreamFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_offstream_free(ptr, 1));
 const PlyResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_plyresult_free(ptr, 1));
