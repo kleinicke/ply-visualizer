@@ -292,10 +292,13 @@ pub fn extract_exif_tags(data: &[u8]) -> String {
     core::extract_exif_tags(data)
 }
 
+/// Every EXR here is a depth source: a channel named `Z`, `depth` or
+/// `distance` is decoded alone even beside RGB(A); otherwise the displayed
+/// channels, as the image viewer shows them.
 #[wasm_bindgen]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
     prepare();
-    core::decode_exr_fast(data)
+    core::decode_exr_depth_fast(data)
         .map(|inner| ExrResult { inner })
         .map_err(js_error)
 }
@@ -576,7 +579,8 @@ impl ExrZipPlanJs {
 #[wasm_bindgen]
 pub fn exr_zip_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
-    core::exr_zip_f32_plan(data)
+    // The same depth-first channel selection as `decode_exr_fast`.
+    core::exr_zip_f32_depth_plan(data)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }

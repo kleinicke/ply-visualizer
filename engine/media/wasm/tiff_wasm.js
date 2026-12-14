@@ -1380,6 +1380,9 @@ let wasm_bindgen = (function(exports) {
     exports.decode_depth_pfm = decode_depth_pfm;
 
     /**
+     * Every EXR here is a depth source: a channel named `Z`, `depth` or
+     * `distance` is decoded alone even beside RGB(A); otherwise the displayed
+     * channels, as the image viewer shows them.
      * @param {Uint8Array | number[]} data
      * @returns {ExrResult}
      */

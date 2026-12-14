@@ -1822,6 +1822,18 @@ pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
     decode_exr_impl(data, true)
 }
 
+/// [`decode_exr_fast`] for depth: a channel named `Z`, `depth` or `distance`
+/// is decoded alone even when the file also has RGB, which display selection
+/// would show instead. Without one, the same channels as [`decode_exr_fast`].
+///
+/// # Errors
+///
+/// As [`decode_exr_fast`].
+#[cfg(feature = "exr")]
+pub fn decode_exr_depth_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
+    formats::exr::decode_exr_with(data, false, true)
+}
+
 #[cfg(feature = "png")]
 pub use formats::png::{decode_png_low, LowBitPng, PngRgba8};
 
@@ -2248,6 +2260,16 @@ pub use decode_sdt_fast as decode_sdt;
 #[cfg(feature = "exr")]
 pub fn exr_zip_f32_plan(data: &[u8]) -> Result<Option<ExrZipPlan>, DecodeError> {
     formats::exr::zip_f32_plan(data)
+}
+
+/// [`exr_zip_f32_plan`] with [`decode_exr_depth_fast`]'s channel selection.
+///
+/// # Errors
+///
+/// As [`exr_zip_f32_plan`].
+#[cfg(feature = "exr")]
+pub fn exr_zip_f32_depth_plan(data: &[u8]) -> Result<Option<ExrZipPlan>, DecodeError> {
+    formats::exr::zip_f32_plan_with(data, true)
 }
 
 #[cfg(feature = "exr")]
