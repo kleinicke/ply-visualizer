@@ -1,5 +1,5 @@
 import type { SpatialData } from '../interfaces';
-import type { ObjMesh, OffMesh, StlMesh } from '../parsers/pointcloudWasm';
+import type { GltfMesh, ObjMesh, OffMesh, StlMesh } from '../parsers/pointcloudWasm';
 
 /**
  * Packed mesh decodes (Rust STL/OFF/OBJ) turned into the viewer's file data.
@@ -103,6 +103,34 @@ export function offSpatialData(off: OffMesh, facts: FileFacts): SpatialData {
     normalsArray: off.normalsArray,
     colorsArray: off.colorsArray,
     indicesArray: off.indicesArray,
+  };
+}
+
+export function gltfSpatialData(gltf: GltfMesh, facts: FileFacts): SpatialData {
+  return {
+    vertices: [],
+    faces: [],
+    format: 'ascii',
+    version: '1.0',
+    comments: [
+      `Converted from GLTF/GLB: ${facts.fileName}`,
+      `Format: ${gltf.format}`,
+      `Meshes: ${gltf.meshCount}, Materials: ${gltf.materialCount}`,
+      ...gltf.comments,
+      ...gltf.skipped.map(item => `Skipped: ${item}`),
+    ],
+    vertexCount: gltf.vertexCount,
+    faceCount: gltf.triangleCount,
+    hasColors: gltf.hasColors,
+    hasNormals: gltf.hasNormals,
+    fileName: facts.fileName,
+    shortPath: facts.shortPath,
+    fileSizeInBytes: facts.fileSizeInBytes,
+    useTypedArrays: true,
+    positionsArray: gltf.positionsArray,
+    normalsArray: gltf.normalsArray,
+    colorsArray: gltf.colorsArray,
+    indicesArray: gltf.indicesArray,
   };
 }
 

@@ -3054,6 +3054,22 @@ function parse_e57_scan(head, xml, body, job_json, origin_x, origin_y, origin_z)
 exports.parse_e57_scan = parse_e57_scan;
 
 /**
+ * A glTF or GLB flattened into one triangle mesh; see the module comment.
+ * @param {Uint8Array} data
+ * @returns {MeshResult}
+ */
+function parse_gltf(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_gltf(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return MeshResult.__wrap(ret[0]);
+}
+exports.parse_gltf = parse_gltf;
+
+/**
  * Decode a whole LAS or LAZ file.
  *
  * # Errors

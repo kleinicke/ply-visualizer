@@ -19,6 +19,7 @@ import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
   decodeMesh,
   type DecodedMesh,
+  type GltfMesh,
   type MeshKind,
   type ObjMesh,
   type OffMesh,
@@ -141,6 +142,7 @@ interface PointcloudWasm {
   parse_stl(data: Uint8Array): RawMeshResult;
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
+  parse_gltf(data: Uint8Array): RawMeshResult;
   npy_inspect(data: Uint8Array): string;
   parse_colmap_cameras?(data: Uint8Array): string;
   parse_colmap_images?(data: Uint8Array): string;
@@ -1831,7 +1833,7 @@ export async function parseTextTableWasm(
  * can import without this loader; a page that registered a worker through
  * `setMeshDecoder` decodes there and keeps its own wasm memory small.
  */
-export type { ObjMesh, OffMesh, StlMesh, WasmMesh } from './meshDecode';
+export type { GltfMesh, ObjMesh, OffMesh, StlMesh, WasmMesh } from './meshDecode';
 
 /** Decodes a mesh off the calling thread, or resolves null to decode here. */
 export type MeshDecoder = <K extends MeshKind>(
@@ -1873,6 +1875,11 @@ export function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
 
 export function parseOffWasm(data: Uint8Array): Promise<OffMesh> {
   return decodeMeshHere('off', data);
+}
+
+/** A glTF or GLB flattened into one mesh; throws when none of it is reachable. */
+export function parseGltfWasm(data: Uint8Array): Promise<GltfMesh> {
+  return decodeMeshHere('gltf', data);
 }
 
 /** Throws when a face, line or point refers to a vertex that does not exist. */

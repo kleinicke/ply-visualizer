@@ -29,7 +29,7 @@ import { FormatRegistry, UnifiedConverter } from './formatRegistry';
 import { boundsFromDecoder } from '../visualization/positionBounds';
 import type { WasmPointCloudResult } from '../parsers/pointcloudWasm';
 import type { StonexColourScans, StonexDecodeScans } from '../parsers/stonexWasm';
-import { objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
+import { gltfSpatialData, objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
 
 /**
  * A point-cloud payload plus bounds built from the decoder's box, so the
@@ -256,8 +256,8 @@ export function registerBuiltinFormats(
     extensions: ['gltf', 'glb'],
     category: 'mesh',
     async parse({ data, fileName, timingCallback }) {
-      const gltfData = await new GltfParser().parse(data, timingCallback);
-      return { data: convertToUnifiedFormat(gltfData, fileName), type: 'gltfData' };
+      const gltf = await new GltfParser().parse(data, timingCallback);
+      return { data: gltfSpatialData(gltf, { fileName }), type: 'gltfData' };
     },
   });
 

@@ -43,6 +43,27 @@ pub struct MeshResult {
     metadata: String,
 }
 
+impl MeshResult {
+    /// For the other mesh readers in this crate (glTF).
+    pub(crate) fn from_parts(
+        positions: Vec<f32>,
+        normals: Option<Vec<f32>>,
+        colors: Option<Vec<u8>>,
+        indices: Vec<u32>,
+        metadata: String,
+    ) -> Self {
+        MeshResult {
+            positions,
+            has_normals: normals.is_some(),
+            normals: normals.unwrap_or_default(),
+            has_colors: colors.is_some(),
+            colors: colors.unwrap_or_default(),
+            indices,
+            metadata,
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl MeshResult {
     #[wasm_bindgen(getter)]

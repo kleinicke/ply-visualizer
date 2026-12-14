@@ -732,6 +732,11 @@ export function parse_e57(data: Uint8Array, file_name: string): LidarCollectionR
 export function parse_e57_scan(head: Uint8Array, xml: Uint8Array, body: Uint8Array, job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
 
 /**
+ * A glTF or GLB flattened into one triangle mesh; see the module comment.
+ */
+export function parse_gltf(data: Uint8Array): MeshResult;
+
+/**
  * Decode a whole LAS or LAZ file.
  *
  * # Errors
