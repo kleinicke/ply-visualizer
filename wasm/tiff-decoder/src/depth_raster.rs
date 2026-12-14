@@ -71,6 +71,17 @@ impl DepthRaster {
         std::mem::take(&mut self.data)
     }
 }
+impl DepthRaster {
+    /// A one-channel raster.
+    pub(crate) fn single(width: u32, height: u32, data: Vec<f32>) -> Self {
+        Self {
+            width,
+            height,
+            channels: 1,
+            data,
+        }
+    }
+}
 /// PFM raw samples in top-left raster order; caller explicitly supplies value scale.
 #[wasm_bindgen]
 pub fn decode_depth_pfm(bytes: &[u8]) -> Result<DepthRaster, JsValue> {

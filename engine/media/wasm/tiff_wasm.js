@@ -1549,6 +1549,42 @@ let wasm_bindgen = (function(exports) {
     exports.decode_png16_fast = decode_png16_fast;
 
     /**
+     * Decode a PNG depth image. `invalid` and `rgb_invalid` are raw values that
+     * mark missing pixels (NaN for none); `rgb_mode` is `shift`, `multiply`,
+     * `red`, `green` or `blue`.
+     * @param {Uint8Array | number[]} bytes
+     * @param {number} scale
+     * @param {number} invalid
+     * @param {string} rgb_mode
+     * @param {number} rgb_scale
+     * @param {number} rgb_invalid
+     * @returns {DepthRaster}
+     */
+    function decode_png_depth(bytes, scale, invalid, rgb_mode, rgb_scale, rgb_invalid) {
+        const val3 = +scale;
+        const val4 = +invalid;
+        const val5 = +rgb_scale;
+        const val6 = +rgb_invalid;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(rgb_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.decode_png_depth(ptr0, len0, val3, val4, ptr1, len1, val5, val6);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DepthRaster.__wrap(ret[0]);
+    }
+    exports.decode_png_depth = decode_png_depth;
+
+    /**
      * # Errors
      *
      * Malformed PNGs and PNGs that are not 1/2/4-bit.
