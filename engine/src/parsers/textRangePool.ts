@@ -31,7 +31,7 @@ import { boundsFromDecoder, positionBounds } from '../visualization/positionBoun
 import { associateE57Images, mergeE57Parts } from './lidarMarshal';
 import type { WasmNrrdVolume } from './volumeDecode';
 import type {
-  StonexColourScanJob,
+  StonexColourScanWork,
   StonexColourScanResult,
   StonexColourScans,
   StonexDecodeScanJob,
@@ -891,7 +891,9 @@ async function spread<T>(
   workers: Worker[],
   weights: number[],
   request: (index: number) => { request: PoolRequest; transfer: ArrayBufferLike[] },
-  take: (reply: TextRangeReply, index: number) => T
+  take: (reply: TextRangeReply, index: number) => T,
+  /** Called as each job finishes, in completion order. */
+  onResult?: (index: number, result: T) => void
 ): Promise<T[]> {
   const order = weights.map((_, index) => index).sort((a, b) => weights[b] - weights[a]);
   const load = workers.map(() => 0);
@@ -906,6 +908,7 @@ async function spread<T>(
           throw new Error(reply.error ?? `${message.type} failed`);
         }
         results[index] = take(reply, index);
+        onResult?.(index, results[index]);
       });
     })
   ).finally(releaseWhenIdle);
@@ -925,7 +928,10 @@ const inSharedMemory = (array: ArrayBufferView) =>
  * same colours. Null when the pool cannot help; the parser colours in-page.
  */
 export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
-  async (jobs: StonexColourScanJob[]): Promise<StonexColourScanResult[] | null> => {
+  async (
+    jobs: StonexColourScanWork[],
+    onColoured?: (index: number, result: StonexColourScanResult) => void
+  ): Promise<StonexColourScanResult[] | null> => {
     if (jobs.length < 2) {
       return null;
     }
@@ -936,9 +942,11 @@ export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
     }
     return spread(
       workers,
-      jobs.map(job => job.scans.reduce((sum, scan) => sum + scan.positions.length, 0)),
+      jobs.map(job => job.points),
       index => {
-        const job = jobs[index];
+        // Built as it is posted: the first workers start while later jobs'
+        // points and planes are still being copied.
+        const job = jobs[index].build();
         return {
           request: { type: 'stonexColour', id: nextId++, job },
           // The parser made copies for the job (or views of shared memory,
@@ -954,7 +962,8 @@ export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
           ],
         };
       },
-      reply => reply.stonexColoured!
+      reply => reply.stonexColoured!,
+      onColoured
     );
   },
   { parallelism: poolSize }

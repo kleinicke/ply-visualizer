@@ -197,12 +197,29 @@ export interface StonexColourScanResult {
 }
 
 /**
+ * A colour job the host builds when it sends it. Outside shared memory a job
+ * carries copies of its points and its frames' planes - about 0.4 s of copying
+ * on the page for OHP_FRONT - so building each one just before it is posted
+ * lets the first workers start while the rest are still being cut.
+ */
+export interface StonexColourScanWork {
+  /** The job's point count: its weight when spreading jobs over threads. */
+  points: number;
+  /** As the job's `previewUsedOnly`: a piece of a split scan. */
+  previewUsedOnly: boolean;
+  /** Builds the job; call it once. */
+  build: () => StonexColourScanJob;
+}
+
+/**
  * Colours independent groups of scans at once, or returns null so the caller
  * colours them itself. Groups share no state: a session only caches each
  * frame's demosaic, and a group holds every frame its scans read.
  */
 export type StonexColourScans = ((
-  jobs: StonexColourScanJob[]
+  jobs: StonexColourScanWork[],
+  /** Called as each job finishes, in completion order. */
+  onColoured?: (index: number, result: StonexColourScanResult) => void
 ) => Promise<StonexColourScanResult[] | null>) & {
   /**
    * How many jobs the host runs at once. With it the parser also splits a

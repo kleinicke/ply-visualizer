@@ -1,6 +1,6 @@
 import type {
-  StonexColourScanJob,
   StonexColourScanResult,
+  StonexColourScanWork,
   StonexColourScans,
   StonexDecodeScanJob,
   StonexDecodeScanResult,
@@ -30,12 +30,18 @@ const isShared = (array: ArrayBufferView) =>
  * Returns null when the pool cannot help; the parser then colours in-process.
  */
 export const colourStonexScansInParallel: StonexColourScans = Object.assign(
-  async (jobs: StonexColourScanJob[]): Promise<StonexColourScanResult[] | null> => {
-    if (jobs.length < 2 || defaultParallelism() < 2) {
+  async (
+    work: StonexColourScanWork[],
+    onColoured?: (index: number, result: StonexColourScanResult) => void
+  ): Promise<StonexColourScanResult[] | null> => {
+    if (work.length < 2 || defaultParallelism() < 2) {
       return null;
     }
+    // Built up front: the extension host reads archives into shared memory,
+    // where a job is views rather than copies.
     return runParseJobs<StonexColourScanResult>(
-      jobs.map(job => {
+      work.map(item => {
+        const job = item.build();
         const message: StonexColourJob = { kind: 'stonexColour', ...job };
         return {
           message,
@@ -52,7 +58,8 @@ export const colourStonexScansInParallel: StonexColourScans = Object.assign(
           ].filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer),
         };
       }),
-      defaultParallelism()
+      defaultParallelism(),
+      onColoured
     );
   },
   { parallelism: defaultParallelism }

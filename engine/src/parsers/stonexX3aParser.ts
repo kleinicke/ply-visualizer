@@ -27,6 +27,8 @@ import {
   type StonexDecodeScanResult,
   type StonexDecodeScans,
   type StonexColourScanJob,
+  type StonexColourScanResult,
+  type StonexColourScanWork,
   type StonexColourScans,
   type StonexColourSession,
   type StonexWasm,
@@ -595,9 +597,11 @@ interface ColourWork {
  * Colour the scans on the host's threads. Scans that share a frame form one
  * job, so every frame is still demosaiced exactly once; independent groups run
  * at once, and a group too large for one thread is cut into pieces of its
- * scans (see below). Returns false - leaving everything untouched - when there
- * is nothing to gain (fewer than two jobs) or the host declines, and the
- * caller colours them in its own session.
+ * scans (see below). Returns false when there is nothing to gain (fewer than
+ * two jobs), the host declines or a job fails, and the caller colours them in
+ * its own session. Results are applied as their jobs finish, so after a
+ * failure some scans may already hold colours: the caller restores its totals
+ * and its session overwrites them.
  *
  * The results are the single session's: a session caches each frame's
  * demosaic and nothing else, frames keep their archive order, and each scan's
@@ -657,7 +661,7 @@ async function colourScansInParallel(
   interface Plan {
     pieces: Piece[];
     frames: CameraFrame[];
-    job: StonexColourScanJob;
+    work: StonexColourScanWork;
   }
   const whole = (item: ColourWork): Piece => ({
     item,
@@ -669,20 +673,24 @@ async function colourScansInParallel(
   const planOf = (pieces: Piece[], frames: CameraFrame[], previewUsedOnly: boolean): Plan => ({
     pieces,
     frames,
-    job: {
-      scans: pieces.map(({ item: { scan }, columnStart, columnEnd, pointStart, pointEnd }) => ({
-        positions: pointsOf(scan.pointOffset + pointStart, scan.pointOffset + pointEnd),
-        azimuths: scan.azimuths.slice(columnStart, columnEnd),
-        counts: scan.counts.slice(columnStart, columnEnd),
-        // The scan's own frame order, less frames this piece cannot see:
-        // candidates keep their relative order, so ties resolve the same way.
-        activeFrames: Uint32Array.from(
-          scan.frames.filter(frame => frames.includes(frame)).map(frame => frames.indexOf(frame))
-        ),
-      })),
-      ...framesPlane(frames),
-      previewScale: FRAME_PREVIEW_SCALE,
-      ...(previewUsedOnly ? { previewUsedOnly } : {}),
+    work: {
+      points: pieces.reduce((sum, piece) => sum + piece.pointEnd - piece.pointStart, 0),
+      previewUsedOnly,
+      build: (): StonexColourScanJob => ({
+        scans: pieces.map(({ item: { scan }, columnStart, columnEnd, pointStart, pointEnd }) => ({
+          positions: pointsOf(scan.pointOffset + pointStart, scan.pointOffset + pointEnd),
+          azimuths: scan.azimuths.slice(columnStart, columnEnd),
+          counts: scan.counts.slice(columnStart, columnEnd),
+          // The scan's own frame order, less frames this piece cannot see:
+          // candidates keep their relative order, so ties resolve the same way.
+          activeFrames: Uint32Array.from(
+            scan.frames.filter(frame => frames.includes(frame)).map(frame => frames.indexOf(frame))
+          ),
+        })),
+        ...framesPlane(frames),
+        previewScale: FRAME_PREVIEW_SCALE,
+        ...(previewUsedOnly ? { previewUsedOnly } : {}),
+      }),
     },
   });
 
@@ -737,22 +745,16 @@ async function colourScansInParallel(
   if (plans.length < 2) {
     return false;
   }
-  let results;
-  try {
-    results = await colourScans(plans.map(plan => plan.job));
-  } catch (error) {
-    console.warn('[stonex] parallel colouring failed, colouring here instead:', error);
-    return false;
-  }
-  if (
-    !results ||
-    results.length !== plans.length ||
-    results.some((result, index) => result.scans.length !== plans[index].pieces.length)
-  ) {
-    return false;
-  }
-  plans.forEach((plan, index) => {
-    const result = results[index];
+  // Each job's colours land as it finishes, while the others still run; the
+  // last one's are then all that is left to apply. A host that does not report
+  // jobs as they finish has them all applied once the run returns.
+  const applied = new Set<number>();
+  const applyResult = (index: number, result: StonexColourScanResult) => {
+    const plan = plans[index];
+    if (applied.has(index) || result.scans.length !== plan.pieces.length) {
+      return;
+    }
+    applied.add(index);
     plan.pieces.forEach(({ item: { scan, range }, pointStart }, pieceIndex) => {
       const coloured = result.scans[pieceIndex];
       apply(
@@ -764,6 +766,29 @@ async function colourScansInParallel(
         coloured
       );
     });
+  };
+  let results;
+  try {
+    results = await colourScans(
+      plans.map(plan => plan.work),
+      applyResult
+    );
+  } catch (error) {
+    console.warn('[stonex] parallel colouring failed, colouring here instead:', error);
+    return false;
+  }
+  if (
+    !results ||
+    results.length !== plans.length ||
+    results.some((result, index) => result.scans.length !== plans[index].pieces.length)
+  ) {
+    return false;
+  }
+  // In plan order, so a frame two pieces share takes the first piece's preview
+  // whichever finished first.
+  plans.forEach((plan, index) => {
+    const result = results[index];
+    applyResult(index, result);
     result.previews.forEach((preview, at) => {
       plan.frames[result.previewFrames?.[at] ?? at].preview ??= preview;
     });
@@ -1585,6 +1610,16 @@ export class StonexX3aParser {
       range.photographicallyColoredPoints += totals.coloured;
       photographicallyColoredPoints += totals.coloured;
     };
+    // Parallel results land as each job finishes; if the run then fails, the
+    // totals go back to here and the single session colours everything again
+    // (its colours and frames overwrite whatever was applied).
+    const totalsBefore = {
+      candidateTotal: counters.candidateTotal,
+      pixelsInFrame: counters.pixelsInFrame,
+      samplesTaken: counters.samplesTaken,
+      photographicallyColoredPoints,
+      ranges: scanPointRanges.map(range => range.photographicallyColoredPoints),
+    };
     const colouredInParallel =
       rawColors && colors && frameIndices && stonexWasm && this.colourScans
         ? await colourScansInParallel(
@@ -1602,6 +1637,15 @@ export class StonexX3aParser {
             applyScanColour
           )
         : false;
+    if (!colouredInParallel) {
+      counters.candidateTotal = totalsBefore.candidateTotal;
+      counters.pixelsInFrame = totalsBefore.pixelsInFrame;
+      counters.samplesTaken = totalsBefore.samplesTaken;
+      photographicallyColoredPoints = totalsBefore.photographicallyColoredPoints;
+      scanPointRanges.forEach(
+        (range, index) => (range.photographicallyColoredPoints = totalsBefore.ranges[index])
+      );
+    }
     if (colouredInParallel) {
       usedRustColour = true;
     } else if (rawColors && colors && frameIndices && stonexWasm) {

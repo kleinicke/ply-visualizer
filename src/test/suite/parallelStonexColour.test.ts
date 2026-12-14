@@ -85,10 +85,13 @@ suite('Parallel Stonex colouring', () => {
       // Six threads: each 14M-point OHP_FRONT scan becomes two pieces, while
       // Abschnitt_A (3.6M points, one group) is too small to break up.
       const split = Object.assign(
-        async (jobs: Parameters<typeof colourStonexScansInParallel>[0]) => {
+        async (...args: Parameters<typeof colourStonexScansInParallel>) => {
+          const [jobs] = args;
           jobCount = jobs.length;
           pieces = jobs.filter(job => job.previewUsedOnly).length;
-          return colourStonexScansInParallel(jobs);
+          // Results applied as each job finishes (the first test's host leaves
+          // them to be applied when the run returns).
+          return colourStonexScansInParallel(...args);
         },
         { parallelism: () => 6 }
       );
