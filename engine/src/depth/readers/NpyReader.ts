@@ -36,6 +36,9 @@ export class NpyReader implements DepthReader {
     info: NpyArrayInfo | undefined
   ): Promise<DepthReaderResult> {
     if (!info) {
+      // Inspection only says that the header was unreadable; a read reports
+      // why (an unsupported dtype, a short body), which is what the user needs.
+      await readNpyWasm(bytes);
       throw new Error('Not a readable NPY file.');
     }
     const { shape } = info;
