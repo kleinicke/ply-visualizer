@@ -30,7 +30,7 @@ export class NpyReader implements DepthReader {
     return isArchive ? this.readArchive(bytes, arrays) : this.readSingleArray(bytes, arrays[0]);
   }
 
-  /** A plain `.npy`: (height, width) or (height, width, channels ≤ 4). */
+  /** A plain `.npy`; see `depthLayout` for the shapes it accepts. */
   private async readSingleArray(
     bytes: Uint8Array,
     info: NpyArrayInfo | undefined
@@ -41,23 +41,14 @@ export class NpyReader implements DepthReader {
       await readNpyWasm(bytes);
       throw new Error('Not a readable NPY file.');
     }
-    const { shape } = info;
-    if (shape.length < 2 || shape.length > 3) {
-      throw new Error(
-        `Expected 2D or 3D array, got ${shape.length}D array with shape [${shape.join(', ')}].\n\nExpected formats:\n- 2D: (height, width) for single-channel depth\n- 3D: (height, width, channels) for multi-channel data`
-      );
+    const layout = depthLayout(info.shape);
+    if (typeof layout === 'string') {
+      throw new Error(layout);
     }
-    const channels = shape.length === 3 ? shape[2] : 1;
-    if (channels > 4) {
-      throw new Error(
-        `Too many channels: ${channels}. Expected format: 3D array with shape (height, width, channels) where channels ≤ 4.`
-      );
-    }
-
-    const [height, width] = shape;
+    const { height, width, channels } = layout;
     const array = await readNpyWasm(bytes);
     const selectedChannel = 0;
-    const data = extractChannel(array.values, width * height, channels, selectedChannel);
+    const data = extractChannel(array.values, layout, selectedChannel);
 
     const image: DepthImage = { width, height, data };
     const meta: DepthMetadata = {
@@ -86,7 +77,7 @@ export class NpyReader implements DepthReader {
 
     const selected =
       PREFERRED_ARRAYS.map(name => arrays.find(array => array.name === name)).find(Boolean) ??
-      arrays.find(array => array.shape.length === 2);
+      arrays.find(array => isPlane(array.shape));
 
     if (!selected) {
       const listing = arrays
@@ -96,15 +87,13 @@ export class NpyReader implements DepthReader {
         `NPZ file contains no suitable 2D arrays for depth data.\n\nAvailable arrays:\n${listing}\n\nExpected format: 2D NumPy array with shape (height, width) containing depth/disparity values.`
       );
     }
-    if (selected.shape.length !== 2) {
-      throw new Error(
-        `Selected array "${selected.name}" has ${selected.shape.length}D shape [${selected.shape.join(', ')}]. Expected format: 2D array with shape (height, width) for depth data.`
-      );
+    const layout = depthLayout(selected.shape);
+    if (typeof layout === 'string') {
+      throw new Error(`Selected array "${selected.name}": ${layout}`);
     }
-
-    const [height, width] = selected.shape;
+    const { height, width } = layout;
     const array = await readNpyWasm(bytes, selected.name);
-    const image: DepthImage = { width, height, data: array.values };
+    const image: DepthImage = { width, height, data: extractChannel(array.values, layout, 0) };
 
     // The name is the only clue an archive gives about what its numbers mean.
     let kind: DepthKind = 'depth';
@@ -120,7 +109,7 @@ export class NpyReader implements DepthReader {
       scale: 1.0,
       availableArrays,
       // With more than one array the choice is the user's to confirm.
-      requiresConfiguration: arrays.length > 1,
+      requiresConfiguration: arrays.length > 1 || layout.channels > 1,
       selectedArray: selected.name,
       selectedChannel: 0,
     };
@@ -128,19 +117,59 @@ export class NpyReader implements DepthReader {
   }
 }
 
-/** Interleaved channels to one plane; a single-channel array passes through. */
-function extractChannel(
-  values: Float32Array,
-  pixels: number,
-  channels: number,
-  channel: number
-): Float32Array {
-  if (channels === 1) {
+/** Where a depth raster sits in an array: its size and channel order. */
+export interface DepthLayout {
+  height: number;
+  width: number;
+  channels: number;
+  /** Channels are whole planes (C, H, W) rather than interleaved (H, W, C). */
+  planar: boolean;
+}
+
+/**
+ * Read a depth raster's layout from an array shape, or say why it is not one.
+ * Singleton axes are dropped first, so a PyTorch-style (1, H, W) or
+ * (1, 1, H, W) tensor and an (H, W, 1) image are plain (H, W) maps. A 3D
+ * shape is (H, W, C) when its last axis has at most 4 entries, otherwise
+ * (C, H, W) when its first does.
+ */
+export function depthLayout(shape: number[]): DepthLayout | string {
+  const described = `[${shape.join(', ')}]`;
+  const axes = shape.length > 2 ? shape.filter(size => size !== 1) : shape.slice();
+  while (shape.length > 2 && axes.length < 2) {
+    axes.unshift(1);
+  }
+  if (axes.length === 2) {
+    return { height: axes[0], width: axes[1], channels: 1, planar: false };
+  }
+  if (axes.length === 3 && axes[2] <= 4) {
+    return { height: axes[0], width: axes[1], channels: axes[2], planar: false };
+  }
+  if (axes.length === 3 && axes[0] <= 4) {
+    return { height: axes[1], width: axes[2], channels: axes[0], planar: true };
+  }
+  return axes.length === 3
+    ? `Too many channels in shape ${described}. Expected (height, width), (height, width, channels) or (channels, height, width) with at most 4 channels.`
+    : `Expected a 2D or 3D array, got shape ${described}.\n\nExpected formats:\n- 2D: (height, width) for single-channel depth\n- 3D: (height, width, channels) or (channels, height, width), channels ≤ 4`;
+}
+
+function isPlane(shape: number[]): boolean {
+  const layout = depthLayout(shape);
+  return typeof layout !== 'string' && layout.channels === 1;
+}
+
+/** One channel as a plane; a single-channel array passes through. */
+function extractChannel(values: Float32Array, layout: DepthLayout, channel: number): Float32Array {
+  const pixels = layout.width * layout.height;
+  if (layout.channels === 1) {
     return values;
+  }
+  if (layout.planar) {
+    return values.slice(channel * pixels, (channel + 1) * pixels);
   }
   const plane = new Float32Array(pixels);
   for (let i = 0; i < pixels; i++) {
-    plane[i] = values[i * channels + channel];
+    plane[i] = values[i * layout.channels + channel];
   }
   return plane;
 }
