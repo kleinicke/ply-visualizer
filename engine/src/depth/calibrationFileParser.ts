@@ -10,8 +10,23 @@ import { TumParser } from './TumParser';
  * the user on an unsupported or malformed file; callers show it in the
  * viewer (a browser alert() is silently blocked inside VS Code webviews).
  */
-export function parseCalibrationFile(content: string, fileName: string): any {
+export async function parseCalibrationFile(
+  source: string | Uint8Array,
+  fileName: string
+): Promise<any> {
   const lowerFileName = fileName.toLowerCase();
+
+  // COLMAP cameras.bin is the only binary calibration; everything else is text.
+  if (typeof source !== 'string' && ColmapParser.isBinary(source)) {
+    console.log('🔍 Detected COLMAP cameras.bin format');
+    return ColmapParser.toCameraFormat(await ColmapParser.parse(source));
+  }
+  if (lowerFileName.endsWith('.bin')) {
+    throw new Error(
+      `${fileName} is not a COLMAP cameras.bin file. Binary calibration is read only in that layout.`
+    );
+  }
+  const content = typeof source === 'string' ? source : new TextDecoder().decode(source);
 
   // Try different parsers based on file extension and content
 
@@ -77,7 +92,7 @@ export function parseCalibrationFile(content: string, fileName: string): any {
     // Check for COLMAP format
     else if (ColmapParser.validate(content)) {
       console.log('🔍 Detected COLMAP cameras.txt format');
-      const result = ColmapParser.parse(content);
+      const result = await ColmapParser.parse(content);
       return ColmapParser.toCameraFormat(result);
     }
 
@@ -98,7 +113,7 @@ export function parseCalibrationFile(content: string, fileName: string): any {
     throw new Error('INI format parsing is not yet implemented.');
   } else {
     throw new Error(
-      `Unsupported calibration file format: ${fileName}\n\nSupported formats:\n• JSON (.json) - 3D Visualizer, RealSense\n• YAML (.yml, .yaml) - OpenCV, ROS, Stereo, Kalibr\n• TXT (.txt) - Middlebury calib.txt, COLMAP cameras.txt, TUM camera.txt\n• CONF (.conf) - ZED calibration`
+      `Unsupported calibration file format: ${fileName}\n\nSupported formats:\n• JSON (.json) - 3D Visualizer, RealSense\n• YAML (.yml, .yaml) - OpenCV, ROS, Stereo, Kalibr\n• TXT (.txt) - Middlebury calib.txt, COLMAP cameras.txt, TUM camera.txt\n• BIN (.bin) - COLMAP cameras.bin\n• CONF (.conf) - ZED calibration`
     );
   }
 }

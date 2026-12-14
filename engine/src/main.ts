@@ -725,6 +725,19 @@ export class PointCloudVisualizer {
       releaseStartupListeners();
       pendingFiles.length = 0;
     });
+    // The website's welcome text is its largest paint. Mount it before the
+    // renderer starts instead of after, so it does not wait for WebGL setup.
+    // An example requested before the viewer is ready starts once it is; a
+    // file picked meanwhile is captured above.
+    let viewerReady!: () => void;
+    const whenViewerReady = new Promise<void>(resolve => (viewerReady = resolve));
+    mountWelcomeMessage(
+      this.lifetime,
+      () => this.triggerOpenFile(),
+      () => whenViewerReady.then(() => browserFileDragDrop.loadExamplePointCloud(this, 'guided')),
+      () => whenViewerReady.then(() => browserFileDragDrop.loadExamplePointCloud(this, 'basic'))
+    );
+    this.updateWelcomeMessageVisibility();
     try {
       const initStartedAt = performance.now();
       await this.initThreeJS();
@@ -755,15 +768,7 @@ export class PointCloudVisualizer {
         this.showColorMappingStatus(message, type);
       });
 
-      // Setup welcome message interactivity
-      mountWelcomeMessage(
-        this.lifetime,
-        () => this.triggerOpenFile(),
-        () => browserFileDragDrop.loadExamplePointCloud(this, 'guided'),
-        () => browserFileDragDrop.loadExamplePointCloud(this, 'basic')
-      );
-
-      // Initial check for formatted welcome message
+      // Re-check once the UI is set up (the welcome message mounted earlier).
       this.updateWelcomeMessageVisibility();
 
       // Setup drag handle in both environments
@@ -797,6 +802,7 @@ export class PointCloudVisualizer {
       // Hosts may deliver their first file only after the asynchronous renderer
       // and file/message listeners are ready (construction alone is too early).
       document.documentElement.dataset.visualizerReady = 'true';
+      viewerReady();
       releaseStartupListeners();
       window.dispatchEvent(new Event('visualizer-ready'));
       this.precompileWhenIdle();
@@ -2800,7 +2806,7 @@ export class PointCloudVisualizer {
           this.handleMtlData(message);
         },
         calibrationFileSelected: async message => {
-          this.handleCalibrationFileSelected(message);
+          await this.handleCalibrationFileSelected(message);
         },
         poseData: async message => {
           try {
@@ -3629,7 +3635,7 @@ export class PointCloudVisualizer {
     } else if (reply.type === 'colorImageData') {
       await this.handleColorImageData(reply);
     } else if (reply.type === 'calibrationFileSelected') {
-      this.handleCalibrationFileSelected(reply);
+      await this.handleCalibrationFileSelected(reply);
     }
   }
 
@@ -3870,8 +3876,8 @@ export class PointCloudVisualizer {
     calibrationForm.onCameraSelectionChange(this, fileIndex, selectedCamera);
   }
 
-  private handleCalibrationFileSelected(message: any): void {
-    calibrationForm.handleCalibrationFileSelected(this, message);
+  private handleCalibrationFileSelected(message: any): Promise<void> {
+    return calibrationForm.handleCalibrationFileSelected(this, message);
   }
 
   private populateFormFromCalibration(cameraData: any, fileIndex: number): void {
