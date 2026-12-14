@@ -464,10 +464,9 @@ fn parse_int_prefix(token: &[u8]) -> Option<i64> {
 }
 
 #[inline]
-fn color_channel(token: &[u8]) -> u8 {
+fn color_channel(value: f64) -> u8 {
     // Math.round(Math.min(255, Math.max(0, parseFloat(x)))) - NaN stays NaN in
     // JavaScript and became 0 in the colour buffer.
-    let value = parse_float_prefix(token);
     if value.is_nan() {
         0
     } else {
@@ -586,6 +585,9 @@ fn parse_off_vertices(
     let mut cursor = header.body;
     let mut parts: Vec<&[u8]> = Vec::with_capacity(16);
     let end = lines.len().min(header.body + header.vertex_count);
+    // Colour tokens as written; their scale is decided once all are seen.
+    let mut color_tokens: Vec<f64> = Vec::new();
+    let mut fractional_colors = false;
     while cursor < end {
         parts.clear();
         parts.extend(tokens(lines[cursor]));
@@ -606,18 +608,25 @@ fn parse_off_vertices(
             });
         }
         if let Some(at) = color_at {
-            mesh.colors.extend(if complete {
-                [
-                    color_channel(parts[at]),
-                    color_channel(parts[at + 1]),
-                    color_channel(parts[at + 2]),
-                ]
+            if complete {
+                for token in &parts[at..at + 3] {
+                    fractional_colors |= token.iter().any(|b| matches!(b, b'.' | b'e' | b'E'));
+                    color_tokens.push(parse_float_prefix(token));
+                }
             } else {
-                [0; 3]
-            });
+                color_tokens.extend([0.0; 3]);
+            }
         }
         cursor += 1;
     }
+    // Geomview writes colours as 0..1 floats, other tools as 0..255 integers.
+    // Written as decimals and none above 1, they are the 0..1 convention.
+    let unit = fractional_colors && color_tokens.iter().all(|v| !(*v > 1.0));
+    mesh.colors.extend(
+        color_tokens
+            .iter()
+            .map(|v| color_channel(if unit { v * 255.0 } else { *v })),
+    );
     Ok(cursor)
 }
 
@@ -956,6 +965,18 @@ mod tests {
         assert!(mesh
             .metadata_json()
             .contains("\"comments\":[\"made by hand\"]"));
+    }
+
+    #[test]
+    fn off_reads_geomview_unit_colours() {
+        // Geomview's 0..1 floats, with alpha: 1.0 is full intensity, not 1/255.
+        let text = b"COFF\n3 1 0\n0 0 0 1.0 0 0 1.0\n1 0 0 0 0.5 0 1\n0 1 0 0 0 1 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 128, 0, 0, 0, 255]);
+        // Integers stay 0..255 even when every value is 0 or 1.
+        let text = b"COFF\n3 1 0\n0 0 0 1 0 0\n1 0 0 0 1 0\n0 1 0 0 0 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_colors(), vec![1, 0, 0, 0, 1, 0, 0, 0, 1]);
     }
 
     #[test]
