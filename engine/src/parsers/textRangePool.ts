@@ -28,6 +28,7 @@ import type { DecodedMesh, MeshKind } from './meshDecode';
 import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
 import { associateE57Images } from './lidarMarshal';
+import type { WasmNrrdVolume } from './volumeDecode';
 
 /** Below this much row data, one thread finishes before a pool would help. */
 const MIN_PARALLEL_BYTES = 32 * 1024 * 1024;
@@ -713,4 +714,40 @@ export function decodeLidarOnWorkers(
   return extension === 'e57'
     ? decodeE57OnWorkers(data, fileName)
     : decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
+}
+
+/**
+ * Decode a large NRRD on a page worker, as `decodeMeshOnWorker` does for
+ * meshes: gzip inflation and sample conversion took the UI thread for about
+ * 0.7 s on a 256^3 float volume, and the file plus its samples stayed in the
+ * page's wasm memory for good. Null for a small file or no pool; a malformed
+ * file rejects with the reader's message.
+ */
+export async function decodeNrrdOnWorker(
+  data: Uint8Array,
+  detached: Uint8Array,
+  minBytes = MIN_WORKER_MESH_BYTES
+): Promise<WasmNrrdVolume | null> {
+  if (data.length + detached.length < minBytes) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length === 0) {
+    return null;
+  }
+  const worker = workers[nextMeshWorker++ % workers.length];
+  const reply = await run(worker, {
+    type: 'nrrd',
+    id: nextId++,
+    bytes: data.slice(),
+    detached: detached.slice(),
+  }).finally(releaseWhenIdle);
+  if (!reply.ok || !reply.volume) {
+    if (reply.error === 'text range worker error') {
+      return null;
+    }
+    throw new Error(reply.error ?? 'NRRD decode failed');
+  }
+  return reply.volume;
 }

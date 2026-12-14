@@ -8,6 +8,7 @@
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
+import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 
 export interface TextRangeInit {
@@ -121,7 +122,16 @@ export interface E57ScanRequest {
   origin: [number, number, number];
 }
 
+/** A whole NRRD volume, with its detached payload when the header names one. */
+export interface NrrdRequest {
+  type: 'nrrd';
+  id: number;
+  bytes: Uint8Array;
+  detached: Uint8Array;
+}
+
 export type PoolRequest =
+  | NrrdRequest
   | E57PlanRequest
   | E57ScanRequest
   | TextRangeRequest
@@ -147,6 +157,7 @@ export interface TextRangeReply {
   lasColors?: { colors: Uint8Array; encoding: string };
   images?: E57EmbeddedImage[];
   e57?: { scan: SpatialData | null; errors: string[] };
+  volume?: WasmNrrdVolume;
 }
 
 const workerScope: any = self;
@@ -303,6 +314,13 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     if (message.type === 'lasPlan') {
       const plan = wasm.las_range_plan(message.bytes, message.parts);
       workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
+      return;
+    }
+    if (message.type === 'nrrd') {
+      const volume = decodeNrrd(wasm as unknown as NrrdWasm, message.bytes, message.detached);
+      workerScope.postMessage({ id: message.id, ok: true, volume } satisfies TextRangeReply, [
+        volume.samples.buffer,
+      ]);
       return;
     }
     if (message.type === 'e57Plan') {

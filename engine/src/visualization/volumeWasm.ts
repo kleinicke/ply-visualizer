@@ -7,6 +7,7 @@
  */
 
 import { loadRegistrationWasm } from '../registration/wasmLoader';
+import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from '../parsers/volumeDecode';
 
 /* eslint-disable @typescript-eslint/naming-convention -- the wasm-bindgen surface. */
 interface RawIsosurfaceMesh {
@@ -98,23 +99,19 @@ export async function extractIsosurfaceWasm(
   return mesh;
 }
 
-/* eslint-disable @typescript-eslint/naming-convention -- the wasm-bindgen surface. */
-interface RawNrrdVolume {
-  sizes: Uint32Array;
-  ijk_to_world: Float64Array;
-  channels: number;
-  metadata_json: string;
-  take_samples(): Float32Array;
-  free?(): void;
-}
-/* eslint-enable @typescript-eslint/naming-convention */
+export type { WasmNrrdVolume } from '../parsers/volumeDecode';
 
-export interface WasmNrrdVolume {
-  sizes: [number, number, number];
-  samples: Float32Array;
-  ijkToWorld: number[];
-  channels: number;
-  header: Record<string, string>;
+/** Decodes a NRRD off the calling thread, or resolves null to decode here. */
+export type VolumeDecoder = (
+  data: Uint8Array,
+  detached: Uint8Array
+) => Promise<WasmNrrdVolume | null>;
+
+let volumeDecoder: VolumeDecoder | null = null;
+
+/** Browser hosts hand large volumes to a page worker (`textRangePool.ts`). */
+export function setVolumeDecoder(decoder: VolumeDecoder | null): void {
+  volumeDecoder = decoder;
 }
 
 /**
@@ -125,24 +122,15 @@ export async function parseNrrdWasm(
   data: Uint8Array,
   detached: Uint8Array = new Uint8Array(0)
 ): Promise<WasmNrrdVolume> {
-  const wasm = (await loadVolumeWasm()) as
-    | (VolumeWasm & {
-        parse_nrrd(data: Uint8Array, detached: Uint8Array): RawNrrdVolume;
-      })
-    | null;
+  const onWorker = volumeDecoder ? await volumeDecoder(data, detached) : null;
+  if (onWorker) {
+    return onWorker;
+  }
+  const wasm = (await loadVolumeWasm()) as (VolumeWasm & NrrdWasm) | null;
   if (!wasm || typeof wasm.parse_nrrd !== 'function') {
     throw new Error('Reading NRRD requires the Rust/WASM kernel');
   }
-  const raw = wasm.parse_nrrd(data, detached);
-  const volume: WasmNrrdVolume = {
-    sizes: Array.from(raw.sizes) as [number, number, number],
-    ijkToWorld: Array.from(raw.ijk_to_world),
-    channels: raw.channels,
-    header: JSON.parse(raw.metadata_json) as Record<string, string>,
-    samples: raw.take_samples(),
-  };
-  raw.free?.();
-  return volume;
+  return decodeNrrd(wasm, data, detached);
 }
 
 /* eslint-disable @typescript-eslint/naming-convention -- the wasm-bindgen surface. */
