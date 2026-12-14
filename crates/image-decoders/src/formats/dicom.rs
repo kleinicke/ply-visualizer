@@ -5,8 +5,9 @@
 //! when there is none, explicit/implicit VR, little/big-endian transfer
 //! syntaxes, undefined-length sequence skipping, Pixel Representation
 //! (signed/unsigned) including the sub-byte/sub-word masking quirks,
-//! Rescale Slope/Intercept, multi-frame selection, the MONOCHROME1
-//! inversion, and the calibration tags `test/measurement-test.js` depends on
+//! Rescale Slope/Intercept, multi-frame selection, the MONOCHROME1 flag
+//! (the viewer inverts the display), and the calibration tags
+//! `test/measurement-test.js` depends on
 //! — Pixel Spacing, Imager Pixel Spacing, Slice Thickness, Spacing Between
 //! Slices) remains a hand-rolled walk. It used to be bit-exact against a now
 //! -deleted TS oracle; today the oracle is `test/goldens/*.json` (regression)
@@ -17,7 +18,7 @@
 //! What DID change: compressed (encapsulated) Pixel Data used to be rejected
 //! outright. Every codec below is now decoded straight from the encapsulated
 //! fragments — see `decode_own_codec_frame` — and the decoded bytes are run
-//! back through the same [`read_sample`]/Rescale Slope-Intercept/MONOCHROME1
+//! back through the same [`read_sample`]/Rescale Slope-Intercept
 //! pipeline the native path uses, so behavior stays uniform between the two.
 //!
 //! None of it goes through `dicom-object`/`dicom-pixeldata`. Those decoded
@@ -688,6 +689,123 @@ fn decode_native_frame(
     info: &DicomImageInfo,
     safe_frame: u32,
 ) -> Result<Vec<f64>, DecodeError> {
+    match decode_wide_native_frame(context, info, safe_frame) {
+        Some(raw) => Ok(raw),
+        None => decode_native_frame_per_sample(context, info, safe_frame),
+    }
+}
+
+/// One native frame of 32-bit integer, float or double samples, converted a
+/// whole chunk at a time. None unless every sample lies inside the file and
+/// the sample width matches the element's own (`bits_allocated / 8`), so
+/// anything odd or truncated goes through
+/// [`decode_native_frame_per_sample`] and fails or reads exactly as before.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_lossless,
+    reason = "the size check compares byte counts as f64 on purpose, as the per-sample path does"
+)]
+fn decode_wide_native_frame(
+    context: &DicomContext,
+    info: &DicomImageInfo,
+    safe_frame: u32,
+) -> Option<Vec<f64>> {
+    let width = (info.bits_allocated / 8) as usize;
+    let kind = match (context.pixel_tag, width) {
+        (0x7fe0_0008, 4) => WideKind::F32,
+        (0x7fe0_0009, 8) => WideKind::F64,
+        (PIXEL_DATA, 4) if info.bits_allocated == 32 => {
+            if info.signed {
+                WideKind::I32
+            } else {
+                WideKind::U32
+            }
+        }
+        _ => return None,
+    };
+    let samples = info.samples as usize;
+    let pixels = (info.rows as usize).checked_mul(info.columns as usize)?;
+    let count = pixels.checked_mul(samples)?;
+    let frame_bytes = count.checked_mul(width)?;
+    let start = context
+        .pixel_offset
+        .checked_add(frame_bytes.checked_mul(safe_frame as usize)?)?;
+    let end = start.checked_add(frame_bytes)?;
+    let stored = context.data.get(start..end)?;
+    if (context.pixel_length as f64) < (f64::from(safe_frame) + 1.0) * (count as f64 * width as f64)
+    {
+        return None;
+    }
+    let little = context.encoding.little;
+    let mut out = vec![0f64; count];
+    let planar = info.planar == 1 && samples > 1;
+    let channels = if planar { samples } else { 1 };
+    // A planar frame is written plane by plane into the interleaved output;
+    // otherwise the whole frame is one run.
+    let run = count / channels;
+    let step = if planar { samples } else { 1 };
+    for channel in 0..channels {
+        let bytes = &stored[channel * run * width..(channel + 1) * run * width];
+        let slots = out[channel..].iter_mut().step_by(step);
+        match kind {
+            WideKind::F32 => {
+                for (slot, c) in slots.zip(bytes.as_chunks::<4>().0) {
+                    let bits = if little {
+                        u32::from_le_bytes(*c)
+                    } else {
+                        u32::from_be_bytes(*c)
+                    };
+                    *slot = f64::from(f32::from_bits(bits));
+                }
+            }
+            WideKind::F64 => {
+                for (slot, c) in slots.zip(bytes.as_chunks::<8>().0) {
+                    let bits = if little {
+                        u64::from_le_bytes(*c)
+                    } else {
+                        u64::from_be_bytes(*c)
+                    };
+                    *slot = f64::from_bits(bits);
+                }
+            }
+            WideKind::I32 => {
+                for (slot, c) in slots.zip(bytes.as_chunks::<4>().0) {
+                    *slot = f64::from(if little {
+                        i32::from_le_bytes(*c)
+                    } else {
+                        i32::from_be_bytes(*c)
+                    });
+                }
+            }
+            WideKind::U32 => {
+                for (slot, c) in slots.zip(bytes.as_chunks::<4>().0) {
+                    *slot = f64::from(if little {
+                        u32::from_le_bytes(*c)
+                    } else {
+                        u32::from_be_bytes(*c)
+                    });
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+#[derive(Clone, Copy)]
+enum WideKind {
+    F32,
+    F64,
+    I32,
+    U32,
+}
+
+/// The per-sample reference path of [`decode_native_frame`], and its fallback
+/// for frames the chunked path declines.
+fn decode_native_frame_per_sample(
+    context: &DicomContext,
+    info: &DicomImageInfo,
+    safe_frame: u32,
+) -> Result<Vec<f64>, DecodeError> {
     let DicomContext { data, encoding, .. } = context;
     let little = encoding.little;
     let pixel_tag = context.pixel_tag;
@@ -775,20 +893,14 @@ fn native_rescaled_samples(
         .checked_add(frame_bytes.checked_mul(safe_frame as usize)?)?;
     let samples = info.samples as usize;
     let pixels = (info.rows as usize) * (info.columns as usize);
-    let planar = info.planar == 1 && samples > 1;
+    let planar = (info.planar == 1 && samples > 1).then_some((samples, pixels));
     rescaled_samples(
         info,
         context.data,
         start,
         sample_count,
         context.encoding.little,
-        |i| {
-            if planar {
-                (i % samples) * pixels + i / samples
-            } else {
-                i
-            }
-        },
+        planar,
     )
 }
 
@@ -833,7 +945,7 @@ fn encapsulated_fragments(
         if first {
             // Basic Offset Table: 32-bit offsets of each frame's first
             // fragment, measured from the end of this item.
-            for chunk in data[start..end].chunks_exact(4) {
+            for chunk in data[start..end].as_chunks::<4>().0 {
                 offset_table.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
             first = false;
@@ -900,97 +1012,6 @@ fn encapsulated_frame_bytes(
     )))
 }
 
-#[cfg(feature = "codec-jpegls")]
-/// Refuse a lossless-JPEG codestream whose predictor the decoder gets wrong.
-///
-/// `pure_jpegli` reproduces selection values 1, 2, 3, 4 and 7 exactly (checked
-/// against libjpeg-turbo's own encoder) but not 5 or 6, which come back
-/// visibly wrong rather than slightly wrong. Transfer syntax .70 mandates
-/// selection value 1 and .57 files use it in practice, so this refuses the two
-/// broken cases by name instead of returning a corrupt image.
-///
-/// The predictor is the first byte after the component specification in the
-/// SOS segment (ITU-T T.81 Annex H: Ss carries the selection value).
-fn check_lossless_jpeg_predictor(encoded: &[u8]) -> Result<(), DecodeError> {
-    let mut offset = 2usize; // past SOI
-    while offset + 4 <= encoded.len() {
-        if encoded[offset] != 0xff {
-            offset += 1;
-            continue;
-        }
-        let marker = encoded[offset + 1];
-        if marker == 0xd8 || marker == 0xd9 {
-            offset += 2;
-            continue;
-        }
-        let length = u16::from_be_bytes([encoded[offset + 2], encoded[offset + 3]]) as usize;
-        if marker == 0xda {
-            // SOS: length, component count, then two bytes per component.
-            let components = *encoded.get(offset + 4).unwrap_or(&0) as usize;
-            let predictor = encoded
-                .get(offset + 5 + 2 * components)
-                .copied()
-                .unwrap_or(1);
-            if matches!(predictor, 5 | 6) {
-                return Err(DecodeError::new(format!(
-                    "DICOM lossless JPEG: predictor {} is not supported (the decoder \
-                     reproduces selection values 1-4 and 7 exactly, 5 and 6 incorrectly)",
-                    predictor
-                )));
-            }
-            return Ok(());
-        }
-        offset = offset
-            .checked_add(2 + length)
-            .ok_or_else(|| DecodeError::new("DICOM lossless JPEG: malformed marker segment"))?;
-    }
-    Ok(())
-}
-
-/// Decode one PackBits-compressed RLE segment (PS3.5 Annex G.3), appending
-/// exactly `expected` bytes.
-///
-/// The control byte is read as a signed value: 0..=127 copies the next n+1
-/// bytes literally, 129..=255 repeats the next byte 257-n times, and 128 is a
-/// no-op. This is the same scheme as TIFF's compression 32773.
-fn unpack_bits(segment: &[u8], expected: usize, out: &mut Vec<u8>) -> Result<(), DecodeError> {
-    let target = out.len() + expected;
-    let mut offset = 0usize;
-    while out.len() < target {
-        let control = *segment
-            .get(offset)
-            .ok_or_else(|| DecodeError::new("DICOM RLE: segment ends mid-frame"))?;
-        offset += 1;
-        if control == 128 {
-            continue;
-        }
-        if control < 128 {
-            let count = control as usize + 1;
-            let end = offset
-                .checked_add(count)
-                .filter(|end| *end <= segment.len())
-                .ok_or_else(|| DecodeError::new("DICOM RLE: literal run overruns the segment"))?;
-            out.extend_from_slice(&segment[offset..end]);
-            offset = end;
-        } else {
-            let count = 257 - control as usize;
-            let value = *segment
-                .get(offset)
-                .ok_or_else(|| DecodeError::new("DICOM RLE: replicate run overruns the segment"))?;
-            offset += 1;
-            out.extend(std::iter::repeat_n(value, count));
-        }
-    }
-    if out.len() > target {
-        // A run may cross the plane boundary only by overrunning it, which
-        // means the segment does not describe this frame.
-        return Err(DecodeError::new(
-            "DICOM RLE: segment decodes to more bytes than the plane holds",
-        ));
-    }
-    Ok(())
-}
-
 /// Decode an RLE Lossless frame (transfer syntax 1.2.840.10008.1.2.5) into
 /// interleaved little-endian samples.
 ///
@@ -1047,28 +1068,65 @@ fn decode_rle_lossless(
                 frame.len()
             )));
         }
-        let mut plane = Vec::with_capacity(pixels);
-        unpack_bits(&frame[start..end], pixels, &mut plane)?;
+        let mut plane = vec![0; pixels];
+        super::compression::unpack_bits(&frame[start..end], &mut plane)
+            .map_err(|why| DecodeError::new(format!("DICOM RLE: {why}")))?;
         planes.push(plane);
     }
 
     let total = pixels
         .checked_mul(expected_segments)
         .ok_or_else(|| DecodeError::new("DICOM RLE: frame size overflows"))?;
+    // One byte plane, one byte per pixel: the plane already is the output.
+    if expected_segments == 1 {
+        return Ok(planes.swap_remove(0));
+    }
+    if total == 0 {
+        return Ok(Vec::new());
+    }
     let mut out = vec![0u8; total];
-    for channel in 0..samples {
-        for byte in 0..bytes_per_sample {
-            // Segments run most significant byte first; the output is
-            // little-endian, so byte 0 of the segment order is the LAST byte
-            // of each sample.
-            let plane = &planes[channel * bytes_per_sample + byte];
-            let position = bytes_per_sample - 1 - byte;
-            for pixel in 0..pixels {
-                out[(pixel * samples + channel) * bytes_per_sample + position] = plane[pixel];
+    // Segment `channel * bytes_per_sample + byte` runs most significant byte
+    // first, and the output is little-endian, so it lands on the LAST byte of
+    // each sample for byte 0.
+    let destination: Vec<usize> = (0..expected_segments)
+        .map(|segment| {
+            let (channel, byte) = (segment / bytes_per_sample, segment % bytes_per_sample);
+            channel * bytes_per_sample + bytes_per_sample - 1 - byte
+        })
+        .collect();
+    match expected_segments {
+        2 => interleave_planes::<2>(&planes, &destination, &mut out),
+        3 => interleave_planes::<3>(&planes, &destination, &mut out),
+        4 => interleave_planes::<4>(&planes, &destination, &mut out),
+        6 => interleave_planes::<6>(&planes, &destination, &mut out),
+        _ => {
+            for (plane, &first) in planes.iter().zip(&destination) {
+                // Every plane holds exactly `pixels` bytes (`unpack_bits`), so
+                // the strided walk visits `pixels` slots inside `out`.
+                for (slot, &value) in out[first..]
+                    .iter_mut()
+                    .step_by(expected_segments)
+                    .zip(plane)
+                {
+                    *slot = value;
+                }
             }
         }
     }
     Ok(out)
+}
+
+/// Weave `N` byte planes of equal length into `out`, whose pixels are `N`
+/// bytes each; plane `k` goes to byte `destination[k]` of every pixel.
+fn interleave_planes<const N: usize>(planes: &[Vec<u8>], destination: &[usize], out: &mut [u8]) {
+    let pixels = out.len() / N;
+    let planes: [&[u8]; N] = std::array::from_fn(|k| &planes[k][..pixels]);
+    let destination: [usize; N] = std::array::from_fn(|k| destination[k]);
+    for (pixel, chunk) in out.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+        for k in 0..N {
+            chunk[destination[k]] = planes[k][pixel];
+        }
+    }
 }
 
 /// Decode one frame compressed with a codec this crate decodes itself —
@@ -1169,9 +1227,6 @@ fn decode_own_codec_frame(
         }
         #[cfg(feature = "codec-jpegls")]
         CompressedCodec::JpegLs | CompressedCodec::JpegLossless => {
-            if codec == CompressedCodec::JpegLossless {
-                check_lossless_jpeg_predictor(&encoded)?;
-            }
             let (samples, _, _) = if codec == CompressedCodec::JpegLs {
                 jpegls::decode(&encoded, width, height)
                     .map_err(|e| DecodeError::new(format!("DICOM JPEG-LS decode: {:?}", e)))?
@@ -1267,17 +1322,18 @@ fn rescaled_lut(info: &DicomImageInfo, little: bool) -> Option<Vec<f32>> {
 }
 
 /// Rescaled f32 samples of `count` integer samples stored from `bytes[start..]`
-/// (`index_of` maps an output sample to its stored position, for planar
-/// frames), through `rescaled_lut`. None when the widths are not 8 or 16
-/// bits or the bytes are short, so the caller reads them one by one (and
-/// reports the truncation the usual way).
+/// through `rescaled_lut`. `planar` is `Some((samples, pixels))` for a planar
+/// frame (`count == samples * pixels`), whose output sample `i` is read from
+/// stored position `(i % samples) * pixels + i / samples`. None when the
+/// widths are not 8 or 16 bits or the bytes are short, so the caller reads
+/// them one by one (and reports the truncation the usual way).
 fn rescaled_samples(
     info: &DicomImageInfo,
     bytes: &[u8],
     start: usize,
     count: usize,
     little: bool,
-    index_of: impl Fn(usize) -> usize,
+    planar: Option<(usize, usize)>,
 ) -> Option<Vec<f32>> {
     let width = (info.bits_allocated / 8) as usize;
     let end = count.checked_mul(width)?.checked_add(start)?;
@@ -1286,24 +1342,49 @@ fn rescaled_samples(
     }
     let lut = rescaled_lut(info, little)?;
     let stored = &bytes[start..end];
+    // Planar frames are written plane by plane into the interleaved output.
+    let planar = planar.filter(|&(samples, pixels)| {
+        samples > 1 && count > 0 && samples.checked_mul(pixels) == Some(count)
+    });
+    if let Some((samples, pixels)) = planar {
+        let mut out = vec![0f32; count];
+        for channel in 0..samples {
+            let plane = &stored[channel * pixels * width..(channel + 1) * pixels * width];
+            let slots = out[channel..].iter_mut().step_by(samples);
+            if width == 1 {
+                let lut: &[f32; 256] = lut.as_slice().try_into().ok()?;
+                for (slot, &code) in slots.zip(plane) {
+                    *slot = lut[usize::from(code)];
+                }
+            } else {
+                let lut: &[f32; 65536] = lut.as_slice().try_into().ok()?;
+                for (slot, pair) in slots.zip(plane.as_chunks::<2>().0) {
+                    *slot = lut[usize::from(read_word(*pair, little))];
+                }
+            }
+        }
+        return Some(out);
+    }
     Some(if width == 1 {
-        (0..count)
-            .map(|i| lut[usize::from(stored[index_of(i)])])
-            .collect()
+        let lut: &[f32; 256] = lut.as_slice().try_into().ok()?;
+        stored.iter().map(|&code| lut[usize::from(code)]).collect()
     } else {
-        (0..count)
-            .map(|i| {
-                let at = index_of(i) * 2;
-                let pair = [stored[at], stored[at + 1]];
-                let code = if little {
-                    u16::from_le_bytes(pair)
-                } else {
-                    u16::from_be_bytes(pair)
-                };
-                lut[usize::from(code)]
-            })
+        let lut: &[f32; 65536] = lut.as_slice().try_into().ok()?;
+        stored
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| lut[usize::from(read_word(pair, little))])
             .collect()
     })
+}
+
+fn read_word(pair: [u8; 2], little: bool) -> u16 {
+    if little {
+        u16::from_le_bytes(pair)
+    } else {
+        u16::from_be_bytes(pair)
+    }
 }
 
 /// The general path: each sample through `read_sample`, then rescaled.
@@ -1359,6 +1440,193 @@ fn inflate_deflated_dataset(data: &[u8]) -> Option<Vec<u8>> {
 /// Decode one DICOM frame — native (uncompressed) or compressed (JPEG
 /// Baseline / RLE Lossless) Pixel Data alike. Patient-identifying tags are
 /// not retained.
+/// Red, green and blue Palette Color Lookup Tables (PS3.3 C.7.6.3), expanded.
+struct PaletteLut {
+    first_mapped: i64,
+    /// Entry depth for the output domain: 8 or 16 bits.
+    depth: u32,
+    channels: [Vec<u16>; 3],
+}
+
+const PALETTE_MAX_ENTRIES: usize = 1 << 16;
+
+/// Reads the three palette tables, plain (0028,1201-1203) or segmented
+/// (0028,1221-1223). `None` leaves the stored indices untouched, which is
+/// what the viewer showed before palettes were applied.
+fn palette_lut(context: &DicomContext, signed: bool) -> Option<PaletteLut> {
+    let DicomContext {
+        data,
+        encoding,
+        tags,
+        ..
+    } = context;
+    let little = encoding.little;
+    let bytes = |tag: u32| -> Option<&[u8]> {
+        let el = tags.get(&tag)?;
+        data.get(el.offset..el.offset.checked_add(el.length as usize)?)
+    };
+    let mut first_mapped = 0i64;
+    let mut depth = 0u32;
+    let mut channels: [Vec<u16>; 3] = Default::default();
+    for (index, colour) in channels.iter_mut().enumerate() {
+        let offset = index as u32;
+        let descriptor = bytes(0x0028_1101 + offset)?;
+        if descriptor.len() < 6 {
+            return None;
+        }
+        let count = match read_u16(descriptor, 0, little)? {
+            0 => PALETTE_MAX_ENTRIES,
+            n => n as usize,
+        };
+        let first = read_u16(descriptor, 2, little)?;
+        first_mapped = if signed {
+            first as i16 as i64
+        } else {
+            first as i64
+        };
+        let nominal = read_u16(descriptor, 4, little)? as u32;
+        if nominal != 8 && nominal != 16 {
+            return None;
+        }
+        *colour = if let Some(table) = bytes(0x0028_1201 + offset) {
+            // Eight-bit entries may be packed one per byte or held in words.
+            if nominal == 8 && (table.len() == count || table.len() == count + 1) {
+                table[..count].iter().map(|&v| v as u16).collect()
+            } else if table.len() >= count * 2 {
+                (0..count)
+                    .map(|i| read_u16(table, i * 2, little))
+                    .collect::<Option<Vec<u16>>>()?
+            } else {
+                return None;
+            }
+        } else {
+            let segmented = bytes(0x0028_1221 + offset)?;
+            let words: Vec<u16> = if nominal == 8 {
+                segmented.iter().map(|&v| v as u16).collect()
+            } else {
+                (0..segmented.len() / 2)
+                    .map(|i| read_u16(segmented, i * 2, little))
+                    .collect::<Option<Vec<u16>>>()?
+            };
+            let mut lut = Vec::new();
+            let mut budget = 1usize << 20;
+            expand_segmented_lut(
+                &words,
+                nominal == 8,
+                little,
+                None,
+                None,
+                0,
+                &mut budget,
+                &mut lut,
+            )?;
+            lut.truncate(count);
+            lut
+        };
+        if colour.is_empty() {
+            return None;
+        }
+        depth = depth.max(nominal);
+    }
+    if channels.iter().any(|c| c.iter().any(|&v| v > 0xff)) {
+        depth = 16;
+    }
+    Some(PaletteLut {
+        first_mapped,
+        depth,
+        channels,
+    })
+}
+
+/// PS3.3 C.7.9.2: discrete (0), linear (1) and indirect (2) segments. An
+/// indirect segment replays segments from a byte offset; the nesting depth,
+/// the number of segments read and the table length are bounded so a
+/// malformed or cyclic table cannot run away.
+#[allow(clippy::too_many_arguments)]
+fn expand_segmented_lut(
+    data: &[u16],
+    eight_bit: bool,
+    little: bool,
+    segments: Option<usize>,
+    last_value: Option<u16>,
+    nesting: u32,
+    budget: &mut usize,
+    lut: &mut Vec<u16>,
+) -> Option<()> {
+    if nesting > 8 {
+        return None;
+    }
+    let mut offset = 0usize;
+    let mut read = 0usize;
+    while offset + 1 < data.len() {
+        if lut.len() > PALETTE_MAX_ENTRIES || *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let opcode = data[offset];
+        let length = data[offset + 1] as usize;
+        offset += 2;
+        match opcode {
+            0 => {
+                lut.extend_from_slice(data.get(offset..offset.checked_add(length)?)?);
+                offset += length;
+            }
+            1 => {
+                let y0 = lut.last().copied().or(last_value)? as f64;
+                let y1 = *data.get(offset)? as f64;
+                offset += 1;
+                let step = (y1 - y0) / length.max(1) as f64;
+                lut.extend((1..=length).map(|i| (y0 + step * i as f64).round() as u16));
+            }
+            2 => {
+                let last = *lut.last()?;
+                let byte_offset = if eight_bit {
+                    let b = data.get(offset..offset + 4)?;
+                    let order = if little { [3, 2, 1, 0] } else { [2, 3, 0, 1] };
+                    let i = order.map(|k| b[k] as usize);
+                    ((i[0] << 8 | i[1]) << 16) | (i[2] << 8 | i[3])
+                } else {
+                    let b = data.get(offset..offset + 2)?;
+                    (b[1] as usize) << 16 | b[0] as usize
+                };
+                offset += if eight_bit { 4 } else { 2 };
+                expand_segmented_lut(
+                    data.get(byte_offset..)?,
+                    eight_bit,
+                    little,
+                    Some(length),
+                    Some(last),
+                    nesting + 1,
+                    budget,
+                    lut,
+                )?;
+            }
+            _ => return None,
+        }
+        read += 1;
+        if Some(read) == segments {
+            return Some(());
+        }
+    }
+    Some(())
+}
+
+/// Maps stored indices through the palette into interleaved RGB.
+fn apply_palette(indices: &[f32], palette: &PaletteLut) -> Vec<f32> {
+    let mut rgb = Vec::with_capacity(indices.len() * 3);
+    for &value in indices {
+        for colour in &palette.channels {
+            let index = if value.is_finite() {
+                (value as i64 - palette.first_mapped).clamp(0, colour.len() as i64 - 1) as usize
+            } else {
+                0
+            };
+            rgb.push(colour[index] as f32);
+        }
+    }
+    rgb
+}
+
 pub(crate) fn decode_dicom_impl(
     data: &[u8],
     frame_index: u32,
@@ -1376,10 +1644,10 @@ pub(crate) fn decode_dicom_impl(
         .checked_mul(info.rows as usize)
         .and_then(|v| v.checked_mul(info.samples as usize))
         .ok_or_else(|| DecodeError::new("DICOM: dimensions overflow"))?;
-    let (mut output, photometric) = if let Some(codec) = context.encoding.compressed {
+    let (output, photometric) = if let Some(codec) = context.encoding.compressed {
         let bytes = decode_own_codec_frame(&context, &info, safe_frame, codec)?;
         let output =
-            if let Some(output) = rescaled_samples(&info, &bytes, 0, sample_count, true, |i| i) {
+            if let Some(output) = rescaled_samples(&info, &bytes, 0, sample_count, true, None) {
                 output
             } else {
                 let width = (info.bits_allocated / 8) as usize;
@@ -1421,26 +1689,41 @@ pub(crate) fn decode_dicom_impl(
         (output, info.photometric.clone())
     };
 
-    if photometric == "MONOCHROME1" {
-        let mut min = f32::INFINITY;
-        let mut max = f32::NEG_INFINITY;
-        for &v in output.iter() {
-            if v < min {
-                min = v;
-            }
-            if v > max {
-                max = v;
-            }
-        }
-        for v in output.iter_mut() {
-            *v = max + min - *v;
-        }
-    }
+    // MONOCHROME1 (lowest value is white) is a display convention. The samples
+    // stay as stored, so the picker, statistics and Hounsfield readouts match
+    // the file; the viewer inverts only what it paints.
     let mut fields = info.metadata_fields;
     if let Some(entry) = fields.iter_mut().find(|(k, _)| k == "photometric") {
         entry.1 = JsonValue::Str(photometric.clone());
     }
     fields.push(("frameIndex".to_string(), JsonValue::Num(safe_frame as f64)));
+
+    // PALETTE COLOR indices are colour keys, not intensities: like TIFF and
+    // PNG palettes they expand to RGB in the palette's own entry depth.
+    let palette = if photometric == "PALETTE COLOR" && info.samples == 1 {
+        palette_lut(&context, info.signed)
+    } else {
+        None
+    };
+    if let Some(palette) = palette {
+        fields.push((
+            "paletteEntries".to_string(),
+            JsonValue::Num(palette.channels[0].len() as f64),
+        ));
+        let depth = palette.depth;
+        return Ok(ScientificParsed {
+            width: info.columns,
+            height: info.rows,
+            channels: 3,
+            bits_per_sample: depth,
+            sample_format: 1,
+            type_min: 0.0,
+            type_max: pow2(depth as f64) - 1.0,
+            source_numeric_type: format!("uint{depth}"),
+            metadata_json: to_json_string(&JsonValue::Obj(fields)),
+            data: apply_palette(&output, &palette),
+        });
+    }
     let metadata_json = to_json_string(&JsonValue::Obj(fields));
 
     Ok(ScientificParsed {
@@ -1455,4 +1738,500 @@ pub(crate) fn decode_dicom_impl(
         metadata_json,
         data: output,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_lossless,
+        reason = "test fixtures build synthetic bytes and indices from small counters"
+    )]
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn bytes(&mut self, n: usize) -> Vec<u8> {
+            (0..n).map(|_| (self.next() >> 24) as u8).collect()
+        }
+    }
+
+    /// The previous per-byte-plane implementation, kept as the oracle.
+    fn rle_reference(
+        frame: &[u8],
+        pixels: usize,
+        samples: usize,
+        bytes_per_sample: usize,
+    ) -> Result<Vec<u8>, DecodeError> {
+        fn unpack(segment: &[u8], expected: usize, out: &mut Vec<u8>) -> Result<(), DecodeError> {
+            let target = out.len() + expected;
+            let mut offset = 0usize;
+            while out.len() < target {
+                let control = *segment.get(offset).ok_or_else(|| DecodeError::new("a"))?;
+                offset += 1;
+                if control == 128 {
+                    continue;
+                }
+                if control < 128 {
+                    let count = control as usize + 1;
+                    let end = offset
+                        .checked_add(count)
+                        .filter(|end| *end <= segment.len())
+                        .ok_or_else(|| DecodeError::new("b"))?;
+                    out.extend_from_slice(&segment[offset..end]);
+                    offset = end;
+                } else {
+                    let count = 257 - control as usize;
+                    let value = *segment.get(offset).ok_or_else(|| DecodeError::new("c"))?;
+                    offset += 1;
+                    out.extend(std::iter::repeat_n(value, count));
+                }
+            }
+            if out.len() > target {
+                return Err(DecodeError::new("d"));
+            }
+            Ok(())
+        }
+        if frame.len() < 64 {
+            return Err(DecodeError::new("short"));
+        }
+        let read_u32 = |index: usize| {
+            let at = index * 4;
+            u32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]]) as usize
+        };
+        let declared = read_u32(0);
+        let expected_segments = samples * bytes_per_sample;
+        if declared != expected_segments || declared == 0 || declared > 15 {
+            return Err(DecodeError::new("count"));
+        }
+        let mut planes = Vec::new();
+        for index in 0..declared {
+            let start = read_u32(1 + index);
+            let end = if index + 1 < declared {
+                read_u32(2 + index)
+            } else {
+                frame.len()
+            };
+            if start < 64 || end > frame.len() || start > end {
+                return Err(DecodeError::new("span"));
+            }
+            let mut plane = Vec::with_capacity(pixels);
+            unpack(&frame[start..end], pixels, &mut plane)?;
+            planes.push(plane);
+        }
+        let mut out = vec![0u8; pixels * expected_segments];
+        for channel in 0..samples {
+            for byte in 0..bytes_per_sample {
+                let plane = &planes[channel * bytes_per_sample + byte];
+                let position = bytes_per_sample - 1 - byte;
+                for pixel in 0..pixels {
+                    out[(pixel * samples + channel) * bytes_per_sample + position] = plane[pixel];
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// PackBits-encode one plane, mixing literal and replicate runs.
+    fn packbits(plane: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < plane.len() {
+            let mut run = 1;
+            while i + run < plane.len() && plane[i + run] == plane[i] && run < 128 {
+                run += 1;
+            }
+            if run >= 3 {
+                out.push((257 - run) as u8);
+                out.push(plane[i]);
+                i += run;
+            } else {
+                let n = (plane.len() - i).min(5);
+                out.push((n - 1) as u8);
+                out.extend_from_slice(&plane[i..i + n]);
+                i += n;
+            }
+        }
+        out
+    }
+
+    fn rle_frame(planes: &[Vec<u8>]) -> Vec<u8> {
+        let segments: Vec<Vec<u8>> = planes.iter().map(|p| packbits(p)).collect();
+        let mut frame = vec![0u8; 64];
+        frame[..4].copy_from_slice(&(planes.len() as u32).to_le_bytes());
+        let mut at = 64u32;
+        for (i, seg) in segments.iter().enumerate() {
+            frame[4 + i * 4..8 + i * 4].copy_from_slice(&at.to_le_bytes());
+            at += seg.len() as u32;
+        }
+        for seg in &segments {
+            frame.extend_from_slice(seg);
+        }
+        frame
+    }
+
+    fn same(a: &Result<Vec<u8>, DecodeError>, b: &Result<Vec<u8>, DecodeError>) {
+        match (a, b) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b),
+            (Err(_), Err(_)) => {}
+            _ => panic!("one side failed: {a:?} vs {b:?}"),
+        }
+    }
+
+    #[test]
+    fn rle_interleave_matches_reference() {
+        let mut rng = Rng(0x1234_5678_9abc_def1);
+        for &(samples, bps) in &[(1, 1), (1, 2), (3, 1), (3, 2), (2, 1), (1, 4), (4, 2)] {
+            for &pixels in &[0usize, 1, 2, 7, 33, 301] {
+                let planes: Vec<Vec<u8>> = (0..samples * bps)
+                    .map(|k| {
+                        let mut p = rng.bytes(pixels);
+                        for v in p.iter_mut().skip(k).step_by(4) {
+                            *v = 9;
+                        }
+                        p
+                    })
+                    .collect();
+                let frame = rle_frame(&planes);
+                same(
+                    &decode_rle_lossless(&frame, pixels, samples, bps),
+                    &rle_reference(&frame, pixels, samples, bps),
+                );
+                // Truncations at every length must fail or succeed alike.
+                for cut in (0..frame.len()).step_by(3) {
+                    same(
+                        &decode_rle_lossless(&frame[..cut], pixels, samples, bps),
+                        &rle_reference(&frame[..cut], pixels, samples, bps),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rle_malformed_matches_reference() {
+        let mut rng = Rng(77);
+        let planes = vec![rng.bytes(40), rng.bytes(40)];
+        let good = rle_frame(&planes);
+        // Wrong pixel count (run overruns / segment ends early), wrong segment
+        // counts, corrupted offsets and corrupted control bytes.
+        for pixels in [0usize, 10, 39, 41, 80] {
+            same(
+                &decode_rle_lossless(&good, pixels, 1, 2),
+                &rle_reference(&good, pixels, 1, 2),
+            );
+        }
+        same(
+            &decode_rle_lossless(&good, 40, 2, 1),
+            &rle_reference(&good, 40, 2, 1),
+        );
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 0xa5;
+            same(
+                &decode_rle_lossless(&bad, 40, 1, 2),
+                &rle_reference(&bad, 40, 1, 2),
+            );
+        }
+    }
+
+    fn info(bits: u32, stored: u32, signed: bool, samples: u32, planar: u32) -> DicomImageInfo {
+        DicomImageInfo {
+            rows: 5,
+            columns: 7,
+            samples,
+            planar,
+            bits_allocated: bits,
+            bits_stored: stored,
+            signed,
+            frames: 1,
+            photometric: String::new(),
+            slope: 1.5,
+            intercept: -3.25,
+            bits_per_sample: bits,
+            sample_format: 0,
+            type_min: 0.0,
+            type_max: 0.0,
+            source_numeric_type: String::new(),
+            metadata_fields: Vec::new(),
+        }
+    }
+
+    fn context(
+        data: &[u8],
+        tag: u32,
+        little: bool,
+        offset: usize,
+        length: u32,
+    ) -> DicomContext<'_> {
+        DicomContext {
+            data,
+            encoding: Encoding {
+                explicit: true,
+                little,
+                compressed: None,
+            },
+            transfer_syntax: String::new(),
+            tags: HashMap::new(),
+            pixel_tag: tag,
+            pixel_offset: offset,
+            pixel_length: length,
+        }
+    }
+
+    #[test]
+    fn rescaled_lut_path_matches_per_sample() {
+        let mut rng = Rng(42);
+        for &(bits, stored, signed) in &[
+            (8, 8, false),
+            (8, 8, true),
+            (8, 5, true),
+            (16, 16, false),
+            (16, 12, true),
+            (16, 16, true),
+        ] {
+            for &little in &[true, false] {
+                for &(samples, planar) in &[(1u32, 0u32), (3, 0), (3, 1)] {
+                    let info = info(bits, stored, signed, samples, planar);
+                    let count = 5 * 7 * samples as usize;
+                    let width = (bits / 8) as usize;
+                    let mut data = rng.bytes(11 + count * width + 3);
+                    // Make the extremes show up.
+                    data[11] = 0xff;
+                    let ctx = context(&data, PIXEL_DATA, little, 11, (count * width) as u32);
+                    let fast = native_rescaled_samples(&ctx, &info, 0, count).unwrap();
+                    let slow = rescale(
+                        &decode_native_frame_per_sample(&ctx, &info, 0).unwrap(),
+                        &info,
+                    );
+                    assert_eq!(fast.len(), slow.len());
+                    for (a, b) in fast.iter().zip(&slow) {
+                        assert_eq!(a.to_bits(), b.to_bits());
+                    }
+                    // Short data declines the fast path.
+                    assert!(native_rescaled_samples(&ctx, &info, 1, count).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_native_frame_matches_per_sample() {
+        let mut rng = Rng(9);
+        let specials32 = [
+            f32::NAN.to_bits(),
+            f32::INFINITY.to_bits(),
+            f32::NEG_INFINITY.to_bits(),
+            (-0.0f32).to_bits(),
+            1,
+            0x8000_0000,
+            0xffff_ffff,
+        ];
+        let specials64 = [
+            f64::NAN.to_bits(),
+            f64::INFINITY.to_bits(),
+            (-0.0f64).to_bits(),
+            u64::MAX,
+        ];
+        for &(tag, bits, signed) in &[
+            (0x7fe0_0008u32, 32u32, false),
+            (0x7fe0_0009, 64, false),
+            (PIXEL_DATA, 32, false),
+            (PIXEL_DATA, 32, true),
+            // Quirk: float tag with a mismatching Bits Allocated.
+            (0x7fe0_0008, 16, false),
+            (0x7fe0_0011, 64, false),
+        ] {
+            for &little in &[true, false] {
+                for &(samples, planar) in &[(1u32, 0u32), (3, 0), (3, 1)] {
+                    let info = info(bits, bits, signed, samples, planar);
+                    let count = 5 * 7 * samples as usize;
+                    let width = (bits / 8) as usize;
+                    let mut data = rng.bytes(5 + count * width + 2);
+                    for (i, s) in specials32.iter().enumerate() {
+                        let b = if little {
+                            s.to_le_bytes()
+                        } else {
+                            s.to_be_bytes()
+                        };
+                        if 5 + i * 4 + 4 <= data.len() {
+                            data[5 + i * 4..9 + i * 4].copy_from_slice(&b);
+                        }
+                    }
+                    if width == 8 {
+                        for (i, s) in specials64.iter().enumerate() {
+                            let b = if little {
+                                s.to_le_bytes()
+                            } else {
+                                s.to_be_bytes()
+                            };
+                            data[5 + i * 8..13 + i * 8].copy_from_slice(&b);
+                        }
+                    }
+                    for len in [count * width, count * width - 1, count * width + 2] {
+                        let ctx = context(&data, tag, little, 5, len as u32);
+                        let a = decode_native_frame(&ctx, &info, 0);
+                        let b = decode_native_frame_per_sample(&ctx, &info, 0);
+                        match (a, b) {
+                            (Ok(a), Ok(b)) => {
+                                assert_eq!(a.len(), b.len());
+                                for (x, y) in a.iter().zip(&b) {
+                                    assert_eq!(x.to_bits(), y.to_bits());
+                                }
+                            }
+                            (Err(_), Err(_)) => {}
+                            _ => panic!("result kinds differ"),
+                        }
+                    }
+                    // A frame past the end of the data.
+                    let ctx = context(&data, tag, little, 5, (count * width * 2) as u32);
+                    assert_eq!(
+                        decode_native_frame(&ctx, &info, 1).is_err(),
+                        decode_native_frame_per_sample(&ctx, &info, 1).is_err()
+                    );
+                }
+            }
+        }
+    }
+    /// An explicit VR little-endian PALETTE COLOR file with 8-bit indices.
+    fn palette_file(indices: &[u8], descriptor: [u16; 3], tables: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        fn element(out: &mut Vec<u8>, tag: u32, vr: &str, value: &[u8]) {
+            out.extend_from_slice(&((tag >> 16) as u16).to_le_bytes());
+            out.extend_from_slice(&(tag as u16).to_le_bytes());
+            out.extend_from_slice(vr.as_bytes());
+            if matches!(vr, "OB" | "OW") {
+                out.extend_from_slice(&[0, 0]);
+                out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            } else {
+                out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            }
+            out.extend_from_slice(value);
+        }
+        let us = |v: u16| v.to_le_bytes().to_vec();
+        let mut out = vec![0u8; 128];
+        out.extend_from_slice(b"DICM");
+        element(&mut out, 0x0002_0010, "UI", b"1.2.840.10008.1.2.1\0");
+        element(&mut out, 0x0028_0002, "US", &us(1));
+        element(&mut out, 0x0028_0004, "CS", b"PALETTE COLOR ");
+        element(&mut out, 0x0028_0010, "US", &us(1));
+        element(&mut out, 0x0028_0011, "US", &us(indices.len() as u16));
+        element(&mut out, 0x0028_0100, "US", &us(8));
+        element(&mut out, 0x0028_0101, "US", &us(8));
+        element(&mut out, 0x0028_0102, "US", &us(7));
+        element(&mut out, 0x0028_0103, "US", &us(0));
+        let descriptor: Vec<u8> = descriptor.iter().flat_map(|v| v.to_le_bytes()).collect();
+        for channel in 0..3 {
+            element(&mut out, 0x0028_1101 + channel, "US", &descriptor);
+        }
+        let mut tables = tables.to_vec();
+        tables.sort_by_key(|(tag, _)| *tag);
+        for (tag, value) in &tables {
+            element(&mut out, *tag, "OW", value);
+        }
+        let mut pixels = indices.to_vec();
+        if pixels.len() % 2 == 1 {
+            pixels.push(0);
+        }
+        element(&mut out, 0x7fe0_0010, "OB", &pixels);
+        out
+    }
+
+    fn words(values: &[u16]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn palette_color_expands_to_rgb_and_clamps_indices() {
+        // Four entries starting at index 2: below 2 takes the first entry,
+        // past the end the last.
+        let red = words(&[100, 200, 300, 400]);
+        let green = words(&[1, 2, 3, 4]);
+        let blue = words(&[65535, 0, 7, 9]);
+        let file = palette_file(
+            &[0, 2, 3, 5, 9],
+            [4, 2, 16],
+            &[
+                (0x0028_1201, red),
+                (0x0028_1202, green),
+                (0x0028_1203, blue),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        assert_eq!(parsed.channels, 3);
+        assert_eq!(parsed.source_numeric_type, "uint16");
+        assert_eq!(parsed.type_max, 65535.0);
+        assert_eq!(
+            parsed.data,
+            vec![
+                100.0, 1.0, 65535.0, 100.0, 1.0, 65535.0, 200.0, 2.0, 0.0, 400.0, 4.0, 9.0, 400.0,
+                4.0, 9.0
+            ]
+        );
+    }
+
+    #[test]
+    fn palette_color_reads_packed_eight_bit_entries() {
+        let table: Vec<u8> = (0..=255u8).rev().collect();
+        let file = palette_file(
+            &[0, 1, 255],
+            [256, 0, 8],
+            &[
+                (0x0028_1201, table.clone()),
+                (0x0028_1202, table.clone()),
+                (0x0028_1203, table),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        assert_eq!(parsed.source_numeric_type, "uint8");
+        assert_eq!(parsed.data[..3], [255.0, 255.0, 255.0]);
+        assert_eq!(parsed.data[3], 254.0);
+        assert_eq!(parsed.data[6], 0.0);
+    }
+
+    #[test]
+    fn segmented_palette_expands_discrete_linear_and_indirect_segments() {
+        // Discrete [10, 20], linear to 50 over 3, indirect replaying the
+        // first two segments, then a discrete 7.
+        let segments = words(&[0, 2, 10, 20, 1, 3, 50, 2, 2, 0, 0, 0, 1, 7]);
+        let file = palette_file(
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            [11, 0, 16],
+            &[
+                (0x0028_1221, segments.clone()),
+                (0x0028_1222, segments.clone()),
+                (0x0028_1223, segments),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        let red: Vec<f32> = parsed.data.iter().step_by(3).copied().collect();
+        assert_eq!(
+            red,
+            vec![10.0, 20.0, 30.0, 40.0, 50.0, 10.0, 20.0, 30.0, 40.0, 50.0, 7.0]
+        );
+    }
+
+    #[test]
+    fn cyclic_segmented_palette_keeps_the_stored_indices() {
+        // An indirect segment pointing at itself must not run away.
+        let segments = words(&[0, 1, 5, 2, 9, 0, 0]);
+        let file = palette_file(
+            &[0, 1],
+            [2, 0, 16],
+            &[
+                (0x0028_1221, segments.clone()),
+                (0x0028_1222, segments.clone()),
+                (0x0028_1223, segments),
+            ],
+        );
+        let parsed = decode_dicom_impl(&file, 0).unwrap();
+        assert_eq!(parsed.channels, 1);
+        assert_eq!(parsed.data, vec![0.0, 1.0]);
+    }
 }

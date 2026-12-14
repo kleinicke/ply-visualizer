@@ -223,7 +223,7 @@ pub(crate) fn decode_psd_composite_rows(
         return Err(DecodeError::new("PSD rows: counts do not match the range"));
     }
     let mut out = vec![0u8; width * rows * 4];
-    for pixel in out.chunks_exact_mut(4) {
+    for pixel in out.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     let mut position = 0usize;
@@ -252,7 +252,7 @@ pub(crate) fn decode_psd_composite_rows(
         }
     }
     if grayscale {
-        for pixel in out.chunks_exact_mut(4) {
+        for pixel in out.as_chunks_mut::<4>().0 {
             pixel[1] = pixel[0];
             pixel[2] = pixel[0];
         }
@@ -298,7 +298,7 @@ fn unpack_bits_strided(source: &[u8], row: &mut [u8], channel: usize, width: usi
 
 /// ag-psd's "remove weird white matte" for global-alpha composites.
 fn remove_white_matte(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = pixel[3];
         if alpha != 0 && alpha != 255 {
             let ra = 1.0 / (f64::from(alpha) / 255.0);
@@ -330,7 +330,7 @@ mod tests {
         let mut row = vec![0u8; 5 * 4];
         let written = unpack_bits_strided(&[1, 7, 8, 254, 9], &mut row, 1, 5);
         assert_eq!(written, 5);
-        let channel: Vec<u8> = row.chunks_exact(4).map(|p| p[1]).collect();
+        let channel: Vec<u8> = row.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
         assert_eq!(channel, [7, 8, 9, 9, 9]);
     }
 

@@ -210,35 +210,23 @@ fn get_slice(data: &[u8], offset: usize, len: usize) -> Result<&[u8], DecodeErro
 
 /// IEEE-754 half-precision -> single-precision, matching the TS
 /// `float16ToFloat32` helper in `media/modules/npy-processor.ts` exactly
-/// (subnormals, Inf and NaN included).
+/// (subnormals, Inf and NaN included; every NaN is the canonical `f32::NAN`).
+#[inline]
 fn float16_to_f32(bits: u16) -> f32 {
-    let sign = (bits >> 15) & 1;
-    let exponent = (bits >> 10) & 0x1F;
-    let fraction = bits & 0x03FF;
-    let sign_mul: f64 = if sign != 0 { -1.0 } else { 1.0 };
-
-    if exponent == 0 {
-        if fraction == 0 {
-            return if sign != 0 { -0.0f32 } else { 0.0f32 };
-        }
-        return (sign_mul * 2f64.powi(-14) * (fraction as f64 / 1024.0)) as f32;
+    let v = super::half::f16_to_f32(bits);
+    if v.is_nan() {
+        f32::NAN
+    } else {
+        v
     }
-    if exponent == 0x1F {
-        return if fraction != 0 {
-            f32::NAN
-        } else if sign != 0 {
-            f32::NEG_INFINITY
-        } else {
-            f32::INFINITY
-        };
-    }
-    (sign_mul * 2f64.powi(exponent as i32 - 15) * (1.0 + fraction as f64 / 1024.0)) as f32
 }
 
 /// Read `elems` samples of the given numpy `dtype` starting at byte `off`.
 /// Dispatch order matters (see module docs / task spec) — it is not exact
 /// dtype matching but the same `endsWith`/`includes` checks the TS source
 /// uses, in the same order.
+// Integer/f64 -> f32 narrowing is the decoder's defined conversion.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub(super) fn read_npy_samples(
     data: &[u8],
     off: usize,
@@ -260,48 +248,33 @@ pub(super) fn read_npy_samples(
                 );
             }
         } else {
-            for (slot, b) in out.iter_mut().zip(source.chunks_exact(4)) {
+            for (slot, b) in out.iter_mut().zip(source.as_chunks::<4>().0) {
                 *slot = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             }
         }
         return Ok(out);
     }
     if dtype == ">f4" {
-        let mut out = vec![0f32; elems];
-        for (i, slot) in out.iter_mut().enumerate() {
-            let b = get_slice(data, off + i * 4, 4)?;
-            *slot = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-        }
-        return Ok(out);
+        return convert::<4>(data, off, elems, 4, f32::from_be_bytes);
     }
     if dtype.ends_with("f8") {
-        let little = !dtype.starts_with('>');
-        let mut out = vec![0f32; elems];
-        for (i, slot) in out.iter_mut().enumerate() {
-            let b = get_slice(data, off + i * 8, 8)?;
-            let bytes = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
-            let v = if little {
-                f64::from_le_bytes(bytes)
-            } else {
-                f64::from_be_bytes(bytes)
-            };
-            *slot = v as f32;
-        }
-        return Ok(out);
+        return if dtype.starts_with('>') {
+            convert::<8>(data, off, elems, 8, |b| f64::from_be_bytes(b) as f32)
+        } else {
+            convert::<8>(data, off, elems, 8, |b| f64::from_le_bytes(b) as f32)
+        };
     }
     if dtype.contains("f2") {
         let little = dtype.starts_with('<') || dtype.starts_with('=');
-        let mut out = vec![0f32; elems];
-        for (i, slot) in out.iter_mut().enumerate() {
-            let b = get_slice(data, off + i * 2, 2)?;
-            let bits = if little {
-                u16::from_le_bytes([b[0], b[1]])
-            } else {
-                u16::from_be_bytes([b[0], b[1]])
-            };
-            *slot = float16_to_f32(bits);
-        }
-        return Ok(out);
+        return if little {
+            convert::<2>(data, off, elems, 2, |b| {
+                float16_to_f32(u16::from_le_bytes(b))
+            })
+        } else {
+            convert::<2>(data, off, elems, 2, |b| {
+                float16_to_f32(u16::from_be_bytes(b))
+            })
+        };
     }
 
     // Integer fallback: byte width is the LAST CHARACTER of the dtype.
@@ -315,83 +288,74 @@ pub(super) fn read_npy_samples(
     }
     let little = dtype.starts_with('<') || dtype.starts_with('=');
     let unsigned = dtype.contains('u');
-    let mut out = vec![0f32; elems];
 
-    match width {
-        1 => {
-            for (i, slot) in out.iter_mut().enumerate() {
-                let b = get_slice(data, off + i, 1)?;
-                let v: f64 = if unsigned {
-                    b[0] as f64
-                } else {
-                    (b[0] as i8) as f64
-                };
-                *slot = v as f32;
-            }
+    // Integer to f32 goes through f64 only for 64-bit values (a direct cast
+    // would round twice differently); 8/16/32-bit values are exact in f32 or
+    // round once either way.
+    match (width, unsigned, little) {
+        (1, true, _) => convert::<1>(data, off, elems, 1, |b| f32::from(b[0])),
+        (1, false, _) => convert::<1>(data, off, elems, 1, |b| f32::from(b[0] as i8)),
+        (2, true, true) => convert::<2>(data, off, elems, 2, |b| f32::from(u16::from_le_bytes(b))),
+        (2, true, false) => convert::<2>(data, off, elems, 2, |b| f32::from(u16::from_be_bytes(b))),
+        (2, false, true) => convert::<2>(data, off, elems, 2, |b| f32::from(i16::from_le_bytes(b))),
+        (2, false, false) => {
+            convert::<2>(data, off, elems, 2, |b| f32::from(i16::from_be_bytes(b)))
         }
-        2 => {
-            for (i, slot) in out.iter_mut().enumerate() {
-                let b = get_slice(data, off + i * 2, 2)?;
-                let bb = [b[0], b[1]];
-                let v: f64 = if unsigned {
-                    (if little {
-                        u16::from_le_bytes(bb)
-                    } else {
-                        u16::from_be_bytes(bb)
-                    }) as f64
-                } else {
-                    (if little {
-                        i16::from_le_bytes(bb)
-                    } else {
-                        i16::from_be_bytes(bb)
-                    }) as f64
-                };
-                *slot = v as f32;
-            }
+        (4, true, true) => convert::<4>(data, off, elems, 4, |b| u32::from_le_bytes(b) as f32),
+        (4, true, false) => convert::<4>(data, off, elems, 4, |b| u32::from_be_bytes(b) as f32),
+        (4, false, true) => convert::<4>(data, off, elems, 4, |b| i32::from_le_bytes(b) as f32),
+        (4, false, false) => convert::<4>(data, off, elems, 4, |b| i32::from_be_bytes(b) as f32),
+        // ANY OTHER width (in practice only 8: u8/i8 numpy dtypes) reads
+        // as a 64-bit int, matching the TS `else` arm that always falls
+        // through to getBigUint64/getBigInt64 — including its step size
+        // of `i * width` (the declared width), not a fixed 8.
+        (_, true, true) => convert::<8>(data, off, elems, width, |b| {
+            u64::from_le_bytes(b) as f64 as f32
+        }),
+        (_, true, false) => convert::<8>(data, off, elems, width, |b| {
+            u64::from_be_bytes(b) as f64 as f32
+        }),
+        (_, false, true) => convert::<8>(data, off, elems, width, |b| {
+            i64::from_le_bytes(b) as f64 as f32
+        }),
+        (_, false, false) => convert::<8>(data, off, elems, width, |b| {
+            i64::from_be_bytes(b) as f64 as f32
+        }),
+    }
+}
+
+/// Convert `elems` fixed-size records (`N` bytes read at a stride of `step`
+/// bytes) with `conv`. The whole range is bounds-checked once; a short buffer
+/// fails exactly as the per-element reads did.
+fn convert<const N: usize>(
+    data: &[u8],
+    off: usize,
+    elems: usize,
+    step: usize,
+    conv: impl Fn([u8; N]) -> f32,
+) -> Result<Vec<f32>, DecodeError> {
+    if elems == 0 {
+        return Ok(Vec::new());
+    }
+    // Last record starts at off + (elems - 1) * step and spans N bytes. Check
+    // the source before allocating, so a corrupt shape is an error rather
+    // than a reservation of the size it claims.
+    let total = (elems - 1)
+        .checked_mul(step)
+        .and_then(|v| v.checked_add(N))
+        .ok_or_else(oob)?;
+    let src = get_slice(data, off, total)?;
+    let mut out = vec![0f32; elems];
+    if step == N {
+        for (slot, b) in out.iter_mut().zip(src.as_chunks::<N>().0) {
+            *slot = conv(*b);
         }
-        4 => {
-            for (i, slot) in out.iter_mut().enumerate() {
-                let b = get_slice(data, off + i * 4, 4)?;
-                let bb = [b[0], b[1], b[2], b[3]];
-                let v: f64 = if unsigned {
-                    (if little {
-                        u32::from_le_bytes(bb)
-                    } else {
-                        u32::from_be_bytes(bb)
-                    }) as f64
-                } else {
-                    (if little {
-                        i32::from_le_bytes(bb)
-                    } else {
-                        i32::from_be_bytes(bb)
-                    }) as f64
-                };
-                *slot = v as f32;
-            }
-        }
-        _ => {
-            // ANY OTHER width (in practice only 8: u8/i8 numpy dtypes) reads
-            // as a 64-bit int, matching the TS `else` arm that always falls
-            // through to getBigUint64/getBigInt64 — including its step size
-            // of `i * width` (the declared width), not a fixed 8.
-            for (i, slot) in out.iter_mut().enumerate() {
-                let b = get_slice(data, off + i * width, 8)?;
-                let bb = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
-                let v: f64 = if unsigned {
-                    (if little {
-                        u64::from_le_bytes(bb)
-                    } else {
-                        u64::from_be_bytes(bb)
-                    }) as f64
-                } else {
-                    (if little {
-                        i64::from_le_bytes(bb)
-                    } else {
-                        i64::from_be_bytes(bb)
-                    }) as f64
-                };
-                *slot = v as f32;
-            }
+    } else {
+        for (i, slot) in out.iter_mut().enumerate() {
+            let at = i * step;
+            let mut b = [0u8; N];
+            b.copy_from_slice(&src[at..at + N]);
+            *slot = conv(b);
         }
     }
     Ok(out)
@@ -416,6 +380,13 @@ pub(crate) fn decode_npy_single(
         .map(|s| parse_int_js(s).unwrap_or(0))
         .collect();
 
+    if dtype.ends_with("c8") || dtype.ends_with("c16") {
+        // Read as integers these would be garbage; the dataset decoder offers
+        // magnitude, real, imaginary and phase views.
+        return Err(DecodeError::new(
+            "Complex NPY arrays open through the NumPy dataset decoder",
+        ));
+    }
     let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
         numeric_info_from_dtype(&dtype);
 
@@ -427,9 +398,20 @@ pub(crate) fn decode_npy_single(
     if height < 0 || width < 0 || channels < 0 {
         return Err(DecodeError::new("Invalid NPY dimensions"));
     }
-    let height = height as usize;
-    let width = width as usize;
-    let channels = channels as usize;
+    // Dimensions beyond the address space (or u32, which the result carries)
+    // cannot describe data in this buffer.
+    let dim = |value: i64| {
+        u32::try_from(value)
+            .ok()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| DecodeError::new("NPY dimensions are too large"))
+    };
+    let height = dim(height)?;
+    let width = dim(width)?;
+    let channels = dim(channels)?;
+    if channels == 0 {
+        return Err(DecodeError::new("NPY array has no channels"));
+    }
 
     let elems = width.saturating_mul(height).saturating_mul(channels);
     let reusable_native_f32 = reuse_native_f32
@@ -463,7 +445,7 @@ pub(crate) fn decode_npy_single(
         } else {
             // Any other channel count: keep only the first channel, but STILL
             // report the original `channels` value, exactly as the TS does.
-            let mut o = vec![0f32; width * height];
+            let mut o = vec![0f32; raw.len() / channels];
             for (i, slot) in o.iter_mut().enumerate() {
                 *slot = *raw.get(i * channels).unwrap_or(&0.0);
             }
@@ -604,6 +586,18 @@ fn decode_npz(data: &[u8]) -> Result<NpyParsed, DecodeError> {
 
 /// Shared header reader for the compatibility raster API and dataset navigation.
 pub(super) fn read_header(data: &[u8], allow_v3: bool) -> Result<(String, usize), DecodeError> {
+    let (header_start, header_end) = header_extent(data, allow_v3)?;
+    let header_bytes = data
+        .get(header_start..header_end)
+        .ok_or_else(|| DecodeError::new("Invalid NPY file"))?;
+    // latin1: each byte maps 1:1 to the Unicode code point of the same value,
+    // exactly like `TextDecoder('latin1').decode(...)`.
+    let header: String = header_bytes.iter().map(|&b| b as char).collect();
+    Ok((header, header_end))
+}
+
+/// Locate the dictionary without requiring its body to be in memory.
+pub(super) fn header_extent(data: &[u8], allow_v3: bool) -> Result<(usize, usize), DecodeError> {
     let magic = data
         .get(0..6)
         .ok_or_else(|| DecodeError::new("Invalid NPY file"))?;
@@ -638,11 +632,285 @@ pub(super) fn read_header(data: &[u8], allow_v3: bool) -> Result<(String, usize)
     let header_end = header_start
         .checked_add(header_len)
         .ok_or_else(|| DecodeError::new("Invalid NPY header length"))?;
-    let header_bytes = data
-        .get(header_start..header_end)
-        .ok_or_else(|| DecodeError::new("Invalid NPY file"))?;
-    // latin1: each byte maps 1:1 to the Unicode code point of the same value,
-    // exactly like `TextDecoder('latin1').decode(...)`.
-    let header: String = header_bytes.iter().map(|&b| b as char).collect();
-    Ok((header, header_end))
+    Ok((header_start, header_end))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_shapes_are_errors_before_allocating() {
+        for shape in ["(8, 99999999999, 3)", "(4294967296, 2)", "(3, 4, 0)"] {
+            for descr in ["|u1", "<f8", "<f4"] {
+                let header =
+                    format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+                let mut data = b"\x93NUMPY\x01\x00".to_vec();
+                data.extend((header.len() as u16).to_le_bytes());
+                data.extend(header.as_bytes());
+                data.extend([0u8; 64]);
+                assert!(decode_npy_single(&data, false).is_err(), "{descr} {shape}");
+            }
+        }
+    }
+
+    // Slow oracle: the previous per-element implementation, kept verbatim.
+    fn oracle_f16(bits: u16) -> f32 {
+        let sign = (bits >> 15) & 1;
+        let exponent = (bits >> 10) & 0x1F;
+        let fraction = bits & 0x03FF;
+        let sign_mul: f64 = if sign != 0 { -1.0 } else { 1.0 };
+
+        if exponent == 0 {
+            if fraction == 0 {
+                return if sign != 0 { -0.0f32 } else { 0.0f32 };
+            }
+            return (sign_mul * 2f64.powi(-14) * (fraction as f64 / 1024.0)) as f32;
+        }
+        if exponent == 0x1F {
+            return if fraction != 0 {
+                f32::NAN
+            } else if sign != 0 {
+                f32::NEG_INFINITY
+            } else {
+                f32::INFINITY
+            };
+        }
+        (sign_mul * 2f64.powi(exponent as i32 - 15) * (1.0 + fraction as f64 / 1024.0)) as f32
+    }
+
+    /// Read `elems` samples of the given numpy `dtype` starting at byte `off`.
+    /// Dispatch order matters (see module docs / task spec) — it is not exact
+    /// dtype matching but the same `endsWith`/`includes` checks the TS source
+    /// uses, in the same order.
+    fn oracle_read(
+        data: &[u8],
+        off: usize,
+        elems: usize,
+        dtype: &str,
+    ) -> Result<Vec<f32>, DecodeError> {
+        if dtype == "<f4" || dtype == "=f4" {
+            let source = get_slice(data, off, elems.saturating_mul(4))?;
+            let mut out = vec![0f32; elems];
+            if cfg!(target_endian = "little") {
+                // Every f32 bit pattern is valid. A bulk copy is substantially
+                // faster than millions of checked four-byte conversions and still
+                // gives the result its own Rust-owned allocation.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        source.as_ptr(),
+                        out.as_mut_ptr().cast::<u8>(),
+                        source.len(),
+                    );
+                }
+            } else {
+                for (slot, b) in out.iter_mut().zip(source.as_chunks::<4>().0) {
+                    *slot = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                }
+            }
+            return Ok(out);
+        }
+        if dtype == ">f4" {
+            let mut out = vec![0f32; elems];
+            for (i, slot) in out.iter_mut().enumerate() {
+                let b = get_slice(data, off + i * 4, 4)?;
+                *slot = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+            }
+            return Ok(out);
+        }
+        if dtype.ends_with("f8") {
+            let little = !dtype.starts_with('>');
+            let mut out = vec![0f32; elems];
+            for (i, slot) in out.iter_mut().enumerate() {
+                let b = get_slice(data, off + i * 8, 8)?;
+                let bytes = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
+                let v = if little {
+                    f64::from_le_bytes(bytes)
+                } else {
+                    f64::from_be_bytes(bytes)
+                };
+                *slot = v as f32;
+            }
+            return Ok(out);
+        }
+        if dtype.contains("f2") {
+            let little = dtype.starts_with('<') || dtype.starts_with('=');
+            let mut out = vec![0f32; elems];
+            for (i, slot) in out.iter_mut().enumerate() {
+                let b = get_slice(data, off + i * 2, 2)?;
+                let bits = if little {
+                    u16::from_le_bytes([b[0], b[1]])
+                } else {
+                    u16::from_be_bytes([b[0], b[1]])
+                };
+                *slot = oracle_f16(bits);
+            }
+            return Ok(out);
+        }
+
+        // Integer fallback: byte width is the LAST CHARACTER of the dtype.
+        let width = dtype
+            .chars()
+            .last()
+            .and_then(|c| c.to_digit(10))
+            .unwrap_or(0) as usize;
+        if width == 0 {
+            return Err(DecodeError::new(format!("Unsupported NPY dtype {}", dtype)));
+        }
+        let little = dtype.starts_with('<') || dtype.starts_with('=');
+        let unsigned = dtype.contains('u');
+        let mut out = vec![0f32; elems];
+
+        match width {
+            1 => {
+                for (i, slot) in out.iter_mut().enumerate() {
+                    let b = get_slice(data, off + i, 1)?;
+                    let v: f64 = if unsigned {
+                        b[0] as f64
+                    } else {
+                        (b[0] as i8) as f64
+                    };
+                    *slot = v as f32;
+                }
+            }
+            2 => {
+                for (i, slot) in out.iter_mut().enumerate() {
+                    let b = get_slice(data, off + i * 2, 2)?;
+                    let bb = [b[0], b[1]];
+                    let v: f64 = if unsigned {
+                        (if little {
+                            u16::from_le_bytes(bb)
+                        } else {
+                            u16::from_be_bytes(bb)
+                        }) as f64
+                    } else {
+                        (if little {
+                            i16::from_le_bytes(bb)
+                        } else {
+                            i16::from_be_bytes(bb)
+                        }) as f64
+                    };
+                    *slot = v as f32;
+                }
+            }
+            4 => {
+                for (i, slot) in out.iter_mut().enumerate() {
+                    let b = get_slice(data, off + i * 4, 4)?;
+                    let bb = [b[0], b[1], b[2], b[3]];
+                    let v: f64 = if unsigned {
+                        (if little {
+                            u32::from_le_bytes(bb)
+                        } else {
+                            u32::from_be_bytes(bb)
+                        }) as f64
+                    } else {
+                        (if little {
+                            i32::from_le_bytes(bb)
+                        } else {
+                            i32::from_be_bytes(bb)
+                        }) as f64
+                    };
+                    *slot = v as f32;
+                }
+            }
+            _ => {
+                // ANY OTHER width (in practice only 8: u8/i8 numpy dtypes) reads
+                // as a 64-bit int, matching the TS `else` arm that always falls
+                // through to getBigUint64/getBigInt64 — including its step size
+                // of `i * width` (the declared width), not a fixed 8.
+                for (i, slot) in out.iter_mut().enumerate() {
+                    let b = get_slice(data, off + i * width, 8)?;
+                    let bb = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
+                    let v: f64 = if unsigned {
+                        (if little {
+                            u64::from_le_bytes(bb)
+                        } else {
+                            u64::from_be_bytes(bb)
+                        }) as f64
+                    } else {
+                        (if little {
+                            i64::from_le_bytes(bb)
+                        } else {
+                            i64::from_be_bytes(bb)
+                        }) as f64
+                    };
+                    *slot = v as f32;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn same(a: &[f32], b: &[f32]) {
+        assert_eq!(a.len(), b.len());
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!(
+                x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+                "index {i}: {x:?} vs {y:?}"
+            );
+        }
+    }
+
+    fn bytes(n: usize, seed: u64) -> Vec<u8> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (s >> 33) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn f16_matches_oracle_for_all_patterns() {
+        for bits in 0..=u16::MAX {
+            let (a, b) = (float16_to_f32(bits), oracle_f16(bits));
+            assert!(
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                "{bits:#06x}: {a:?} vs {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn samples_match_oracle_for_all_dtypes() {
+        let dtypes = [
+            "<f4", "=f4", ">f4", "<f8", ">f8", "|f8", "<f2", ">f2", "=f2", "|u1", "|i1", "<u2",
+            ">u2", "<i2", ">i2", "<u4", ">u4", "<i4", ">i4", "<u8", ">u8", "<i8", ">i8", "=u8",
+            "<u3", "<i3", ">u5", "<i1x", "<f", "<q",
+        ];
+        // Prefix bytes exercise a non-zero offset; sizes cover empty and ragged.
+        for dtype in dtypes {
+            for elems in [0usize, 1, 2, 7, 1000] {
+                for off in [0usize, 5] {
+                    let data = bytes(off + elems * 9 + 16, elems as u64 + 3);
+                    let got = read_npy_samples(&data, off, elems, dtype);
+                    let want = oracle_read(&data, off, elems, dtype);
+                    match (got, want) {
+                        (Ok(a), Ok(b)) => same(&a, &b),
+                        (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{dtype}"),
+                        (a, b) => panic!("{dtype}: {:?} vs {:?}", a.is_ok(), b.is_ok()),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_buffers_fail_like_the_oracle() {
+        for dtype in [
+            "<f4", ">f4", "<f8", ">f2", "<u2", "<i4", "<u8", "<u3", "|u1",
+        ] {
+            for len in 0..40 {
+                let data = bytes(len, 9);
+                let got = read_npy_samples(&data, 0, 4, dtype);
+                let want = oracle_read(&data, 0, 4, dtype);
+                assert_eq!(got.is_ok(), want.is_ok(), "{dtype} len {len}");
+                if let (Ok(a), Ok(b)) = (got, want) {
+                    same(&a, &b);
+                }
+            }
+        }
+    }
 }

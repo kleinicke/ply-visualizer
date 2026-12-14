@@ -7,6 +7,8 @@ pub(crate) mod dicom;
 pub(crate) mod exr;
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
+#[cfg(feature = "fits")]
+pub(crate) mod fits_tiles;
 #[cfg(feature = "hdr")]
 pub(crate) mod hdr;
 // Needed by both the TIFF strip decoders and the microscopy formats, with no
@@ -36,6 +38,8 @@ pub(crate) mod json_value;
 pub(crate) mod jxl;
 #[cfg(feature = "lif")]
 pub(crate) mod lif;
+#[cfg(any(feature = "png", feature = "dicom"))]
+pub(crate) mod ljpeg;
 #[cfg(any(
     feature = "tiff",
     feature = "exr",
@@ -60,6 +64,8 @@ pub(crate) mod netcdf;
 #[cfg(feature = "netpbm")]
 pub(crate) mod netpbm;
 #[cfg(feature = "npy")]
+pub(crate) mod nifti;
+#[cfg(feature = "npy")]
 pub(crate) mod npy;
 #[cfg(feature = "npy")]
 pub(crate) mod numpy_dataset;
@@ -79,7 +85,8 @@ pub(crate) mod psd;
     feature = "czi",
     feature = "nd2",
     feature = "lif",
-    feature = "sdt"
+    feature = "sdt",
+    feature = "npy"
 ))]
 pub(crate) mod scientific_common;
 #[cfg(feature = "sdt")]

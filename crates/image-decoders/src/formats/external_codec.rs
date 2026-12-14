@@ -11,7 +11,7 @@ use crate::DecodeError;
 /// The `[external-codec:NAME]` prefix is load-bearing, not decoration: the
 /// webview matches it to decide that this file needs the separate codec
 /// module, and fetches it. Anything that changes the prefix has to change
-/// `EXTERNAL_CODEC_PATTERN` in `media/modules/codec-wasm-wrapper.ts` with it.
+/// `EXTERNAL_CODEC_PATTERN` in `media/modules/external-codec.ts` with it.
 #[allow(dead_code)]
 pub(crate) fn needed(name: &str, what: &str) -> DecodeError {
     DecodeError::new(format!(
