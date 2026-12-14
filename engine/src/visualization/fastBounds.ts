@@ -12,8 +12,8 @@ export { positionBounds, type PositionBounds };
  * first frame for frustum culling. For an eight-million-point cloud that was
  * about 200 ms of every load. These loops do the same arithmetic in the same
  * order (`Math.min`/`Math.max` from an empty box, centre `(min + max) * 0.5`,
- * squared distance `centre - point`), so the results are bit-identical,
- * including how NaN coordinates propagate.
+ * squared distance `centre - point`), so for finite points the results are bit-identical;
+ * unlike three.js, points with NaN or infinite coordinates are left out.
  *
  * Anything other than a plain Float32 xyz attribute without morph targets
  * takes three.js's own path.
