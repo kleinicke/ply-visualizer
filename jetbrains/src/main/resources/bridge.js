@@ -42,7 +42,19 @@ window.jetbrainsScroll = (xRatio, yRatio, dx, dy) => {
 };
 
 /* Thin IDE adapter: deliver the IDE's selected file through each viewer's
- * existing file input. No decoder, renderer or privileged browser API is added. */
+ * existing file input. No decoder, renderer or privileged browser API is added.
+ * The bytes are requested as soon as this script runs, so the transfer overlaps
+ * the viewer's own start-up instead of following it. */
+const sourceRequest = Promise.all([fetch('../source'), fetch('../filename')]).then(
+  async ([source, filename]) => {
+    if (!source.ok || !filename.ok)
+      throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
+    // JCEF can reject large response.blob() reads despite a successful HTTP response.
+    return { bytes: await source.arrayBuffer(), name: await filename.text() };
+  }
+);
+// Reported through the delivery stage below, not as an unhandled rejection.
+sourceRequest.catch(() => {});
 window.addEventListener(
   'load',
   async () => {
@@ -58,14 +70,9 @@ window.addEventListener(
         }
       }
       stage = 'requesting file';
-      const [source, filename] = await Promise.all([fetch('../source'), fetch('../filename')]);
-      if (!source.ok || !filename.ok)
-        throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
+      const { bytes, name } = await sourceRequest;
       const transfer = new DataTransfer();
-      stage = 'reading file bytes';
-      // JCEF can reject large response.blob() reads despite a successful HTTP response.
-      const bytes = await source.arrayBuffer();
-      transfer.items.add(new File([bytes], await filename.text()));
+      transfer.items.add(new File([bytes], name));
       stage = 'delivering file to viewer';
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
