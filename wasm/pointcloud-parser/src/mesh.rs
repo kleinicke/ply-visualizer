@@ -314,29 +314,70 @@ fn parse_binary_stl(data: &[u8]) -> MeshResult {
     let count = declared.min(available);
     let mut welder = StlWelder::<Key32>::with_triangles(count);
     let mut has_colors = false;
+    let magics = magics_default_color(data);
     for t in 0..count {
         let at = 84 + t * 50;
-        push_binary_facet(&mut welder, &data[at..at + 50], &mut has_colors);
+        push_binary_facet(&mut welder, &data[at..at + 50], magics, &mut has_colors);
     }
     welder.finish(stl_metadata("binary", &header, count, has_colors))
 }
 
+/// The default colour of a Materialise Magics STL, whose 80-byte header
+/// holds `COLOR=` and then R, G, B and alpha bytes. Its facets use the
+/// attribute word differently from VisCAM's (see [`facet_color`]).
+fn magics_default_color(head: &[u8]) -> Option<[u8; 3]> {
+    let header = head.get(..80)?;
+    let at = header.windows(6).position(|w| w == b"COLOR=")? + 6;
+    let rgb = header.get(at..at + 3)?;
+    Some([rgb[0], rgb[1], rgb[2]])
+}
+
+/// A 5-bit channel as a byte.
+#[inline]
+fn five_bits(value: u16) -> u8 {
+    ((u32::from(value & 0x1f) * 255 + 15) / 31) as u8
+}
+
+/// A binary facet's colour from its attribute word, by the two conventions
+/// in use (both 15-bit, neither RGB565):
+/// - Materialise Magics (`COLOR=` in the header): red in bits 0-4, green
+///   5-9, blue 10-14; bit 15 clear means the facet has its own colour, set
+///   means the header's default.
+/// - VisCAM/SolidView otherwise: blue in bits 0-4, green 5-9, red 10-14,
+///   and bit 15 set when the colour is valid. A plain STL writes 0 there.
+#[inline]
+fn facet_color(attribute: u16, magics: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    match magics {
+        Some(default) if attribute & 0x8000 != 0 => Some(default),
+        Some(_) => Some([
+            five_bits(attribute),
+            five_bits(attribute >> 5),
+            five_bits(attribute >> 10),
+        ]),
+        None if attribute & 0x8000 != 0 => Some([
+            five_bits(attribute >> 10),
+            five_bits(attribute >> 5),
+            five_bits(attribute),
+        ]),
+        None => None,
+    }
+}
+
 /// One 50-byte binary facet into the welder.
 #[inline]
-fn push_binary_facet(welder: &mut StlWelder<Key32>, facet: &[u8], has_colors: &mut bool) {
+fn push_binary_facet(
+    welder: &mut StlWelder<Key32>,
+    facet: &[u8],
+    magics: Option<[u8; 3]>,
+    has_colors: &mut bool,
+) {
     let f32_at =
         |at: usize| f32::from_le_bytes([facet[at], facet[at + 1], facet[at + 2], facet[at + 3]]);
     let normal = [f32_at(0), f32_at(4), f32_at(8)];
-    // Some writers store RGB565 in the attribute word. A value of 0 or 1
-    // carries no colour (the old parser required the "byte count" >= 2).
     let attribute = u16::from_le_bytes([facet[48], facet[49]]);
-    let color = if attribute >= 2 {
+    let color = if let Some(rgb) = facet_color(attribute, magics) {
         *has_colors = true;
-        [
-            (((attribute >> 11) & 0x1f) * 8) as u8,
-            (((attribute >> 5) & 0x3f) * 4) as u8,
-            ((attribute & 0x1f) * 8) as u8,
-        ]
+        rgb
     } else {
         [STL_GREY; 3]
     };
@@ -364,6 +405,8 @@ pub struct StlStream {
     /// A facet split across two pushes.
     pending: Vec<u8>,
     has_colors: bool,
+    /// The default colour of a Materialise Magics file.
+    magics: Option<[u8; 3]>,
 }
 
 /// A stream for a binary STL whose first bytes (at least 1024, or the whole
@@ -393,6 +436,7 @@ pub fn stl_stream(head: &[u8], total_len: f64) -> Option<StlStream> {
         done: 0,
         pending: Vec::with_capacity(50),
         has_colors: false,
+        magics: magics_default_color(head),
     })
 }
 
@@ -408,13 +452,23 @@ impl StlStream {
                 return;
             }
             if self.done < self.count {
-                push_binary_facet(&mut self.welder, &self.pending, &mut self.has_colors);
+                push_binary_facet(
+                    &mut self.welder,
+                    &self.pending,
+                    self.magics,
+                    &mut self.has_colors,
+                );
                 self.done += 1;
             }
             self.pending.clear();
         }
         while self.done < self.count && bytes.len() >= 50 {
-            push_binary_facet(&mut self.welder, &bytes[..50], &mut self.has_colors);
+            push_binary_facet(
+                &mut self.welder,
+                &bytes[..50],
+                self.magics,
+                &mut self.has_colors,
+            );
             bytes = &bytes[50..];
             self.done += 1;
         }
@@ -1345,12 +1399,44 @@ mod tests {
     }
 
     #[test]
-    fn binary_stl_decodes_rgb565_attribute_colours() {
-        let red = 0xf800_u16; // RGB565 pure red
-        let data = binary_stl(&[([0.0; 3], [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], red)]);
-        let mut mesh = parse_stl(&data);
+    fn binary_stl_reads_viscam_facet_colours() {
+        // Bit 15 marks the colour valid; red is in bits 10-14.
+        let red = 0x8000_u16 | (31 << 10);
+        let tri = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let mut mesh = parse_stl(&binary_stl(&[([0.0; 3], tri, red)]));
         assert!(mesh.metadata_json().contains("\"sourceHasColors\":true"));
-        assert_eq!(&mesh.take_colors()[..3], &[248, 0, 0]);
+        assert_eq!(&mesh.take_colors()[..3], &[255, 0, 0]);
+        // Without the valid bit the word is not a colour (old writers leave
+        // other values there).
+        let mut plain = parse_stl(&binary_stl(&[([0.0; 3], tri, 31 << 10)]));
+        assert!(plain.metadata_json().contains("\"sourceHasColors\":false"));
+        assert_eq!(&plain.take_colors()[..3], &[STL_GREY; 3]);
+    }
+
+    #[test]
+    fn binary_stl_reads_magics_colours_and_its_default() {
+        let tri = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let other = [[5.0; 3], [6.0, 5.0, 5.0], [5.0, 6.0, 5.0]];
+        // Bit 15 clear: the facet's own colour, red in bits 0-4. Set: the
+        // header's default.
+        let mut data = binary_stl(&[([0.0; 3], tri, 31), ([0.0; 3], other, 0x8000)]);
+        data[..10].copy_from_slice(b"COLOR=\x10\x20\x30\xff");
+        for (whole, streamed) in [(true, false), (false, true)] {
+            let mut mesh = if whole {
+                parse_stl(&data)
+            } else {
+                let mut stream = stl_stream(&data, data.len() as f64).unwrap();
+                stream.push(&data[84..]);
+                stream.finish()
+            };
+            assert!(
+                mesh.metadata_json().contains("\"sourceHasColors\":true"),
+                "{streamed}"
+            );
+            let colors = mesh.take_colors();
+            assert_eq!(&colors[..3], &[255, 0, 0]);
+            assert_eq!(&colors[colors.len() - 3..], &[0x10, 0x20, 0x30]);
+        }
     }
 
     #[test]

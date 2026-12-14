@@ -66,8 +66,8 @@ test('binary STL: shared corners are welded and keep their first facet normal', 
     'quad.stl',
     binaryStl([
       { normal: [0, 0, 1], corners: [a, b, c] },
-      // RGB565 pure red on the second facet only.
-      { normal: [0, 0, -1], corners: [b, d, c], attribute: 0xf800 },
+      // VisCAM red (valid bit and red in bits 10-14) on the second facet only.
+      { normal: [0, 0, -1], corners: [b, d, c], attribute: 0xfc00 },
     ])
   );
   const file = await loaded(page);
@@ -79,7 +79,7 @@ test('binary STL: shared corners are welded and keep their first facet normal', 
   expect(file.indices).toEqual([0, 1, 2, 1, 3, 2]);
   // d is the only corner the second facet introduces.
   expect(file.normals.slice(9, 12)).toEqual([0, 0, -1]);
-  expect(file.colors).toEqual([180, 180, 180, 180, 180, 180, 180, 180, 180, 248, 0, 0]);
+  expect(file.colors).toEqual([180, 180, 180, 180, 180, 180, 180, 180, 180, 255, 0, 0]);
   expect(file.geometryHasNormals).toBe(true);
 });
 

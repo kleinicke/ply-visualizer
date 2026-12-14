@@ -54,7 +54,7 @@ export function stlSpatialData(stl: StlMesh, facts: FileFacts): SpatialData {
       ],
       vertexCount: stl.vertexCount,
       faceCount: stl.triangleCount,
-      // Welded vertices carry the file's RGB565 colour or grey, but only a
+      // Welded vertices carry the file's facet colour or grey, but only a
       // file that stores colours has original colours to offer; a plain STL
       // takes the default mesh colour and colour modes like other meshes.
       hasColors: stl.sourceHasColors,
