@@ -206,6 +206,7 @@ import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
+import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 
 // As early as the bundle allows: a binary PLY the extension named in the page
 // starts streaming into the parser while the viewer below initialises.
@@ -727,6 +728,7 @@ export class PointCloudVisualizer {
       } else {
         // Browser environment
         this.initializeBrowserFileHandler();
+        this.restoreBrowserPreferences();
         installBrowserAgent(this as unknown as AgentViewerHost, this.lifetime.signal);
         console.log('🌐 Initializing standalone browser version...');
       }
@@ -4285,6 +4287,23 @@ export class PointCloudVisualizer {
 
   private async applyDepthSettings(fileIndex: number, liveVersion?: number): Promise<void> {
     await liveDepthUpdate.applyDepthSettings(this, fileIndex, liveVersion);
+  }
+
+  /** Website/JetBrains counterpart of the extension's `requestDefaultDepthSettings` reply. */
+  private restoreBrowserPreferences(): void {
+    const saved = loadBrowserDefaultDepthSettings();
+    if (!saved) {
+      return;
+    }
+    if (Object.keys(saved.settings).length > 0) {
+      this.handleDefaultDepthSettings(saved);
+    } else if (shouldApplySavedViewConvention(this.spatialFiles)) {
+      if (saved.viewConvention === 'opencv') {
+        this.setOpenCVCameraConvention();
+      } else if (saved.viewConvention === 'opengl') {
+        this.setOpenGLCameraConvention();
+      }
+    }
   }
 
   private handleDefaultDepthSettings(message: any): void {

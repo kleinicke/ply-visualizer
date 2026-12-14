@@ -96,8 +96,10 @@ visibility and rotates the camera. It is intended for test instances only.
   `JETBRAINS_PUBLISH_TOKEN` and `publishPlugin` task.
 
 Settings policy for this preview: closing/reopening an editor reloads its file;
-camera and scene state are not restored. This is documented behavior, not a
-claim of persistent IDE document state.
+camera and scene state are not restored. Viewer preferences kept in browser
+storage (theme, saved default depth settings, camera convention) carry across
+editors for the IDE session through the host's `storage` endpoint
+(`ViewerSessionStorage`); they reset when the IDE restarts.
 
 Frame cadence: this runtime uses JCEF windowless rendering configured at 60 FPS
 before browser creation, up from the runtime's 30 FPS default. The documented

@@ -1,4 +1,8 @@
 import { isWebExtension } from './hosts/ideEnvironment';
+import {
+  saveBrowserCameraConvention,
+  saveBrowserDefaultDepthSettings,
+} from './hosts/browserPreferences';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import { isSceneModel, isModelCompanion } from './models/modelFormats';
 import { loadSceneModel } from './models/loadSceneModel';
@@ -114,6 +118,14 @@ export function handleBrowserMessage(host: BrowserFileDragDropHost, message: any
 
     case 'savePlyFile':
       host.browserFileHandler.savePlyFile(message);
+      break;
+
+    case 'saveDefaultDepthSettings':
+      saveBrowserDefaultDepthSettings(message.settings);
+      break;
+
+    case 'saveCameraConvention':
+      saveBrowserCameraConvention(message.convention);
       break;
 
     default:
