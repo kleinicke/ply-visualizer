@@ -1,7 +1,17 @@
-import { a as Le } from './chunk-MUAYKGCU.js';
-import { a as Fe, b as fe } from './chunk-MKBZVUTJ.js';
-import { a as ve } from './chunk-7YTLNMHE.js';
-function Ie(e, o) {
+import { a as Ie } from './chunk-MUAYKGCU.js';
+import { a as ve, b as me } from './chunk-FNCECGTO.js';
+import { a as Le } from './chunk-7YTLNMHE.js';
+function G(e) {
+  let o = e?.buffer;
+  !e ||
+    !o ||
+    typeof o.transfer != 'function' ||
+    o.detached ||
+    e.byteOffset !== 0 ||
+    e.byteLength !== o.byteLength ||
+    o.transfer(0);
+}
+function Re(e, o) {
   if (typeof o != 'function') return null;
   let t;
   try {
@@ -22,10 +32,10 @@ function Ie(e, o) {
     t?.free();
   }
 }
-function ye(e, o, t, r) {
+function we(e, o, t, r) {
   return e === 3 && o === 2 && t === 1 && (r === 8 || r === 16);
 }
-function se(e, o, t = !1) {
+function le(e, o, t = !1) {
   if (
     !e ||
     e.compression !== 1 ||
@@ -40,7 +50,7 @@ function se(e, o, t = !1) {
     s = e.sample_format,
     i = e.channels,
     n = e.photometric_interpretation;
-  if (!(i === 1 && n === 1) && !ye(i, n, s, r)) return null;
+  if (!(i === 1 && n === 1) && !we(i, n, s, r)) return null;
   let a =
     s === 1 && r === 8
       ? Uint8Array
@@ -52,33 +62,33 @@ function se(e, o, t = !1) {
   if (!a) return null;
   let { width: l, height: m, offsets: c, counts: u } = e,
     f = e.rows_per_strip,
-    h = c[0],
+    d = c[0],
     b = l * m * i,
     p = i * a.BYTES_PER_ELEMENT,
-    w = b * a.BYTES_PER_ELEMENT,
-    M = e.tile_width || 0,
+    A = b * a.BYTES_PER_ELEMENT,
+    x = e.tile_width || 0,
     S = e.tile_length || 0,
-    _ = M ? Math.ceil(l / M) : 1;
+    w = x ? Math.ceil(l / x) : 1;
   if (
     !l ||
     !m ||
     !f ||
-    !Number.isSafeInteger(w) ||
-    w > o ||
+    !Number.isSafeInteger(A) ||
+    A > o ||
     u.length !== c.length ||
-    c.length !== _ * Math.ceil(m / f)
+    c.length !== w * Math.ceil(m / f)
   )
     return null;
-  if (M) {
-    let x = M * S * p;
-    if (f !== S || !Number.isSafeInteger(x) || x > o) return null;
-    for (let d = 0; d < c.length; d++)
-      if (u[d] !== x || !Number.isSafeInteger(c[d]) || c[d] < 0 || c[d] > o - x) return null;
+  if (x) {
+    let M = x * S * p;
+    if (f !== S || !Number.isSafeInteger(M) || M > o) return null;
+    for (let h = 0; h < c.length; h++)
+      if (u[h] !== M || !Number.isSafeInteger(c[h]) || c[h] < 0 || c[h] > o - M) return null;
   } else {
-    let x = l * p;
-    if (!Number.isSafeInteger(h) || h < 0 || h + w > o) return null;
-    for (let d = 0; d < c.length; d++)
-      if (c[d] !== h + d * f * x || u[d] !== Math.min(f, m - d * f) * x) return null;
+    let M = l * p;
+    if (!Number.isSafeInteger(d) || d < 0 || d + A > o) return null;
+    for (let h = 0; h < c.length; h++)
+      if (c[h] !== d + h * f * M || u[h] !== Math.min(f, m - h * f) * M) return null;
   }
   return {
     Carrier: a,
@@ -88,19 +98,19 @@ function se(e, o, t = !1) {
     photo: n,
     bits: r,
     format: s,
-    first: h,
+    first: d,
     length: b,
-    byteLength: w,
+    byteLength: A,
     rows: f,
     counts: u,
     offsets: c,
-    tileWidth: M,
+    tileWidth: x,
     tileLength: S,
     pixelBytes: p,
-    across: _,
+    across: w,
   };
 }
-function Xe(e, o) {
+function Ke(e, o) {
   let {
       width: t,
       height: r,
@@ -114,19 +124,19 @@ function Xe(e, o) {
     c = new Uint8Array(m),
     u = t * a,
     f = s * a;
-  for (let h = 0; h < n.length; h++) {
-    let b = (h % l) * s,
-      p = Math.floor(h / l) * i,
-      w = Math.min(s, t - b) * a,
-      M = Math.min(i, r - p),
-      S = n[h],
-      _ = p * u + b * a;
-    for (let x = 0; x < M; x++, S += f, _ += u) c.set(new Uint8Array(e, S, w), _);
+  for (let d = 0; d < n.length; d++) {
+    let b = (d % l) * s,
+      p = Math.floor(d / l) * i,
+      A = Math.min(s, t - b) * a,
+      x = Math.min(i, r - p),
+      S = n[d],
+      w = p * u + b * a;
+    for (let M = 0; M < x; M++, S += f, w += u) c.set(new Uint8Array(e, S, A), w);
   }
   return c.buffer;
 }
-function Re(e, o, t, r, s, i) {
-  let n = se(t, e.byteLength, !!i);
+function Ce(e, o, t, r, s, i) {
+  let n = le(t, e.byteLength, !!i);
   if (!n) return null;
   let {
       Carrier: a,
@@ -135,27 +145,27 @@ function Re(e, o, t, r, s, i) {
       channels: c,
       photo: u,
       bits: f,
-      format: h,
+      format: d,
       first: b,
       length: p,
-      byteLength: w,
-      rows: M,
+      byteLength: A,
+      rows: x,
       counts: S,
-      tileWidth: _,
-      tileLength: x,
+      tileWidth: w,
+      tileLength: M,
     } = n,
-    d = r(o);
+    h = r(o);
   try {
-    if (d.page_count !== 1 || d.photometric_interpretation !== u) return null;
-    let A = !t.little_endian && f > 8 ? f / 8 : 0,
-      v = !_ && !A && b % a.BYTES_PER_ELEMENT === 0,
-      T = v ? new a(e, b, p) : new a(_ ? Xe(e, n) : e.slice(b, b + w));
-    (A === 2 || A === 4) && Le(new Uint8Array(T.buffer), A, i);
-    let [L, g] = _
+    if (h.page_count !== 1 || h.photometric_interpretation !== u) return null;
+    let _ = !t.little_endian && f > 8 ? f / 8 : 0,
+      F = !w && !_ && b % a.BYTES_PER_ELEMENT === 0,
+      L = F ? new a(e, b, p) : new a(w ? Ke(e, n) : e.slice(b, b + A));
+    (_ === 2 || _ === 4) && Ie(new Uint8Array(L.buffer), _, i);
+    let [v, g] = w
       ? ['native TIFF tiles', 'decode-tiff-native-tiles']
-      : v
+      : F
         ? ['native TIFF view', 'decode-tiff-native-view']
-        : A
+        : _
           ? ['TIFF byte swap', 'decode-tiff-byte-swap']
           : ['native TIFF aligned copy', 'decode-tiff-aligned-copy'];
     return {
@@ -165,76 +175,78 @@ function Re(e, o, t, r, s, i) {
       height: m,
       channels: c,
       bitsPerSample: f,
-      sampleFormat: h,
+      sampleFormat: d,
       sampleKind: f === 8 ? 1 : f === 16 ? 3 : 0,
       compression: 1,
       predictor: 1,
       photometricInterpretation: u,
       planarConfiguration: 1,
-      rowsPerStrip: d.rows_per_strip ?? (_ ? m : M),
-      stripCount: _ ? 0 : S.length,
-      stripByteCountTotal: _ ? 0 : w,
-      stripByteCountMax: _ ? 0 : S[0],
-      tileWidth: _,
-      tileLength: x,
-      tileCount: _ ? S.length : 0,
-      directDecode: !_,
-      data: T,
-      rasters: c === 1 ? [T] : [],
+      rowsPerStrip: h.rows_per_strip ?? (w ? m : x),
+      stripCount: w ? 0 : S.length,
+      stripByteCountTotal: w ? 0 : A,
+      stripByteCountMax: w ? 0 : S[0],
+      tileWidth: w,
+      tileLength: M,
+      tileCount: w ? S.length : 0,
+      directDecode: !w,
+      data: L,
+      rasters: c === 1 ? [L] : [],
       min: NaN,
       max: NaN,
-      allTagsJson: d.all_tags_json,
-      omeXml: d.ome_xml || void 0,
-      geoJson: d.geo_json || void 0,
-      pageDirectoryJson: d.page_directory_json || void 0,
-      decodedWith: L,
+      allTagsJson: h.all_tags_json,
+      omeXml: h.ome_xml || void 0,
+      geoJson: h.geo_json || void 0,
+      pageDirectoryJson: h.page_directory_json || void 0,
+      decodedWith: v,
       decodeTimings: [{ name: g, durationMs: performance.now() - s }],
     };
   } finally {
-    d.free();
+    h.free();
   }
 }
-function ne(e) {
+function se(e) {
   return e === 8 ? Uint8Array : e === 16 ? Uint16Array : Float32Array;
 }
-function Ke(e) {
+function Ze(e) {
   return Math.max(1, Math.floor(1048576 / e));
 }
-async function Ce(e, o, t, r, s, i, n) {
+async function Ne(e, o, t, r, s, i, n) {
   let a = Math.ceil(e / t),
-    l = ne(r),
+    l = se(r),
     m = n?.data ?? new l(a * Math.ceil(o / t)),
     c = e * l.BYTES_PER_ELEMENT,
-    u = i?.strips.rows ?? Ke(e),
+    u = i?.strips.rows ?? Ze(e),
     f = n?.end ?? Math.ceil(o / u),
-    h = 1 / 0,
+    d = 1 / 0,
     b = -1 / 0;
   for (let p = n?.start ?? 0; p < f;) {
-    let w = p + 1,
-      M,
+    let A = p + 1,
+      x,
       S,
-      _;
+      w;
     if (i) {
-      let { starts: d, across: A } = i.strips;
-      for (; w < f && d[w + 1] - d[p] <= 4 * 1024 * 1024;) w++;
-      ((M = d[p] - i.first),
-        (S = d[w] - d[p]),
-        (_ = Uint32Array.from(i.counts.subarray(p * A, w * A))));
-    } else ((M = p * u * c), (S = Math.min(u, o - p * u) * c), (_ = Uint32Array.of(S)));
-    let x = await s(M, S, _, p, u);
+      let { starts: h, across: _ } = i.strips;
+      for (; A < f && h[A + 1] - h[p] <= 4 * 1024 * 1024;) A++;
+      ((x = h[p] - i.first),
+        (S = h[A] - h[p]),
+        (w = Uint32Array.from(i.counts.subarray(p * _, A * _))));
+    } else ((x = p * u * c), (S = Math.min(u, o - p * u) * c), (w = Uint32Array.of(S)));
+    let M = await s(x, S, w, p, u);
     try {
-      (m.set(x.take_data(), Math.ceil((p * u) / t) * a),
-        x.min < h && (h = x.min),
-        x.max > b && (b = x.max));
+      let h = M.take_data();
+      (m.set(h, Math.ceil((p * u) / t) * a),
+        G(h),
+        M.min < d && (d = M.min),
+        M.max > b && (b = M.max));
     } finally {
-      x.free();
+      M.free();
     }
-    p = w;
+    p = A;
   }
-  return { data: m, min: h, max: b };
+  return { data: m, min: d, max: b };
 }
-function Ne(e, o, t, r, s, i = 32) {
-  return Ce(o, t, r, i, async (n, a, l, m, c) => {
+function Be(e, o, t, r, s, i = 32) {
+  return Ne(o, t, r, i, async (n, a, l, m, c) => {
     let u = await s(n, a);
     if (u.length !== a) throw new Error('Short raw TIFF band');
     return e.decode_tiff_preview_range(
@@ -261,7 +273,7 @@ function Ne(e, o, t, r, s, i = 32) {
     );
   });
 }
-function Ze(e, o, t) {
+function Ve(e, o, t) {
   let r = !!e?.tile_width;
   if (
     !e ||
@@ -279,8 +291,8 @@ function Ze(e, o, t) {
     c = r ? e.tile_width : 0,
     u = r ? e.tile_length : n,
     f = r ? Math.ceil(s / c) : 1,
-    h = ne(a),
-    b = c * u * h.BYTES_PER_ELEMENT;
+    d = se(a),
+    b = c * u * d.BYTES_PER_ELEMENT;
   if (
     !((e.sample_format === 3 && a === 32) || (e.sample_format === 1 && (a === 8 || a === 16))) ||
     !s ||
@@ -293,30 +305,30 @@ function Ze(e, o, t) {
   )
     return null;
   let p = l[0],
-    w = p;
-  for (let _ = 0; _ < m.length; _++)
+    A = p;
+  for (let w = 0; w < m.length; w++)
     if (
-      !Number.isSafeInteger(w) ||
-      l[_] !== w ||
-      !Number.isSafeInteger(m[_]) ||
-      m[_] <= 0 ||
-      m[_] > 32 * 1024 * 1024 ||
-      (r && m[_] !== b) ||
-      ((w += m[_]), !Number.isSafeInteger(w) || w > t)
+      !Number.isSafeInteger(A) ||
+      l[w] !== A ||
+      !Number.isSafeInteger(m[w]) ||
+      m[w] <= 0 ||
+      m[w] > 32 * 1024 * 1024 ||
+      (r && m[w] !== b) ||
+      ((A += m[w]), !Number.isSafeInteger(A) || A > t)
     )
       return null;
-  if (w - p < s * i * h.BYTES_PER_ELEMENT * 0.98) return null;
-  let M = l.length / f,
-    S = new Float64Array(M + 1);
-  for (let _ = 0; _ < M; _++) S[_] = l[_ * f];
+  if (A - p < s * i * d.BYTES_PER_ELEMENT * 0.98) return null;
+  let x = l.length / f,
+    S = new Float64Array(x + 1);
+  for (let w = 0; w < x; w++) S[w] = l[w * f];
   return (
-    (S[M] = w),
+    (S[x] = A),
     {
       width: s,
       height: i,
       first: p,
       bits: a,
-      byteLength: w - p,
+      byteLength: A - p,
       compression: e.compression,
       sampleFormat: e.sample_format,
       littleEndian: e.little_endian,
@@ -325,19 +337,19 @@ function Ze(e, o, t) {
     }
   );
 }
-function lt(e, o, t) {
+function ft(e, o, t) {
   let r = t.tailOffset ? t.headerBytes : t.needed,
     s = t.tailOffset || o,
-    i = se(e, o);
-  if (!i) return Ze(e, r, s);
+    i = le(e, o);
+  if (!i) return Ve(e, r, s);
   if (i.channels !== 1 || i.first < r || i.first + i.byteLength > s) return null;
   let { first: n, width: a, height: l, bits: m, byteLength: c } = i;
   return { first: n, width: a, height: l, bits: m, byteLength: c };
 }
-async function ut(e, o, t, r, s) {
+async function mt(e, o, t, r, s) {
   try {
     let i = e.memory;
-    return await Ce(
+    return await Ne(
       o.width,
       o.height,
       t,
@@ -353,7 +365,7 @@ async function ut(e, o, t, r, s) {
     e.free();
   }
 }
-function Be(e, o, t) {
+function We(e, o, t) {
   let { x: r, y: s, width: i, height: n } = t;
   if (r + i > o || (s + n) * o > e.length)
     throw new Error('TIFF detail crop exceeds decoded block');
@@ -367,49 +379,49 @@ function Be(e, o, t) {
   }
   return a;
 }
-function We(e, o, t, r, s) {
+function ze(e, o, t, r, s) {
   let i = (n, a) => Math.ceil(n / a);
   return s.map(([n, a, l, m]) => {
     let c = i(Math.max(n - e.x, 0), o),
       u = i(Math.max(a - e.y, 0), o),
       f = Math.min(i(n + l - e.x, o), t),
-      h = Math.min(i(a + m - e.y, o), r);
-    return c >= f || u >= h
+      d = Math.min(i(a + m - e.y, o), r);
+    return c >= f || u >= d
       ? null
       : {
           x0: c,
           y0: u,
           x1: f,
-          y1: h,
-          rect: { x: e.x + c * o, y: e.y + u * o, width: (f - c) * o, height: (h - u) * o },
+          y1: d,
+          rect: { x: e.x + c * o, y: e.y + u * o, width: (f - c) * o, height: (d - u) * o },
         };
   });
 }
-function ze(e, o, t, r, s) {
+function De(e, o, t, r, s) {
   if (s.width !== r.x1 - r.x0 || s.height !== r.y1 - r.y0) return !1;
   let i = s.width * t;
   for (let n = 0; n < s.height; n++)
     e.set(s.samples.subarray(n * i, (n + 1) * i), ((r.y0 + n) * o + r.x0) * t);
   return !0;
 }
-function De(e) {
+function Oe(e) {
   let o = Number(e?.width || 0),
     t = Number(e?.height || 0),
     r = Math.max(1, Number(e?.channels || 1)),
     s = Math.max(1, Math.ceil(Number(e?.bits_per_sample || 8) / 8));
   return o * t * r * s;
 }
-function we(e, o = 8) {
+function _e(e, o = 8) {
   let t = Math.max(0, Number(e?.strip_count || 0)),
     r = Math.max(0, Math.min(8, Math.floor(o)));
   if (t < 2 || r < 2) return 0;
   if (Number(e?.compression) === 34925) {
-    let s = Math.max(2, Math.ceil(De(e) / 2097152));
+    let s = Math.max(2, Math.ceil(Oe(e) / 2097152));
     return Math.min(t, r, s);
   }
   return Math.min(t, r);
 }
-function _e(e, o = 1 / 0) {
+function ge(e, o = 1 / 0) {
   let t = Number(e?.strip_count || 0),
     r = Number(e?.width || 0),
     s = Number(e?.height || 0);
@@ -437,18 +449,18 @@ function _e(e, o = 1 / 0) {
   return (
     Number(e?.tile_length || 0) > 0 || n === 34925
       ? (a = 2)
-      : De(e) >= 32 * 1024 * 1024 &&
+      : Oe(e) >= 32 * 1024 * 1024 &&
         (n === 5e4
           ? (a = 2)
           : n === 7 && o >= 1024 * 1024
             ? (a = 4)
             : (n === 8 || n === 32946) && o >= 512 * 1024 && (a = o >= 16 * 1024 * 1024 ? 2 : 4)),
-    t >= a && r > 0 && s > 0 && r * s >= 2e6 && we(e) >= 2
+    t >= a && r > 0 && s > 0 && r * s >= 2e6 && _e(e) >= 2
   );
 }
-var ge = 8,
-  Oe = 4;
-function $e(e, o) {
+var Ae = 8,
+  je = 4;
+function Ge(e, o) {
   return o === 1 && e === 8
     ? 'u8'
     : o === 1 && e === 16
@@ -457,12 +469,12 @@ function $e(e, o) {
         ? 'f32'
         : null;
 }
-var me = 16 * 1024 * 1024;
-function ae(e) {
+var he = 16 * 1024 * 1024;
+function ue(e) {
   let o = 4096 / e.BYTES_PER_ELEMENT;
   for (let t = 0; t < e.length; t += o) e[t] = 0;
 }
-var ue = class {
+var fe = class {
     constructor() {
       this._workers = [];
       this._blobUrl = null;
@@ -473,10 +485,10 @@ var ue = class {
     get size() {
       return this._workers.length;
     }
-    async ensure(o, t = ge) {
+    async ensure(o, t = Ae) {
       o && (this._module = o);
       let r = globalThis.navigator?.hardwareConcurrency || 4,
-        s = Math.max(2, Math.min(ge, t, r - 1));
+        s = Math.max(2, Math.min(Ae, t, r - 1));
       if (this._workers.length >= s) return !0;
       for (; this._bootPromise;) {
         if (!(await this._bootPromise)) return !1;
@@ -518,7 +530,7 @@ var ue = class {
         this._blobUrl = URL.createObjectURL(new Blob([i], { type: 'text/javascript' }));
       }
       if (this._module) return this._spawn(this._module, o);
-      if (((this._module = await ve()), this._module)) return this._spawn(this._module, o);
+      if (((this._module = await Le()), this._module)) return this._spawn(this._module, o);
       let r = [
           globalThis.__tiffVisualizerVendorAssets?.wasm,
           new URL('./wasm/tiff-wasm.wasm', import.meta.url).href,
@@ -603,12 +615,12 @@ var ue = class {
       return ((this._workers = []), !0);
     }
   },
-  B = new ue(),
-  je = new ue(),
-  Je = new ue(),
-  le = new WeakMap(),
-  Ge = 0;
-function xe(e, o, t) {
+  B = new fe(),
+  Je = new fe(),
+  He = new fe(),
+  ce = new WeakMap(),
+  Qe = 0;
+function Me(e, o, t) {
   return e &&
     e.planar_configuration === 1 &&
     e.orientation === 1 &&
@@ -642,21 +654,21 @@ function xe(e, o, t) {
       }
     : null;
 }
-async function _t(e, o, t, r, s) {
+async function xt(e, o, t, r, s) {
   if (r?.aborted) return null;
-  if (!le.has(e)) {
-    let d,
-      A = null;
+  if (!ce.has(e)) {
+    let h,
+      _ = null;
     try {
-      ((d = o.tiff_float_strip_plan(await fe(new Uint8Array(e)))),
-        d && (A = xe(d, d.offsets, d.counts)));
+      ((h = o.tiff_float_strip_plan(await me(new Uint8Array(e)))),
+        h && (_ = Me(h, h.offsets, h.counts)));
     } catch {
     } finally {
-      d?.free();
+      h?.free();
     }
-    le.set(e, A);
+    ce.set(e, _);
   }
-  let i = le.get(e);
+  let i = ce.get(e);
   if (!i) return null;
   let { job: n, offsets: a, counts: l } = i;
   if (
@@ -673,32 +685,32 @@ async function _t(e, o, t, r, s) {
     c = n.tileLength || n.rowsPerStrip,
     u = Math.floor(t.x / m),
     f = Math.floor(t.y / c),
-    h = { ...t, x: t.x % m, y: t.y % c };
-  if (h.x + h.width > m || (n.tileWidth && h.y + h.height > c)) return null;
-  let b = Math.ceil((h.y + h.height) / c);
+    d = { ...t, x: t.x % m, y: t.y % c };
+  if (d.x + d.width > m || (n.tileWidth && d.y + d.height > c)) return null;
+  let b = Math.ceil((d.y + d.height) / c);
   if (b > 1 && b * m * c > 8e6) return null;
   let p = f * Math.ceil(n.width / m) + u,
-    w = 0;
-  for (let d = p; d < p + b; d++) {
-    let A = a[d],
-      v = l[d];
+    A = 0;
+  for (let h = p; h < p + b; h++) {
+    let _ = a[h],
+      F = l[h];
     if (
-      !Number.isSafeInteger(A) ||
-      !Number.isSafeInteger(v) ||
-      A < 0 ||
-      v < 0 ||
-      (!v && s) ||
-      v > 4294967295 ||
-      A + v > (s?.size ?? e.byteLength) ||
-      (s && A !== a[p] + w) ||
-      ((w += v), (s || b > 1) && w > 64 * 1024 * 1024)
+      !Number.isSafeInteger(_) ||
+      !Number.isSafeInteger(F) ||
+      _ < 0 ||
+      F < 0 ||
+      (!F && s) ||
+      F > 4294967295 ||
+      _ + F > (s?.size ?? e.byteLength) ||
+      (s && _ !== a[p] + A) ||
+      ((A += F), (s || b > 1) && A > 64 * 1024 * 1024)
     )
       return null;
   }
-  let M = a[p],
+  let x = a[p],
     S = l[p],
-    _ = ne(n.bitsPerSample),
-    x = _.BYTES_PER_ELEMENT;
+    w = se(n.bitsPerSample),
+    M = w.BYTES_PER_ELEMENT;
   if (
     !s &&
     b === 1 &&
@@ -707,15 +719,15 @@ async function _t(e, o, t, r, s) {
     n.littleEndian &&
     n.photometricInterpretation === 1 &&
     new Uint8Array(Uint16Array.of(1).buffer)[0] === 1 &&
-    S === m * (n.tileWidth ? c : Math.min(c, n.height - f * c)) * x
+    S === m * (n.tileWidth ? c : Math.min(c, n.height - f * c)) * M
   ) {
-    let d = new Uint8Array(e),
-      A = new _(t.width * t.height),
-      v = new Uint8Array(A.buffer),
-      T = t.width * x;
-    for (let L = 0; L < t.height; L++) {
-      let g = M + ((h.y + L) * m + h.x) * x;
-      v.set(d.subarray(g, g + T), L * T);
+    let h = new Uint8Array(e),
+      _ = new w(t.width * t.height),
+      F = new Uint8Array(_.buffer),
+      L = t.width * M;
+    for (let v = 0; v < t.height; v++) {
+      let g = x + ((d.y + v) * m + d.x) * M;
+      F.set(h.subarray(g, g + L), v * L);
     }
     return {
       width: t.width,
@@ -724,27 +736,27 @@ async function _t(e, o, t, r, s) {
       bitsPerSample: n.bitsPerSample,
       sampleFormat: n.sampleFormat,
       blocksDecoded: 1,
-      data: A instanceof Float32Array ? A : new Float32Array(A),
+      data: _ instanceof Float32Array ? _ : new Float32Array(_),
     };
   }
   try {
-    let d = typeof Worker > 'u' ? null : await Me(n.compression, 4, Je);
-    if ((!d && !s) || r?.aborted) return null;
-    let A, v;
+    let h = typeof Worker > 'u' ? null : await Se(n.compression, 4, He);
+    if ((!h && !s) || r?.aborted) return null;
+    let _, F;
     if (s) {
-      let g = await s.read(M, w);
-      if (!g || r?.aborted || g.byteLength !== w || n.tileWidth || i.tables) return null;
-      ((A =
-        g.byteOffset === 0 && g.buffer instanceof ArrayBuffer && g.buffer.byteLength === w
+      let g = await s.read(x, A);
+      if (!g || r?.aborted || g.byteLength !== A || n.tileWidth || i.tables) return null;
+      ((_ =
+        g.byteOffset === 0 && g.buffer instanceof ArrayBuffer && g.buffer.byteLength === A
           ? new Uint8Array(g.buffer)
           : g.slice()),
-        (v = Uint32Array.from(l.subarray(p, p + b))));
-    } else ({ blob: A, rangeCounts: v } = Ee(new Uint8Array(e), a, l, p, p + b, i.tables));
-    let T = n.tileWidth ? { ...n, width: m, height: c, rowsPerStrip: c, blocksAcross: 1 } : n;
-    if (!d) {
+        (F = Uint32Array.from(l.subarray(p, p + b))));
+    } else ({ blob: _, rangeCounts: F } = Te(new Uint8Array(e), a, l, p, p + b, i.tables));
+    let L = n.tileWidth ? { ...n, width: m, height: c, rowsPerStrip: c, blocksAcross: 1 } : n;
+    if (!h) {
       let g = o.decode_tiff_preview_range(
-        A,
-        v,
+        _,
+        F,
         f,
         n.width,
         n.height,
@@ -765,7 +777,7 @@ async function _t(e, o, t, r, s) {
         1
       );
       try {
-        let P = Be(g.take_data(), n.width, h);
+        let P = We(g.take_data(), n.width, d);
         return {
           width: t.width,
           height: t.height,
@@ -779,12 +791,12 @@ async function _t(e, o, t, r, s) {
         g.free();
       }
     }
-    let L = await d.run(
-      { ...T, crop: h, raw: !0, firstStrip: n.tileWidth ? 0 : f, blob: A.buffer, counts: v.buffer },
-      [A.buffer, v.buffer],
-      Ge++
+    let v = await h.run(
+      { ...L, crop: d, raw: !0, firstStrip: n.tileWidth ? 0 : f, blob: _.buffer, counts: F.buffer },
+      [_.buffer, F.buffer],
+      Qe++
     );
-    return r?.aborted || L.samples?.length !== t.width * t.height * n.channels
+    return r?.aborted || v.samples?.length !== t.width * t.height * n.channels
       ? null
       : {
           width: t.width,
@@ -793,20 +805,20 @@ async function _t(e, o, t, r, s) {
           bitsPerSample: n.bitsPerSample,
           sampleFormat: n.sampleFormat,
           blocksDecoded: b,
-          data: L.samples,
+          data: v.samples,
         };
-  } catch (d) {
-    return (console.warn('[DetailPool] Strip failed, using region decoder:', d), null);
+  } catch (h) {
+    return (console.warn('[DetailPool] Strip failed, using region decoder:', h), null);
   }
 }
-var Qe = new Set([34887, 34925, 34712, 33003, 33004, 33005, 34934, 22610]);
-async function Me(e, o, t = B) {
+var qe = new Set([34887, 34925, 34712, 33003, 33004, 33005, 34934, 22610]);
+async function Se(e, o, t = B) {
   let r = t;
-  if (Qe.has(e))
+  if (qe.has(e))
     try {
-      let { codecWasmModule: s } = await import('./codec-wasm-wrapper-GIJ65KRK.js'),
+      let { codecWasmModule: s } = await import('./codec-wasm-wrapper-7K72M2NK.js'),
         i = await s();
-      if (((r = je), !(await r.ensure(i, o)))) return null;
+      if (((r = Je), !(await r.ensure(i, o)))) return null;
     } catch (s) {
       return (
         console.warn('[StripPool] Extended codec module unavailable, falling back:', s),
@@ -816,10 +828,10 @@ async function Me(e, o, t = B) {
   else if (!(await r.ensure(void 0, o))) return null;
   return r.size < 2 ? null : r;
 }
-function gt() {
+function Mt() {
   B.ensure();
 }
-function qe(e, o) {
+function et(e, o) {
   if (e instanceof Float32Array) return { data: e };
   let t;
   return {
@@ -837,62 +849,72 @@ function qe(e, o) {
     },
   };
 }
-async function At(e, o, t = !1, r) {
+async function St(e, o, t = !1, r) {
   let s = new Uint8Array(e),
     i = performance.now(),
-    n = r ?? Ie(s, o?.hdr_scanline_plan);
+    n = r ?? Re(s, o?.hdr_scanline_plan);
   if (!n) return null;
   let { width: a, height: l, offsets: m, exposure: c, gamma: u, allTagsJson: f } = n,
-    h = r ? [] : [{ name: 'hdr-plan', durationMs: performance.now() - i }];
+    d = r ? [] : [{ name: 'hdr-plan', durationMs: performance.now() - i }];
   if (l < 16 || a * l < 2e6 || !(await B.ensure()) || B.size < 2) return null;
   let b = Math.min(B.size, l),
     p = P => m[P + 1] - m[P] + 0.5 * a * 12,
-    w = 0;
-  for (let P = 0; P < l; P++) w += p(P);
-  let M = w / b,
+    A = 0;
+  for (let P = 0; P < l; P++) A += p(P);
+  let x = A / b,
     S = [],
-    _ = 0;
-  for (let P = 0; P < b && _ < l; P++) {
-    let y = l - (b - P - 1),
-      U = _,
-      F = 0;
-    for (; U < y && (F < M || U === _);) F += p(U++);
-    (P === b - 1 && (U = l), S.push({ first: _, last: U }), (_ = U));
+    w = 0;
+  for (let P = 0; P < b && w < l; P++) {
+    let I = l - (b - P - 1),
+      y = w,
+      R = 0;
+    for (; y < I && (R < x || y === w);) R += p(y++);
+    (P === b - 1 && (y = l), S.push({ first: w, last: y }), (w = y));
   }
-  let x = performance.now(),
-    d = 1 / 0,
-    A = -1 / 0,
-    v = t ? 4 : 3,
-    T = t ? new Uint8Array(a * l * v) : new Float32Array(a * l * v),
-    L = S.map(async (P, y) => {
-      let U = s.slice(m[P.first], m[P.last]),
-        F = await B.run(
-          { kind: 'hdr-rows', packed: t, blob: U.buffer, width: a, rows: P.last - P.first },
-          [U.buffer],
-          y
-        );
+  let M = performance.now(),
+    h = 1 / 0,
+    _ = -1 / 0,
+    F = t ? 4 : 3,
+    L = t ? new Uint8Array(a * l * F) : new Float32Array(a * l * F),
+    v = S.map(async (P, I) => {
+      let y = s.slice(m[P.first], m[P.last]),
+        R = new Float64Array(P.last - P.first + 1);
+      for (let U = P.first; U <= P.last; U++) R[U - P.first] = m[U] - m[P.first];
+      let k = await B.run(
+        {
+          kind: 'hdr-rows',
+          packed: t,
+          blob: y.buffer,
+          width: a,
+          rows: P.last - P.first,
+          rowOffsets: R.buffer,
+        },
+        [y.buffer, R.buffer],
+        I
+      );
       if (
-        F.samples.length !== (P.last - P.first) * a * v ||
-        F.samples.constructor !== T.constructor
+        k.samples.length !== (P.last - P.first) * a * F ||
+        k.samples.constructor !== L.constructor
       )
         throw new Error('Invalid HDR worker result');
-      (t && ((d = Math.min(d, F.min)), (A = Math.max(A, F.max))),
-        T.set(F.samples, P.first * a * v));
+      (t && ((h = Math.min(h, k.min)), (_ = Math.max(_, k.max))),
+        L.set(k.samples, P.first * a * F),
+        G(k.samples));
     });
-  if (T.byteLength >= me) {
+  if (L.byteLength >= he) {
     let P = performance.now();
-    (ae(T), h.push({ name: 'hdr-prefault', durationMs: performance.now() - P }));
+    (ue(L), d.push({ name: 'hdr-prefault', durationMs: performance.now() - P }));
   }
   try {
-    await Promise.all(L);
+    await Promise.all(v);
   } catch (P) {
     return (console.warn('[StripPool] HDR scanline decode failed, falling back:', P), null);
   }
-  (h.push({ name: 'hdr-workers', durationMs: performance.now() - x }),
-    T.byteLength >= 64 * 1024 * 1024 && B.retire());
-  let g = qe(T, o);
+  (d.push({ name: 'hdr-workers', durationMs: performance.now() - M }),
+    L.byteLength >= 64 * 1024 * 1024 && B.retire());
+  let g = et(L, o);
   return (
-    d <= A && (g.range = { min: d, max: A }),
+    h <= _ && (g.range = { min: h, max: _ }),
     {
       width: a,
       height: l,
@@ -901,11 +923,11 @@ async function At(e, o, t = !1, r) {
       allTagsJson: f,
       samples: g,
       workers: S.length,
-      timings: h,
+      timings: d,
     }
   );
 }
-async function Pt(e, o, t) {
+async function Et(e, o, t) {
   if (typeof o?.psd_composite_plan != 'function') return null;
   let r = new Uint8Array(e),
     s = performance.now(),
@@ -922,55 +944,55 @@ async function Pt(e, o, t) {
     c = i.global_alpha,
     u = i.compression,
     f = i.row_offsets,
-    h = i.row_counts;
+    d = i.row_counts;
   i.free?.();
   let b = [{ name: 'psd-plan', durationMs: performance.now() - s }];
   if (a < 16 || n * a < 2e6 || !(await B.ensure()) || B.size < 2) return null;
   let p = l.length,
-    w = Math.min(B.size, a),
-    M = g => {
+    A = Math.min(B.size, a),
+    x = g => {
       let P = 0.5 * n * 4;
-      for (let y = 0; y < p; y++) P += h[y * a + g];
+      for (let I = 0; I < p; I++) P += d[I * a + g];
       return P;
     },
     S = 0;
-  for (let g = 0; g < a; g++) S += M(g);
-  let _ = S / w,
-    x = [],
-    d = 0;
-  for (let g = 0; g < w && d < a; g++) {
-    let P = a - (w - g - 1),
-      y = d,
-      U = 0;
-    for (; y < P && (U < _ || y === d);) U += M(y++);
-    (g === w - 1 && (y = a), x.push({ first: d, last: y }), (d = y));
+  for (let g = 0; g < a; g++) S += x(g);
+  let w = S / A,
+    M = [],
+    h = 0;
+  for (let g = 0; g < A && h < a; g++) {
+    let P = a - (A - g - 1),
+      I = h,
+      y = 0;
+    for (; I < P && (y < w || I === h);) y += x(I++);
+    (g === A - 1 && (I = a), M.push({ first: h, last: I }), (h = I));
   }
-  let A = performance.now(),
-    v = x.map(g => {
+  let _ = performance.now(),
+    F = M.map(g => {
       let P = g.last - g.first,
-        y = new Uint32Array(p * P),
-        U = 0;
-      for (let I = 0; I < p; I++)
-        for (let C = 0; C < P; C++) {
-          let N = h[I * a + g.first + C];
-          ((y[I * P + C] = N), (U += N));
+        I = new Uint32Array(p * P),
+        y = 0;
+      for (let k = 0; k < p; k++)
+        for (let U = 0; U < P; U++) {
+          let N = d[k * a + g.first + U];
+          ((I[k * P + U] = N), (y += N));
         }
-      let F = new Uint8Array(U);
-      for (let I = 0, C = 0; I < p; I++)
+      let R = new Uint8Array(y);
+      for (let k = 0, U = 0; k < p; k++)
         for (let N = 0; N < P; N++) {
-          let j = f[I * a + g.first + N],
-            K = y[I * P + N];
-          (F.set(r.subarray(j, j + K), C), (C += K));
+          let W = f[k * a + g.first + N],
+            Z = I[k * P + N];
+          (R.set(r.subarray(W, W + Z), U), (U += Z));
         }
-      return { range: g, rows: P, rangeCounts: y, blob: F };
+      return { range: g, rows: P, rangeCounts: I, blob: R };
     });
-  (b.push({ name: 'psd-copy-ranges', durationMs: performance.now() - A }), t?.());
-  let T = new Uint8ClampedArray(n * a * 4),
-    L = 0;
+  (b.push({ name: 'psd-copy-ranges', durationMs: performance.now() - _ }), t?.());
+  let L = new Uint8ClampedArray(n * a * 4),
+    v = 0;
   try {
     await Promise.all(
-      v.map(async (g, P) => {
-        let y = await B.run(
+      F.map(async (g, P) => {
+        let I = await B.run(
           {
             kind: 'psd-rows',
             blob: g.blob.buffer,
@@ -985,24 +1007,24 @@ async function Pt(e, o, t) {
           [g.blob.buffer, g.rangeCounts.buffer],
           P
         );
-        ((L = Math.max(L, Number(y.ms) || 0)), T.set(y.rgba, g.range.first * n * 4));
+        ((v = Math.max(v, Number(I.ms) || 0)), L.set(I.rgba, g.range.first * n * 4), G(I.rgba));
       })
     );
   } catch (g) {
     return (console.warn('[StripPool] PSD composite decode failed, falling back:', g), null);
   }
   return (
-    b.push({ name: 'psd-workers', durationMs: performance.now() - A }),
-    b.push({ name: 'psd-slowest-worker', durationMs: L }),
-    { width: n, height: a, data: T, workers: x.length, timings: b }
+    b.push({ name: 'psd-workers', durationMs: performance.now() - _ }),
+    b.push({ name: 'psd-slowest-worker', durationMs: v }),
+    { width: n, height: a, data: L, workers: M.length, timings: b }
   );
 }
-async function et(e, o, t, r) {
+async function tt(e, o, t, r) {
   if (typeof o?.tiff_preview_header != 'function' || typeof o?.tiff_float_strip_plan != 'function')
     return null;
   let s = e instanceof Uint8Array ? e : new Uint8Array(e),
     i = performance.now(),
-    n = t ? s : await fe(s),
+    n = t ? s : await me(s),
     a = Number(o.tiff_preview_reduction?.(n) || 0);
   if (a <= 0) return null;
   let l, m;
@@ -1015,15 +1037,15 @@ async function et(e, o, t, r) {
     }
     if (!m) return null;
     if (l.compression === 1 && typeof o.decode_tiff_preview_range == 'function') {
-      let c = se(l, t?.total ?? s.byteLength);
-      if (c?.channels === 1) return await rt(e, s, l, c, m, o, a, i, t, r);
+      let c = le(l, t?.total ?? s.byteLength);
+      if (c?.channels === 1) return await nt(e, s, l, c, m, o, a, i, t, r);
     }
-    return await nt(e, s, l, m, a, i, t, r);
+    return await ot(e, s, l, m, a, i, t, r);
   } finally {
     (l?.free(), m?.free());
   }
 }
-function tt() {
+function rt() {
   let e = globalThis.scheduler;
   return e?.yield
     ? e.yield()
@@ -1035,87 +1057,87 @@ function tt() {
           r.postMessage(null));
       });
 }
-async function rt(e, o, t, r, s, i, n, a, l, m) {
+async function nt(e, o, t, r, s, i, n, a, l, m) {
   let { first: c, width: u, height: f } = r,
-    h = performance.now(),
-    b = h,
+    d = performance.now(),
+    b = d,
     p;
   try {
-    p = await Ne(
+    p = await Be(
       i,
       u,
       f,
       n,
-      async (M, S) => {
-        let _ = c + M,
-          x = _ + S;
-        l && l.received < x
-          ? (await l.whenAvailable(x), (b = performance.now()))
-          : performance.now() - b >= 6 && (await tt(), (b = performance.now()));
-        let d = l ? l.bytes : o;
-        if (!d || l?.error) throw new Error('Raw preview source unavailable');
-        return d.subarray(_, x);
+      async (x, S) => {
+        let w = c + x,
+          M = w + S;
+        l && l.received < M
+          ? (await l.whenAvailable(M), (b = performance.now()))
+          : performance.now() - b >= 6 && (await rt(), (b = performance.now()));
+        let h = l ? l.bytes : o;
+        if (!h || l?.error) throw new Error('Raw preview source unavailable');
+        return h.subarray(w, M);
       },
       r.bits
     );
-  } catch (M) {
-    return (console.warn('[TIFF] Raw preview failed, falling back:', M), null);
+  } catch (x) {
+    return (console.warn('[TIFF] Raw preview failed, falling back:', x), null);
   }
-  let w = l?.bytes?.buffer ?? e;
+  let A = l?.bytes?.buffer ?? e;
   return (
-    w instanceof ArrayBuffer && le.set(w, xe(t, t.offsets, r.counts)),
+    A instanceof ArrayBuffer && ce.set(A, Me(t, t.offsets, r.counts)),
     m?.(),
-    Se(s, p.data, p.min, p.max, 'wasm (bounded raw preview)', [
-      { name: 'preview-plan', durationMs: h - a },
-      { name: 'preview-raw', durationMs: performance.now() - h },
+    Ee(s, p.data, p.min, p.max, 'wasm (bounded raw preview)', [
+      { name: 'preview-plan', durationMs: d - a },
+      { name: 'preview-raw', durationMs: performance.now() - d },
     ])
   );
 }
-async function nt(e, o, t, r, s, i, n, a) {
+async function ot(e, o, t, r, s, i, n, a) {
   let l = t.strip_count,
-    m = await Me(t.compression, Math.min(ge, l));
+    m = await Se(t.compression, Math.min(Ae, l));
   if (!m) return null;
   let c = [{ name: 'preview-plan', durationMs: performance.now() - i }],
     u = t.offsets,
     f = t.counts,
-    h = t.blocks_per_unit || 1,
+    d = t.blocks_per_unit || 1,
     b = t.tile_width || 0,
     p = t.tile_length || 0,
-    w = p > 0 ? p : t.rows_per_strip,
-    M = p > 0 ? (t.blocks_across || 1) * b * p : t.width * t.rows_per_strip,
-    _ =
-      ((t.compression === 8 || t.compression === 32946) && t.predictor === 3 ? 0.07 : 0.5) * M * 4,
-    x = R => {
-      let $ = _;
-      for (let z = 0; z < h; z++) $ += f[R * h + z];
-      return $;
+    A = p > 0 ? p : t.rows_per_strip,
+    x = p > 0 ? (t.blocks_across || 1) * b * p : t.width * t.rows_per_strip,
+    w =
+      ((t.compression === 8 || t.compression === 32946) && t.predictor === 3 ? 0.07 : 0.5) * x * 4,
+    M = C => {
+      let Q = w;
+      for (let D = 0; D < d; D++) Q += f[C * d + D];
+      return Q;
     },
-    d = Math.min(m.size, l),
-    A = Math.min(l, n ? d * Oe : d),
-    v = 0;
-  for (let R = 0; R < l; R++) v += x(R);
-  let T = v / A,
-    L = [],
+    h = Math.min(m.size, l),
+    _ = Math.min(l, n ? h * je : h),
+    F = 0;
+  for (let C = 0; C < l; C++) F += M(C);
+  let L = F / _,
+    v = [],
     g = 0;
-  for (let R = 0; R < A && g < l; R++) {
-    let $ = l - (A - R - 1),
-      z = g,
-      Z = 0;
-    for (; z < $ && (Z < T || z === g);) Z += x(z++);
-    (R === A - 1 && (z = l), L.push({ first: g, last: z }), (g = z));
+  for (let C = 0; C < _ && g < l; C++) {
+    let Q = l - (_ - C - 1),
+      D = g,
+      V = 0;
+    for (; D < Q && (V < L || D === g);) V += M(D++);
+    (C === _ - 1 && (D = l), v.push({ first: g, last: D }), (g = D));
   }
   if (n) {
-    for (let R = 0; R < f.length; R++) if (u[R] + f[R] > n.total) return null;
+    for (let C = 0; C < f.length; C++) if (u[C] + f[C] > n.total) return null;
   }
   let P = r.width,
-    y = r.height,
-    U = ne(t.bits_per_sample),
-    F = new U(P * y),
-    I = t.compression === 7 ? t.jpeg_tables : void 0,
-    C = 0,
+    I = r.height,
+    y = se(t.bits_per_sample),
+    R = new y(P * I),
+    k = t.compression === 7 ? t.jpeg_tables : void 0,
+    U = 0,
     N = 1 / 0,
-    j = -1 / 0,
-    K = {
+    W = -1 / 0,
+    Z = {
       width: t.width,
       height: t.height,
       channels: t.channels,
@@ -1134,45 +1156,46 @@ async function nt(e, o, t, r, s, i, n, a) {
       photometricInterpretation: t.photometric_interpretation || 1,
       reduction: s,
     },
-    ce = performance.now();
+    te = performance.now();
   try {
     await Promise.all(
-      L.map(async (R, $) => {
-        let z = R.first * h,
-          Z = R.last * h,
-          ie = o;
+      v.map(async (C, Q) => {
+        let D = C.first * d,
+          V = C.last * d,
+          ae = o;
         if (n) {
-          let G = 0;
-          for (let Q = z; Q < Z; Q++) G = Math.max(G, u[Q] + f[Q]);
-          if ((await n.whenAvailable(G), (ie = n.bytes), ie.byteLength === 0))
+          let q = 0;
+          for (let ee = D; ee < V; ee++) q = Math.max(q, u[ee] + f[ee]);
+          if ((await n.whenAvailable(q), (ae = n.bytes), ae.byteLength === 0))
             throw new Error('stream bytes were released');
         }
-        let { blob: q, rangeCounts: ee } = Ee(ie, u, f, z, Z, I);
-        ++C === L.length && a?.();
+        let { blob: re, rangeCounts: ne } = Te(ae, u, f, D, V, k);
+        ++U === v.length && a?.();
         let Y = await m.run(
-          { kind: 'tiff-preview', blob: q.buffer, counts: ee.buffer, firstStrip: R.first, ...K },
-          [q.buffer, ee.buffer],
-          $
+          { kind: 'tiff-preview', blob: re.buffer, counts: ne.buffer, firstStrip: C.first, ...Z },
+          [re.buffer, ne.buffer],
+          Q
         );
-        (F.set(Y.samples, Math.ceil((R.first * w) / s) * P),
+        (R.set(Y.samples, Math.ceil((C.first * A) / s) * P),
+          G(Y.samples),
           Y.min < N && (N = Y.min),
-          Y.max > j && (j = Y.max));
+          Y.max > W && (W = Y.max));
       })
     );
-  } catch (R) {
-    return (console.warn('[StripPool] Bounded preview decode failed, falling back:', R), null);
+  } catch (C) {
+    return (console.warn('[StripPool] Bounded preview decode failed, falling back:', C), null);
   }
-  let oe = n?.bytes?.buffer ?? e;
+  let H = n?.bytes?.buffer ?? e;
   return (
-    oe instanceof ArrayBuffer && le.set(oe, xe(t, u, f)),
-    c.push({ name: 'preview-workers', durationMs: performance.now() - ce }),
-    Se(r, F, N, j, `wasm (bounded preview, ${L.length} workers)`, c)
+    H instanceof ArrayBuffer && ce.set(H, Me(t, u, f)),
+    c.push({ name: 'preview-workers', durationMs: performance.now() - te }),
+    Ee(r, R, N, W, `wasm (bounded preview, ${v.length} workers)`, c)
   );
 }
-function ot() {
-  typeof Worker < 'u' && Je.ensure(void 0, 4);
+function it() {
+  typeof Worker < 'u' && He.ensure(void 0, 4);
 }
-function Se(e, o, t, r, s, i) {
+function Ee(e, o, t, r, s, i) {
   return {
     pageIndex: 1,
     pageCount: 2,
@@ -1206,17 +1229,19 @@ function Se(e, o, t, r, s, i) {
     decodeTimings: i,
   };
 }
-async function xt(e) {
-  let { width: o, height: t, dataY: r, counts: s, yCoordinates: i, compressed: n } = e,
-    a = e.channelKinds ?? Uint32Array.of(2),
-    c =
-      a.length === 1 &&
-      a[0] === 2 &&
+async function Tt(e) {
+  let { width: o, height: t, dataY: r, counts: s, yCoordinates: i } = e,
+    n = e.compressed,
+    a = e.offsets?.length ? e.offsets : null,
+    l = e.channelKinds ?? Uint32Array.of(2),
+    u =
+      l.length === 1 &&
+      l[0] === 2 &&
       (!e.selection || (e.selection.length === 1 && e.selection[0] === 0))
         ? null
         : (e.selection ?? Int32Array.of(0)),
-    u = Array.from(a).reduce((y, U) => y + (U === 1 ? 2 : 4), 0) * o,
-    f = c ? c.length : 1;
+    f = Array.from(l).reduce((y, R) => y + (R === 1 ? 2 : 4), 0) * o,
+    d = u ? u.length : 1;
   if (
     s.length < 16 ||
     s.length !== i.length ||
@@ -1225,87 +1250,101 @@ async function xt(e) {
     B.size < 2
   )
     return null;
-  let h = new Uint32Array(s.length),
-    b = new Uint32Array(s.length),
-    p = 0;
+  let b = new Uint32Array(s.length),
+    p = new Uint32Array(s.length),
+    A = 0;
   for (let y = 0; y < s.length; y++) {
-    let U = i[y] - r;
-    if (U !== y * 16 || U >= t) return null;
-    ((h[y] = Math.min(16, t - U)), (b[y] = p), (p += s[y]));
+    let R = i[y] - r;
+    if (R !== y * 16 || R >= t) return null;
+    ((b[y] = Math.min(16, t - R)), (p[y] = A), (A += s[y]));
   }
-  if (p !== n.byteLength) return null;
-  let w = Math.min(B.size, s.length),
-    M = y => s[y] + 0.5 * h[y] * u,
-    S = 0;
-  for (let y = 0; y < s.length; y++) S += M(y);
-  let _ = S / w,
-    x = [],
-    d = 0;
-  for (let y = 0; y < w && d < s.length; y++) {
-    let U = w - y,
-      F = s.length - (U - 1),
-      I = d,
-      C = 0;
-    for (; I < F && (C < _ || I === d);) C += M(I++);
-    (y === w - 1 && (I = s.length), x.push({ first: d, last: I }), (d = I));
+  if (a) {
+    if (a.length !== s.length) return null;
+    for (let y = 0; y < s.length; y++) if (a[y] + s[y] > n.byteLength) return null;
+  } else if (A !== n.byteLength) return null;
+  let x = Math.min(B.size, s.length),
+    S = y => s[y] + 0.5 * b[y] * f,
+    w = 0;
+  for (let y = 0; y < s.length; y++) w += S(y);
+  let M = w / x,
+    h = [],
+    _ = 0;
+  for (let y = 0; y < x && _ < s.length; y++) {
+    let R = x - y,
+      k = s.length - (R - 1),
+      U = _,
+      N = 0;
+    for (; U < k && (N < M || U === _);) N += S(U++);
+    (y === x - 1 && (U = s.length), h.push({ first: _, last: U }), (_ = U));
   }
-  let A = performance.now(),
-    v = x.map((y, U) => {
-      let F = b[y.first],
-        I = y.last - 1,
-        C = b[I] + s[I],
-        N = n.slice(F, C),
-        j = s.slice(y.first, y.last),
-        K = h.slice(y.first, y.last);
+  let F = performance.now(),
+    L = h.map((y, R) => {
+      let k = p[y.first],
+        U = y.last - 1,
+        N = p[U] + s[U],
+        W;
+      if (a) {
+        W = new Uint8Array(N - k);
+        for (let H = y.first; H <= U; H++) {
+          let C = a[H];
+          W.set(n.subarray(C, C + s[H]), p[H] - k);
+        }
+      } else W = n.slice(k, N);
+      let Z = s.slice(y.first, y.last),
+        te = b.slice(y.first, y.last);
       return B.run(
         {
           kind: 'exr-zip',
-          blob: N.buffer,
-          counts: j.buffer,
-          rows: K.buffer,
+          blob: W.buffer,
+          counts: Z.buffer,
+          rows: te.buffer,
           width: o,
-          kinds: c ? Array.from(a) : void 0,
-          selection: c ? Array.from(c) : void 0,
+          kinds: u ? Array.from(l) : void 0,
+          selection: u ? Array.from(u) : void 0,
         },
-        [N.buffer, j.buffer, K.buffer],
-        U
+        [W.buffer, Z.buffer, te.buffer],
+        R
       );
-    }),
-    T = new Float32Array(o * t * f);
-  T.byteLength >= me && ae(T);
-  let L = 1 / 0,
-    g = -1 / 0;
+    });
+  n = e.compressed = new Uint8Array(0);
+  let v = new Float32Array(o * t * d);
+  v.byteLength >= he && ue(v);
+  let g = 1 / 0,
+    P = -1 / 0;
   try {
     await Promise.all(
-      v.map(async (y, U) => {
-        let F = await y,
-          I = i[x[U].first] - r;
-        (T.set(F.samples, I * o * f), F.min < L && (L = F.min), F.max > g && (g = F.max));
+      L.map(async (y, R) => {
+        let k = await y,
+          U = i[h[R].first] - r;
+        (v.set(k.samples, U * o * d),
+          G(k.samples),
+          k.min < g && (g = k.min),
+          k.max > P && (P = k.max));
       })
     );
   } catch (y) {
     return (console.warn('[StripPool] EXR ZIP range failed, falling back:', y), null);
   }
-  let P = performance.now() - A;
+  let I = performance.now() - F;
   return (
-    T.byteLength >= 64 * 1024 * 1024 && B.retire(),
-    { data: T, min: L, max: g, workers: x.length, durationMs: P, channels: f }
+    v.byteLength >= 64 * 1024 * 1024 && B.retire(),
+    { data: v, min: g, max: P, workers: h.length, durationMs: I, channels: d }
   );
 }
-async function Mt(e) {
+async function Ut(e) {
   let { tiles: o, factor: t, width: r, height: s, region: i } = e;
   if (o.length < 2) return null;
   let n = B;
   try {
     if (e.codec) {
-      let { codecWasmModule: u } = await import('./codec-wasm-wrapper-GIJ65KRK.js');
-      if (((n = je), !(await n.ensure(await u())))) return null;
+      let { codecWasmModule: u } = await import('./codec-wasm-wrapper-7K72M2NK.js');
+      if (((n = Je), !(await n.ensure(await u())))) return null;
     } else if (!(await n.ensure())) return null;
   } catch {
     return null;
   }
   if (n.size < 2) return null;
-  let a = We(
+  let a = ze(
       i,
       t,
       r,
@@ -1313,12 +1352,12 @@ async function Mt(e) {
       o.map(u => u.rect)
     ),
     l = o.map((u, f) => {
-      let h = a[f];
-      if (!h) return null;
-      let b = { ...e.options, factor: t, rect: h.rect, positions: [u.position] },
+      let d = a[f];
+      if (!d) return null;
+      let b = { ...e.options, factor: t, rect: d.rect, positions: [u.position] },
         p = u.bytes.slice().buffer;
       return {
-        job: h,
+        job: d,
         result: n.run(
           { kind: 'czi-tile', directory: e.directory, optionsJson: JSON.stringify(b), blob: p },
           [p],
@@ -1331,11 +1370,11 @@ async function Mt(e) {
   try {
     let u = await Promise.all(l.map(f => f?.result ?? null));
     for (let f = 0; f < u.length; f++) {
-      let h = u[f],
+      let d = u[f],
         b = l[f];
       if (
-        !(!h || !b) &&
-        (m || ((c = h.channels), (m = new Float32Array(r * s * c))), !ze(m, r, c, b.job, h))
+        !(!d || !b) &&
+        (m || ((c = d.channels), (m = new Float32Array(r * s * c))), !De(m, r, c, b.job, d))
       )
         return null;
     }
@@ -1344,35 +1383,35 @@ async function Mt(e) {
   }
   return m ? { data: m, channels: c, workers: Math.min(n.size, o.length) } : null;
 }
-async function St(e, o, t) {
+async function kt(e, o, t) {
   try {
     if ((await e.whenAvailable(16), e.rawPreview)) {
       let { head: n, pixels: a, min: l, max: m } = e.rawPreview,
         c = o.tiff_preview_header(n);
       try {
         if (!c) return null;
-        c.compression !== 1 && ot();
-        let u = ne(c.bits_per_sample),
+        c.compression !== 1 && it();
+        let u = se(c.bits_per_sample),
           f = u.BYTES_PER_ELEMENT;
         if (a.byteLength !== c.width * c.height * f) return null;
-        let h =
+        let d =
           a.byteOffset % f || !(a.buffer instanceof ArrayBuffer)
             ? new u(a.slice().buffer)
             : new u(a.buffer, a.byteOffset, a.byteLength / f);
-        return { preview: Se(c, h, l ?? 1 / 0, m ?? -1 / 0, 'wasm (local file preview)', []) };
+        return { preview: Ee(c, d, l ?? 1 / 0, m ?? -1 / 0, 'wasm (local file preview)', []) };
       } finally {
         c?.free();
       }
     }
-    let r = await Fe(e);
+    let r = await ve(e);
     if (!r?.singleImage || !e.bytes) return null;
     await e.whenAvailable(r.needed);
     let s = r.metadata();
     if (o?.tiff_preview_reduction?.(s) > 0) {
-      let n = await et(s, o, e, t);
+      let n = await tt(s, o, e, t);
       return n ? { preview: n } : null;
     }
-    let i = await it(s, o, e, t);
+    let i = await st(s, o, e, t);
     return i ? { strips: i } : null;
   } catch (r) {
     return (
@@ -1383,7 +1422,7 @@ async function St(e, o, t) {
     t?.();
   }
 }
-function Ee(e, o, t, r, s, i) {
+function Te(e, o, t, r, s, i) {
   let n =
       i && i.length >= 2 && i[i.length - 2] === 255 && i[i.length - 1] === 217
         ? i.subarray(0, i.length - 2)
@@ -1393,8 +1432,8 @@ function Ee(e, o, t, r, s, i) {
   for (let u = r; u < s; u++) {
     if (!t[u]) continue;
     let f = o[u],
-      h = n?.length && t[u] >= 2 && e[f] === 255 && e[f + 1] === 216 ? 2 : 0,
-      b = t[u] + (n?.length ?? 0) - h;
+      d = n?.length && t[u] >= 2 && e[f] === 255 && e[f + 1] === 216 ? 2 : 0,
+      b = t[u] + (n?.length ?? 0) - d;
     if (b > 4294967295) throw new RangeError('TIFF block exceeds worker capacity');
     ((a[u - r] = b), (l += b));
   }
@@ -1404,27 +1443,27 @@ function Ee(e, o, t, r, s, i) {
     if (!t[u]) continue;
     n?.length && (m.set(n, c), (c += n.length));
     let f = a[u - r] - (n?.length ?? 0),
-      h = o[u] + t[u];
-    (m.set(e.subarray(h - f, h), c), (c += f));
+      d = o[u] + t[u];
+    (m.set(e.subarray(d - f, d), c), (c += f));
   }
   return { blob: m, rangeCounts: a };
 }
-async function Et(e, o, t) {
+async function Ft(e, o, t) {
   let r = performance.now(),
     s = t.tiff_float_strip_plan?.(o);
   if (!s) return null;
   try {
-    let i = Re(e, o, s, t.tiff_strip_metadata, r, t.swap_sample_bytes);
-    return i || !_e(s, e.byteLength) ? i : await He(new Uint8Array(e), o, t, s, r);
+    let i = Ce(e, o, s, t.tiff_strip_metadata, r, t.swap_sample_bytes);
+    return i || !ge(s, e.byteLength) ? i : await Ye(new Uint8Array(e), o, t, s, r);
   } finally {
     s.free();
   }
 }
-async function it(e, o, t, r) {
+async function st(e, o, t, r) {
   if (!o || typeof o.tiff_float_strip_plan != 'function') return null;
   let s = e instanceof Uint8Array ? e : new Uint8Array(e),
     i = performance.now(),
-    n = t ? s : await fe(s),
+    n = t ? s : await me(s),
     a;
   try {
     a = o.tiff_float_strip_plan(n);
@@ -1433,41 +1472,41 @@ async function it(e, o, t, r) {
   }
   if (!a) return null;
   try {
-    return !_e(a, t?.total ?? s.byteLength) || (t && se(a, t.total, !!o.swap_sample_bytes))
+    return !ge(a, t?.total ?? s.byteLength) || (t && le(a, t.total, !!o.swap_sample_bytes))
       ? null
-      : await He(s, n, o, a, i, t, r);
+      : await Ye(s, n, o, a, i, t, r);
   } finally {
     a.free();
   }
 }
-async function He(e, o, t, r, s, i, n) {
+async function Ye(e, o, t, r, s, i, n) {
   let a = r.strip_count,
     l = r.width,
     m = r.height,
-    c = we(r),
-    u = await Me(r.compression, c);
+    c = _e(r),
+    u = await Se(r.compression, c);
   if (!u) return null;
   let f = Number(r.photometric_interpretation) === 5 ? 3 : r.channels,
-    h = r.offsets,
+    d = r.offsets,
     b = r.counts,
     p = r.rows_per_strip,
-    w = r.blocks_per_unit || 1,
-    M = r.tile_width || 0,
+    A = r.blocks_per_unit || 1,
+    x = r.tile_width || 0,
     S = r.tile_length || 0,
-    _ = r.blocks_across || 1,
-    x = r.lerc_additional_compression || 0,
-    d = E => {
+    w = r.blocks_across || 1,
+    M = r.lerc_additional_compression || 0,
+    h = E => {
       let J = 0;
-      for (let k = 0; k < w; k++) J += b[E * w + k];
+      for (let T = 0; T < A; T++) J += b[E * A + T];
       return J;
     },
-    A = [{ name: 'strip-plan', durationMs: performance.now() - s }],
-    v = performance.now(),
-    T;
+    _ = [{ name: 'strip-plan', durationMs: performance.now() - s }],
+    F = performance.now(),
+    L;
   try {
     let E = t.tiff_strip_metadata(o);
     try {
-      T = {
+      L = {
         photometric_interpretation: E.photometric_interpretation,
         page_count: E.page_count,
         all_tags_json: E.all_tags_json,
@@ -1478,38 +1517,38 @@ async function He(e, o, t, r, s, i, n) {
     } finally {
       E.free();
     }
-    A.push({ name: 'strip-metadata', durationMs: performance.now() - v });
+    _.push({ name: 'strip-metadata', durationMs: performance.now() - F });
   } catch {
     return null;
   }
-  let L = Math.min(u.size, a, c),
-    P = (S > 0 ? _ * M * S : l * p) * r.channels * Math.max(1, r.bits_per_sample / 8),
-    y = E => d(E) + 0.5 * P,
-    U = 0;
-  for (let E = 0; E < a; E++) U += y(E);
-  let F = Math.min(a, i ? L * Oe : L),
-    I = U / F,
-    C = [],
+  let v = Math.min(u.size, a, c),
+    P = (S > 0 ? w * x * S : l * p) * r.channels * Math.max(1, r.bits_per_sample / 8),
+    I = E => h(E) + 0.5 * P,
+    y = 0;
+  for (let E = 0; E < a; E++) y += I(E);
+  let R = Math.min(a, i ? v * je : v),
+    k = y / R,
+    U = [],
     N = 0;
-  for (let E = 0; E < F && N < a; E++) {
+  for (let E = 0; E < R && N < a; E++) {
     let J = 0,
-      k = N,
-      V = a - (F - E - 1);
-    for (; k < V && (J < I || k === N);) ((J += y(k)), k++);
-    (E === F - 1 && (k = a), C.push({ first: N, last: k }), (N = k));
+      T = N,
+      $ = a - (R - E - 1);
+    for (; T < $ && (J < k || T === N);) ((J += I(T)), T++);
+    (E === R - 1 && (T = a), U.push({ first: N, last: T }), (N = T));
   }
   if (i) {
-    for (let E = 0; E < b.length; E++) if (h[E] + b[E] > i.total) return null;
+    for (let E = 0; E < b.length; E++) if (d[E] + b[E] > i.total) return null;
   }
-  let j = $e(r.bits_per_sample, r.sample_format),
-    K = Number(r.compression) === 7 ? r.jpeg_tables : null,
-    ce = Number(r.orientation || 1),
-    oe =
-      Number(r.compression) === 7 && T?.photometric_interpretation === 6
+  let W = Ge(r.bits_per_sample, r.sample_format),
+    Z = Number(r.compression) === 7 ? r.jpeg_tables : null,
+    te = Number(r.orientation || 1),
+    H =
+      Number(r.compression) === 7 && L?.photometric_interpretation === 6
         ? 2
-        : (T?.photometric_interpretation ?? 1),
-    R = f > 1 && !(ce >= 5 && ce <= 8) && !ye(f, oe, r.sample_format, r.bits_per_sample),
-    $ = {
+        : (L?.photometric_interpretation ?? 1),
+    C = f > 1 && !(te >= 5 && te <= 8) && !we(f, H, r.sample_format, r.bits_per_sample),
+    Q = {
       width: l,
       height: m,
       channels: r.channels,
@@ -1522,94 +1561,98 @@ async function He(e, o, t, r, s, i, n) {
       littleEndian: r.little_endian,
       planarConfiguration: r.planar_configuration || 1,
       orientation: r.orientation || 1,
-      tileWidth: M,
+      tileWidth: x,
       tileLength: S,
-      blocksAcross: _,
-      lercAdditionalCompression: x,
+      blocksAcross: w,
+      lercAdditionalCompression: M,
       photometricInterpretation: r.photometric_interpretation || 1,
-      planes: R,
+      planes: C,
     },
-    z = performance.now(),
-    Z = 0,
-    ie = C.map(async (E, J) => {
-      let k = E.first * w,
-        V = E.last * w,
-        W = e;
+    D = performance.now(),
+    V = 0,
+    ae = U.map(async (E, J) => {
+      let T = E.first * A,
+        $ = E.last * A,
+        z = e;
       if (i) {
-        let O = 0;
-        for (let re = k; re < V; re++) O = Math.max(O, h[re] + b[re]);
-        if ((await i.whenAvailable(O), (W = i.bytes), W.byteLength === 0))
+        let j = 0;
+        for (let ie = T; ie < $; ie++) j = Math.max(j, d[ie] + b[ie]);
+        if ((await i.whenAvailable(j), (z = i.bytes), z.byteLength === 0))
           throw new Error('stream bytes were released');
       }
-      let { blob: X, rangeCounts: D } = Ee(W, h, b, k, V, K);
+      let { blob: K, rangeCounts: O } = Te(z, d, b, T, $, Z);
       return (
-        ++Z === C.length && n?.(),
+        ++V === U.length && n?.(),
         u.run(
-          { raw: !!j, blob: X.buffer, counts: D.buffer, firstStrip: E.first, ...$ },
-          [X.buffer, D.buffer],
+          { raw: !!W, blob: K.buffer, counts: O.buffer, firstStrip: E.first, ...Q },
+          [K.buffer, O.buffer],
           J
         )
       );
     }),
-    q = Number(r.orientation || 1),
-    ee = q >= 5 && q <= 8,
-    Y = ee ? m : l,
-    G = ee ? l : m,
-    Q = Y * G * f,
-    H = j === 'u8' ? new Uint8Array(Q) : j === 'u16' ? new Uint16Array(Q) : new Float32Array(Q),
-    Ye = Y * G,
-    te = R ? Array.from({ length: f }, () => new H.constructor(Ye)) : void 0;
-  if (Z === C.length && H.byteLength >= me && Number(r.compression) !== 1) {
+    re = Number(r.orientation || 1),
+    ne = re >= 5 && re <= 8,
+    Y = ne ? m : l,
+    q = ne ? l : m,
+    ee = Y * q * f,
+    X = W === 'u8' ? new Uint8Array(ee) : W === 'u16' ? new Uint16Array(ee) : new Float32Array(ee),
+    Xe = Y * q,
+    oe = C ? Array.from({ length: f }, () => new X.constructor(Xe)) : void 0;
+  if (V === U.length && X.byteLength >= he && Number(r.compression) !== 1) {
     let E = performance.now();
-    if ((ae(H), te)) for (let J of te) ae(J);
-    A.push({ name: 'strip-prefault', durationMs: performance.now() - E });
+    if ((ue(X), oe)) for (let J of oe) ue(J);
+    _.push({ name: 'strip-prefault', durationMs: performance.now() - E });
   }
-  let Te = [],
+  let Ue = [],
     ke = !1,
-    he = 0;
-  if (Z < C.length && !ee && H.byteLength >= me && Number(r.compression) !== 1) {
-    let E = 4194304 / H.BYTES_PER_ELEMENT,
-      J = [H, ...(te || [])];
+    de = 0;
+  if (V < U.length && !ne && X.byteLength >= he && Number(r.compression) !== 1) {
+    let E = 4194304 / X.BYTES_PER_ELEMENT,
+      J = [X, ...(oe || [])];
     (async () => {
-      for (let k of J) {
-        let V = k === H ? 1 : f;
-        for (let W = 0; W < k.length && !ke; W += E) {
-          let X = Math.min(k.length, W + E);
-          if (!Te.some(([D, O]) => D < X * V && O > W * V)) {
-            let D = performance.now();
-            (ae(k.subarray(W, X)), (he += performance.now() - D));
+      for (let T of J) {
+        let $ = T === X ? 1 : f;
+        for (let z = 0; z < T.length && !ke; z += E) {
+          let K = Math.min(T.length, z + E);
+          if (!Ue.some(([O, j]) => O < K * $ && j > z * $)) {
+            let O = performance.now();
+            (ue(T.subarray(z, K)), (de += performance.now() - O));
           }
-          await new Promise(D => setTimeout(D, 0));
+          await new Promise(O => setTimeout(O, 0));
         }
       }
     })();
   }
-  let de = 1 / 0,
-    pe = -1 / 0,
-    Ue = 0,
-    be = 0;
+  let pe = 1 / 0,
+    be = -1 / 0,
+    Fe = 0,
+    ye = 0;
   try {
     await Promise.all(
-      ie.map(async (E, J) => {
-        let k = await E,
-          V = performance.now();
-        if (((be = Math.max(be, Number(k.ms) || 0)), k.transposed)) {
-          let W = Number(k.bandWidth),
-            X = Number(k.destinationStart);
-          for (let D = 0; D < G; D++) {
-            let O = D * W * f,
-              re = (D * Y + X) * f;
-            H.set(k.samples.subarray(O, O + W * f), re);
+      ae.map(async (E, J) => {
+        let T = await E,
+          $ = performance.now();
+        if (((ye = Math.max(ye, Number(T.ms) || 0)), T.transposed)) {
+          let z = Number(T.bandWidth),
+            K = Number(T.destinationStart);
+          for (let O = 0; O < q; O++) {
+            let j = O * z * f,
+              ie = (O * Y + K) * f;
+            X.set(T.samples.subarray(j, j + z * f), ie);
           }
         } else {
-          let W = Number(k.destinationStart) * l * f;
-          if ((Te.push([W, W + k.samples.length]), H.set(k.samples, W), te)) {
-            let X = k.samples.length / f,
-              D = Number(k.destinationStart) * l;
-            for (let O = 0; O < f; O++) te[O].set(k.planes.subarray(O * X, (O + 1) * X), D);
+          let z = Number(T.destinationStart) * l * f;
+          if ((Ue.push([z, z + T.samples.length]), X.set(T.samples, z), oe)) {
+            let K = T.samples.length / f,
+              O = Number(T.destinationStart) * l;
+            for (let j = 0; j < f; j++) oe[j].set(T.planes.subarray(j * K, (j + 1) * K), O);
           }
         }
-        ((Ue += performance.now() - V), k.min < de && (de = k.min), k.max > pe && (pe = k.max));
+        (G(T.samples),
+          G(T.planes),
+          (Fe += performance.now() - $),
+          T.min < pe && (pe = T.min),
+          T.max > be && (be = T.max));
       })
     );
   } catch (E) {
@@ -1618,20 +1661,20 @@ async function He(e, o, t, r, s, i, n) {
     ke = !0;
   }
   return (
-    he > 0 && A.push({ name: 'strip-prefault-streamed', durationMs: he }),
-    A.push({ name: 'strip-workers', durationMs: performance.now() - z }),
-    A.push({ name: 'strip-slowest-worker', durationMs: be }),
-    A.push({ name: 'strip-assemble', durationMs: Ue }),
-    q !== 1 && A.push({ name: 'orientation-fused', durationMs: 0 }),
-    H.byteLength >= 64 * 1024 * 1024 &&
+    de > 0 && _.push({ name: 'strip-prefault-streamed', durationMs: de }),
+    _.push({ name: 'strip-workers', durationMs: performance.now() - D }),
+    _.push({ name: 'strip-slowest-worker', durationMs: ye }),
+    _.push({ name: 'strip-assemble', durationMs: Fe }),
+    re !== 1 && _.push({ name: 'orientation-fused', durationMs: 0 }),
+    X.byteLength >= 64 * 1024 * 1024 &&
       u.retire() &&
-      A.push({ name: 'strip-pool-retired', durationMs: 0 }),
+      _.push({ name: 'strip-pool-retired', durationMs: 0 }),
     {
-      tileWidth: M,
+      tileWidth: x,
       tileLength: S,
-      tileCount: M > 0 ? b.length : 0,
+      tileCount: x > 0 ? b.length : 0,
       width: Y,
-      height: G,
+      height: q,
       channels: f,
       bitsPerSample: r.bits_per_sample,
       sampleFormat: r.sample_format,
@@ -1640,38 +1683,38 @@ async function He(e, o, t, r, s, i, n) {
       planarConfiguration: r.planar_configuration || 1,
       rowsPerStrip: p,
       stripCount: a,
-      photometricInterpretation: oe,
-      pageCount: T?.page_count ?? 1,
-      allTagsJson: T?.all_tags_json ?? '[]',
-      omeXml: T?.ome_xml || void 0,
-      geoJson: T?.geo_json || void 0,
-      pageDirectoryJson: T?.page_directory_json || void 0,
-      data: H,
-      planes: te,
-      min: de,
-      max: pe,
-      workers: C.length,
-      timings: A,
+      photometricInterpretation: H,
+      pageCount: L?.page_count ?? 1,
+      allTagsJson: L?.all_tags_json ?? '[]',
+      omeXml: L?.ome_xml || void 0,
+      geoJson: L?.geo_json || void 0,
+      pageDirectoryJson: L?.page_directory_json || void 0,
+      data: X,
+      planes: oe,
+      min: pe,
+      max: be,
+      workers: U.length,
+      timings: _,
     }
   );
 }
 export {
-  ye as a,
-  ne as b,
-  Ke as c,
-  lt as d,
-  ut as e,
-  _t as f,
-  gt as g,
-  At as h,
-  Pt as i,
-  et as j,
-  ot as k,
-  Se as l,
-  xt as m,
-  Mt as n,
-  St as o,
-  Ee as p,
-  Et as q,
-  it as r,
+  we as a,
+  se as b,
+  Ze as c,
+  ft as d,
+  mt as e,
+  xt as f,
+  Mt as g,
+  St as h,
+  Et as i,
+  tt as j,
+  it as k,
+  Ee as l,
+  Tt as m,
+  Ut as n,
+  kt as o,
+  Te as p,
+  Ft as q,
+  st as r,
 };

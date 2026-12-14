@@ -1,7 +1,7 @@
-import { o as v } from './chunk-WWVUOK6O.js';
-import { a as N, c as k } from './chunk-5TRNP7PM.js';
+import { a as k, c as v } from './chunk-2MVLLTBA.js';
 import './chunk-LPBIDKCP.js';
-import './chunk-XRCIYAHC.js';
+import { q as N } from './chunk-KEGJ7EXG.js';
+import './chunk-HFSYDZK7.js';
 import {
   E as b,
   H as A,
@@ -13,14 +13,15 @@ import {
   v as w,
   w as _,
   x,
-} from './chunk-XF3YXZL7.js';
+} from './chunk-MFXQO4YT.js';
 import './chunk-QXUMA2UH.js';
-import './chunk-63O3EI5O.js';
-import './chunk-5WRMZNTB.js';
-import './chunk-MKBZVUTJ.js';
+import './chunk-KINXML5M.js';
+import './chunk-7IQSHGC6.js';
+import './chunk-QCRRPQ6Z.js';
+import './chunk-3IZB25PJ.js';
+import './chunk-FNCECGTO.js';
 import './chunk-7YTLNMHE.js';
-import './chunk-KAAK36HW.js';
-import './chunk-BTVPTV4Y.js';
+import './chunk-AMCIKVG7.js';
 var L = class {
   constructor(e, a) {
     this.config = { formatLabel: 'NPY/NPZ' };
@@ -93,7 +94,7 @@ var L = class {
         o = this._rangedFile?.src === e ? this._rangedFile : void 0,
         g = o?.bytesRead || 0;
       try {
-        let u = o || (await k.openArray(e, m, t));
+        let u = o || (await v.openArray(e, m, t));
         if (
           u &&
           (await this.decodeWorker.start(),
@@ -110,7 +111,7 @@ var L = class {
           );
         }
       } catch (u) {
-        if (t?.aborted || !(u instanceof N)) throw u;
+        if (t?.aborted || !(u instanceof k)) throw u;
       }
     }
     let n = await b.takeSpeculativeDecode(e, t, 'npy'),
@@ -127,7 +128,7 @@ var L = class {
     try {
       l = n?.ok
         ? n.result
-        : await b.decodeWithFallback(this.decodeWorker, 'npy', r, e, t, (m, o) => v(m, o), h);
+        : await b.decodeWithFallback(this.decodeWorker, 'npy', r, e, t, (m, o) => N(m, o), h);
     } catch (m) {
       throw ((this._workerCachedSource = ''), m);
     }

@@ -1,7 +1,7 @@
-import { a as l } from './chunk-37SP4SNO.js';
-import { c as g } from './chunk-5TRNP7PM.js';
-import { E as m, a as d, j as h } from './chunk-XF3YXZL7.js';
-var f = class extends l {
+import { a as g } from './chunk-MHVHS6X2.js';
+import { c as l } from './chunk-2MVLLTBA.js';
+import { E as m, a as d, j as h } from './chunk-MFXQO4YT.js';
+var u = class extends g {
   constructor(e, i, t) {
     super(e, i);
     this.metadata = {};
@@ -87,7 +87,7 @@ var f = class extends l {
         o,
         e,
         t,
-        (r, u) => this.config.parse(r, u),
+        (r, f) => this.config.parse(r, f),
         c
       );
     } catch (r) {
@@ -100,7 +100,7 @@ var f = class extends l {
       a = this.decodeWorker,
       n = a.whenBooting?.();
     if ((n && (await n), !a.canDecode(`${this.config.ranged}-ranged`))) return null;
-    this._rangedTried !== e && ((this._rangedTried = e), (this._rangedFile = await g.open(e, t)));
+    this._rangedTried !== e && ((this._rangedTried = e), (this._rangedFile = await l.open(e, t)));
     let o = this._rangedFile;
     if (!o) return null;
     let c = performance.now(),
@@ -177,6 +177,13 @@ var f = class extends l {
       },
     });
   }
+  _displayMirror(e, i) {
+    if (this.metadata?.photometric !== 'MONOCHROME1') return null;
+    let t = this.settingsManager.settings.displayColormap;
+    return (t && t !== 'none') || !Number.isFinite(e) || !Number.isFinite(i) || i <= e
+      ? null
+      : { pivot: e + i, isFloat: this.numericDomain.sampleFormat === 3 };
+  }
   renderWithSettings(e = {}) {
     if (!this._lastRaw) return null;
     let { width: i, height: t, data: a, channels: n } = this._lastRaw;
@@ -189,4 +196,4 @@ var f = class extends l {
     return super.performDeferredRender(this._withNumericDomain(e));
   }
 };
-export { f as a };
+export { u as a };

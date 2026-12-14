@@ -1,240 +1,5 @@
-let wasm;
+/* @ts-self-types="./jxl_wasm.d.ts" */
 
-let cachedUint8ArrayMemory0 = null;
-
-function getUint8ArrayMemory0() {
-  if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
-    cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
-  }
-  return cachedUint8ArrayMemory0;
-}
-
-let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
-
-cachedTextDecoder.decode();
-
-const MAX_SAFARI_DECODE_BYTES = 2146435072;
-let numBytesDecoded = 0;
-function decodeText(ptr, len) {
-  numBytesDecoded += len;
-  if (numBytesDecoded >= MAX_SAFARI_DECODE_BYTES) {
-    cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
-    cachedTextDecoder.decode();
-    numBytesDecoded = len;
-  }
-  return cachedTextDecoder.decode(getUint8ArrayMemory0().subarray(ptr, ptr + len));
-}
-
-function getStringFromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return decodeText(ptr, len);
-}
-
-let WASM_VECTOR_LEN = 0;
-
-const cachedTextEncoder = new TextEncoder();
-
-if (!('encodeInto' in cachedTextEncoder)) {
-  cachedTextEncoder.encodeInto = function (arg, view) {
-    const buf = cachedTextEncoder.encode(arg);
-    view.set(buf);
-    return {
-      read: arg.length,
-      written: buf.length,
-    };
-  };
-}
-
-function passStringToWasm0(arg, malloc, realloc) {
-  if (realloc === undefined) {
-    const buf = cachedTextEncoder.encode(arg);
-    const ptr = malloc(buf.length, 1) >>> 0;
-    getUint8ArrayMemory0()
-      .subarray(ptr, ptr + buf.length)
-      .set(buf);
-    WASM_VECTOR_LEN = buf.length;
-    return ptr;
-  }
-
-  let len = arg.length;
-  let ptr = malloc(len, 1) >>> 0;
-
-  const mem = getUint8ArrayMemory0();
-
-  let offset = 0;
-
-  for (; offset < len; offset++) {
-    const code = arg.charCodeAt(offset);
-    if (code > 0x7f) break;
-    mem[ptr + offset] = code;
-  }
-
-  if (offset !== len) {
-    if (offset !== 0) {
-      arg = arg.slice(offset);
-    }
-    ptr = realloc(ptr, len, (len = offset + arg.length * 3), 1) >>> 0;
-    const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
-    const ret = cachedTextEncoder.encodeInto(arg, view);
-
-    offset += ret.written;
-    ptr = realloc(ptr, len, offset, 1) >>> 0;
-  }
-
-  WASM_VECTOR_LEN = offset;
-  return ptr;
-}
-
-let cachedDataViewMemory0 = null;
-
-function getDataViewMemory0() {
-  if (
-    cachedDataViewMemory0 === null ||
-    cachedDataViewMemory0.buffer.detached === true ||
-    (cachedDataViewMemory0.buffer.detached === undefined &&
-      cachedDataViewMemory0.buffer !== wasm.memory.buffer)
-  ) {
-    cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
-  }
-  return cachedDataViewMemory0;
-}
-
-function passArray8ToWasm0(arg, malloc) {
-  const ptr = malloc(arg.length * 1, 1) >>> 0;
-  getUint8ArrayMemory0().set(arg, ptr / 1);
-  WASM_VECTOR_LEN = arg.length;
-  return ptr;
-}
-
-function takeFromExternrefTable0(idx) {
-  const value = wasm.__wbindgen_externrefs.get(idx);
-  wasm.__externref_table_dealloc(idx);
-  return value;
-}
-/**
- * @param {Uint8Array} data
- * @returns {JxlDecoded}
- */
-export function decode_jxl_fast(data) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_jxl_fast(ptr0, len0);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return JxlDecoded.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @param {number} frame_index
- * @returns {JxlDecoded}
- */
-export function decode_dicom_fast(data, frame_index) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_dicom_fast(ptr0, len0, frame_index);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return JxlDecoded.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @returns {TiffResult}
- */
-export function decode_tiff(data) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff(ptr0, len0);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return TiffResult.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @returns {TiffResult}
- */
-export function decode_tiff_fast(data) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff_fast(ptr0, len0);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return TiffResult.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @param {number} page_index
- * @returns {TiffResult}
- */
-export function decode_tiff_page(data, page_index) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff_page(ptr0, len0, page_index);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return TiffResult.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @param {number} page_index
- * @returns {TiffResult}
- */
-export function decode_tiff_page_fast(data, page_index) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.decode_tiff_page_fast(ptr0, len0, page_index);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return TiffResult.__wrap(ret[0]);
-}
-
-/**
- * @param {Uint8Array} data
- * @returns {number}
- */
-export function tiff_page_count(data) {
-  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-  const len0 = WASM_VECTOR_LEN;
-  const ret = wasm.tiff_page_count(ptr0, len0);
-  if (ret[2]) {
-    throw takeFromExternrefTable0(ret[1]);
-  }
-  return ret[0] >>> 0;
-}
-
-let cachedFloat32ArrayMemory0 = null;
-
-function getFloat32ArrayMemory0() {
-  if (cachedFloat32ArrayMemory0 === null || cachedFloat32ArrayMemory0.byteLength === 0) {
-    cachedFloat32ArrayMemory0 = new Float32Array(wasm.memory.buffer);
-  }
-  return cachedFloat32ArrayMemory0;
-}
-
-function getArrayF32FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
-}
-
-function getArrayU8FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
-}
-
-const JxlDecodedFinalization =
-  typeof FinalizationRegistry === 'undefined'
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_jxldecoded_free(ptr >>> 0, 1));
 /**
  * The decoded image, shaped so `assembleDecoded` in
  * `media/modules/wasm-decoders.ts` can read it unchanged.
@@ -248,131 +13,26 @@ const JxlDecodedFinalization =
  */
 export class JxlDecoded {
   static __wrap(ptr) {
-    ptr = ptr >>> 0;
     const obj = Object.create(JxlDecoded.prototype);
     obj.__wbg_ptr = ptr;
     JxlDecodedFinalization.register(obj, obj.__wbg_ptr, obj);
     return obj;
   }
-
   __destroy_into_raw() {
     const ptr = this.__wbg_ptr;
     this.__wbg_ptr = 0;
     JxlDecodedFinalization.unregister(this);
     return ptr;
   }
-
   free() {
     const ptr = this.__destroy_into_raw();
     wasm.__wbg_jxldecoded_free(ptr, 0);
-  }
-  /**
-   * Always 0 (f32) — see the note on the struct.
-   * @returns {number}
-   */
-  get sample_kind() {
-    const ret = wasm.jxldecoded_sample_kind(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get valid_count() {
-    const ret = wasm.jxldecoded_valid_count(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * @returns {string}
-   */
-  get format_label() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const ret = wasm.jxldecoded_format_label(this.__wbg_ptr);
-      deferred1_0 = ret[0];
-      deferred1_1 = ret[1];
-      return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * @returns {string}
-   */
-  get metadata_json() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const ret = wasm.jxldecoded_metadata_json(this.__wbg_ptr);
-      deferred1_0 = ret[0];
-      deferred1_1 = ret[1];
-      return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * @returns {number}
-   */
-  get sample_format() {
-    const ret = wasm.jxldecoded_sample_format(this.__wbg_ptr);
-    return ret >>> 0;
   }
   /**
    * @returns {number}
    */
   get bits_per_sample() {
     const ret = wasm.jxldecoded_bits_per_sample(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get non_finite_count() {
-    const ret = wasm.jxldecoded_non_finite_count(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * ONE-SHOT, exactly like the main module's `take_data_as_f32`: the samples
-   * are moved out, and a second call throws.
-   * @returns {Float32Array}
-   */
-  take_data_as_f32() {
-    const ret = wasm.jxldecoded_take_data_as_f32(this.__wbg_ptr);
-    if (ret[3]) {
-      throw takeFromExternrefTable0(ret[2]);
-    }
-    var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v1;
-  }
-  /**
-   * @returns {string}
-   */
-  get source_numeric_type() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const ret = wasm.jxldecoded_source_numeric_type(this.__wbg_ptr);
-      deferred1_0 = ret[0];
-      deferred1_1 = ret[1];
-      return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * @returns {number}
-   */
-  get width() {
-    const ret = wasm.jxldecoded_width(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get height() {
-    const ret = wasm.jxldecoded_height(this.__wbg_ptr);
     return ret >>> 0;
   }
   /**
@@ -404,6 +64,94 @@ export class JxlDecoded {
     return ret;
   }
   /**
+   * @returns {string}
+   */
+  get format_label() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+      const ret = wasm.jxldecoded_format_label(this.__wbg_ptr);
+      deferred1_0 = ret[0];
+      deferred1_1 = ret[1];
+      return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+  }
+  /**
+   * @returns {number}
+   */
+  get height() {
+    const ret = wasm.jxldecoded_height(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {string}
+   */
+  get metadata_json() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+      const ret = wasm.jxldecoded_metadata_json(this.__wbg_ptr);
+      deferred1_0 = ret[0];
+      deferred1_1 = ret[1];
+      return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+  }
+  /**
+   * @returns {number}
+   */
+  get non_finite_count() {
+    const ret = wasm.jxldecoded_non_finite_count(this.__wbg_ptr);
+    return ret;
+  }
+  /**
+   * @returns {number}
+   */
+  get sample_format() {
+    const ret = wasm.jxldecoded_sample_format(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * Always 0 (f32) — see the note on the struct.
+   * @returns {number}
+   */
+  get sample_kind() {
+    const ret = wasm.jxldecoded_sample_kind(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {string}
+   */
+  get source_numeric_type() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+      const ret = wasm.jxldecoded_source_numeric_type(this.__wbg_ptr);
+      deferred1_0 = ret[0];
+      deferred1_1 = ret[1];
+      return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+  }
+  /**
+   * ONE-SHOT, exactly like the main module's `take_data_as_f32`: the samples
+   * are moved out, and a second call throws.
+   * @returns {Float32Array}
+   */
+  take_data_as_f32() {
+    const ret = wasm.jxldecoded_take_data_as_f32(this.__wbg_ptr);
+    if (ret[3]) {
+      throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v1;
+  }
+  /**
    * @returns {number}
    */
   get type_max() {
@@ -417,78 +165,43 @@ export class JxlDecoded {
     const ret = wasm.jxldecoded_type_min(this.__wbg_ptr);
     return ret;
   }
+  /**
+   * @returns {number}
+   */
+  get valid_count() {
+    const ret = wasm.jxldecoded_valid_count(this.__wbg_ptr);
+    return ret;
+  }
+  /**
+   * @returns {number}
+   */
+  get width() {
+    const ret = wasm.jxldecoded_width(this.__wbg_ptr);
+    return ret >>> 0;
+  }
 }
 if (Symbol.dispose) JxlDecoded.prototype[Symbol.dispose] = JxlDecoded.prototype.free;
 
-const TiffResultFinalization =
-  typeof FinalizationRegistry === 'undefined'
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_tiffresult_free(ptr >>> 0, 1));
 /**
  * TIFF result contract mirrored from the main adapter. Keeping the container
  * whole preserves orientation, tags, page navigation, and OME/Geo metadata.
  */
 export class TiffResult {
   static __wrap(ptr) {
-    ptr = ptr >>> 0;
     const obj = Object.create(TiffResult.prototype);
     obj.__wbg_ptr = ptr;
     TiffResultFinalization.register(obj, obj.__wbg_ptr, obj);
     return obj;
   }
-
   __destroy_into_raw() {
     const ptr = this.__wbg_ptr;
     this.__wbg_ptr = 0;
     TiffResultFinalization.unregister(this);
     return ptr;
   }
-
   free() {
     const ptr = this.__destroy_into_raw();
     wasm.__wbg_tiffresult_free(ptr, 0);
-  }
-  /**
-   * @returns {number}
-   */
-  get tile_count() {
-    const ret = wasm.tiffresult_tile_count(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get tile_width() {
-    const ret = wasm.tiffresult_tile_width(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get compression() {
-    const ret = wasm.tiffresult_compression(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get sample_kind() {
-    const ret = wasm.tiffresult_sample_kind(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get strip_count() {
-    const ret = wasm.tiffresult_strip_count(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get tile_length() {
-    const ret = wasm.tiffresult_tile_length(this.__wbg_ptr);
-    return ret >>> 0;
   }
   /**
    * @returns {string}
@@ -506,6 +219,34 @@ export class TiffResult {
     }
   }
   /**
+   * @returns {number}
+   */
+  get bits_per_sample() {
+    const ret = wasm.tiffresult_bits_per_sample(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get channels() {
+    const ret = wasm.tiffresult_channels(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get compression() {
+    const ret = wasm.tiffresult_compression(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get data_len() {
+    const ret = wasm.tiffresult_data_len(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
    * @returns {boolean}
    */
   get direct_decode() {
@@ -513,25 +254,19 @@ export class TiffResult {
     return ret !== 0;
   }
   /**
-   * @returns {number}
+   * @returns {string}
    */
-  get sample_format() {
-    const ret = wasm.tiffresult_sample_format(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get rows_per_strip() {
-    const ret = wasm.tiffresult_rows_per_strip(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get bits_per_sample() {
-    const ret = wasm.tiffresult_bits_per_sample(this.__wbg_ptr);
-    return ret >>> 0;
+  get geo_json() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+      const ret = wasm.tiffresult_geo_json(this.__wbg_ptr);
+      deferred1_0 = ret[0];
+      deferred1_1 = ret[1];
+      return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
   }
   /**
    * @returns {Float32Array}
@@ -543,22 +278,40 @@ export class TiffResult {
     return v1;
   }
   /**
-   * @returns {Uint8Array}
+   * @returns {number}
    */
-  take_data_as_u8() {
-    const ret = wasm.tiffresult_take_data_as_u8(this.__wbg_ptr);
-    var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v1;
+  get height() {
+    const ret = wasm.tiffresult_height(this.__wbg_ptr);
+    return ret >>> 0;
   }
   /**
-   * @returns {Float32Array}
+   * @returns {number}
    */
-  take_data_as_f32() {
-    const ret = wasm.tiffresult_take_data_as_f32(this.__wbg_ptr);
-    var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v1;
+  get max_value() {
+    const ret = wasm.tiffresult_max_value(this.__wbg_ptr);
+    return ret;
+  }
+  /**
+   * @returns {number}
+   */
+  get min_value() {
+    const ret = wasm.tiffresult_min_value(this.__wbg_ptr);
+    return ret;
+  }
+  /**
+   * @returns {string}
+   */
+  get ome_xml() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+      const ret = wasm.tiffresult_ome_xml(this.__wbg_ptr);
+      deferred1_0 = ret[0];
+      deferred1_1 = ret[1];
+      return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
   }
   /**
    * @returns {string}
@@ -578,8 +331,43 @@ export class TiffResult {
   /**
    * @returns {number}
    */
+  get photometric_interpretation() {
+    const ret = wasm.tiffresult_photometric_interpretation(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
   get planar_configuration() {
     const ret = wasm.tiffresult_planar_configuration(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get predictor() {
+    const ret = wasm.tiffresult_predictor(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get rows_per_strip() {
+    const ret = wasm.tiffresult_rows_per_strip(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get sample_format() {
+    const ret = wasm.tiffresult_sample_format(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get sample_kind() {
+    const ret = wasm.tiffresult_sample_kind(this.__wbg_ptr);
     return ret >>> 0;
   }
   /**
@@ -599,8 +387,47 @@ export class TiffResult {
   /**
    * @returns {number}
    */
-  get photometric_interpretation() {
-    const ret = wasm.tiffresult_photometric_interpretation(this.__wbg_ptr);
+  get strip_count() {
+    const ret = wasm.tiffresult_strip_count(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {Float32Array}
+   */
+  take_data_as_f32() {
+    const ret = wasm.tiffresult_take_data_as_f32(this.__wbg_ptr);
+    var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v1;
+  }
+  /**
+   * @returns {Uint8Array}
+   */
+  take_data_as_u8() {
+    const ret = wasm.tiffresult_take_data_as_u8(this.__wbg_ptr);
+    var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v1;
+  }
+  /**
+   * @returns {number}
+   */
+  get tile_count() {
+    const ret = wasm.tiffresult_tile_count(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get tile_length() {
+    const ret = wasm.tiffresult_tile_length(this.__wbg_ptr);
+    return ret >>> 0;
+  }
+  /**
+   * @returns {number}
+   */
+  get tile_width() {
+    const ret = wasm.tiffresult_tile_width(this.__wbg_ptr);
     return ret >>> 0;
   }
   /**
@@ -610,90 +437,323 @@ export class TiffResult {
     const ret = wasm.tiffresult_width(this.__wbg_ptr);
     return ret >>> 0;
   }
-  /**
-   * @returns {number}
-   */
-  get height() {
-    const ret = wasm.tiffresult_height(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {string}
-   */
-  get ome_xml() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const ret = wasm.tiffresult_ome_xml(this.__wbg_ptr);
-      deferred1_0 = ret[0];
-      deferred1_1 = ret[1];
-      return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * @returns {number}
-   */
-  get channels() {
-    const ret = wasm.tiffresult_channels(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {number}
-   */
-  get data_len() {
-    const ret = wasm.tiffresult_data_len(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @returns {string}
-   */
-  get geo_json() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const ret = wasm.tiffresult_geo_json(this.__wbg_ptr);
-      deferred1_0 = ret[0];
-      deferred1_1 = ret[1];
-      return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-      wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * @returns {number}
-   */
-  get max_value() {
-    const ret = wasm.jxldecoded_data_max(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * @returns {number}
-   */
-  get min_value() {
-    const ret = wasm.jxldecoded_data_min(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * @returns {number}
-   */
-  get predictor() {
-    const ret = wasm.tiffresult_predictor(this.__wbg_ptr);
-    return ret >>> 0;
-  }
 }
 if (Symbol.dispose) TiffResult.prototype[Symbol.dispose] = TiffResult.prototype.free;
 
-const EXPECTED_RESPONSE_TYPES = new Set(['basic', 'cors', 'default']);
+/**
+ * @param {Uint8Array | number[]} data
+ * @param {number} frame_index
+ * @returns {JxlDecoded}
+ */
+export function decode_dicom_fast(data, frame_index) {
+  const val2 = +frame_index;
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_dicom_fast(ptr0, len0, val2);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return JxlDecoded.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {JxlDecoded}
+ */
+export function decode_jxl_fast(data) {
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_jxl_fast(ptr0, len0);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return JxlDecoded.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {TiffResult}
+ */
+export function decode_tiff(data) {
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_tiff(ptr0, len0);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return TiffResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {TiffResult}
+ */
+export function decode_tiff_fast(data) {
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_tiff_fast(ptr0, len0);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return TiffResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @param {number} page_index
+ * @returns {TiffResult}
+ */
+export function decode_tiff_page(data, page_index) {
+  const val2 = +page_index;
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_tiff_page(ptr0, len0, val2);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return TiffResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @param {number} page_index
+ * @returns {TiffResult}
+ */
+export function decode_tiff_page_fast(data, page_index) {
+  const val2 = +page_index;
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.decode_tiff_page_fast(ptr0, len0, val2);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return TiffResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} data
+ * @returns {number}
+ */
+export function tiff_page_count(data) {
+  const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+  const len0 = WASM_VECTOR_LEN;
+  const ret = wasm.tiff_page_count(ptr0, len0);
+  if (ret[2]) {
+    throw takeFromExternrefTable0(ret[1]);
+  }
+  return ret[0] >>> 0;
+}
+function __wbg_get_imports() {
+  const import0 = {
+    __proto__: null,
+    __wbg___wbindgen_throw_4c88d8bf264fd984: function (arg0, arg1) {
+      throw new Error(getStringFromWasm0(arg0, arg1));
+    },
+    __wbg_error_757e9472f8410341: function (arg0, arg1) {
+      let deferred0_0;
+      let deferred0_1;
+      try {
+        deferred0_0 = arg0;
+        deferred0_1 = arg1;
+        console.error(getStringFromWasm0(arg0, arg1));
+      } finally {
+        wasm.__wbindgen_free(deferred0_0, deferred0_1, 1);
+      }
+    },
+    __wbg_new_bb74001155cb8ca8: function () {
+      const ret = new Error();
+      return ret;
+    },
+    __wbg_now_463ac581d2fc7ea3: function () {
+      const ret = Date.now();
+      return ret;
+    },
+    __wbg_stack_575c4e0918581b9c: function (arg0, arg1) {
+      const ret = arg1.stack;
+      const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+      const len1 = WASM_VECTOR_LEN;
+      getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+      getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+    },
+    __wbindgen_generic_0000000000000001: function (arg0, arg1) {
+      // Cast intrinsic for `Ref(String) -> Externref`.
+      const ret = getStringFromWasm0(arg0, arg1);
+      return ret;
+    },
+    __wbindgen_init_externref_table: function () {
+      const table = wasm.__wbindgen_externrefs;
+      table.set(0, undefined);
+      table.set(1024, undefined);
+      table.set(1025, null);
+      table.set(1026, true);
+      table.set(1027, false);
+    },
+  };
+  return {
+    __proto__: null,
+    './jxl_wasm_bg.js': import0,
+  };
+}
+
+const JxlDecodedFinalization =
+  typeof FinalizationRegistry === 'undefined'
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_jxldecoded_free(ptr, 1));
+const TiffResultFinalization =
+  typeof FinalizationRegistry === 'undefined'
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tiffresult_free(ptr, 1));
+
+function getArrayF32FromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
+function getArrayU8FromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+let cachedDataViewMemory0 = null;
+function getDataViewMemory0() {
+  if (
+    cachedDataViewMemory0 === null ||
+    cachedDataViewMemory0.buffer.detached === true ||
+    (cachedDataViewMemory0.buffer.detached === undefined &&
+      cachedDataViewMemory0.buffer !== wasm.memory.buffer)
+  ) {
+    cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
+  }
+  return cachedDataViewMemory0;
+}
+
+let cachedFloat32ArrayMemory0 = null;
+function getFloat32ArrayMemory0() {
+  if (cachedFloat32ArrayMemory0 === null || cachedFloat32ArrayMemory0.byteLength === 0) {
+    cachedFloat32ArrayMemory0 = new Float32Array(wasm.memory.buffer);
+  }
+  return cachedFloat32ArrayMemory0;
+}
+
+function getStringFromWasm0(ptr, len) {
+  ptr = ptr >>> 0;
+  return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+}
+
+let cachedUint8ArrayMemory0 = null;
+function getUint8ArrayMemory0() {
+  if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
+    cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
+  }
+  return cachedUint8ArrayMemory0;
+}
+
+function passArray8ToWasm0(arg, malloc) {
+  const ptr = malloc(arg.length * 1, 1) >>> 0;
+  getUint8ArrayMemory0().set(arg, ptr / 1);
+  WASM_VECTOR_LEN = arg.length;
+  return ptr;
+}
+
+function passStringToWasm0(arg, malloc, realloc) {
+  if (realloc === undefined) {
+    const buf = cachedTextEncoder.encode(arg);
+    const ptr = malloc(buf.length, 1) >>> 0;
+    getUint8ArrayMemory0()
+      .subarray(ptr, ptr + buf.length)
+      .set(buf);
+    WASM_VECTOR_LEN = buf.length;
+    return ptr;
+  }
+
+  let len = arg.length;
+  let ptr = malloc(len, 1) >>> 0;
+
+  const mem = getUint8ArrayMemory0();
+
+  let offset = 0;
+
+  for (; offset < len; offset++) {
+    const code = arg.charCodeAt(offset);
+    if (code > 0x7f) break;
+    mem[ptr + offset] = code;
+  }
+  if (offset !== len) {
+    if (offset !== 0) {
+      arg = arg.slice(offset);
+    }
+    ptr = realloc(ptr, len, (len = offset + arg.length * 3), 1) >>> 0;
+    const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
+    const ret = cachedTextEncoder.encodeInto(arg, view);
+
+    offset += ret.written;
+    ptr = realloc(ptr, len, offset, 1) >>> 0;
+  }
+
+  WASM_VECTOR_LEN = offset;
+  return ptr;
+}
+
+function takeFromExternrefTable0(idx) {
+  const value = wasm.__wbindgen_externrefs.get(idx);
+  wasm.__externref_table_dealloc(idx);
+  return value;
+}
+
+let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+cachedTextDecoder.decode();
+const MAX_SAFARI_DECODE_BYTES = 2146435072;
+let numBytesDecoded = 0;
+function decodeText(bytes) {
+  numBytesDecoded += bytes.length;
+  if (numBytesDecoded >= MAX_SAFARI_DECODE_BYTES) {
+    cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    cachedTextDecoder.decode();
+    numBytesDecoded = bytes.length;
+  }
+  return cachedTextDecoder.decode(bytes);
+}
+
+const cachedTextEncoder = new TextEncoder();
+
+if (!('encodeInto' in cachedTextEncoder)) {
+  cachedTextEncoder.encodeInto = function (arg, view) {
+    const buf = cachedTextEncoder.encode(arg);
+    view.set(buf);
+    return {
+      read: arg.length,
+      written: buf.length,
+    };
+  };
+}
+
+let WASM_VECTOR_LEN = 0;
+
+let wasmModule, wasmInstance, wasm;
+function __wbg_finalize_init(instance, module) {
+  wasmInstance = instance;
+  wasm = instance.exports;
+  wasmModule = module;
+  cachedDataViewMemory0 = null;
+  cachedFloat32ArrayMemory0 = null;
+  cachedUint8ArrayMemory0 = null;
+  wasm.__wbindgen_start();
+  return wasm;
+}
 
 async function __wbg_load(module, imports) {
   if (typeof Response === 'function' && module instanceof Response) {
+    if (!module.ok) {
+      throw new Error(
+        `failed to fetch Wasm: ${module.status} ${module.statusText} fetching '${module.url}'`
+      );
+    }
+
     if (typeof WebAssembly.instantiateStreaming === 'function') {
       try {
         return await WebAssembly.instantiateStreaming(module, imports);
       } catch (e) {
-        const validResponse = module.ok && EXPECTED_RESPONSE_TYPES.has(module.type);
+        const validResponse = expectedResponseType(module.type);
 
         if (validResponse && module.headers.get('Content-Type') !== 'application/wasm') {
           console.warn(
@@ -717,73 +777,22 @@ async function __wbg_load(module, imports) {
       return instance;
     }
   }
-}
 
-function __wbg_get_imports() {
-  const imports = {};
-  imports.wbg = {};
-  imports.wbg.__wbg___wbindgen_throw_b855445ff6a94295 = function (arg0, arg1) {
-    throw new Error(getStringFromWasm0(arg0, arg1));
-  };
-  imports.wbg.__wbg_error_7534b8e9a36f1ab4 = function (arg0, arg1) {
-    let deferred0_0;
-    let deferred0_1;
-    try {
-      deferred0_0 = arg0;
-      deferred0_1 = arg1;
-      console.error(getStringFromWasm0(arg0, arg1));
-    } finally {
-      wasm.__wbindgen_free(deferred0_0, deferred0_1, 1);
+  function expectedResponseType(type) {
+    switch (type) {
+      case 'basic':
+      case 'cors':
+      case 'default':
+        return true;
     }
-  };
-  imports.wbg.__wbg_new_8a6f238a6ece86ea = function () {
-    const ret = new Error();
-    return ret;
-  };
-  imports.wbg.__wbg_now_793306c526e2e3b6 = function () {
-    const ret = Date.now();
-    return ret;
-  };
-  imports.wbg.__wbg_stack_0ed75d68575b0f3c = function (arg0, arg1) {
-    const ret = arg1.stack;
-    const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-    getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-  };
-  imports.wbg.__wbindgen_cast_2241b6af4c4b2941 = function (arg0, arg1) {
-    // Cast intrinsic for `Ref(String) -> Externref`.
-    const ret = getStringFromWasm0(arg0, arg1);
-    return ret;
-  };
-  imports.wbg.__wbindgen_init_externref_table = function () {
-    const table = wasm.__wbindgen_externrefs;
-    const offset = table.grow(4);
-    table.set(0, undefined);
-    table.set(offset + 0, undefined);
-    table.set(offset + 1, null);
-    table.set(offset + 2, true);
-    table.set(offset + 3, false);
-  };
-
-  return imports;
-}
-
-function __wbg_finalize_init(instance, module) {
-  wasm = instance.exports;
-  __wbg_init.__wbindgen_wasm_module = module;
-  cachedDataViewMemory0 = null;
-  cachedFloat32ArrayMemory0 = null;
-  cachedUint8ArrayMemory0 = null;
-
-  wasm.__wbindgen_start();
-  return wasm;
+    return false;
+  }
 }
 
 function initSync(module) {
   if (wasm !== undefined) return wasm;
 
-  if (typeof module !== 'undefined') {
+  if (module !== undefined) {
     if (Object.getPrototypeOf(module) === Object.prototype) {
       ({ module } = module);
     } else {
@@ -792,20 +801,27 @@ function initSync(module) {
   }
 
   const imports = __wbg_get_imports();
-
   if (!(module instanceof WebAssembly.Module)) {
     module = new WebAssembly.Module(module);
   }
-
   const instance = new WebAssembly.Instance(module, imports);
-
   return __wbg_finalize_init(instance, module);
 }
 
+let __wbg_init_promise;
 async function __wbg_init(module_or_path) {
   if (wasm !== undefined) return wasm;
+  if (__wbg_init_promise === undefined) {
+    __wbg_init_promise = __wbg_init_once(module_or_path);
+    __wbg_init_promise.catch(() => {
+      __wbg_init_promise = undefined;
+    });
+  }
+  return __wbg_init_promise;
+}
 
-  if (typeof module_or_path !== 'undefined') {
+async function __wbg_init_once(module_or_path) {
+  if (module_or_path !== undefined) {
     if (Object.getPrototypeOf(module_or_path) === Object.prototype) {
       ({ module_or_path } = module_or_path);
     } else {
@@ -815,7 +831,7 @@ async function __wbg_init(module_or_path) {
     }
   }
 
-  if (typeof module_or_path === 'undefined') {
+  if (module_or_path === undefined) {
     module_or_path = new URL('wasm/jxl-wasm.wasm', import.meta.url);
   }
   const imports = __wbg_get_imports();
@@ -833,5 +849,4 @@ async function __wbg_init(module_or_path) {
   return __wbg_finalize_init(instance, module);
 }
 
-export { initSync };
-export default __wbg_init;
+export { initSync, __wbg_init as default };

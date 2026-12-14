@@ -1,5 +1,5 @@
 import { a as A } from './chunk-LPBIDKCP.js';
-import { e as _ } from './chunk-63O3EI5O.js';
+import { f as _ } from './chunk-KINXML5M.js';
 var l = class extends Error {};
 async function p(h, t, r, n) {
   let e = await fetch(h, { headers: { Range: `bytes=${t}-${t + r - 1}` }, signal: n });
@@ -39,7 +39,7 @@ var x = /\[need-range:(\d+):(\d+)\]/,
     static async openArray(t, r, n) {
       let { source: e, header: o } = _(t) || {},
         a = r === 'npy' ? A : 8 * 1024 * 1024,
-        s = r === 'npy' ? 4096 : 352;
+        s = r === 'npy' ? 4096 : 544;
       if (e && e.size < a) return null;
       let { bytes: i, total: f } = e
         ? { bytes: o && o.length >= s ? o.subarray(0, s) : await e.read(0, s, n), total: e.size }

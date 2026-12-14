@@ -1,9 +1,9 @@
-import { a as b } from './chunk-MUAYKGCU.js';
-var v = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+import { a as U } from './chunk-MUAYKGCU.js';
+var b = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 function S(e) {
   return e === 9 || e === 10 || e === 13 || e === 32;
 }
-function U(e) {
+function v(e) {
   let t = [],
     n = 0;
   for (; t.length < 4;) {
@@ -21,74 +21,74 @@ function U(e) {
   else return null;
   return { tokens: t, rasterOffset: n };
 }
-function M(e, t) {
-  if (!v) return null;
+function E(e, t) {
+  if (!b) return null;
   let n = performance.now(),
     r = new Uint8Array(e);
   if (r.length < 2 || r[0] !== 80 || (r[1] !== 53 && r[1] !== 54)) return null;
-  let f = U(r);
+  let f = v(r);
   if (!f) return null;
-  let { tokens: y, rasterOffset: o } = f,
-    [m, N, g, F] = y;
+  let { tokens: h, rasterOffset: o } = f,
+    [m, F, g, P] = h;
   if (m !== 'P5' && m !== 'P6') return null;
-  let d = Number(N),
+  let p = Number(F),
     l = Number(g),
-    u = Number(F),
+    c = Number(P),
     w = m === 'P6' ? 3 : 1;
   if (
-    !Number.isSafeInteger(d) ||
-    d <= 0 ||
+    !Number.isSafeInteger(p) ||
+    p <= 0 ||
     !Number.isSafeInteger(l) ||
     l <= 0 ||
-    !Number.isInteger(u) ||
-    u < 1 ||
-    u > 65535
+    !Number.isInteger(c) ||
+    c < 1 ||
+    c > 65535
   )
     throw new Error('Invalid NetPBM dimensions or maxval');
-  let c = d * l * w,
-    p = u > 255 ? 2 : 1,
-    a = c * p;
+  let u = p * l * w,
+    y = c > 255 ? 2 : 1,
+    a = u * y;
   if (!Number.isSafeInteger(a) || o + a > e.byteLength)
     throw new Error('Insufficient data for binary PPM/PGM');
   let s;
-  if (p === 1) s = r.subarray(o, o + a);
+  if (y === 1) s = r.subarray(o, o + a);
   else if (t) {
     let i = o % 2 === 0 ? o : 0;
     (i === 0 && r.copyWithin(0, o, o + a),
-      b(r.subarray(i, i + a), 2, t),
-      (s = new Uint16Array(e, i, c)));
+      U(r.subarray(i, i + a), 2, t),
+      (s = new Uint16Array(e, i, u)));
   } else {
     let i = o % 4 === 0 ? o : 0;
     i === 0 && r.copyWithin(0, o, o + a);
-    let x = new Uint32Array(e, i, Math.floor(a / 4));
-    for (let h = 0; h < x.length; h++) {
-      let P = x[h];
-      x[h] = ((P & 16711935) << 8) | ((P & 4278255360) >>> 8);
+    let N = new Uint32Array(e, i, Math.floor(a / 4));
+    for (let d = 0; d < N.length; d++) {
+      let x = N[d];
+      N[d] = ((x & 16711935) << 8) | ((x & 4278255360) >>> 8);
     }
-    if (((s = new Uint16Array(e, i, c)), (c & 1) !== 0)) {
-      let h = c - 1,
-        P = s[h];
-      s[h] = ((P & 255) << 8) | (P >>> 8);
+    if (((s = new Uint16Array(e, i, u)), (u & 1) !== 0)) {
+      let d = u - 1,
+        x = s[d];
+      s[d] = ((x & 255) << 8) | (x >>> 8);
     }
   }
   return {
-    width: d,
+    width: p,
     height: l,
     channels: w,
     data: s,
     numericDomain: {
-      bitsPerSample: u > 255 ? 16 : 8,
+      bitsPerSample: c > 255 ? 16 : 8,
       sampleFormat: 1,
       typeMin: 0,
-      typeMax: u,
-      sourceNumericType: u > 255 ? 'uint16' : 'uint8',
+      typeMax: c,
+      sourceNumericType: c > 255 ? 'uint16' : 'uint8',
     },
     stats: void 0,
     formatLabel: m === 'P6' ? 'PPM (Binary)' : 'PGM (Binary)',
     decodedWith: 'javascript-zero-copy (worker)',
     decodeTimings: [
       {
-        name: t && p === 2 ? 'decode-ppm-wasm-swap' : 'decode-ppm-js-zero-copy',
+        name: t && y === 2 ? 'decode-ppm-wasm-swap' : 'decode-ppm-js-zero-copy',
         durationMs: performance.now() - n,
       },
     ],
@@ -108,41 +108,41 @@ function A(e, t) {
     f
   );
 }
-function E(e) {
-  if (!v) return null;
+function M(e) {
+  if (!b) return null;
   let t = performance.now(),
     n = new Uint8Array(e),
     r = { offset: 0 },
     f = A(n, r);
   for (; !f && r.offset < n.length;) f = A(n, r);
   if (f !== 'PF' && f !== 'Pf') return null;
-  let y = A(n, r);
-  for (; (!y || y.startsWith('#')) && r.offset < n.length;) y = A(n, r);
-  let o = /^(\d+)\s+(\d+)$/.exec(y);
+  let h = A(n, r);
+  for (; (!h || h.startsWith('#')) && r.offset < n.length;) h = A(n, r);
+  let o = /^(\d+)\s+(\d+)$/.exec(h);
   if (!o) return null;
   let m = Number(o[1]),
-    N = Number(o[2]),
+    F = Number(o[2]),
     g = A(n, r);
   for (; (!g || g.startsWith('#')) && r.offset < n.length;) g = A(n, r);
-  let F = Number(g);
-  if (!Number.isFinite(F) || F >= 0) return null;
-  let d = f === 'PF' ? 3 : 1,
-    l = m * N * d,
-    u = l * 4;
-  if (!Number.isSafeInteger(l) || m < 1 || N < 1 || r.offset + u > n.length) return null;
+  let P = Number(g);
+  if (!Number.isFinite(P) || P >= 0) return null;
+  let p = f === 'PF' ? 3 : 1,
+    l = m * F * p,
+    c = l * 4;
+  if (!Number.isSafeInteger(l) || m < 1 || F < 1 || r.offset + c > n.length) return null;
   let w = r.offset % 4 === 0 ? r.offset : 0;
-  w || n.copyWithin(0, r.offset, r.offset + u);
-  let c = new Uint32Array(e, w, l),
-    p = m * d;
-  for (let a = 0, s = l - p; a < s; a += p, s -= p)
-    for (let i = 0; i < p; i++) {
-      let x = c[a + i];
-      ((c[a + i] = c[s + i]), (c[s + i] = x));
+  w || n.copyWithin(0, r.offset, r.offset + c);
+  let u = new Uint32Array(e, w, l),
+    y = m * p;
+  for (let a = 0, s = l - y; a < s; a += y, s -= y)
+    for (let i = 0; i < y; i++) {
+      let N = u[a + i];
+      ((u[a + i] = u[s + i]), (u[s + i] = N));
     }
   return {
     width: m,
-    height: N,
-    channels: d,
+    height: F,
+    channels: p,
     data: new Float32Array(e, w, l),
     numericDomain: {
       bitsPerSample: 32,
@@ -157,4 +157,4 @@ function E(e) {
     decodeTimings: [{ name: 'decode-pfm-js-zero-copy', durationMs: performance.now() - t }],
   };
 }
-export { M as a, E as b };
+export { E as a, M as b };
