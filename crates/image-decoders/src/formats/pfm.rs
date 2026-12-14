@@ -11,7 +11,7 @@ use crate::DecodedArray;
 
 /// Read one line the same way the TS `readLine` closure does: skip leading
 /// CR/LF, read up to the next CR/LF, trim trailing space/tab, `.trim()` the
-/// result, then skip trailing CR/LF.
+/// result, then consume one line ending.
 fn read_line(bytes: &[u8], offset: &mut usize) -> String {
     while *offset < bytes.len() && (bytes[*offset] == 10 || bytes[*offset] == 13) {
         *offset += 1;
@@ -26,7 +26,11 @@ fn read_line(bytes: &[u8], offset: &mut usize) -> String {
     }
     let line: String = bytes[start..end].iter().map(|&b| b as char).collect();
     let trimmed = line.trim().to_string();
-    while *offset < bytes.len() && (bytes[*offset] == 10 || bytes[*offset] == 13) {
+    // The next byte may be the first binary sample, including 0x0a or
+    // 0x0d. Further blank lines are skipped at the start of the next read.
+    if bytes[*offset..].starts_with(b"\r\n") {
+        *offset += 2;
+    } else if *offset < bytes.len() {
         *offset += 1;
     }
     trimmed
@@ -140,19 +144,30 @@ pub(crate) fn decode_pfm_impl(
             return Err(DecodeError::new("Invalid PFM magic"));
         }
     }
+    // Some writers put the whole header on one or two lines ("PF 4 3 -1" or
+    // "PF" then "4 3 -1"). Fields that follow on the same line are used
+    // before reading another; the conventional three-line form is unchanged.
+    let mut header_tail: Vec<String> = Vec::new();
+    if let Some((first, rest)) = magic.split_once(char::is_whitespace) {
+        header_tail = rest.split_whitespace().map(str::to_string).collect();
+        magic = first.to_string();
+    }
     if magic != "PF" && magic != "Pf" {
         return Err(DecodeError::new("Invalid PFM magic"));
     }
 
-    let mut dims_line = read_line(data, &mut offset);
-    while dims_line.starts_with('#') || dims_line.is_empty() {
-        let before = offset;
-        dims_line = read_line(data, &mut offset);
-        if dims_line.is_empty() && offset == before {
-            break;
+    if header_tail.len() < 2 {
+        let mut dims_line = read_line(data, &mut offset);
+        while dims_line.starts_with('#') || dims_line.is_empty() {
+            let before = offset;
+            dims_line = read_line(data, &mut offset);
+            if dims_line.is_empty() && offset == before {
+                break;
+            }
         }
+        header_tail.extend(dims_line.split_whitespace().map(str::to_string));
     }
-    let dims: Vec<&str> = dims_line.split_whitespace().collect();
+    let dims: Vec<&str> = header_tail.iter().map(String::as_str).collect();
     let width = dims
         .first()
         .and_then(|s| parse_int_js(s))
@@ -164,29 +179,37 @@ pub(crate) fn decode_pfm_impl(
     if width <= 0 || height <= 0 {
         return Err(DecodeError::new("Invalid PFM dimensions"));
     }
-    let width = width as usize;
-    let height = height as usize;
+    let invalid_dimensions = || DecodeError::new("Invalid PFM dimensions");
+    let width = u32::try_from(width).map_err(|_| invalid_dimensions())? as usize;
+    let height = u32::try_from(height).map_err(|_| invalid_dimensions())? as usize;
 
-    let mut scale_line = read_line(data, &mut offset);
-    while scale_line.starts_with('#') || scale_line.is_empty() {
-        let before = offset;
-        scale_line = read_line(data, &mut offset);
-        if scale_line.is_empty() && offset == before {
-            break;
+    let scale_line = if let Some(scale) = header_tail.get(2) {
+        scale.clone()
+    } else {
+        let mut scale_line = read_line(data, &mut offset);
+        while scale_line.starts_with('#') || scale_line.is_empty() {
+            let before = offset;
+            scale_line = read_line(data, &mut offset);
+            if scale_line.is_empty() && offset == before {
+                break;
+            }
         }
-    }
+        scale_line
+    };
     let scale = parse_float_js(&scale_line);
     let little_endian = scale < 0.0;
 
     let channels: usize = if magic == "PF" { 3 } else { 1 };
-    let values_per_row = width * channels;
-    let pixels = width * height;
-    let mut out = vec![0f32; pixels * channels];
-
-    let raster_bytes = out.len().saturating_mul(4);
-    let source = data
-        .get(offset..offset.saturating_add(raster_bytes))
+    let values_per_row = width.checked_mul(channels).ok_or_else(invalid_dimensions)?;
+    let samples = values_per_row
+        .checked_mul(height)
+        .ok_or_else(invalid_dimensions)?;
+    let raster_bytes = samples.checked_mul(4).ok_or_else(invalid_dimensions)?;
+    // Validate the declared raster against the file before allocating output.
+    let source = data[offset..]
+        .get(..raster_bytes)
         .ok_or_else(|| DecodeError::new("PFM: unexpected end of data while reading samples"))?;
+    let mut out = vec![0f32; samples];
     let native_endian = little_endian == cfg!(target_endian = "little");
 
     if native_endian && top_down {
@@ -250,4 +273,29 @@ pub(crate) fn decode_pfm_impl(
         valid_count: 0.0,
     }
     .maybe_finalize_stats(compute_stats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_pfm_impl;
+
+    fn pfm(header: &str, samples: &[f32]) -> Vec<u8> {
+        let mut bytes = header.as_bytes().to_vec();
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn header_fields_may_share_a_line() {
+        let samples = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let reference = decode_pfm_impl(&pfm("Pf\n3 2\n-1.0\n", &samples), true, false).unwrap();
+        for header in ["Pf 3 2 -1.0\n", "Pf\n3 2 -1.0\n", "Pf 3 2\n-1.0\n"] {
+            let decoded = decode_pfm_impl(&pfm(header, &samples), true, false).unwrap();
+            assert_eq!((decoded.width, decoded.height), (3, 2), "{header:?}");
+            assert_eq!(decoded.data_f32, reference.data_f32, "{header:?}");
+        }
+        assert_eq!(reference.data_f32, vec![4.0, 5.0, 6.0, 1.0, 2.0, 3.0]);
+    }
 }

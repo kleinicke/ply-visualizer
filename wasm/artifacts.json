@@ -29,7 +29,7 @@
     "crates/image-decoders/src/formats/netpbm.rs": "55572e6515b5d7927b7c9eeb8b280c7c900ed797b97d7c4ec3be19f819464253",
     "crates/image-decoders/src/formats/npy.rs": "983be68cf0d57416fbdd914272b5392983234b2e48d54a213fc859eb61f68b3b",
     "crates/image-decoders/src/formats/numpy_dataset.rs": "46b62bf3fe4c476850152459294aa5623465ae49b14d8b2dc62c7e8ccd8d5d65",
-    "crates/image-decoders/src/formats/pfm.rs": "a812a4b0951711c8d75535481d900116425fc36fce8f7577918cf613b74d4671",
+    "crates/image-decoders/src/formats/pfm.rs": "6c1f0443be73ffb72b158ea615d745cee09b6e03d0414495180b0afd519bb201",
     "crates/image-decoders/src/formats/png.rs": "089e16e3155b80bcfcb9edcacc47eec4c5ed2a88a3ba07c81b1d200a730872e6",
     "crates/image-decoders/src/formats/psd.rs": "947ddedd4f96617a8bfe59fd80438f79ca452c207cb49979b17279e26d2f7d23",
     "crates/image-decoders/src/formats/scientific_common.rs": "e58e04cb5f2f29401f40dbb2a541a18b004c7117f9ac350179664c24597c2be0",
@@ -143,7 +143,7 @@
   },
   "outputs": {
     "engine/media/wasm/tiff_wasm.js": "9dffa09e28a6dbd955a0ddaef80ed28c7cecf7ffe9b2a3cad58aa93fd60eb1e9",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "5b9e4455fdd09a91fa1b1acf32362672280d28c83add84f3d7a0e775ed0ca34e",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "5d508ea1cd3d58b6600f21d75bde1948e940e393cbe6cbed737d1c2a8ee9ca05",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "cd026118f8ca20b5db2979dfeb294a2f42f5a6f66e771e4367aaaea720c836ef",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "eb38c8e460769f3fc5db8572b89536ea69797208703a963176f7ed40daf2257b",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "afaa06e8262f7398c4139101525d866184387536418072a27e95e8c70483c228",
