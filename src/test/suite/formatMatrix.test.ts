@@ -45,12 +45,13 @@ const FILES = [
 ];
 
 /** Depth fixtures and their raster size (width x height). */
-const DEPTH_FILES: [string, number, number][] = [
+const DEPTH_FILES: [string, number, number, Record<string, unknown>?][] = [
   ['testfiles/tif/depth.tif', 75, 50],
   ['testfiles/png/test_depth_16bit_mm.png', 100, 100],
   ['testfiles/pfm/test_depth.pfm', 20, 20],
   ['testfiles/np/test_depth_small.npy', 160, 120],
-  ['engine/test/fixtures/npy/compressed_depth.npz', 4, 3],
+  // The tool does not guess between arrays; the browser dialog picks `depth`.
+  ['engine/test/fixtures/npy/compressed_depth.npz', 4, 3, { array_key: 'depth' }],
 ];
 
 async function call(name: string, input: Record<string, unknown> = {}) {
@@ -111,7 +112,7 @@ suite('Format matrix in the VS Code extension', function () {
     });
   }
 
-  for (const [file, width, height] of DEPTH_FILES) {
+  for (const [file, width, height, options] of DEPTH_FILES) {
     test(`${path.basename(file)} projects through the native depth tool`, async () => {
       const golden = goldens[file];
       assert.ok(golden, `${file} has a browser golden`);
@@ -123,6 +124,7 @@ suite('Format matrix in the VS Code extension', function () {
       const result = (
         await call('open_depth_image', {
           path: copy,
+          ...options,
           calibration: {
             width,
             height,
