@@ -150,3 +150,38 @@ test('STL, OFF and OBJ decode the same on the worker as on the page', async ({ p
   expect(result.errors[0]).not.toBe('resolved');
   expect(result.errors[0]).toBe(result.errors[1]);
 });
+
+test('the worker pool is released as soon as it falls idle after a large mesh', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    // A binary STL past the 64 MiB the pool keeps no warm copy for: one
+    // degenerate triangle repeated, which welds to three vertices.
+    const triangles = 1_400_000;
+    const stl = new Uint8Array(84 + triangles * 50);
+    const view = new DataView(stl.buffer);
+    view.setUint32(80, triangles, true);
+    for (let t = 0; t < triangles; t++) {
+      view.setFloat32(84 + t * 50 + 24, 1, true);
+      view.setFloat32(84 + t * 50 + 40, 1, true);
+    }
+    const settle = () => new Promise(resolve => setTimeout(resolve, 200));
+    const small = new Uint8Array(84 + 200_000 * 50);
+    new DataView(small.buffer).setUint32(80, 200_000, true);
+    await hooks.decodeMeshOnWorker('stl', small);
+    await settle();
+    const keptAfterSmall = hooks.textRowPoolRunning();
+    const mesh = await hooks.decodeMeshOnWorker('stl', stl);
+    await settle();
+    return {
+      keptAfterSmall,
+      vertices: mesh?.vertexCount,
+      runningAfterLarge: hooks.textRowPoolRunning(),
+    };
+  });
+  expect(result.vertices).toBe(3);
+  expect(result.keptAfterSmall).toBe(true);
+  expect(result.runningAfterLarge).toBe(false);
+});

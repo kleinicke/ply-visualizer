@@ -225,6 +225,7 @@ import {
   parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
+  textRowPoolRunning,
 } from './parsers/textRangePool';
 import { parseLidarFile, setParallelLidarDecoder } from './parsers/lidarParser';
 import { parseNrrdWasm, setVolumeDecoder } from './visualization/volumeWasm';
@@ -4617,6 +4618,7 @@ export class PointCloudVisualizer {
   parseObjWasm,
   parseOffWasm,
   decodeMeshOnWorker,
+  textRowPoolRunning,
   useMesh: setMeshDecoder,
   parseLidarFile,
   decodeLasOnWorkers,
