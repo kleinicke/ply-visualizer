@@ -686,6 +686,32 @@ export async function loadExamplePointCloud(
   }
 }
 
+/**
+ * Bytes a host already holds for the file it delivers through the file input
+ * (the JetBrains bridge fetched them), so they are not copied back out of the
+ * File: about 90 ms for 75 MB. Used once, and only for the file they match.
+ */
+function takeHeldBytes(file: File): ArrayBuffer | undefined {
+  const scope = globalThis as {
+    __plyHeldFileBytes?: { key: string; bytes: ArrayBuffer };
+  };
+  const held = scope.__plyHeldFileBytes;
+  if (
+    !held ||
+    held.key !== `${file.name}\0${file.size}\0${file.lastModified}` ||
+    !(held.bytes instanceof ArrayBuffer) ||
+    held.bytes.byteLength !== file.size
+  ) {
+    return undefined;
+  }
+  delete scope.__plyHeldFileBytes;
+  return held.bytes;
+}
+
+async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(takeHeldBytes(file) ?? (await file.arrayBuffer()));
+}
+
 export async function handleBrowserFiles(
   host: BrowserFileDragDropHost,
   files: File[],
@@ -699,7 +725,7 @@ export async function handleBrowserFiles(
     const modelFiles = files.filter(file => isSceneModel(file.name));
     for (const file of modelFiles) {
       const model = await loadSceneModel({
-        bytes: new Uint8Array(await file.arrayBuffer()),
+        bytes: await readFileBytes(file),
         fileName: file.name,
         files,
         readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
@@ -716,7 +742,7 @@ export async function handleBrowserFiles(
     const fileData = await Promise.all(
       files.map(async file => ({
         name: file.name,
-        data: new Uint8Array(await file.arrayBuffer()),
+        data: await readFileBytes(file),
       }))
     );
 
