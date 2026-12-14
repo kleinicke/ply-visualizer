@@ -17,6 +17,17 @@ import {
  * Scene building lives in colmapReconstruction.ts.
  */
 
+/**
+ * Cap on decoded images. Beyond this the frames stay wireframes rather than
+ * spending hundreds of megabytes on previews nobody asked to see.
+ */
+export const MAX_TEXTURES = 200;
+
+/** True for files that belong in a COLMAP `images/` folder. */
+export function isImageFile(fileName: string): boolean {
+  return /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(fileName);
+}
+
 /** Files that make up a sparse model, keyed by their COLMAP base name. */
 export interface ColmapModelFiles {
   cameras?: Uint8Array;

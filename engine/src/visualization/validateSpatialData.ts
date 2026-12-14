@@ -1,4 +1,8 @@
-import { Object3D, Mesh, Points, Line, type BufferGeometry } from 'three';
+// Type-only: the extension host validates host-decoded data with this module,
+// and a runtime import would load all of three.js on activation. Three's own
+// `isObject3D`/`isMesh`/`isPoints`/`isLine` flags are what instanceof checks
+// would test, and they also hold for subclasses such as LineSegments.
+import type { BufferGeometry, Object3D } from 'three';
 import type { SpatialData } from '../interfaces';
 
 /** Validate decoded geometry before allocating GPU resources. Scalar NaNs are
@@ -130,16 +134,22 @@ export function validateSpatialData(value: unknown): asserts value is SpatialDat
     // Native loaders preserve their original scene. faceCount summarizes that
     // scene; the wrapper's positions are only a bounds/selection snapshot.
     if (
-      !(data.sceneModel.root instanceof Object3D) ||
+      (data.sceneModel.root as Partial<Object3D> | null)?.isObject3D !== true ||
       typeof data.sceneModel.dispose !== 'function'
     ) {
       fail('sceneModel', 'requires an owned Three.js scene');
     }
     data.sceneModel.root.traverse(object => {
-      if (!(object instanceof Mesh || object instanceof Points || object instanceof Line)) {
+      const drawable = object as Object3D & {
+        isMesh?: boolean;
+        isPoints?: boolean;
+        isLine?: boolean;
+        geometry?: BufferGeometry;
+      };
+      if (!(drawable.isMesh || drawable.isPoints || drawable.isLine)) {
         return;
       }
-      const geometry: BufferGeometry = object.geometry;
+      const geometry = drawable.geometry as BufferGeometry;
       const position = geometry.getAttribute('position');
       if (!position || position.itemSize !== 3 || !Number.isSafeInteger(position.count)) {
         fail('scene position', 'must contain complete XYZ vertices');

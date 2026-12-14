@@ -9,8 +9,11 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { DatasetManager } from './dataset/datasetManager';
-import { isColmapModelFile } from '../engine/src/formats/colmap/colmapFiles';
-import { isImageFile, MAX_TEXTURES } from '../engine/src/formats/colmap/colmapTextures';
+import {
+  isColmapModelFile,
+  isImageFile,
+  MAX_TEXTURES,
+} from '../engine/src/formats/colmap/colmapFiles';
 import { PlyParser } from '../engine/src/parsers/plyParser';
 import { MtlParser } from '../engine/src/parsers/mtlParser';
 import {
