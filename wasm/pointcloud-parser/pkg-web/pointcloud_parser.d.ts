@@ -187,6 +187,10 @@ export class ObjResult {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * 8-bit RGB per vertex: 0-1 colours are scaled, 0-255 colours kept.
+     */
+    take_colors(): Uint8Array;
     take_face_materials(): Uint32Array;
     take_face_sizes(): Uint32Array;
     take_indices(): Uint32Array;
@@ -198,6 +202,10 @@ export class ObjResult {
     take_positions(): Float32Array;
     readonly current_material: string;
     readonly face_count: number;
+    /**
+     * Whether any vertex carried a colour.
+     */
+    readonly has_colors: boolean;
     readonly material_file: string;
     readonly material_names: string[];
     readonly normal_count: number;
@@ -1066,12 +1074,15 @@ export interface InitOutput {
     readonly nrrdvolume_sizes: (a: number) => [number, number];
     readonly objresult_current_material: (a: number) => [number, number];
     readonly objresult_face_count: (a: number) => number;
+    readonly objresult_has_colors: (a: number) => number;
     readonly objresult_material_file: (a: number) => [number, number];
     readonly objresult_material_names: (a: number) => [number, number];
     readonly objresult_normal_count: (a: number) => number;
+    readonly objresult_take_colors: (a: number) => [number, number];
     readonly objresult_take_face_materials: (a: number) => [number, number];
-    readonly objresult_take_line_indices: (a: number) => [number, number];
-    readonly objresult_take_point_indices: (a: number) => [number, number];
+    readonly objresult_take_face_sizes: (a: number) => [number, number];
+    readonly objresult_take_line_materials: (a: number) => [number, number];
+    readonly objresult_take_point_materials: (a: number) => [number, number];
     readonly objresult_texcoord_count: (a: number) => number;
     readonly parse_ascii_ply: (a: number, b: number) => [number, number, number];
     readonly parse_at: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -1199,11 +1210,10 @@ export interface InitOutput {
     readonly meshresult_take_positions: (a: number) => [number, number];
     readonly npyarrayresult_take_values: (a: number) => [number, number];
     readonly nrrdvolume_take_samples: (a: number) => [number, number];
-    readonly objresult_take_face_sizes: (a: number) => [number, number];
     readonly objresult_take_indices: (a: number) => [number, number];
-    readonly objresult_take_line_materials: (a: number) => [number, number];
+    readonly objresult_take_line_indices: (a: number) => [number, number];
     readonly objresult_take_normals: (a: number) => [number, number];
-    readonly objresult_take_point_materials: (a: number) => [number, number];
+    readonly objresult_take_point_indices: (a: number) => [number, number];
     readonly objresult_take_positions: (a: number) => [number, number];
     readonly plyresult_take_face_indices: (a: number) => [number, number];
     readonly plyresult_take_face_sizes: (a: number) => [number, number];

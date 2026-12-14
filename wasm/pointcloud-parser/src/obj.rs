@@ -9,7 +9,9 @@
 //! the raw `vn` list (the viewer assigns normal *i* to vertex *i*), polygons
 //! fan-triangulated in file order, `l` polylines split into segments, `p`
 //! points, and the material (`usemtl`) active for each of them. Texture
-//! coordinates are only counted - nothing downstream uses them.
+//! coordinates are only counted - nothing downstream uses them. Per-vertex
+//! colours (`v x y z r g b`, as Open3D, MeshLab and many scanners write them)
+//! are read as 8-bit RGB.
 //!
 //! One deliberate difference: negative (relative) indices, which the old
 //! parser turned into out-of-range indices and so failed to load, resolve
@@ -30,6 +32,9 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct ObjResult {
     positions: Vec<f32>,
+    /// Three per vertex once any vertex has a colour; uncoloured vertices are
+    /// NaN here and mid grey once taken, as the viewer draws uncoloured OBJs.
+    colors: Vec<f32>,
     normals: Vec<f32>,
     texcoord_count: u32,
     /// Fan-triangulated polygons, in file order.
@@ -86,6 +91,31 @@ impl ObjResult {
     #[must_use]
     pub fn current_material(&self) -> String {
         self.current_material.clone()
+    }
+    /// Whether any vertex carried a colour.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn has_colors(&self) -> bool {
+        !self.colors.is_empty()
+    }
+    /// 8-bit RGB per vertex: 0-1 colours are scaled, 0-255 colours kept.
+    pub fn take_colors(&mut self) -> Vec<u8> {
+        let colors = std::mem::take(&mut self.colors);
+        let scale = if colors.iter().any(|&c| c > 1.0) {
+            1.0
+        } else {
+            255.0
+        };
+        colors
+            .into_iter()
+            .map(|c| {
+                if c.is_nan() {
+                    128
+                } else {
+                    (c * scale).round().clamp(0.0, 255.0) as u8
+                }
+            })
+            .collect()
     }
     pub fn take_positions(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.positions)
@@ -160,6 +190,7 @@ impl Default for ObjResult {
     fn default() -> Self {
         ObjResult {
             positions: Vec::new(),
+            colors: Vec::new(),
             normals: Vec::new(),
             texcoord_count: 0,
             indices: Vec::new(),
@@ -180,6 +211,25 @@ impl Default for ObjResult {
 impl ObjBuilder {
     fn vertex_count(&self) -> usize {
         self.result.positions.len() / 3
+    }
+
+    /// Records the colour of the vertex about to be added.
+    fn vertex_color(&mut self, color: Option<[f32; 3]>) {
+        // Uncoloured vertices are marked NaN; `take_colors` makes them grey.
+        const GREY: f32 = f32::NAN;
+        match color {
+            Some(rgb) => {
+                if self.result.colors.is_empty() {
+                    // The first coloured vertex: earlier ones were uncoloured.
+                    self.result.colors = vec![GREY; self.vertex_count() * 3];
+                }
+                self.result.colors.extend(rgb);
+            }
+            None if !self.result.colors.is_empty() => {
+                self.result.colors.extend([GREY; 3]);
+            }
+            None => {}
+        }
     }
 
     fn use_material(&mut self, name: &[u8]) {
@@ -262,6 +312,19 @@ impl ObjBuilder {
                 else {
                     return Ok(());
                 };
+                // `v x y z r g b`, or `v x y z w r g b`; a lone `w` is no colour.
+                let mut rest = [0.0f32; 4];
+                let mut extra = 0;
+                for token in tokens.take(4) {
+                    rest[extra] = parse_f32(token);
+                    extra += 1;
+                }
+                let color = match extra {
+                    3 => Some([rest[0], rest[1], rest[2]]),
+                    4 => Some([rest[1], rest[2], rest[3]]),
+                    _ => None,
+                };
+                self.vertex_color(color);
                 self.result
                     .positions
                     .extend([parse_f32(x), parse_f32(y), parse_f32(z)]);
@@ -408,6 +471,24 @@ mod tests {
     fn references_past_the_vertex_list_are_rejected() {
         let error = parse_obj_native(b"v 0 0 0\nf 1 2 3\n").err().unwrap();
         assert!(error.contains("vertex reference 2"), "{error}");
+    }
+
+    #[test]
+    fn vertex_colours_are_read_as_8_bit() {
+        let mut obj =
+            parse_obj_native(b"v 0 0 0 1 0.5 0\nv 1 0 0\nv 0 1 0 0 0 1\nf 1 2 3\n").unwrap();
+        assert!(obj.has_colors());
+        assert_eq!(
+            obj.take_colors(),
+            vec![255, 128, 0, 128, 128, 128, 0, 0, 255]
+        );
+        let mut obj = parse_obj_native(b"v 0 0 0\nv 1 0 0 1\nv 0 1 0 1 200 100 50\n").unwrap();
+        assert_eq!(
+            obj.take_colors(),
+            vec![128, 128, 128, 128, 128, 128, 200, 100, 50]
+        );
+        let obj = parse_obj_native(b"v 0 0 0\nv 1 0 0 1\n").unwrap();
+        assert!(!obj.has_colors());
     }
 
     #[test]

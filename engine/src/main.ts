@@ -235,6 +235,7 @@ import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jetbrainsSource';
+import { objHasVertexNormals } from './formats/meshSpatialData';
 
 // Large text clouds decoded in the page (website, JetBrains) parse their
 // rows on workers; the extension host splits its own.
@@ -2984,7 +2985,7 @@ export class PointCloudVisualizer {
       material.side = THREE.DoubleSide; // More robust visibility if face winding varies
       // For files without explicit normals, prefer flat shading to avoid odd gradients
       if (material instanceof THREE.MeshLambertMaterial) {
-        material.flatShading = !data.hasNormals;
+        material.flatShading = !data.hasNormals && !objHasVertexNormals(data);
       }
 
       if (this.shouldUseVertexColors(data, colorMode)) {
