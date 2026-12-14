@@ -477,7 +477,7 @@ fn color_channel(token: &[u8]) -> u8 {
     }
 }
 
-/// Parse an ASCII OFF mesh (OFF, COFF, NOFF, CNOFF).
+/// Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
 ///
 /// # Errors
 /// Rejects a malformed header, counts, vertex row or face with the message the
@@ -669,20 +669,140 @@ fn parse_off_faces(
     Ok(())
 }
 
+/// Geomview's binary OFF: an `[C][N]OFF BINARY` line, then big-endian i32
+/// counts, f32 vertex rows (position, normal, RGBA colour as the variant
+/// declares) and faces of `n, i0..in-1, colour count, colours...`. Returns
+/// None for the text form.
+fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
+    let line_end = data.iter().take(64).position(|&b| b == b'\n')?;
+    let first = String::from_utf8_lossy(&data[..line_end]).to_uppercase();
+    let mut words = first.split_whitespace();
+    let variant = words.next()?;
+    if words.next() != Some("BINARY") || words.next().is_some() {
+        return None;
+    }
+    let (has_colors, has_normals) = match variant {
+        "OFF" => (false, false),
+        "COFF" => (true, false),
+        "NOFF" => (false, true),
+        "CNOFF" | "NCOFF" => (true, true),
+        _ => return None,
+    };
+    let variant = variant.to_string();
+    Some((|| {
+        let body = &data[line_end + 1..];
+        let mut at = 0usize;
+        let truncated = || "OFF BINARY file is truncated".to_string();
+        let word = |at: &mut usize| -> Result<[u8; 4], String> {
+            let bytes = body.get(*at..*at + 4).ok_or_else(truncated)?;
+            *at += 4;
+            Ok([bytes[0], bytes[1], bytes[2], bytes[3]])
+        };
+        let count = |raw: [u8; 4]| usize::try_from(i32::from_be_bytes(raw)).ok();
+        let vertex_count = count(word(&mut at)?);
+        let face_count = count(word(&mut at)?);
+        word(&mut at)?; // edges, unused
+        let (Some(vertex_count), Some(face_count)) = (vertex_count, face_count) else {
+            return Err("OFF BINARY file: negative vertex or face count".into());
+        };
+        let floats_per_vertex =
+            3 + if has_normals { 3 } else { 0 } + if has_colors { 4 } else { 0 };
+        let remaining = body.len() / 4;
+        if vertex_count
+            .checked_mul(floats_per_vertex)
+            .is_none_or(|n| n > remaining)
+        {
+            return Err(format!(
+                "OFF BINARY file claims {vertex_count} vertices but holds at most {}",
+                remaining / floats_per_vertex
+            ));
+        }
+        let mut mesh = MeshResult {
+            positions: Vec::with_capacity(vertex_count * 3),
+            normals: Vec::with_capacity(if has_normals { vertex_count * 3 } else { 0 }),
+            colors: Vec::with_capacity(if has_colors { vertex_count * 3 } else { 0 }),
+            // A face takes at least 5 words (3 indices, size and colour count).
+            indices: Vec::with_capacity(face_count.min(remaining / 5) * 3),
+            has_normals,
+            has_colors,
+            metadata: format!("{{\"variant\":\"{variant} BINARY\",\"comments\":[]}}"),
+        };
+        let float = |at: &mut usize| word(at).map(f32::from_be_bytes);
+        for _ in 0..vertex_count {
+            for _ in 0..3 {
+                mesh.positions.push(float(&mut at)?);
+            }
+            if has_normals {
+                for _ in 0..3 {
+                    mesh.normals.push(float(&mut at)?);
+                }
+            }
+            if has_colors {
+                for channel in 0..4 {
+                    let value = float(&mut at)?;
+                    if channel < 3 {
+                        let scaled = if value.is_finite() {
+                            (value.clamp(0.0, 1.0) * 255.0).round()
+                        } else {
+                            0.0
+                        };
+                        mesh.colors.push(scaled as u8);
+                    }
+                }
+            }
+        }
+        let mut polygon: Vec<u32> = Vec::with_capacity(16);
+        for face in 0..face_count {
+            let size = i32::from_be_bytes(word(&mut at)?);
+            let size = usize::try_from(size)
+                .map_err(|_| format!("OFF BINARY file: face {face} has a negative size"))?;
+            polygon.clear();
+            for _ in 0..size {
+                let index = i32::from_be_bytes(word(&mut at)?);
+                match usize::try_from(index) {
+                    Ok(index) if index < vertex_count => polygon.push(index as u32),
+                    _ => {
+                        return Err(format!(
+                            "OFF BINARY file: invalid vertex index {index} in face {face}"
+                        ))
+                    }
+                }
+            }
+            let colours = usize::try_from(i32::from_be_bytes(word(&mut at)?)).unwrap_or(0);
+            for _ in 0..colours {
+                word(&mut at)?;
+            }
+            for k in 1..polygon.len().saturating_sub(1) {
+                mesh.indices
+                    .extend([polygon[0], polygon[k], polygon[k + 1]]);
+            }
+        }
+        Ok(mesh)
+    })())
+}
+
 /// [`parse_off`] for native callers and tests.
 ///
 /// # Errors
 /// See [`parse_off`].
 pub fn parse_off_native(data: &[u8]) -> Result<MeshResult, String> {
+    if let Some(binary) = parse_off_binary(data) {
+        return binary;
+    }
     let lines: Vec<&[u8]> = trimmed_lines(data).collect();
     let header = parse_off_header(&lines)?;
-    let optional = |enabled: bool| if enabled { header.vertex_count * 3 } else { 0 };
+    // Every vertex and face takes a line, so the header's counts cannot
+    // reserve more than the file holds (a corrupt count would otherwise
+    // overflow or claim gigabytes of WebAssembly memory that never shrinks).
+    let vertex_rows = header.vertex_count.min(lines.len());
+    let face_rows = header.face_count.min(lines.len());
+    let optional = |enabled: bool| if enabled { vertex_rows * 3 } else { 0 };
     let comment_json: Vec<String> = header.comments.iter().map(|c| json_string(c)).collect();
     let mut mesh = MeshResult {
-        positions: Vec::with_capacity(header.vertex_count * 3),
+        positions: Vec::with_capacity(vertex_rows * 3),
         normals: Vec::with_capacity(optional(header.has_normals)),
         colors: Vec::with_capacity(optional(header.has_colors)),
-        indices: Vec::with_capacity(header.face_count * 3),
+        indices: Vec::with_capacity(face_rows * 3),
         has_normals: header.has_normals,
         has_colors: header.has_colors,
         metadata: format!(
@@ -835,5 +955,36 @@ mod tests {
     fn off_accepts_counts_on_the_header_line() {
         let text = b"OFF 3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
         assert_eq!(parse_off_native(text).unwrap().triangle_count(), 1);
+    }
+    fn off_binary(header: &str, words: &[u32]) -> Vec<u8> {
+        let mut bytes = header.as_bytes().to_vec();
+        for word in words {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn binary_off_reads_vertices_colours_and_faces() {
+        let f = |v: f32| v.to_bits();
+        let mut words = vec![3, 1, 0];
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+            words.extend([f(x), f(y), f(0.0), f(1.0), f(0.5), f(0.0), f(1.0)]);
+        }
+        words.extend([3, 0, 1, 2, 3, f(1.0), f(0.0), f(0.0)]);
+        let mut mesh = parse_off_native(&off_binary("COFF BINARY\n", &words)).unwrap();
+        assert_eq!(mesh.vertex_count(), 3);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2]);
+        assert_eq!(&mesh.take_colors()[..3], &[255, 128, 0]);
+        let error = parse_off_native(&off_binary("OFF BINARY\n", &[1_000_000_000, 1, 0]))
+            .err()
+            .unwrap();
+        assert!(error.contains("claims 1000000000 vertices"), "{error}");
+    }
+
+    #[test]
+    fn huge_text_off_counts_do_not_reserve_memory() {
+        let mesh = parse_off_native(b"OFF\n2000000000 0 0\n0 0 0\n").unwrap();
+        assert_eq!(mesh.vertex_count(), 1);
     }
 }
