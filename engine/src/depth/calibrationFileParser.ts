@@ -1,5 +1,4 @@
 import { CalibTxtParser } from './CalibTxtParser';
-import { YamlCalibrationParser } from './YamlCalibrationParser';
 import { ColmapParser } from './ColmapParser';
 import { ZedParser } from './ZedParser';
 import { RealSenseParser } from './RealSenseParser';
@@ -47,6 +46,10 @@ export async function parseCalibrationFile(
   // YAML formats (OpenCV, ROS, Stereo, Kalibr)
   else if (lowerFileName.endsWith('.yml') || lowerFileName.endsWith('.yaml')) {
     console.log('🔍 Detected YAML format');
+    // js-yaml is only needed for YAML calibrations; keep it out of startup.
+    const { YamlCalibrationParser } = await import(
+      /* webpackChunkName: "yaml-calibration" */ './YamlCalibrationParser'
+    );
     const result = YamlCalibrationParser.parse(content, fileName);
     return YamlCalibrationParser.toCameraFormat(result);
   }
