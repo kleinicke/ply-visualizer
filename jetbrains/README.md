@@ -26,6 +26,9 @@ cd jetbrains
 ./gradlew runIde
 ```
 
+Without a local IDE, `scripts/test-host.sh` compiles and runs the tests for the
+IDE-independent host classes with a plain JDK; CI runs it on every build.
+
 The default test project is `../../test_data`. Override it with
 `-PviewerTestProject=/path/to/examples`. The development IDE uses a separate
 sandbox under `build/idea-sandbox`; JCEF debugging uses port 9224.

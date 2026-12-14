@@ -48,6 +48,18 @@ jobs:
       - name: Check JetBrains format registration
         run: node jetbrains/scripts/register-formats.mjs --check
 
+      # The IDE-independent host classes (loopback server, companion and storage
+      # endpoints) need only a JDK; the Gradle build needs a local IDE.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: JetBrains host unit tests
+        run: jetbrains/scripts/test-host.sh
+        env:
+          LANG: C.UTF-8
+
       # Guards the packaging path, which is otherwise only exercised at release
       # time, and surfaces the VSIX size in the log so growth is visible.
       - name: Package VSIX
