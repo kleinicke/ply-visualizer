@@ -135,6 +135,13 @@ jobs:
       - name: Format matrix in the JetBrains host
         run: node jetbrains/scripts/format-matrix.mjs
 
+      # Short and damaged files served by the Java host must end in data or a
+      # visible error.
+      - name: Truncated and damaged files in the JetBrains host
+        run: npm run test:jetbrains:damaged
+        env:
+          SKIP_VIEWER_BUILD: '1'
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
