@@ -1,5 +1,5 @@
 import { a as D, b as $ } from './chunk-QXUMA2UH.js';
-import './chunk-BTVPTV4Y.js';
+import './chunk-AMCIKVG7.js';
 var ne = 5e3;
 function W(l, e) {
   if (l.length === 0) return NaN;
@@ -1311,7 +1311,7 @@ var ve = 'This image has no micron scale, so cell coordinates are read as pixels
       let e = this.host.getMicronsPerPixel() ?? 1,
         t = {
           load: async n =>
-            (await import('./xenium-cells-2G27XHWS.js')).loadCellSource(
+            (await import('./xenium-cells-PKF3TV7J.js')).loadCellSource(
               { src: n.src, bytes: n.bytes, kind: n.kind, name: n.path },
               e,
               {

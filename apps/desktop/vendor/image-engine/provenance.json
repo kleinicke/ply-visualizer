@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/kleinicke/tiff-visualizer",
-  "revision": "3f5df9d941fb9d3afed01b3f31260c746b6dcbe1",
+  "revision": "c1935671596dad1770e003c48ea240afb33b8bee",
   "version": "1.11.5",
   "hookSha256": "932bd25015b90e6bbd9a1ded2d8fe7eff06c65fd09a9a00b000b737cdc3aa2e3",
   "note": "Pinned desktop-only build. Rebuild explicitly with scripts/build-image.mjs; upstream UI entry is replaced."
