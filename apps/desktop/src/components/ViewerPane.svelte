@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack, tick } from 'svelte';
   import type { SourceDocument, FileRef, ViewKind } from '../documents';
+  import { routeDocument } from '../documents';
   import { resolveFile, readText, saveExport, companionReader } from '../host';
   let {
     document: doc,
@@ -116,6 +117,17 @@
       }
       if (mine === request) onready();
     } catch (error) {
+      // NumPy arrays route to the image view first. One that is not an image
+      // (a point array, or an archive of non-image arrays) opens in 3D instead.
+      if (
+        mine === request &&
+        doc.kind === 'image' &&
+        doc.mode === 'single' &&
+        routeDocument(doc.sources[0]?.name || '').includes('scene')
+      ) {
+        doc.kind = 'scene';
+        return;
+      }
       if (mine === request) {
         localError = String(error);
         onerror(localError);
