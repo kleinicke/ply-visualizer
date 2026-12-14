@@ -1087,6 +1087,30 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_laszip_description_that_does_not_match_the_points() {
+        let laz = las_fixture(true);
+        let at = laz
+            .windows(14)
+            .position(|w| w == b"laszip encoded")
+            .expect("fixture has a LASzip VLR")
+            - 2;
+        let items = at + 54 + 32;
+        assert!(u16::from_le_bytes([laz[items], laz[items + 1]]) > 0);
+        // No items: the decoder's `expect` would have trapped.
+        let mut none = laz.clone();
+        none[items..items + 2].copy_from_slice(&0u16.to_le_bytes());
+        // A first item longer than the record: the decoder sliced past it.
+        let mut longer = laz.clone();
+        let size = items + 2 + 2;
+        let first = u16::from_le_bytes([longer[size], longer[size + 1]]);
+        longer[size..size + 2].copy_from_slice(&(first + 40).to_le_bytes());
+        for corrupt in [none, longer] {
+            let error = las_layout(&corrupt).err().unwrap();
+            assert!(error.contains("LASzip items"), "{error}");
+        }
+    }
+
+    #[test]
     fn bounds_reservation_by_the_body_not_the_header_count() {
         let las = las_fixture(false);
         let layout = las_layout(&las).unwrap();
@@ -1869,6 +1893,49 @@ impl LasLayout {
     }
 }
 
+/// The LASzip VLR must describe at least one item, and its items must add up
+/// to the header's point record length. The `laz` decoder assumes both: with
+/// no items it panics, and with items longer than the record it slices past
+/// the record buffer. Either panic traps the WASM module, so a corrupt VLR is
+/// reported here, before the reader is built.
+fn check_laszip_items(data: &[u8], raw: &las::raw::Header) -> Result<(), String> {
+    const VLR_HEADER: usize = 54;
+    let mut at = usize::from(raw.header_size);
+    for _ in 0..raw.number_of_variable_length_records {
+        let Some(vlr) = data.get(at..at + VLR_HEADER) else {
+            break;
+        };
+        let user_id = &vlr[2..18];
+        let record_id = u16::from_le_bytes([vlr[18], vlr[19]]);
+        let length = usize::from(u16::from_le_bytes([vlr[20], vlr[21]]));
+        let body = data.get(at + VLR_HEADER..at + VLR_HEADER + length);
+        if user_id.starts_with(b"laszip encoded") && record_id == 22204 {
+            let body = body.ok_or("the LASzip description runs past the end of the file")?;
+            let items = body
+                .get(32..34)
+                .map(|n| usize::from(u16::from_le_bytes([n[0], n[1]])))
+                .ok_or("the LASzip description is truncated")?;
+            let sizes = body
+                .get(34..34 + items * 6)
+                .ok_or("the LASzip description is truncated")?;
+            let total: usize = sizes
+                .chunks_exact(6)
+                .map(|item| usize::from(u16::from_le_bytes([item[2], item[3]])))
+                .sum();
+            if items == 0 || total != usize::from(raw.point_data_record_length) {
+                return Err(format!(
+                    "corrupt LAZ: the LASzip items describe {total}-byte points, the header {}-byte points",
+                    raw.point_data_record_length
+                ));
+            }
+            return Ok(());
+        }
+        at += VLR_HEADER + length;
+    }
+    // No LASzip VLR: the reader reports that itself without panicking.
+    Ok(())
+}
+
 fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
     let raw = las::raw::Header::read_from(data).map_err(|e| e.to_string())?;
     let data_start = u64::from(raw.offset_to_point_data);
@@ -1892,6 +1959,7 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
         }
         let table = u64::try_from(at).map_err(|_| "invalid chunk table offset")?;
         check_laz_chunk_count(data, data_start, table)?;
+        check_laszip_items(data, &raw)?;
         Some(table)
     } else {
         None
