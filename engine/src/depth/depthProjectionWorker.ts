@@ -57,6 +57,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
       // `decodeTiffInStrips`).
       const { blob, counts, firstStrip, fields } = request.strips;
       const samples = decodeTiffStripRangeSync(new Uint8Array(blob), counts, firstStrip, fields);
+      release(blob);
       const response: DepthBandResponse = { id: request.id, ok: true, samples };
       workerScope.postMessage(response, [samples.buffer]);
       return;
@@ -72,6 +73,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
         kinds,
         selection
       );
+      release(blob);
       const response: DepthBandResponse = { id: request.id, ok: true, samples };
       workerScope.postMessage(response, [samples.buffer]);
       return;
@@ -90,6 +92,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
           request.height,
           request.rowOffset
         );
+        release(request.depth);
         if (handle) {
           session = { key: request.bandKey, handle };
         }
@@ -135,3 +138,12 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
     workerScope.postMessage(response);
   }
 };
+
+/**
+ * Free a request buffer whose contents now live in wasm memory. An idle worker
+ * collects rarely, so the copy it was handed (a band's rows, a strip run)
+ * otherwise outlives the load as garbage.
+ */
+function release(buffer: ArrayBuffer): void {
+  (buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
+}

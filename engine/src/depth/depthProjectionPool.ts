@@ -301,6 +301,7 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   };
 }
 
+/** The parts joined end to end. Each part is released (see `release`). */
 function concat<T extends Float32Array | Uint8Array | Uint16Array>(
   parts: T[],
   create: (length: number) => T
@@ -311,8 +312,26 @@ function concat<T extends Float32Array | Uint8Array | Uint16Array>(
   for (const part of parts) {
     out.set(part, offset);
     offset += part.length;
+    release(part);
   }
   return out;
+}
+
+/**
+ * Free a worker's reply array now rather than at the next collection: once
+ * joined it is garbage, and on an idle heap that garbage outlived the load by
+ * seconds - the bands of a 12-megapixel projection are 220 MB. Detaching a
+ * buffer frees it at once; a view of part of a buffer is left alone.
+ */
+function release(part: Float32Array | Uint8Array | Uint16Array): void {
+  const buffer = part.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  if (
+    typeof buffer.transfer === 'function' &&
+    part.byteOffset === 0 &&
+    part.byteLength === buffer.byteLength
+  ) {
+    buffer.transfer(0);
+  }
 }
 
 /** Which rows each worker keeps (see `DepthBandSession`). */
