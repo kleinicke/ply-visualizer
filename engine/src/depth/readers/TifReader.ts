@@ -52,9 +52,20 @@ export class TifReader implements DepthReader {
       );
     }
 
+    // RGB24 packing is defined on 8-bit channels: a 16-bit file contributes
+    // the high byte of each sample, as the PNG reader does. Float and 32-bit
+    // samples are not packed colour; clamping them into bytes made up a
+    // depth, so channel 0 carries the depth there as for grayscale.
+    const packable = wasm.sampleFormat !== 3 && wasm.bitsPerSample <= 16;
     const depthData =
-      channels >= 3
-        ? this.convertInterleavedRgbToDepth(data, width, height, channels)
+      channels >= 3 && packable
+        ? this.convertInterleavedRgbToDepth(
+            data,
+            width,
+            height,
+            channels,
+            wasm.bitsPerSample > 8 ? 256 : 1
+          )
         : this.extractFirstChannel(data, pixelCount, channels);
 
     const image: DepthImage = { width, height, data: depthData };
@@ -94,16 +105,17 @@ export class TifReader implements DepthReader {
     data: Float32Array,
     width: number,
     height: number,
-    channels: number
+    channels: number,
+    divisor: number
   ): Float32Array {
     const pixelCount = width * height;
     const rgba = new Uint8ClampedArray(pixelCount * 4);
     for (let i = 0; i < pixelCount; i++) {
       const src = i * channels;
       const dst = i * 4;
-      rgba[dst] = data[src];
-      rgba[dst + 1] = data[src + 1];
-      rgba[dst + 2] = data[src + 2];
+      rgba[dst] = Math.floor(data[src] / divisor);
+      rgba[dst + 1] = Math.floor(data[src + 1] / divisor);
+      rgba[dst + 2] = Math.floor(data[src + 2] / divisor);
       rgba[dst + 3] = 255;
     }
 
