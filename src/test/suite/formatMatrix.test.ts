@@ -50,7 +50,8 @@ const DEPTH_FILES: [string, number, number, Record<string, unknown>?][] = [
   ['testfiles/png/test_depth_16bit_mm.png', 100, 100],
   ['testfiles/pfm/test_depth.pfm', 20, 20],
   ['testfiles/np/test_depth_small.npy', 160, 120],
-  // The tool does not guess between arrays; the browser dialog picks `depth`.
+  // The tool does not guess between arrays (calibration.array_key); the
+  // browser dialog picks `depth`.
   ['engine/test/fixtures/npy/compressed_depth.npz', 4, 3, { array_key: 'depth' }],
 ];
 
@@ -124,8 +125,8 @@ suite('Format matrix in the VS Code extension', function () {
       const result = (
         await call('open_depth_image', {
           path: copy,
-          ...options,
           calibration: {
+            ...options,
             width,
             height,
             fx: 500,
