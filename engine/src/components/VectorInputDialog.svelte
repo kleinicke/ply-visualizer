@@ -24,6 +24,9 @@
     onClose: () => void;
   } = $props();
 
+  // Shown in the dialog: a browser alert() is silently blocked in VS Code webviews.
+  let validationError = $state('');
+
   function apply() {
     const textarea = document.getElementById(inputId) as HTMLTextAreaElement;
     const values = parseSpaceSeparatedValues(textarea.value);
@@ -31,7 +34,7 @@
       onApply(values);
       onClose();
     } else {
-      alert(errorMessage);
+      validationError = errorMessage;
     }
   }
 </script>
@@ -52,6 +55,9 @@
       >{defaultValue}</textarea
     >
   </div>
+  {#if validationError}
+    <div role="alert" style="margin-bottom:10px;color:#c62828;font-size:12px;">{validationError}</div>
+  {/if}
   <div style="text-align:right;">
     <button style="margin-right:10px;padding:8px 15px;" onclick={onClose}>Cancel</button>
     <button style="padding:8px 15px;background:#007acc;color:white;border:none;border-radius:4px;" onclick={apply}

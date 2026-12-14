@@ -1,4 +1,6 @@
 <script lang="ts">
+  // An overlay, not alert(): VS Code webviews silently block browser dialogs.
+  import { showError } from '../ui/status';
   import * as THREE from 'three';
   import { createRotationMatrix, parseMatrixInput } from '../utils/matrix';
 
@@ -34,19 +36,20 @@
       host.setTransformationMatrix(fileIndex, mat);
       host.updateMatrixTextarea(fileIndex);
     } else {
-      alert('Please enter 16 valid numbers for the 4x4 matrix.');
+      showError('Please enter 16 valid numbers for the 4x4 matrix.');
     }
   }
 
   function invertMatrix() {
     const currentMatrix = host.getTransformationMatrix(fileIndex);
-    try {
-      const invertedMatrix = currentMatrix.clone().invert();
-      host.setTransformationMatrix(fileIndex, invertedMatrix);
-      host.updateMatrixTextarea(fileIndex);
-    } catch (_error) {
-      alert('Matrix is not invertible (determinant is zero).');
+    // Matrix4.invert() does not throw on a singular matrix; it returns zeros,
+    // which would collapse the file to a point.
+    if (currentMatrix.determinant() === 0) {
+      showError('Matrix is not invertible (determinant is zero).');
+      return;
     }
+    host.setTransformationMatrix(fileIndex, currentMatrix.clone().invert());
+    host.updateMatrixTextarea(fileIndex);
   }
 
   function resetMatrix() {

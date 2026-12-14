@@ -11,6 +11,8 @@
     onCancel: () => void;
   } = $props();
 
+  // Shown in the dialog: a browser alert() is silently blocked in VS Code webviews.
+  let validationError = $state('');
   let depthType = $state<'euclidean' | 'orthogonal' | 'disparity' | 'inverse_depth'>('euclidean');
 
   let fxInputEl: HTMLInputElement;
@@ -51,15 +53,15 @@
     );
 
     if (isNaN(fx) || fx <= 0) {
-      alert('Invalid focal length X (fx)');
+      validationError = 'Invalid focal length X (fx)';
       return;
     }
     if (coefficientCount && (coefficients?.length !== coefficientCount || coefficients.some(value => !Number.isFinite(value)))) {
-      alert(`This model requires exactly ${coefficientCount} finite comma-separated coefficients`);
+      validationError = `This model requires exactly ${coefficientCount} finite comma-separated coefficients`;
       return;
     }
     if (depthType === 'disparity' && (isNaN(baseline) || baseline <= 0)) {
-      alert('Invalid baseline for disparity mode');
+      validationError = 'Invalid baseline for disparity mode';
       return;
     }
 
@@ -195,6 +197,9 @@
       <div style="font-size: 10px; color: var(--vscode-descriptionForeground); margin-top: 3px;">All zero is an ideal pinhole or an equidistant fisheye. Pinhole: k1,k2,p1,p2,k3,k4,k5,k6,s1,s2,s3,s4,tauX,tauY · Fisheye: k0..k5,p0,p1,s0..s3 — OpenCV fisheye k1..k4 and Kannala-Brandt k0..k3 are the first four of these</div>
     </div>
 
+    {#if validationError}
+      <div id="depth-validation-error" role="alert" style="margin-bottom: 10px; color: var(--vscode-errorForeground, #c62828); font-size: 12px;">{validationError}</div>
+    {/if}
     <div style="display: flex; justify-content: flex-end; gap: 10px;">
       <button
         id="depth-cancel"
