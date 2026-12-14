@@ -2,6 +2,7 @@ const path = require('path');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const svelteConfig = require('./svelte.config.js');
+const { PrerenderWelcomePlugin } = require('./scripts/prerender-welcome.cjs');
 
 module.exports = {
   mode: 'development',
@@ -100,6 +101,7 @@ module.exports = {
     geotiff: 'GeoTIFF',
   },
   plugins: [
+    new PrerenderWelcomePlugin(),
     new MiniCssExtractPlugin({
       filename: 'bundle.css',
     }),

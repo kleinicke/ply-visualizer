@@ -16,7 +16,9 @@ let html = await readFile(index, 'utf8');
 html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => /plausible|analytics\.re4vive/.test(script) ? '' : script);
 html = html.replace(/<link\b[^>]*rel="(?:manifest|canonical)"[^>]*>/gi, '');
 html = html.replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '');
-html = html.replace(/<div id="welcome-message-mount"><\/div>/, '');
+// The standalone build prerenders the welcome inside the mount (see
+// engine/scripts/prerender-welcome.cjs); drop the mount with its contents.
+html = html.replace(/<div id="welcome-message-mount"[^>]*>(?:[\s\S]*?<!--\/welcome-message-mount-->)?<\/div>/, '');
 html = html.replace('</body>', '<script src="../bridge.js" defer></script></body>');
 await writeFile(index, html);
 await import('./collect-notices.mjs');
