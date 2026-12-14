@@ -36,6 +36,7 @@ cd engine && npm test    # Playwright engine tests — fastest feedback loop
 cd engine && npx playwright test format-matrix --project=chromium  # every format vs goldens
 cd engine && npx playwright test --project=load-time --workers=1   # load-time budgets
 npm run test:jetbrains:formats   # the format matrix through the JetBrains Java host (JDK 21)
+npm run test:python:formats      # the format matrix's decoded data through viz3d.show() (after build:python-viewer)
 cd engine && npm run dev # Standalone page dev server (webpack)
 cd engine && npm run dev:vite # Optional Vite+ pilot, same port 8081
 cd engine && npm run build:vite # Optional Vite+ production build into dist/

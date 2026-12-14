@@ -121,6 +121,11 @@ jobs:
         run: npm exec -- playwright test --project=load-time --workers=1
         working-directory: engine
 
+      # The same matrix through a local viz3d.show() session (decoded data).
+      - name: Format matrix through the Python package
+        run: VIZ3D_PYTHON="$(command -v python)" npm exec -- playwright test format-matrix --project=chromium
+        working-directory: engine
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

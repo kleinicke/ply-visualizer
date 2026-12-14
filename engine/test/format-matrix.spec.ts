@@ -24,7 +24,9 @@ import path from 'node:path';
  * With JETBRAINS_CLASSPATH set (see jetbrains/scripts/format-matrix.mjs), each
  * file is instead served by the JetBrains plugin's real ViewerServer and opened
  * from its loopback URL, as the IDE's JCEF browser does, and compared with the
- * same goldens.
+ * same goldens. With VIZ3D_PYTHON set to an interpreter that has the Python
+ * package's dependencies, the files are served by a local `viz3d.show()`
+ * session instead (npm run build:python-viewer first).
  */
 
 type Case = { file: string; companions?: string[]; depth?: boolean; note?: string };
@@ -84,15 +86,34 @@ type Golden = {
 
 const JETBRAINS_CLASSPATH = process.env.JETBRAINS_CLASSPATH;
 
-/** Starts the JetBrains Java host for one file; resolves to its viewer URL. */
-async function startJetBrainsHost(file: string) {
+const VIZ3D_PYTHON = process.env.VIZ3D_PYTHON;
+/** Extensions viz3d.show() accepts as paths (FORMATS in packages/python/viz3d/session.py). */
+const PYTHON_FILES =
+  /\.(ply|xyz|xyzn|xyzrgb|pcd|pts|obj|stl|off|gltf|glb|step|stp|iges|igs|brep|las|laz|e57)$/i;
+
+/**
+ * Starts the JetBrains Java host or a Python session for one file (and its
+ * companions); resolves to the viewer URL it prints.
+ */
+async function startExternalHost(files: string[]) {
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin/java') : 'java';
-  const server = path.join(repo, 'jetbrains/scripts/smoke-server.java');
-  const host = spawn(java, ['-cp', JETBRAINS_CLASSPATH!, server, file, 'ply'], {
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  const host = JETBRAINS_CLASSPATH
+    ? spawn(
+        java,
+        [
+          '-cp',
+          JETBRAINS_CLASSPATH,
+          path.join(repo, 'jetbrains/scripts/smoke-server.java'),
+          files[0],
+          'ply',
+        ],
+        { stdio: ['pipe', 'pipe', 'ignore'] }
+      )
+    : spawn(VIZ3D_PYTHON!, [path.join(repo, 'packages/python/tests/serve_files.py'), ...files], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
   const url = await new Promise<string>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Java host startup timed out')), 30000);
+    const timeout = setTimeout(() => reject(new Error('Viewer host startup timed out')), 30000);
     host.stdout.once('data', data => {
       clearTimeout(timeout);
       resolve(data.toString().trim());
@@ -269,6 +290,12 @@ test.describe('format matrix', () => {
       page,
     }) => {
       test.setTimeout(90_000);
+      // viz3d.show() takes point arrays and depth through show()/show_depth(),
+      // and treats .bin as a model's buffer rather than a KITTI scan.
+      test.skip(
+        !!VIZ3D_PYTHON && !PYTHON_FILES.test(testCase.file),
+        'not a viz3d.show() path input'
+      );
       const file = path.join(repo, testCase.file);
       expect(fs.existsSync(file), `${testCase.file} is missing`).toBe(true);
       const problems: string[] = [];
@@ -283,9 +310,12 @@ test.describe('format matrix', () => {
         }
       });
       await page.setViewportSize({ width: 1000, height: 700 });
-      if (JETBRAINS_CLASSPATH) {
-        const host = await startJetBrainsHost(file);
-        test.info().attach('jetbrains-host', { body: host.url });
+      if (JETBRAINS_CLASSPATH || VIZ3D_PYTHON) {
+        const host = await startExternalHost([
+          file,
+          ...(testCase.companions || []).map(other => path.join(repo, other)),
+        ]);
+        test.info().attach('viewer-host', { body: host.url });
         page.on('close', host.stop);
         await page.goto(host.url);
         await expect(page.locator('[role="alert"]')).toHaveCount(0);
@@ -307,7 +337,8 @@ test.describe('format matrix', () => {
           timeout: 45_000,
         })
         .toBeGreaterThan(0);
-      await expect(page.locator('#file-list .file-item').first()).toBeVisible();
+      // The Python viewer starts with its panels collapsed.
+      await expect(page.locator('#file-list .file-item').first()).toBeAttached();
       // Let follow-up work (LOD, colour upload, fit) settle, then draw a frame.
       await page.waitForTimeout(500);
       // Compare the WebGL canvas only: panels and the fps counter sit on top.
@@ -358,6 +389,11 @@ test.describe('format matrix', () => {
         `no golden for ${testCase.file}; run with UPDATE_FORMAT_GOLDENS=1 after checking the output`
       ).toBeTruthy();
       expect(actual.data).toEqual(golden.data);
+      if (VIZ3D_PYTHON) {
+        // The notebook viewer lays out a larger canvas with collapsed panels,
+        // so its pictures are not comparable; it must still draw the file.
+        return;
+      }
       expect([rendered.width, rendered.height]).toEqual([
         golden.rendered.width,
         golden.rendered.height,
