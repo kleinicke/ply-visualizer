@@ -13,15 +13,6 @@ import {
   streamParseFile,
 } from '../wasmPointcloud';
 import { PlyParser } from '../../engine/src/parsers/plyParser';
-import {
-  parseObjWasm,
-  parseOffWasm,
-  parsePcdWasm,
-  parsePtsWasm,
-  parseStlWasm,
-  toPcdPayload,
-  toPointCloudPayload,
-} from '../../engine/src/parsers/pointcloudWasm';
 import { StonexX3aParser } from '../../engine/src/parsers/stonexX3aParser';
 import { stonexCameraProjector } from '../wasmPointcloud';
 import {
@@ -49,7 +40,8 @@ import {
   readFileShared,
   SPLAT_CONTAINER_EXTENSIONS,
 } from './binaryTransfer';
-import { decodeLidar } from './parallelLidarParse';
+import { decodeInWorker, decodeLidar } from './parallelLidarParse';
+import { parallelParsePcd } from './parallelPcdParse';
 import { buildInitialVolumeData, decorateVolumeData, retainVolume } from './volumeSessions';
 
 export interface AddFileHost {
@@ -63,6 +55,21 @@ export interface AddFileHost {
     parsedObjData: any,
     fileIndex: number
   ): Promise<void>;
+}
+
+/**
+ * A PCD decoded as opening one is: a large binary file in row ranges on the
+ * worker pool, anything else (or a failed split) on one worker.
+ */
+async function decodePcdForAdd(bytes: Uint8Array, fileName: string): Promise<Record<string, any>> {
+  const parallel = await parallelParsePcd(bytes).catch(error => {
+    console.warn('[pcd] parallel decode failed, decoding in one worker:', error);
+    return null;
+  });
+  return (
+    (parallel as Record<string, any> | null) ??
+    (await decodeInWorker<Record<string, any>>('pcd', bytes, fileName))
+  );
 }
 
 /**
@@ -376,7 +383,7 @@ export async function handleAddFile(
         // Handle OBJ files
         if (fileExtension === '.obj') {
           const objData = await vscode.workspace.fs.readFile(files[i]);
-          const parsedData = await parseObjWasm(objData);
+          const parsedData = await decodeInWorker<Record<string, any>>('obj', objData, fileName);
 
           sendToWebview(webviewPanel, {
             type: 'objData',
@@ -401,7 +408,7 @@ export async function handleAddFile(
             fileName: fileName,
             shortPath: shortPath,
             fileSizeInBytes: offBytes.byteLength,
-            data: await parseOffWasm(offBytes),
+            data: await decodeInWorker<Record<string, any>>('off', offBytes, fileName),
             isAddFile: true,
           });
           continue;
@@ -410,7 +417,7 @@ export async function handleAddFile(
         // Handle STL files
         if (fileExtension === '.stl') {
           const stlData = await vscode.workspace.fs.readFile(files[i]);
-          const parsedData = await parseStlWasm(stlData);
+          const parsedData = await decodeInWorker<Record<string, any>>('stl', stlData, fileName);
 
           sendToWebview(webviewPanel, {
             type: 'stlData',
@@ -459,7 +466,7 @@ export async function handleAddFile(
         // Handle PCD files
         if (fileExtension === '.pcd') {
           const pcdData = await vscode.workspace.fs.readFile(files[i]);
-          const parsedData = toPcdPayload(await parsePcdWasm(pcdData));
+          const parsedData = await decodePcdForAdd(pcdData, fileName);
 
           sendToWebview(webviewPanel, {
             type: 'pcdData',
@@ -476,7 +483,7 @@ export async function handleAddFile(
         // Handle PTS files
         if (fileExtension === '.pts') {
           const ptsData = await vscode.workspace.fs.readFile(files[i]);
-          const parsedData = toPointCloudPayload(await parsePtsWasm(ptsData), 'pts');
+          const parsedData = await decodeInWorker<Record<string, any>>('pts', ptsData, fileName);
 
           sendToWebview(webviewPanel, {
             type: 'ptsData',
@@ -708,7 +715,7 @@ export async function handleAddFileFromPath(
     }
     if (ext === '.obj') {
       const objData = await vscode.workspace.fs.readFile(fileUri);
-      const parsedData = await parseObjWasm(objData);
+      const parsedData = await decodeInWorker<Record<string, any>>('obj', objData, fileName);
       sendToWebview(webviewPanel, {
         type: 'objData',
         fileName,
@@ -726,14 +733,14 @@ export async function handleAddFileFromPath(
         fileName,
         shortPath,
         fileSizeInBytes: offBytes.byteLength,
-        data: await parseOffWasm(offBytes),
+        data: await decodeInWorker<Record<string, any>>('off', offBytes, fileName),
         isAddFile: true,
       });
       return;
     }
     if (ext === '.stl') {
       const stlData = await vscode.workspace.fs.readFile(fileUri);
-      const parsedData = await parseStlWasm(stlData);
+      const parsedData = await decodeInWorker<Record<string, any>>('stl', stlData, fileName);
       sendToWebview(webviewPanel, {
         type: 'stlData',
         fileName,
@@ -745,7 +752,7 @@ export async function handleAddFileFromPath(
     }
     if (ext === '.pcd') {
       const pcdData = await vscode.workspace.fs.readFile(fileUri);
-      const parsedData = toPcdPayload(await parsePcdWasm(pcdData));
+      const parsedData = await decodePcdForAdd(pcdData, fileName);
       sendToWebview(webviewPanel, {
         type: 'pcdData',
         fileName,
@@ -757,7 +764,7 @@ export async function handleAddFileFromPath(
     }
     if (ext === '.pts') {
       const ptsData = await vscode.workspace.fs.readFile(fileUri);
-      const parsedData = toPointCloudPayload(await parsePtsWasm(ptsData), 'pts');
+      const parsedData = await decodeInWorker<Record<string, any>>('pts', ptsData, fileName);
       sendToWebview(webviewPanel, {
         type: 'ptsData',
         fileName,
@@ -1014,7 +1021,7 @@ export async function handleDroppedFilesFromWebview(
       }
 
       if (ext === '.obj') {
-        const parsedData = await parseObjWasm(fileData);
+        const parsedData = await decodeInWorker<Record<string, any>>('obj', fileData, fileName);
         sendToWebview(webviewPanel, {
           type: 'objData',
           fileName,
@@ -1031,14 +1038,14 @@ export async function handleDroppedFilesFromWebview(
           fileName,
           shortPath,
           fileSizeInBytes: fileData.byteLength,
-          data: await parseOffWasm(fileData),
+          data: await decodeInWorker<Record<string, any>>('off', fileData, fileName),
           isAddFile: true,
         });
         continue;
       }
 
       if (ext === '.stl') {
-        const parsedData = await parseStlWasm(fileData);
+        const parsedData = await decodeInWorker<Record<string, any>>('stl', fileData, fileName);
         sendToWebview(webviewPanel, {
           type: 'stlData',
           fileName,
@@ -1050,7 +1057,7 @@ export async function handleDroppedFilesFromWebview(
       }
 
       if (ext === '.pcd') {
-        const parsedData = toPcdPayload(await parsePcdWasm(fileData));
+        const parsedData = await decodePcdForAdd(fileData, fileName);
         sendToWebview(webviewPanel, {
           type: 'pcdData',
           fileName,
@@ -1062,7 +1069,7 @@ export async function handleDroppedFilesFromWebview(
       }
 
       if (ext === '.pts') {
-        const parsedData = toPointCloudPayload(await parsePtsWasm(fileData), 'pts');
+        const parsedData = await decodeInWorker<Record<string, any>>('pts', fileData, fileName);
         sendToWebview(webviewPanel, {
           type: 'ptsData',
           fileName,
