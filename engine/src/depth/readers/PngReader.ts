@@ -138,15 +138,14 @@ export class PngReader implements DepthReader {
       }
     }
 
-    // Find IHDR chunk (should be the first chunk after signature)
+    // Find IHDR chunk (should be the first chunk after signature). Lengths
+    // are unsigned: a corrupt one read as a signed int once sent the offset
+    // negative, and the loop then crawled through a billion empty "chunks".
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     let offset = 8; // Skip PNG signature
 
-    while (offset < data.length) {
-      const length =
-        (data[offset] << 24) |
-        (data[offset + 1] << 16) |
-        (data[offset + 2] << 8) |
-        data[offset + 3];
+    while (offset + 8 <= data.length) {
+      const length = view.getUint32(offset);
       const chunkType = String.fromCharCode(
         data[offset + 4],
         data[offset + 5],
@@ -155,16 +154,11 @@ export class PngReader implements DepthReader {
       );
 
       if (chunkType === 'IHDR') {
-        const width =
-          (data[offset + 8] << 24) |
-          (data[offset + 9] << 16) |
-          (data[offset + 10] << 8) |
-          data[offset + 11];
-        const height =
-          (data[offset + 12] << 24) |
-          (data[offset + 13] << 16) |
-          (data[offset + 14] << 8) |
-          data[offset + 15];
+        if (offset + 18 > data.length) {
+          break;
+        }
+        const width = view.getUint32(offset + 8);
+        const height = view.getUint32(offset + 12);
         const bitDepth = data[offset + 16];
         const colorType = data[offset + 17];
 

@@ -103,6 +103,14 @@ const FILES: Record<string, Buffer> = {
     pngChunk('IDAT', zlib.deflateSync(Buffer.alloc(8 << 20), { level: 9 })),
     pngChunk('IEND', Buffer.alloc(0)),
   ]),
+  // A first chunk length with the top bit set, read as a signed int, sent
+  // the depth reader's chunk walk to a negative offset it crawled back from
+  // twelve bytes at a time.
+  'corrupt-chunk-depth.png': Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x80, 0, 0x05, 0x90]),
+    Buffer.from('Ix\xe4R', 'latin1'),
+    body(600),
+  ]),
 };
 
 test.describe('damaged headers', () => {
