@@ -55,8 +55,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # Maven Central rate-limits runner downloads, so JUnit comes from apt.
       - name: JetBrains host unit tests
-        run: jetbrains/scripts/test-host.sh
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends junit4
+          jetbrains/scripts/test-host.sh
         env:
           LANG: C.UTF-8
 

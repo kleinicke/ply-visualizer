@@ -8,12 +8,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="${TMPDIR:-/tmp}/jetbrains-host-tests"
 rm -rf "$out" && mkdir -p "$out/classes" "$out/lib"
-fetch() {
-  [ -f "$out/lib/$2" ] || curl -fsSL --retry 3 -o "$out/lib/$2" "https://repo1.maven.org/maven2/$1"
-}
-fetch junit/junit/4.13.2/junit-4.13.2.jar junit.jar
-fetch org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar hamcrest.jar
-cp="$out/lib/junit.jar:$out/lib/hamcrest.jar"
+# JUnit 4 from JUNIT_CLASSPATH, the distribution's junit4 package, or Maven Central.
+if [ -n "${JUNIT_CLASSPATH:-}" ]; then
+  cp="$JUNIT_CLASSPATH"
+elif [ -f /usr/share/java/junit4.jar ]; then
+  cp=$(printf '%s:' /usr/share/java/junit4.jar /usr/share/java/hamcrest*.jar)
+else
+  fetch() {
+    curl -fsSL --retry 3 -o "$out/lib/$2" "https://repo1.maven.org/maven2/$1"
+  }
+  fetch junit/junit/4.13.2/junit-4.13.2.jar junit.jar
+  fetch org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar hamcrest.jar
+  cp="$out/lib/junit.jar:$out/lib/hamcrest.jar"
+fi
 # Classes that do not import the IDE platform, and the tests that use only them.
 mapfile -t sources < <(grep -L 'com\.intellij\.' src/main/java/de/kleinicke/*/*.java)
 mapfile -t platform < <(grep -l 'com\.intellij\.' src/main/java/de/kleinicke/*/*.java | xargs -r -n1 basename | sed 's/\.java$//')
