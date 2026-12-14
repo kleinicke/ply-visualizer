@@ -790,7 +790,7 @@ async function parsePlyFromReader(
     headerEnd >= 0 ? wasm.PlyVertexStream?.open(prefix.subarray(0, headerEnd)) : undefined;
   if (stream) {
     try {
-      return await streamPlyVertices(wasm, stream, prefix, reader);
+      return await streamPlyVertices(wasm, stream, prefix, reader, declared);
     } finally {
       stream.free?.();
     }
@@ -826,16 +826,16 @@ export async function streamBinaryPlyOrCollect(
     headerEnd = findHeaderEnd(chunks, length);
   }
   const prefix = concatChunks(chunks, length);
+  const declared = Number(response.headers.get('content-length'));
   const stream =
     headerEnd >= 0 ? wasm.PlyVertexStream.open(prefix.subarray(0, headerEnd)) : undefined;
   if (stream) {
     try {
-      return { parsed: await streamPlyVertices(wasm, stream, prefix, reader) };
+      return { parsed: await streamPlyVertices(wasm, stream, prefix, reader, declared) };
     } finally {
       stream.free?.();
     }
   }
-  const declared = Number(response.headers.get('content-length'));
   const rest: Uint8Array[] = [prefix];
   let total = prefix.byteLength;
   for (;;) {
@@ -877,7 +877,7 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
         cancel: async () => undefined,
       } as unknown as ReadableStreamDefaultReader<Uint8Array>;
       try {
-        return await streamPlyVertices(wasm, stream, bytes, nothingMore);
+        return await streamPlyVertices(wasm, stream, bytes, nothingMore, bytes.byteLength);
       } finally {
         stream.free?.();
       }
@@ -1390,9 +1390,19 @@ async function streamPlyVertices(
   wasm: PointcloudWasm,
   stream: RawPlyStream,
   prefix: Uint8Array,
-  reader: ReadableStreamDefaultReader<Uint8Array>
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  size: number
 ): Promise<PlyParseResult> {
   const count = stream.vertex_count;
+  // A damaged header can declare billions of records over a few bytes: when
+  // the size is known, refuse before reserving arrays for all of them.
+  if (Number.isFinite(size) && size > 0 && stream.data_start + count * stream.stride > size) {
+    void reader.cancel().catch(() => undefined);
+    throw truncatedError(
+      count,
+      Math.max(0, Math.floor((size - stream.data_start) / stream.stride))
+    );
+  }
   const out = allocatePlyOutputs(stream, count);
   const decoded = await decodeRecordsInto(
     wasm,

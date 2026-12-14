@@ -6,10 +6,11 @@
 //! regular image path applies BSCALE, BZERO and BLANK exactly as it does for
 //! any other file.
 //!
-//! Supported: `RICE_1`, `GZIP_1`, `GZIP_2` and `NOCOMPRESS`, for integer
-//! images and for floating-point images either stored losslessly or quantized
-//! (`NO_DITHER`, `SUBTRACTIVE_DITHER_1`, `SUBTRACTIVE_DITHER_2`).
-//! `HCOMPRESS_1` and `PLIO_1` are reported by name.
+//! Supported: `RICE_1`, `GZIP_1`, `GZIP_2`, `HCOMPRESS_1`, `PLIO_1` and
+//! `NOCOMPRESS`, for integer images and for floating-point images either
+//! stored losslessly or quantized (`NO_DITHER`, `SUBTRACTIVE_DITHER_1`,
+//! `SUBTRACTIVE_DITHER_2`). The H-transform and PLIO decoders are in
+//! `fits_hcompress.rs`.
 
 use std::io::Read;
 
@@ -35,9 +36,10 @@ pub(crate) struct TiledImage<'a> {
     pub axes: Vec<usize>,
     pub tile: Vec<usize>,
     pub compression: String,
-    /// `ZNAMEn = 'BLOCKSIZE'` / `'BYTEPIX'` values.
+    /// `ZNAMEn = 'BLOCKSIZE'` / `'BYTEPIX'` / `'SMOOTH'` values.
     pub blocksize: Option<usize>,
     pub bytepix: Option<usize>,
+    pub smooth: bool,
     /// `ZQUANTIZ`, `ZDITHER0`, and the `ZSCALE` / `ZZERO` / `ZBLANK`
     /// keywords that stand in for columns of the same names.
     pub quantize: Option<String>,
@@ -396,12 +398,7 @@ enum Dither {
 pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, DecodeError> {
     let compression = image.compression.trim().to_ascii_uppercase();
     match compression.as_str() {
-        "RICE_1" | "RICE_ONE" | "GZIP_1" | "GZIP_2" | "NOCOMPRESS" => {}
-        "HCOMPRESS_1" | "PLIO_1" => {
-            return Err(DecodeError::new(format!(
-                "FITS: {compression} tile compression is not supported yet"
-            )))
-        }
+        "RICE_1" | "RICE_ONE" | "GZIP_1" | "GZIP_2" | "NOCOMPRESS" | "HCOMPRESS_1" | "PLIO_1" => {}
         other => {
             return Err(DecodeError::new(format!(
                 "FITS: unknown tile compression {other:?}"
@@ -508,6 +505,23 @@ pub(crate) fn decode_first_plane(image: &TiledImage<'_>) -> Result<Plane, Decode
                         let bytepix = image.bytepix.unwrap_or(4.min(int_bytes));
                         let blocksize = image.blocksize.unwrap_or(32);
                         ints = Some(rice_decode(data, pixels, blocksize, bytepix)?);
+                    }
+                    "HCOMPRESS_1" => {
+                        ints = Some(super::fits_hcompress::hdecompress(
+                            data,
+                            pixels,
+                            image.smooth,
+                        )?);
+                    }
+                    "PLIO_1" => {
+                        // The line list is an array of big-endian 16-bit words.
+                        let words: Vec<i16> = data
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|w| i16::from_be_bytes(*w))
+                            .collect();
+                        ints = Some(super::fits_hcompress::plio_decode(&words, pixels)?);
                     }
                     "GZIP_1" | "GZIP_2" | "NOCOMPRESS" => {
                         let size = pixels * int_bytes;

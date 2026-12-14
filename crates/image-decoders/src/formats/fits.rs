@@ -498,6 +498,7 @@ fn decode_tiled_hdu(
     // Compression parameters come as ZNAMEn / ZVALn pairs.
     let mut blocksize = None;
     let mut bytepix = None;
+    let mut smooth = false;
     for i in 1..=99 {
         let Some(name) = header_str(header, &format!("ZNAME{i}")) else {
             break;
@@ -506,6 +507,8 @@ fn decode_tiled_hdu(
         match name.to_ascii_uppercase().as_str() {
             "BLOCKSIZE" => blocksize = value,
             "BYTEPIX" => bytepix = value,
+            // fpack writes 0/1, astropy a logical T/F.
+            "SMOOTH" => smooth = truthy(header.get(&format!("ZVAL{i}"))),
             _ => {}
         }
     }
@@ -525,6 +528,7 @@ fn decode_tiled_hdu(
         compression: compression.clone(),
         blocksize,
         bytepix,
+        smooth,
         quantize: header_str(header, "ZQUANTIZ"),
         dither_seed: header_num(header, "ZDITHER0").map_or(1, |v| v as i64),
         zscale: header_num(header, "ZSCALE"),
@@ -916,6 +920,47 @@ mod tests {
         // The expected values are in FITS row order (bottom row first).
         let width = got.width as usize;
         let expected: Vec<f32> = stored.chunks(width).rev().flatten().copied().collect();
+        assert!(same_samples(&got.data, &expected));
+    }
+
+    /// `name.expected.txt`: integers in FITS row order (bottom row first),
+    /// flipped to the decoder's top-down order.
+    fn expected_rows(name: &str, width: usize) -> Vec<f32> {
+        let text = String::from_utf8(scientific_sample(name)).unwrap();
+        let stored: Vec<f32> = text
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        stored.chunks(width).rev().flatten().copied().collect()
+    }
+
+    #[test]
+    fn lossless_hcompress_tiles_decode_to_the_uncompressed_image() {
+        let plain = decode_fits_impl(&scientific_sample("synthetic-gradient.fits")).unwrap();
+        let hc =
+            decode_fits_impl(&scientific_sample("synthetic-gradient-hcompress.fits.fz")).unwrap();
+        assert_eq!((hc.width, hc.height), (plain.width, plain.height));
+        assert!(same_samples(&hc.data, &plain.data));
+        assert!(hc.metadata_json.contains("\"compression\":\"HCOMPRESS_1\""));
+    }
+
+    #[test]
+    fn smoothed_lossy_hcompress_tiles_match_cfitsio() {
+        let got =
+            decode_fits_impl(&scientific_sample("synthetic-hcompress-smooth.fits.fz")).unwrap();
+        let expected = expected_rows(
+            "synthetic-hcompress-smooth.expected.txt",
+            got.width as usize,
+        );
+        assert!(expected.iter().any(|v| *v < 0.0));
+        assert!(same_samples(&got.data, &expected));
+    }
+
+    #[test]
+    fn plio_tiles_match_cfitsio() {
+        let got = decode_fits_impl(&scientific_sample("synthetic-mask-plio.fits.fz")).unwrap();
+        let expected = expected_rows("synthetic-mask-plio.expected.txt", got.width as usize);
+        assert!(expected.contains(&70_000.0) && expected.contains(&4096.0));
         assert!(same_samples(&got.data, &expected));
     }
 

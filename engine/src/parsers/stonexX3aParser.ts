@@ -742,7 +742,10 @@ async function colourScansInParallel(
       }
     }
   }
-  if (plans.length < 2) {
+  // One plan still goes to a worker: coloured here it holds the host's thread
+  // for the whole pass (0.6 s on Abschnitt_A), and every scan's geometry send
+  // waits behind it instead of reaching the viewer while the colours run.
+  if (plans.length === 0) {
     return false;
   }
   // Each job's colours land as it finishes, while the others still run; the

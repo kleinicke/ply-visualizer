@@ -512,7 +512,7 @@ fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
     }
 }
 
-pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
+pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, DecodeError> {
     use exr::prelude::*;
 
     let start_time = crate::time::now_ms();
@@ -579,6 +579,58 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
         .flatten()
         .all(|&index| matches!(channels[index].sample_data, FlatSamples::F16(_)));
     let output_channels = selection.source_indices.len();
+    let format = if output_channels == 1 { 1028 } else { 1023 };
+    if planar && output_channels > 1 {
+        // Move the displayed channels out of the layer, once each, and range
+        // them a band at a time over the same interleaved samples a whole
+        // pack would scan.
+        let mut held: Vec<FlatSamples> = Vec::new();
+        let mut taken: Vec<(usize, usize)> = Vec::new();
+        let sources = selection
+            .source_indices
+            .iter()
+            .map(|source| {
+                source.map(|index| {
+                    if let Some(&(_, slot)) = taken.iter().find(|(from, _)| *from == index) {
+                        slot
+                    } else {
+                        held.push(mem::replace(
+                            &mut channels[index].sample_data,
+                            FlatSamples::F32(Vec::new()),
+                        ));
+                        taken.push((index, held.len() - 1));
+                        held.len() - 1
+                    }
+                })
+            })
+            .collect();
+        let planar = ExrPlanar {
+            channels: held,
+            sources,
+            pixel_count,
+        };
+        let (range_min, range_max) = planar.range();
+        let pack_time = crate::time::now_ms() - pack_start;
+        let total_time = crate::time::now_ms() - start_time;
+        let all_tags_json = extract_exr_tags_json(&image.attributes, &layer.attributes);
+        return Ok(ExrResult {
+            width: width as u32,
+            height: height as u32,
+            channels: output_channels as u32,
+            data_f32: Vec::new(),
+            channel_names_csv: channel_names.join(","),
+            displayed_channels_csv: selection.displayed_names.join(","),
+            format,
+            data_min: range_min,
+            data_max: range_max,
+            data_type: if all_half { 1016 } else { 1015 },
+            timing_read_ms: read_time,
+            timing_pack_ms: pack_time,
+            timing_total_ms: total_time,
+            all_tags_json,
+            planar: Some(planar),
+        });
+    }
     let interleaved = if output_channels == 1 {
         let source_index = selection.source_indices[0].ok_or_else(|| {
             DecodeError::new("EXR grayscale selection unexpectedly has no source channel")
@@ -612,7 +664,6 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
         interleaved
     };
 
-    let format = if output_channels == 1 { 1028 } else { 1023 };
     // Computed here rather than in the webview: the samples are already hot in
     // cache from the interleave above, and the JS fallback was a second full
     // pass over the whole image (~50ms at 5120x5120).
@@ -641,6 +692,7 @@ pub(crate) fn decode_exr_impl(data: &[u8]) -> Result<ExrResult, DecodeError> {
         timing_pack_ms: pack_time,
         timing_total_ms: total_time,
         all_tags_json,
+        planar: None,
     })
 }
 
@@ -757,6 +809,113 @@ fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection 
 
 fn exr_base_channel_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
+}
+
+/// A multi-channel EXR's displayed channels as decoded, interleaved on demand
+/// (`decode_exr_planar_fast`).
+pub struct ExrPlanar {
+    /// Each displayed source channel once, in first-use order.
+    channels: Vec<FlatSamples>,
+    /// For each output channel, its entry in `channels`; `None` is shown as 1.
+    sources: Vec<Option<usize>>,
+    pixel_count: usize,
+}
+
+/// Pixels interleaved per band when ranging a planar image.
+const PLANAR_RANGE_BAND: usize = 64 * 1024;
+
+impl ExrPlanar {
+    pub(crate) fn pixel_count(&self) -> usize {
+        self.pixel_count
+    }
+
+    /// Interleave `out.len() / channels` pixels from `first`, as a whole
+    /// pack writes them. False when the range runs past the image.
+    pub(crate) fn pack_pixels_into(&self, first: usize, out: &mut [f32]) -> bool {
+        let stride = self.sources.len();
+        if stride == 0 || !out.len().is_multiple_of(stride) {
+            return false;
+        }
+        let count = out.len() / stride;
+        if first
+            .checked_add(count)
+            .is_none_or(|end| end > self.pixel_count)
+        {
+            return false;
+        }
+        for (out_channel, source) in self.sources.iter().enumerate() {
+            match source {
+                Some(slot) => copy_exr_channel_range_to_interleaved(
+                    &self.channels[*slot],
+                    out,
+                    out_channel,
+                    stride,
+                    first,
+                    count,
+                ),
+                None => fill_exr_interleaved_channel(out, out_channel, stride, count, 1.0),
+            }
+        }
+        true
+    }
+
+    /// `compute_min_max_f32` of the whole interleaved image, a band at a time:
+    /// the finite range over the scanned channels is the range of the bands'
+    /// ranges.
+    fn range(&self) -> (f64, f64) {
+        let stride = self.sources.len();
+        let mut band = vec![0.0f32; PLANAR_RANGE_BAND.min(self.pixel_count.max(1)) * stride];
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        let mut first = 0;
+        while first < self.pixel_count {
+            let count = PLANAR_RANGE_BAND.min(self.pixel_count - first);
+            let out = &mut band[..count * stride];
+            self.pack_pixels_into(first, out);
+            let (lo, hi) =
+                crate::pipeline::stats::compute_min_max_f32(out, count as u32, 1, stride as u32);
+            min = min.min(lo);
+            max = max.max(hi);
+            first += count;
+        }
+        (min, max)
+    }
+}
+
+/// `copy_exr_channel_to_interleaved` for the pixels `first..first + count`,
+/// written from the start of `out`.
+fn copy_exr_channel_range_to_interleaved(
+    samples: &FlatSamples,
+    out: &mut [f32],
+    out_channel: usize,
+    output_channels: usize,
+    first: usize,
+    count: usize,
+) {
+    let pixels = out[..count * output_channels].chunks_exact_mut(output_channels);
+    match samples {
+        FlatSamples::F16(values) => {
+            for (pixel, value) in pixels.zip(&values[first..first + count]) {
+                pixel[out_channel] = value.to_f32();
+            }
+        }
+        FlatSamples::F32(values) => {
+            for (pixel, &value) in pixels.zip(&values[first..first + count]) {
+                pixel[out_channel] = value;
+            }
+        }
+        FlatSamples::U32(values) => {
+            for (pixel, &value) in pixels.zip(&values[first..first + count]) {
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "EXR u32 samples are defined to round to f32"
+                )]
+                {
+                    pixel[out_channel] = value as f32;
+                }
+            }
+        }
+    }
 }
 
 /// Scatter one source channel into its interleaved slot. Walking the output
@@ -884,7 +1043,7 @@ mod tests {
         assert_eq!(newer_exr_compression(&header(10)), Some("HTJ2K (256-line)"));
         assert_eq!(newer_exr_compression(&header(3)), None);
         assert_eq!(newer_exr_compression(&header(13)[..30]), None);
-        let error = decode_exr_impl(&header(13)).err().expect("refused");
+        let error = decode_exr_impl(&header(13), false).err().expect("refused");
         assert!(
             error.message().contains("ZSTD compression"),
             "{}",
@@ -904,11 +1063,117 @@ mod tests {
     }
 
     #[test]
+    fn planar_results_match_the_eager_pack() {
+        for name in [
+            "exr_alpha_only.exr",
+            "exr_named_aovs.exr",
+            "exr_zip_pool_f32.exr",
+            "exr_zip_rgba_half_id.exr",
+            "exr_zip_rgbaz_f32.exr",
+        ] {
+            let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
+            let data = std::fs::read(path).expect("sample");
+            let mut eager = decode_exr_impl(&data, false).expect("decodes");
+            let mut planar = decode_exr_impl(&data, true).expect("decodes");
+            assert_eq!(
+                planar.data_min.to_bits(),
+                eager.data_min.to_bits(),
+                "{name}"
+            );
+            assert_eq!(
+                planar.data_max.to_bits(),
+                eager.data_max.to_bits(),
+                "{name}"
+            );
+            assert_eq!(planar.channels, eager.channels, "{name}");
+            let expected = eager.take_data_as_f32();
+            let stride = planar.channels as usize;
+            if planar.planar.is_some() {
+                // Bands of awkward sizes, then the whole-image take.
+                let mut banded = vec![0.0f32; expected.len()];
+                let pixels = expected.len() / stride;
+                let mut first = 0;
+                for band in [1usize, 3, 7].into_iter().cycle() {
+                    if first >= pixels {
+                        break;
+                    }
+                    let count = band.min(pixels - first);
+                    assert!(planar.pack_pixels_into(
+                        first,
+                        &mut banded[first * stride..(first + count) * stride]
+                    ));
+                    first += count;
+                }
+                assert_eq!(bits(&banded), bits(&expected), "{name}");
+                assert!(!planar.pack_pixels_into(pixels, &mut [0.0; 4][..stride]));
+            }
+            assert_eq!(bits(&planar.take_data_as_f32()), bits(&expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_planar_range_spans_its_bands() {
+        // More pixels than one range band, with non-finite values, an alpha
+        // channel the range skips, an implied channel and a repeated source.
+        let n = PLANAR_RANGE_BAND * 2 + 37;
+        let red: Vec<f16> = (0..n)
+            .map(|i| match i % 1001 {
+                0 => f16::NAN,
+                1 => f16::INFINITY,
+                _ => f16::from_f32((i % 977) as f32 * 0.25 - 40.0),
+            })
+            .collect();
+        let green: Vec<f32> = (0..n)
+            .map(|i| if i == n - 1 { 9000.0 } else { (i % 13) as f32 })
+            .collect();
+        let alpha: Vec<u32> = (0..n).map(|i| (i % 5) as u32 * 100_000).collect();
+        for sources in [
+            vec![Some(0), Some(1), Some(1), Some(2)],
+            vec![Some(0), Some(1), None],
+            vec![Some(2), Some(0)],
+        ] {
+            let planar = ExrPlanar {
+                channels: vec![
+                    FlatSamples::F16(red.clone()),
+                    FlatSamples::F32(green.clone()),
+                    FlatSamples::U32(alpha.clone()),
+                ],
+                sources: sources.clone(),
+                pixel_count: n,
+            };
+            let stride = sources.len();
+            let mut eager = vec![0.0f32; n * stride];
+            for (channel, source) in sources.iter().enumerate() {
+                match source {
+                    Some(slot) => copy_exr_channel_to_interleaved(
+                        &planar.channels[*slot],
+                        &mut eager,
+                        channel,
+                        stride,
+                        n,
+                    ),
+                    None => fill_exr_interleaved_channel(&mut eager, channel, stride, n, 1.0),
+                }
+            }
+            let mut packed = vec![0.0f32; n * stride];
+            assert!(planar.pack_pixels_into(0, &mut packed));
+            assert_eq!(bits(&packed), bits(&eager));
+            let (min, max) = planar.range();
+            let (emin, emax) =
+                crate::pipeline::stats::compute_min_max_f32(&eager, n as u32, 1, stride as u32);
+            assert_eq!(
+                (min.to_bits(), max.to_bits()),
+                (emin.to_bits(), emax.to_bits())
+            );
+        }
+    }
+
+    #[test]
     #[allow(clippy::float_cmp, reason = "exact half and float samples")]
     fn alpha_only_and_named_aov_files_decode_as_grayscale() {
         let read = |name: &str| {
             let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
-            decode_exr_impl(&std::fs::read(path).expect("sample")).expect("decodes")
+            decode_exr_impl(&std::fs::read(path).expect("sample"), false).expect("decodes")
         };
         let mut alpha = read("exr_alpha_only.exr");
         assert_eq!((alpha.width, alpha.height, alpha.channels), (4, 3, 1));

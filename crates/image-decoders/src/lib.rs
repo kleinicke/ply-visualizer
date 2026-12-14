@@ -174,6 +174,10 @@ pub struct ExrResult {
     // plus the crate's generic "other"/custom-attribute bags), in the same
     // {"tag","name","group","value"} shape as TiffResult.all_tags_json.
     all_tags_json: String,
+    // The displayed channels before interleaving, when the result was decoded
+    // with `decode_exr_planar_fast`; `data_f32` is then empty until taken.
+    #[cfg(feature = "exr")]
+    planar: Option<formats::exr::ExrPlanar>,
 }
 
 /// Compressed blocks and metadata for the guarded parallel EXR ZIP16 path.
@@ -794,7 +798,37 @@ impl ExrResult {
     }
 
     pub fn take_data_as_f32(&mut self) -> Vec<f32> {
+        #[cfg(feature = "exr")]
+        if let Some(planar) = self.planar.take() {
+            let mut data = vec![0.0f32; planar.pixel_count() * self.channels as usize];
+            planar.pack_pixels_into(0, &mut data);
+            return data;
+        }
         mem::take(&mut self.data_f32)
+    }
+
+    /// Whether the samples are still planar (see `pack_pixels_into`).
+    pub fn is_planar(&self) -> bool {
+        #[cfg(feature = "exr")]
+        return self.planar.is_some();
+        #[cfg(not(feature = "exr"))]
+        false
+    }
+
+    /// Interleave pixels from `first_pixel` into `out` (whole pixels of
+    /// `channels` samples) from a planar result; false when the result is not
+    /// planar or the range is outside the image.
+    pub fn pack_pixels_into(&self, first_pixel: usize, out: &mut [f32]) -> bool {
+        #[cfg(feature = "exr")]
+        return match &self.planar {
+            Some(planar) => planar.pack_pixels_into(first_pixel, out),
+            None => false,
+        };
+        #[cfg(not(feature = "exr"))]
+        {
+            let _ = (first_pixel, out);
+            false
+        }
     }
 }
 
@@ -1771,7 +1805,21 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
 
 #[cfg(feature = "exr")]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
-    decode_exr_impl(data)
+    decode_exr_impl(data, false)
+}
+
+/// [`decode_exr_fast`] that keeps a multi-channel image's displayed channels
+/// planar, to be interleaved by the caller a band at a time with
+/// [`ExrResult::pack_pixels_into`] (or all at once by `take_data_as_f32`).
+/// The interleaved image then never sits in memory beside the decoded
+/// channels. A one-channel image is the same as [`decode_exr_fast`].
+///
+/// # Errors
+///
+/// As [`decode_exr_fast`].
+#[cfg(feature = "exr")]
+pub fn decode_exr_planar_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
+    decode_exr_impl(data, true)
 }
 
 #[cfg(feature = "png")]
@@ -2669,6 +2717,15 @@ pub use formats::tiff::remote::{
     header_json as remote_tiff_header, ifd_json as remote_tiff_ifd,
     index_values as remote_tiff_index_values,
 };
+
+/// Decode a Truevision TGA to a top-down RGBA8 raster.
+#[cfg(feature = "tga")]
+pub fn decode_tga_rgba(data: &[u8]) -> Result<formats::tga::TgaImage, DecodeError> {
+    formats::tga::decode(data)
+}
+
+#[cfg(feature = "tga")]
+pub use formats::tga::TgaImage;
 
 /// Decode SGI RGB (verbatim or RLE, 8/16-bit) to top-down interleaved samples.
 #[cfg(feature = "sgi")]
