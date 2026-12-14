@@ -1679,6 +1679,50 @@ class RegistrationResult {
 if (Symbol.dispose) RegistrationResult.prototype[Symbol.dispose] = RegistrationResult.prototype.free;
 exports.RegistrationResult = RegistrationResult;
 
+/**
+ * A binary STL fed in pieces: the same mesh as [`parse_stl`] without the whole
+ * file in wasm memory, which never shrinks. A 200 MB file was a 200 MB copy
+ * beside the welded mesh it decodes to.
+ */
+class StlStream {
+    static __wrap(ptr) {
+        const obj = Object.create(StlStream.prototype);
+        obj.__wbg_ptr = ptr;
+        StlStreamFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        StlStreamFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_stlstream_free(ptr, 0);
+    }
+    /**
+     * The welded mesh of the facets pushed.
+     * @returns {MeshResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.stlstream_finish(ptr);
+        return MeshResult.__wrap(ret);
+    }
+    /**
+     * The next bytes of the file after its header.
+     * @param {Uint8Array | number[]} bytes
+     */
+    push(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.stlstream_push(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) StlStream.prototype[Symbol.dispose] = StlStream.prototype.free;
+exports.StlStream = StlStream;
+
 class StonexColourResult {
     static __wrap(ptr) {
         const obj = Object.create(StonexColourResult.prototype);
@@ -3948,6 +3992,24 @@ function select_point_indices(positions, values, accepted, matrix, bounds, plane
 exports.select_point_indices = select_point_indices;
 
 /**
+ * A stream for a binary STL whose first bytes (at least 1024, or the whole
+ * file) are `head` and whose length is `total_len`; push everything after
+ * the 84-byte header. `None` for a file [`parse_stl`] would read as ASCII, or
+ * one too short to hold a header.
+ * @param {Uint8Array | number[]} head
+ * @param {number} total_len
+ * @returns {StlStream | undefined}
+ */
+function stl_stream(head, total_len) {
+    const val2 = +total_len;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.stl_stream(ptr0, len0, val2);
+    return ret === 0 ? undefined : StlStream.__wrap(ret);
+}
+exports.stl_stream = stl_stream;
+
+/**
  * Demosaics one X3I frame.
  *
  * `pixels` is the raw GRBG plane for this frame alone. Exposed while the port
@@ -4094,6 +4156,9 @@ const PointCloudResultFinalization = (typeof FinalizationRegistry === 'undefined
 const RegistrationResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_registrationresult_free(ptr, 1));
+const StlStreamFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_stlstream_free(ptr, 1));
 const StonexColourResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stonexcolourresult_free(ptr, 1));

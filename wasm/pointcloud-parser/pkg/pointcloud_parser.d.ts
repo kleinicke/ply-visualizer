@@ -358,6 +358,25 @@ export class RegistrationResult {
     readonly stats: string;
 }
 
+/**
+ * A binary STL fed in pieces: the same mesh as [`parse_stl`] without the whole
+ * file in wasm memory, which never shrinks. A 200 MB file was a 200 MB copy
+ * beside the welded mesh it decodes to.
+ */
+export class StlStream {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The welded mesh of the facets pushed.
+     */
+    finish(): MeshResult;
+    /**
+     * The next bytes of the file after its header.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
 export class StonexColourResult {
     private constructor();
     free(): void;
@@ -948,6 +967,14 @@ export function row_stream(layout: Uint8Array | number[], color: number, rows_hi
 export function scalar_summary(values: Float32Array | number[]): string;
 
 export function select_point_indices(positions: Float32Array | number[], values: Float32Array | number[], accepted: Float32Array | number[], matrix: Float64Array | number[], bounds: Float64Array | number[], plane: Float64Array | number[]): Uint32Array;
+
+/**
+ * A stream for a binary STL whose first bytes (at least 1024, or the whole
+ * file) are `head` and whose length is `total_len`; push everything after
+ * the 84-byte header. `None` for a file [`parse_stl`] would read as ASCII, or
+ * one too short to hold a header.
+ */
+export function stl_stream(head: Uint8Array | number[], total_len: number): StlStream | undefined;
 
 /**
  * Demosaics one X3I frame.

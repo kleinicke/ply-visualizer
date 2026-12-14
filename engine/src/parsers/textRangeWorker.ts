@@ -411,6 +411,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     }
     if (message.type === 'mesh') {
       const mesh = decodeMesh(wasm as unknown as MeshWasm, message.kind, message.bytes);
+      releaseBytes(message.bytes);
       workerScope.postMessage(
         { id: message.id, ok: true, mesh } satisfies TextRangeReply,
         meshBuffers(mesh)

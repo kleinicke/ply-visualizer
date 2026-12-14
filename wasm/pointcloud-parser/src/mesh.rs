@@ -249,28 +249,39 @@ fn stl_metadata(format: &str, header: &str, triangles: usize, has_colors: bool) 
 /// The size test the TypeScript parser used to tell a binary STL from an ASCII
 /// one that happens to start with `solid`: the declared triangle count must
 /// account for the file length, within a tolerance.
-fn is_binary_stl(data: &[u8]) -> bool {
-    if data.len() < 84 {
+///
+/// Reads only the file's first 84 bytes and its total length.
+fn is_binary_stl_of(head: &[u8], total_len: usize) -> bool {
+    if head.len() < 84 {
         return false;
     }
-    let count = u64::from(u32::from_le_bytes([data[80], data[81], data[82], data[83]]));
+    let count = u64::from(u32::from_le_bytes([head[80], head[81], head[82], head[83]]));
     if count > 100_000_000 {
         return false;
     }
     // u64: on wasm32 the product of a large count overflows usize.
     let expected = 84 + count * 50;
     let tolerance = 100u64.max(count / 10);
-    (data.len() as u64).abs_diff(expected) <= tolerance
+    (total_len as u64).abs_diff(expected) <= tolerance
 }
 
 fn looks_like_ascii_stl(data: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&data[..data.len().min(1024)]).to_lowercase();
+    looks_like_ascii_stl_of(data, data.len())
+}
+
+/// [`looks_like_ascii_stl`] from the file's first bytes (at least 1024 of
+/// them, or all of a shorter file) and its total length.
+fn looks_like_ascii_stl_of(head: &[u8], total_len: usize) -> bool {
+    let head_text = String::from_utf8_lossy(&head[..head.len().min(1024)]).to_lowercase();
     // `solid` may stand alone on its line: the name is optional.
-    let solid = head.contains("solid ")
-        || head.trim_start().strip_prefix("solid").is_some_and(|rest| {
-            rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
-        });
-    solid && head.contains("facet normal") && !is_binary_stl(data)
+    let solid = head_text.contains("solid ")
+        || head_text
+            .trim_start()
+            .strip_prefix("solid")
+            .is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
+            });
+    solid && head_text.contains("facet normal") && !is_binary_stl_of(head, total_len)
 }
 
 /// Parse an STL file, binary or ASCII.
@@ -303,36 +314,125 @@ fn parse_binary_stl(data: &[u8]) -> MeshResult {
     let count = declared.min(available);
     let mut welder = StlWelder::<Key32>::with_triangles(count);
     let mut has_colors = false;
-    let f32_at =
-        |at: usize| f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
     for t in 0..count {
         let at = 84 + t * 50;
-        let normal = [f32_at(at), f32_at(at + 4), f32_at(at + 8)];
-        // Some writers store RGB565 in the attribute word. A value of 0 or 1
-        // carries no colour (the old parser required the "byte count" >= 2).
-        let attribute = u16::from_le_bytes([data[at + 48], data[at + 49]]);
-        let color = if attribute >= 2 {
-            has_colors = true;
-            [
-                (((attribute >> 11) & 0x1f) * 8) as u8,
-                (((attribute >> 5) & 0x3f) * 4) as u8,
-                ((attribute & 0x1f) * 8) as u8,
-            ]
-        } else {
-            [STL_GREY; 3]
-        };
-        for corner in 0..3 {
-            let base = at + 12 + corner * 12;
-            let xyz = [f32_at(base), f32_at(base + 4), f32_at(base + 8)];
-            let key = Key32([
-                weld_bits32(xyz[0]),
-                weld_bits32(xyz[1]),
-                weld_bits32(xyz[2]),
-            ]);
-            welder.push_corner(key, xyz, normal, color);
-        }
+        push_binary_facet(&mut welder, &data[at..at + 50], &mut has_colors);
     }
     welder.finish(stl_metadata("binary", &header, count, has_colors))
+}
+
+/// One 50-byte binary facet into the welder.
+#[inline]
+fn push_binary_facet(welder: &mut StlWelder<Key32>, facet: &[u8], has_colors: &mut bool) {
+    let f32_at =
+        |at: usize| f32::from_le_bytes([facet[at], facet[at + 1], facet[at + 2], facet[at + 3]]);
+    let normal = [f32_at(0), f32_at(4), f32_at(8)];
+    // Some writers store RGB565 in the attribute word. A value of 0 or 1
+    // carries no colour (the old parser required the "byte count" >= 2).
+    let attribute = u16::from_le_bytes([facet[48], facet[49]]);
+    let color = if attribute >= 2 {
+        *has_colors = true;
+        [
+            (((attribute >> 11) & 0x1f) * 8) as u8,
+            (((attribute >> 5) & 0x3f) * 4) as u8,
+            ((attribute & 0x1f) * 8) as u8,
+        ]
+    } else {
+        [STL_GREY; 3]
+    };
+    for corner in 0..3 {
+        let base = 12 + corner * 12;
+        let xyz = [f32_at(base), f32_at(base + 4), f32_at(base + 8)];
+        let key = Key32([
+            weld_bits32(xyz[0]),
+            weld_bits32(xyz[1]),
+            weld_bits32(xyz[2]),
+        ]);
+        welder.push_corner(key, xyz, normal, color);
+    }
+}
+
+/// A binary STL fed in pieces: the same mesh as [`parse_stl`] without the whole
+/// file in wasm memory, which never shrinks. A 200 MB file was a 200 MB copy
+/// beside the welded mesh it decodes to.
+#[wasm_bindgen]
+pub struct StlStream {
+    welder: StlWelder<Key32>,
+    header: String,
+    count: usize,
+    done: usize,
+    /// A facet split across two pushes.
+    pending: Vec<u8>,
+    has_colors: bool,
+}
+
+/// A stream for a binary STL whose first bytes (at least 1024, or the whole
+/// file) are `head` and whose length is `total_len`; push everything after
+/// the 84-byte header. `None` for a file [`parse_stl`] would read as ASCII, or
+/// one too short to hold a header.
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_stream(head: &[u8], total_len: f64) -> Option<StlStream> {
+    if !(total_len.is_finite() && total_len >= 84.0 && total_len <= usize::MAX as f64) {
+        return None;
+    }
+    let total_len = total_len as usize;
+    if head.len() < 84 || looks_like_ascii_stl_of(head, total_len) {
+        return None;
+    }
+    let header = String::from_utf8_lossy(&head[..80])
+        .replace('\0', "")
+        .trim()
+        .to_string();
+    let declared = u32::from_le_bytes([head[80], head[81], head[82], head[83]]) as usize;
+    let count = declared.min((total_len - 84) / 50);
+    Some(StlStream {
+        welder: StlWelder::with_triangles(count),
+        header,
+        count,
+        done: 0,
+        pending: Vec::with_capacity(50),
+        has_colors: false,
+    })
+}
+
+#[wasm_bindgen]
+impl StlStream {
+    /// The next bytes of the file after its header.
+    pub fn push(&mut self, mut bytes: &[u8]) {
+        if !self.pending.is_empty() {
+            let need = (50 - self.pending.len()).min(bytes.len());
+            self.pending.extend_from_slice(&bytes[..need]);
+            bytes = &bytes[need..];
+            if self.pending.len() < 50 {
+                return;
+            }
+            if self.done < self.count {
+                push_binary_facet(&mut self.welder, &self.pending, &mut self.has_colors);
+                self.done += 1;
+            }
+            self.pending.clear();
+        }
+        while self.done < self.count && bytes.len() >= 50 {
+            push_binary_facet(&mut self.welder, &bytes[..50], &mut self.has_colors);
+            bytes = &bytes[50..];
+            self.done += 1;
+        }
+        if self.done < self.count {
+            self.pending.extend_from_slice(bytes);
+        }
+    }
+
+    /// The welded mesh of the facets pushed.
+    #[must_use]
+    pub fn finish(self) -> MeshResult {
+        self.welder.finish(stl_metadata(
+            "binary",
+            &self.header,
+            self.done,
+            self.has_colors,
+        ))
+    }
 }
 
 /// `parseFloat` semantics: the longest numeric prefix, NaN when there is none.
@@ -907,6 +1007,60 @@ mod tests {
         )]);
         let mesh = parse_stl(&data);
         assert_eq!(mesh.vertex_count(), 2);
+    }
+
+    fn stream_in_pieces(data: &[u8], piece: usize) -> Option<MeshResult> {
+        let mut stream = stl_stream(&data[..data.len().min(1024)], data.len() as f64)?;
+        for chunk in data[84..].chunks(piece) {
+            stream.push(chunk);
+        }
+        Some(stream.finish())
+    }
+
+    #[test]
+    fn a_streamed_binary_stl_matches_the_whole_file_parse() {
+        // Shared corners, a colour, a -0 that welds with 0, and a tail that is
+        // not a whole facet (a truncated file keeps the facets it holds).
+        let facets: Vec<Facet> = (0..40u16)
+            .map(|i| {
+                let f = f32::from(i % 7);
+                (
+                    [0.0, 0.0, 1.0],
+                    [
+                        [f, 0.0, 0.0],
+                        [f + 1.0, -0.0, 0.0],
+                        [f, 1.0, f32::from(i % 3)],
+                    ],
+                    if i % 5 == 0 { 0x07e0 } else { 0 },
+                )
+            })
+            .collect();
+        let mut data = binary_stl(&facets);
+        data.extend_from_slice(&[1, 2, 3]);
+        for declared in [40u32, 41, 39] {
+            data[80..84].copy_from_slice(&declared.to_le_bytes());
+            let mut whole = parse_stl(&data);
+            for piece in [1, 7, 49, 50, 51, 1000] {
+                let mut streamed = stream_in_pieces(&data, piece).unwrap();
+                assert_eq!(
+                    streamed.metadata_json(),
+                    whole.metadata_json(),
+                    "piece {piece}"
+                );
+                assert_eq!(streamed.take_positions(), whole.positions.clone());
+                assert_eq!(streamed.take_normals(), whole.normals.clone());
+                assert_eq!(streamed.take_colors(), whole.colors.clone());
+                assert_eq!(streamed.take_indices(), whole.indices.clone());
+            }
+            let _ = whole.take_positions();
+        }
+    }
+
+    #[test]
+    fn an_ascii_stl_has_no_stream() {
+        let data = b"solid cube\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n";
+        assert!(stl_stream(data, data.len() as f64).is_none());
+        assert!(stl_stream(&[0; 10], 10.0).is_none());
     }
 
     #[test]
