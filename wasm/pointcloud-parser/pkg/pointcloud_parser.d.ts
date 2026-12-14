@@ -214,6 +214,34 @@ export class ObjResult {
 }
 
 /**
+ * An OBJ fed in pieces: the same result as [`parse_obj`] without the whole
+ * file in wasm memory, which never shrinks. Only a line split across two
+ * pieces is copied.
+ */
+export class ObjStream {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The parsed file.
+     *
+     * # Errors
+     * As [`parse_obj`], for the file's last line.
+     */
+    finish(): ObjResult;
+    /**
+     * A stream for a file of `total_len` bytes (sizes the first allocation).
+     */
+    constructor(total_len: number);
+    /**
+     * The next bytes of the file.
+     *
+     * # Errors
+     * As [`parse_obj`], at the line that fails.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
  */
 export class PlyResult {

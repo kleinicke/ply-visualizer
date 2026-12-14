@@ -1085,6 +1085,65 @@ export class ObjResult {
 if (Symbol.dispose) ObjResult.prototype[Symbol.dispose] = ObjResult.prototype.free;
 
 /**
+ * An OBJ fed in pieces: the same result as [`parse_obj`] without the whole
+ * file in wasm memory, which never shrinks. Only a line split across two
+ * pieces is copied.
+ */
+export class ObjStream {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ObjStreamFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_objstream_free(ptr, 0);
+    }
+    /**
+     * The parsed file.
+     *
+     * # Errors
+     * As [`parse_obj`], for the file's last line.
+     * @returns {ObjResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.objstream_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ObjResult.__wrap(ret[0]);
+    }
+    /**
+     * A stream for a file of `total_len` bytes (sizes the first allocation).
+     * @param {number} total_len
+     */
+    constructor(total_len) {
+        const ret = wasm.objstream_new(total_len);
+        this.__wbg_ptr = ret;
+        ObjStreamFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The next bytes of the file.
+     *
+     * # Errors
+     * As [`parse_obj`], at the line that fails.
+     * @param {Uint8Array | number[]} bytes
+     */
+    push(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.objstream_push(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+}
+if (Symbol.dispose) ObjStream.prototype[Symbol.dispose] = ObjStream.prototype.free;
+
+/**
  * Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
  */
 export class PlyResult {
@@ -4062,6 +4121,9 @@ const NrrdVolumeFinalization = (typeof FinalizationRegistry === 'undefined')
 const ObjResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_objresult_free(ptr, 1));
+const ObjStreamFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_objstream_free(ptr, 1));
 const PlyResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_plyresult_free(ptr, 1));

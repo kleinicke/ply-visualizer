@@ -25,6 +25,13 @@ export interface RawStlStream {
   free?(): void;
 }
 
+/** `ObjStream`: an OBJ pushed in pieces. */
+export interface RawObjStream {
+  push(bytes: Uint8Array): void;
+  finish(): RawObjResult;
+  free?(): void;
+}
+
 /** `ObjResult`. */
 export interface RawObjResult {
   vertex_count: number;
@@ -142,6 +149,8 @@ export interface ObjMesh {
 /** The crate exports these need. */
 export interface MeshWasm {
   parse_stl(data: Uint8Array): RawMeshResult;
+  /** An OBJ in pieces. Absent from older builds. */
+  ObjStream?: new (totalLength: number) => RawObjStream;
   /** A binary STL in pieces; undefined for an ASCII one. Absent from older builds. */
   stl_stream?(head: Uint8Array, totalLength: number): RawStlStream | undefined;
   parse_off(data: Uint8Array): RawMeshResult;
@@ -178,7 +187,7 @@ function decodeMeshUnwrapped<K extends MeshKind>(
   data: Uint8Array
 ): DecodedMesh<K> {
   if (kind === 'obj') {
-    return objMesh(wasm.parse_obj(data)) as DecodedMesh<K>;
+    return objMesh(streamObj(wasm, data) ?? wasm.parse_obj(data)) as DecodedMesh<K>;
   }
   const { metadata, ...mesh } = marshalMesh(
     kind === 'stl'
@@ -212,8 +221,8 @@ function decodeMeshUnwrapped<K extends MeshKind>(
   } as DecodedMesh<K>;
 }
 
-/** Pieces a large binary STL is pushed in. */
-const STL_PIECE_BYTES = 4 * 1024 * 1024;
+/** Pieces a large mesh file is pushed in. */
+const MESH_PIECE_BYTES = 4 * 1024 * 1024;
 
 /**
  * A large binary STL through `stl_stream`, a piece at a time, so wasm memory
@@ -222,15 +231,33 @@ const STL_PIECE_BYTES = 4 * 1024 * 1024;
  * for an ASCII or small file or a build without the stream.
  */
 function streamBinaryStl(wasm: MeshWasm, data: Uint8Array): RawMeshResult | null {
-  if (data.length < STL_PIECE_BYTES || typeof wasm.stl_stream !== 'function') {
+  if (data.length < MESH_PIECE_BYTES || typeof wasm.stl_stream !== 'function') {
     return null;
   }
   const stream = wasm.stl_stream(data.subarray(0, 1024), data.length);
   if (!stream) {
     return null;
   }
-  for (let at = 84; at < data.length; at += STL_PIECE_BYTES) {
-    stream.push(data.subarray(at, Math.min(data.length, at + STL_PIECE_BYTES)));
+  for (let at = 84; at < data.length; at += MESH_PIECE_BYTES) {
+    stream.push(data.subarray(at, Math.min(data.length, at + MESH_PIECE_BYTES)));
+  }
+  // `finish` consumes the stream.
+  return stream.finish();
+}
+
+/** `streamBinaryStl` for OBJ: the same result as `parse_obj`, a piece at a time. */
+function streamObj(wasm: MeshWasm, data: Uint8Array): RawObjResult | null {
+  if (data.length < MESH_PIECE_BYTES || typeof wasm.ObjStream !== 'function') {
+    return null;
+  }
+  const stream = new wasm.ObjStream(data.length);
+  try {
+    for (let at = 0; at < data.length; at += MESH_PIECE_BYTES) {
+      stream.push(data.subarray(at, Math.min(data.length, at + MESH_PIECE_BYTES)));
+    }
+  } catch (error) {
+    stream.free?.();
+    throw error;
   }
   // `finish` consumes the stream.
   return stream.finish();
