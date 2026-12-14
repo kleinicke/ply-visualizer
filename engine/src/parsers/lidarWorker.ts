@@ -3,6 +3,7 @@ import initWasm, {
   parse_las,
 } from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { E57EmbeddedImage, SpatialData } from '../interfaces';
+import { positionBounds } from '../visualization/positionBounds';
 
 interface DecodeRequest {
   id: number;
@@ -47,20 +48,26 @@ function marshalScan(scan: any, fallbackName: string): SpatialData {
     }
     const hasColors = scan.has_colors;
     const metadata = JSON.parse(scan.metadata_json || '{}') as Record<string, unknown>;
+    // The count first: it is read from the positions the take moves out.
+    const vertexCount = scan.vertex_count as number;
+    const positions = scan.take_positions() as Float32Array;
     return {
       vertices: [],
       faces: [],
       format: 'binary_little_endian',
       version: '1.0',
       comments: [`Imported from ${String(metadata.format ?? 'LiDAR')}`],
-      vertexCount: scan.vertex_count,
+      vertexCount,
       sourcePointCount: scan.source_count,
       faceCount: 0,
       hasColors,
       hasNormals: false,
       hasIntensity: !!scalarFields.intensity,
       fileName: scan.name || fallbackName,
-      positionsArray: scan.take_positions(),
+      positionsArray: positions,
+      // Both bounds passes here, off the main thread, as the depth worker does;
+      // the geometry builder then only reads them.
+      positionBounds: positionBounds(positions, vertexCount),
       colorsArray: hasColors ? scan.take_colors() : null,
       normalsArray: null,
       intensityArray: scalarFields.intensity ?? null,
