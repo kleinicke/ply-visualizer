@@ -331,6 +331,16 @@ export function setParallelPcdParser(parser: ParallelPcdParser | null): void {
   parallelPcdParser = parser;
 }
 
+/** Decodes a whole PCD elsewhere, or null to decode it here. */
+export type WholePcdDecoder = (data: Uint8Array) => Promise<WasmPointCloudResult | null>;
+
+let wholePcdDecoder: WholePcdDecoder | null = null;
+
+/** Let the page decode PCDs with no ranged reader on a worker (`textRangePool.ts`). */
+export function setWholePcdDecoder(decoder: WholePcdDecoder | null): void {
+  wholePcdDecoder = decoder;
+}
+
 /** The layout `pcd_ascii_plan` reports for a `DATA ascii` PCD. */
 export interface PcdAsciiPlan {
   dataStart: number;
@@ -1597,6 +1607,7 @@ export async function parsePcdWasm(
     (await parsePcdAsciiInParallel(wasm, data)) ??
     (await parsePcdBinaryInParallel(wasm, data)) ??
     parsePcdBinaryInChunks(wasm, data) ??
+    (await wholePcdDecoder?.(data)) ??
     marshalWasmPointCloud(wasm.parse_pcd(data));
   return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
 }
