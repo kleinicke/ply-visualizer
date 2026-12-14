@@ -18,7 +18,7 @@ export interface RawMeshResult {
   free?(): void;
 }
 
-/** `StlStream`: a binary STL pushed in pieces after its 84-byte header. */
+/** `StlStream` (a binary STL after its 84-byte header) or `OffStream` (a text OFF), pushed in pieces. */
 export interface RawStlStream {
   push(bytes: Uint8Array): void;
   finish(): RawMeshResult;
@@ -153,6 +153,7 @@ export interface MeshWasm {
   ObjStream?: new (totalLength: number) => RawObjStream;
   /** A binary STL in pieces; undefined for an ASCII one. Absent from older builds. */
   stl_stream?(head: Uint8Array, totalLength: number): RawStlStream | undefined;
+  off_stream?(head: Uint8Array, totalLength: number): RawStlStream | undefined;
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
   parse_gltf(data: Uint8Array): RawMeshResult;
@@ -194,7 +195,7 @@ function decodeMeshUnwrapped<K extends MeshKind>(
       ? (streamBinaryStl(wasm, data) ?? wasm.parse_stl(data))
       : kind === 'gltf'
         ? wasm.parse_gltf(data)
-        : wasm.parse_off(data)
+        : (streamTextOff(wasm, data) ?? wasm.parse_off(data))
   );
   if (kind === 'gltf') {
     return {
@@ -251,6 +252,31 @@ function streamObj(wasm: MeshWasm, data: Uint8Array): RawObjResult | null {
     return null;
   }
   const stream = new wasm.ObjStream(data.length);
+  try {
+    for (let at = 0; at < data.length; at += MESH_PIECE_BYTES) {
+      stream.push(data.subarray(at, Math.min(data.length, at + MESH_PIECE_BYTES)));
+    }
+  } catch (error) {
+    stream.free?.();
+    throw error;
+  }
+  // `finish` consumes the stream.
+  return stream.finish();
+}
+
+/**
+ * `streamBinaryStl` for a text OFF: the same mesh as `parse_off`, a piece at
+ * a time. Null for Geomview's binary form, a small file or a build without
+ * the stream.
+ */
+function streamTextOff(wasm: MeshWasm, data: Uint8Array): RawMeshResult | null {
+  if (data.length < MESH_PIECE_BYTES || typeof wasm.off_stream !== 'function') {
+    return null;
+  }
+  const stream = wasm.off_stream(data.subarray(0, 64), data.length);
+  if (!stream) {
+    return null;
+  }
   try {
     for (let at = 0; at < data.length; at += MESH_PIECE_BYTES) {
       stream.push(data.subarray(at, Math.min(data.length, at + MESH_PIECE_BYTES)));
