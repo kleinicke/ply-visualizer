@@ -154,7 +154,7 @@
   },
   "outputs": {
     "engine/media/wasm/tiff_wasm.js": "b4ac65be6cf1f8fd304d5bbb26990cee1183306102a99387a324b0495ff32f60",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "5a7024d5daf68e1dead2b77eb94dc94698b546c2c6287b8043005a05a5f64b29",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "497be3aea51573312e83a7c484e0a3351b992222fcd4a5f33b248193ec8662b6",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "13f57a1a9fd3d03720404b8c1be37a6ac9b0276342afce45f2378a5ea7120527",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "be59dcffcf9d5a6672bebd8dc5dcff70e1f1db6e1b637ab6d9ee9361be2ade1c",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "95bef33d53befaffb783920f4bda257716dd170c2be34fc7293da4bc85562829",
