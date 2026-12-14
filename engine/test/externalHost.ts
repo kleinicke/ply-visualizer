@@ -17,6 +17,8 @@ export const JETBRAINS_CLASSPATH = process.env.JETBRAINS_CLASSPATH;
 
 export const VIZ3D_PYTHON = process.env.VIZ3D_PYTHON;
 /** Extensions viz3d.show() accepts as paths (FORMATS in packages/python/viz3d/session.py). */
+/** Whether specs open their files through one of the hosts above. */
+export const EXTERNAL_HOST = !!(process.env.JETBRAINS_CLASSPATH || process.env.VIZ3D_PYTHON);
 export const PYTHON_FILES =
   /\.(ply|xyz|xyzn|xyzrgb|pcd|pts|obj|stl|off|gltf|glb|step|stp|iges|igs|brep|las|laz|e57)$/i;
 
@@ -63,11 +65,11 @@ export async function startExternalHost(files: string[]) {
 
 /**
  * Opens `bytes` as a file called `name`: through the page's file input, or
- * with JETBRAINS_CLASSPATH set, written to a scratch folder and served by the
- * JetBrains Java host (which routes by the name's extension).
+ * with JETBRAINS_CLASSPATH or VIZ3D_PYTHON set, written to a scratch folder and
+ * served by the JetBrains Java host or a Python session (which routes by the name's extension).
  */
 export async function openBytes(page: Page, name: string, bytes: Uint8Array) {
-  if (JETBRAINS_CLASSPATH) {
+  if (EXTERNAL_HOST) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ply-host-file-'));
     const file = path.join(directory, name);
     fs.writeFileSync(file, bytes);

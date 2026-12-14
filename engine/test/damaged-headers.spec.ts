@@ -1,14 +1,15 @@
 import { expect, test } from '@playwright/test';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { JETBRAINS_CLASSPATH, openBytes } from './externalHost';
+import { EXTERNAL_HOST, openBytes, PYTHON_FILES, VIZ3D_PYTHON } from './externalHost';
 
 /**
  * Damaged headers that declare billions of records, or enormous depth images,
  * over a few bytes of data must settle on an error (or on the records that
  * are really present) without reserving gigabytes, and the next file must
- * open normally. With JETBRAINS_CLASSPATH set, the JetBrains Java host
- * serves each file instead and the follow-up open is skipped.
+ * open normally. With JETBRAINS_CLASSPATH or VIZ3D_PYTHON set, the JetBrains
+ * Java host or a Python session serves each file instead and the follow-up
+ * open is skipped.
  */
 const repo = path.join(__dirname, '../..');
 const body = (bytes: number) => Buffer.alloc(bytes, 1);
@@ -108,6 +109,10 @@ test.describe('damaged headers', () => {
   test.describe.configure({ mode: 'parallel' });
   for (const [name, bytes] of Object.entries(FILES)) {
     test(name, async ({ page }) => {
+      test.skip(
+        !!VIZ3D_PYTHON && !PYTHON_FILES.test(name),
+        'viz3d.show() does not open this format'
+      );
       test.setTimeout(90_000);
       const errors: string[] = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -146,7 +151,7 @@ test.describe('damaged headers', () => {
         expect(Number(outcome.split(' ')[1])).toBeLessThanOrEqual(100);
       }
 
-      if (JETBRAINS_CLASSPATH) {
+      if (EXTERNAL_HOST) {
         expect(errors).toEqual([]);
         return;
       }

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { JETBRAINS_CLASSPATH, openBytes } from './externalHost';
+import { EXTERNAL_HOST, openBytes, PYTHON_FILES, VIZ3D_PYTHON } from './externalHost';
 
 /**
  * A download cut short or a file still being written must not hang the
@@ -12,9 +12,10 @@ import { JETBRAINS_CLASSPATH, openBytes } from './externalHost';
  * binary PCD) or refuses the file (PLY, NPY) is each reader's documented
  * policy; this spec only requires that the outcome is visible.
  *
- * With JETBRAINS_CLASSPATH set, each short file is served by the JetBrains
- * plugin's Java host instead (npm run test:jetbrains:damaged), which reads
- * files itself; that host serves one file, so the follow-up open is skipped.
+ * With JETBRAINS_CLASSPATH or VIZ3D_PYTHON set, each short file is served by
+ * the JetBrains plugin's Java host (npm run test:jetbrains:damaged) or a
+ * Python session instead; those hosts read files themselves and serve one
+ * file, so the follow-up open is skipped.
  */
 const repo = path.join(__dirname, '../..');
 const FILES = [
@@ -49,6 +50,10 @@ test.describe('truncated files', () => {
   for (const file of FILES) {
     for (const fraction of [0.5, 0.05]) {
       test(`${path.basename(file)} cut to ${fraction * 100}%`, async ({ page }) => {
+        test.skip(
+          !!VIZ3D_PYTHON && !PYTHON_FILES.test(file),
+          'viz3d.show() does not open this format'
+        );
         test.setTimeout(60_000);
         const errors: string[] = [];
         page.on('pageerror', error => errors.push(error.message));
@@ -79,7 +84,7 @@ test.describe('truncated files', () => {
           )
           .not.toBe('');
         expect(errors).toEqual([]);
-        if (JETBRAINS_CLASSPATH) {
+        if (EXTERNAL_HOST) {
           return;
         }
 
