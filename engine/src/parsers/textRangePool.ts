@@ -225,8 +225,24 @@ function concat<T extends Float32Array | Uint8Array>(
     const take = Math.min(part!.length, length - offset);
     out.set(take === part!.length ? part! : part!.subarray(0, take), offset);
     offset += take;
+    release(part!);
   }
   return out;
+}
+
+/**
+ * Free a worker's reply once joined, rather than at the next collection. Only
+ * an array that owns its whole buffer is detached.
+ */
+function release(part: Float32Array | Uint8Array | Uint16Array): void {
+  const buffer = part.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  if (
+    typeof buffer.transfer === 'function' &&
+    part.byteOffset === 0 &&
+    part.byteLength === buffer.byteLength
+  ) {
+    buffer.transfer(0);
+  }
 }
 
 /** Mean line length of the sample's data rows. */
@@ -288,6 +304,10 @@ export const parseRowSlices: ParallelRowParser = async (
     // A declared count (PLY, PCD) ends the cloud there; rows past it are
     // dropped, as the one-thread parse drops them.
     const vertexCount = plan.expected > 0 ? Math.min(parsed, plan.expected) : parsed;
+    // Taken before joining: `concat` frees each reply as it copies it.
+    const replyBoxes = replies
+      .filter(reply => reply.positions!.length > 0)
+      .map(reply => reply.bbox!);
     const positions = concat(
       replies.map(reply => reply.positions),
       vertexCount * 3,
@@ -322,13 +342,10 @@ export const parseRowSlices: ParallelRowParser = async (
       bbox = boundsOf(positions);
     } else {
       bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-      for (const reply of replies) {
-        if (reply.positions!.length === 0) {
-          continue;
-        }
+      for (const box of replyBoxes) {
         for (let axis = 0; axis < 3; axis++) {
-          bbox[axis] = Math.min(bbox[axis], reply.bbox![axis]);
-          bbox[axis + 3] = Math.max(bbox[axis + 3], reply.bbox![axis + 3]);
+          bbox[axis] = Math.min(bbox[axis], box[axis]);
+          bbox[axis + 3] = Math.max(bbox[axis + 3], box[axis + 3]);
         }
       }
     }
