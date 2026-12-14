@@ -146,8 +146,14 @@ export async function buildVolumePointsAsync(
   return packageVolumePoints(volume, request, step, positions, intensity, colors);
 }
 
-/** Voxels handed to the Rust kernel per call; see `volume/points.rs`. */
-const SLAB_VOXELS = 1 << 21;
+/**
+ * Voxels handed to the Rust kernel per call; see `volume/points.rs`. The
+ * main thread's wasm memory grows to one slab's samples and points and never
+ * shrinks, so a slab is kept small (about 10 MB there at most).
+ */
+const SLAB_VOXELS = 1 << 19;
+/** Yield to the page after this much kernel time, not after every slab. */
+const SLAB_YIELD_MS = 16;
 
 /**
  * The Rust kernel, a slab of k-layers per call (a 256^3 volume took about
@@ -179,6 +185,7 @@ async function buildWithKernel(
   const sz = step[2];
   const layersPerSlab = Math.max(sz, Math.floor(SLAB_VOXELS / Math.max(1, layer) / sz) * sz);
   let point = 0;
+  let sliceStarted = performance.now();
   for (let k = 0; k < nz; k += layersPerSlab) {
     if (isCancelled()) {
       return null;
@@ -190,8 +197,9 @@ async function buildWithKernel(
     intensity.set(part.intensity, point);
     point += part.intensity.length;
     request.onProgress?.(end / nz);
-    if (end < nz) {
+    if (end < nz && performance.now() - sliceStarted >= SLAB_YIELD_MS) {
       await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sliceStarted = performance.now();
     }
   }
   if (point !== count) {
