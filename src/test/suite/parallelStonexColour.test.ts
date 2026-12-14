@@ -83,7 +83,8 @@ suite('Parallel Stonex colouring', () => {
       let jobCount = 0;
       let pieces = 0;
       // Six threads: each 14M-point OHP_FRONT scan becomes two pieces, while
-      // Abschnitt_A (3.6M points, one group) is too small to break up.
+      // Abschnitt_A (3.6M points, one group) is too small to break up - it
+      // still goes to a worker whole, so the host's thread stays free.
       const split = Object.assign(
         async (...args: Parameters<typeof colourStonexScansInParallel>) => {
           const [jobs] = args;
@@ -102,6 +103,8 @@ suite('Parallel Stonex colouring', () => {
       const single = await new StonexX3aParser(stonexCameraProjector).parseAll(bytes, name);
       if (name === 'OHP_FRONT.x3a') {
         assert.deepStrictEqual({ jobCount, pieces }, { jobCount: 6, pieces: 6 });
+      } else {
+        assert.deepStrictEqual({ jobCount, pieces }, { jobCount: 1, pieces: 0 });
       }
       assert.deepStrictEqual(colourState(parallel), colourState(single), name);
     }

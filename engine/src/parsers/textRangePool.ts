@@ -984,7 +984,8 @@ export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
     jobs: StonexColourScanWork[],
     onColoured?: (index: number, result: StonexColourScanResult) => void
   ): Promise<StonexColourScanResult[] | null> => {
-    if (jobs.length < 2) {
+    // A single job still keeps the page's thread free while it runs.
+    if (jobs.length === 0) {
       return null;
     }
     pool ??= startPool();
