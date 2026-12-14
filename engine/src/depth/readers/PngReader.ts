@@ -36,9 +36,14 @@ export class PngReader implements DepthReader {
         // Handle 16-bit PNG using raw parsing
         depthImage = await this.parse16BitPng(uint8Array);
       } else {
-        // Handle 8-bit PNG using canvas fallback
-        const imageData = await this.decodePng(uint8Array);
-        depthImage = this.convertCanvasToDepth(imageData);
+        // 8-bit samples come from the Rust decoder too: a canvas applies the
+        // file's gAMA/sRGB/ICC colour management and premultiplies alpha, so
+        // a stored depth of 1 can read back as 13. Palette and sub-byte
+        // images, which the raw reader does not expand, still use the canvas.
+        depthImage =
+          (pngInfo.bitDepth === 8 && pngInfo.colorType !== 3
+            ? await this.decodePngSamplesWasm(uint8Array, false)
+            : null) ?? this.convertCanvasToDepth(await this.decodePng(uint8Array));
       }
 
       const metadata = this.createMetadata();
@@ -169,15 +174,15 @@ export class PngReader implements DepthReader {
   private async parse16BitPng(data: Uint8Array): Promise<DepthImage> {
     const pngInfo = this.detectPngFormat(data);
 
-    // Allow grayscale (0) or RGB (2)
-    if (pngInfo.colorType !== 0 && pngInfo.colorType !== 2) {
+    // Grayscale (0) or RGB (2), with or without alpha (4, 6); alpha is ignored.
+    if (![0, 2, 4, 6].includes(pngInfo.colorType)) {
       throw new Error('Only grayscale or RGB PNG images are supported for depth');
     }
 
     // Full-precision path: the Rust decoder returns the real 16-bit samples.
     // The canvas below can only ever give 8 bits per channel, which quantises
     // millimetre depth maps into ~256 visible steps.
-    const wasm = await this.decode16BitPngWasm(data);
+    const wasm = await this.decodePngSamplesWasm(data, true);
     if (wasm) {
       return wasm;
     }
@@ -238,19 +243,34 @@ export class PngReader implements DepthReader {
   }
 
   /**
-   * Decode a 16-bit PNG through the Rust decoder, keeping the full sample
-   * range. Returns null when the WASM module is unavailable so the caller can
-   * fall back to the lossy canvas path.
+   * Decode an 8- or 16-bit PNG through the Rust decoder, keeping the stored
+   * samples exactly. Returns null when the WASM module is unavailable (or,
+   * for 8-bit input, cannot read the layout) so the caller can fall back to
+   * the canvas path.
    */
-  private async decode16BitPngWasm(data: Uint8Array): Promise<DepthImage | null> {
+  private async decodePngSamplesWasm(
+    data: Uint8Array,
+    sixteenBit: boolean
+  ): Promise<DepthImage | null> {
     const copy = new ArrayBuffer(data.byteLength);
     new Uint8Array(copy).set(data);
-    const png = await decodePng16Wasm(copy);
+    let png: Awaited<ReturnType<typeof decodePng16Wasm>>;
+    try {
+      png = await decodePng16Wasm(copy, !sixteenBit);
+    } catch (error) {
+      if (sixteenBit) {
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      return null;
+    }
     if (!png) {
       return null;
     }
 
-    const { width, height, channels, data: samples } = png;
+    const { width, height, data: samples } = png;
+    // Alpha is not depth: gray+alpha and RGBA keep their colour samples.
+    const channels = png.channels;
+    const shift = png.bitDepth === 16 ? 8 : 0;
     const pixelCount = width * height;
     const depthData = new Float32Array(pixelCount);
     const scale = this.config.pngScaleFactor || 1;
@@ -258,14 +278,14 @@ export class PngReader implements DepthReader {
 
     if (channels >= 3) {
       // RGB-packed 24-bit depth. The packing is defined on 8-bit channels, so
-      // take the high byte of each 16-bit sample before combining.
+      // a 16-bit file contributes the high byte of each sample.
       const rgba = new Uint8ClampedArray(pixelCount * 4);
       for (let i = 0; i < pixelCount; i++) {
         const src = i * channels;
         const dst = i * 4;
-        rgba[dst] = samples[src] >> 8;
-        rgba[dst + 1] = samples[src + 1] >> 8;
-        rgba[dst + 2] = samples[src + 2] >> 8;
+        rgba[dst] = samples[src] >> shift;
+        rgba[dst + 1] = samples[src + 1] >> shift;
+        rgba[dst + 2] = samples[src + 2] >> shift;
         rgba[dst + 3] = 255;
       }
       const imageData = new ImageData(rgba, width, height);
