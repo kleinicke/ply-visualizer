@@ -183,37 +183,188 @@ impl std::hash::Hash for Key64 {
     }
 }
 
+/// Where a welder finds the vertex a corner key already has.
+trait WeldIndex<K> {
+    fn for_vertices(vertices: usize) -> Self;
+    /// Room for `more` vertices beyond those in `positions`.
+    fn reserve(&mut self, more: usize, positions: &[f32]);
+    /// The vertex that has `key`, or `next` once recorded as its vertex.
+    fn index_of(&mut self, key: K, next: u32, positions: &[f32]) -> u32;
+}
+
+impl WeldIndex<Key64> for FxMap<Key64, u32> {
+    fn for_vertices(vertices: usize) -> Self {
+        let mut map = FxMap::default();
+        map.reserve(vertices);
+        map
+    }
+    fn reserve(&mut self, more: usize, _positions: &[f32]) {
+        HashMap::reserve(self, more);
+    }
+    #[inline]
+    fn index_of(&mut self, key: Key64, next: u32, _positions: &[f32]) -> u32 {
+        *self.entry(key).or_insert(next)
+    }
+}
+
+/// The binary welder's map with only vertex numbers in its slots: a binary
+/// STL's key is the bits of the coordinates the vertex keeps, so the key of an
+/// occupied slot is read back from `positions` instead of being stored. Four
+/// bytes a slot instead of the sixteen (plus control byte) of a `HashMap`
+/// entry; the map is the largest buffer while a file that barely welds is
+/// read, and wasm memory never gives it back.
+struct IndexTable32 {
+    slots: Vec<u32>,
+    len: usize,
+}
+
+const EMPTY_SLOT: u32 = u32::MAX;
+
+impl IndexTable32 {
+    #[inline]
+    fn hash(key: Key32) -> usize {
+        let mut hasher = FxHasher::default();
+        std::hash::Hash::hash(&key, &mut hasher);
+        // The multiply leaves its best bits at the top.
+        (hasher.finish() >> 32) as usize
+    }
+
+    #[inline]
+    fn key_at(positions: &[f32], vertex: u32) -> Key32 {
+        let at = vertex as usize * 3;
+        Key32([
+            weld_bits32(positions[at]),
+            weld_bits32(positions[at + 1]),
+            weld_bits32(positions[at + 2]),
+        ])
+    }
+
+    /// Slots for `vertices` at most three quarters full.
+    fn slots_for(vertices: usize) -> usize {
+        (vertices.saturating_mul(4) / 3 + 1)
+            .next_power_of_two()
+            .max(16)
+    }
+
+    fn rebuild(&mut self, slot_count: usize, positions: &[f32]) {
+        let mut slots = vec![EMPTY_SLOT; slot_count];
+        let mask = slot_count - 1;
+        for &vertex in self.slots.iter().filter(|&&vertex| vertex != EMPTY_SLOT) {
+            let mut at = Self::hash(Self::key_at(positions, vertex)) & mask;
+            while slots[at] != EMPTY_SLOT {
+                at = (at + 1) & mask;
+            }
+            slots[at] = vertex;
+        }
+        self.slots = slots;
+    }
+}
+
+impl WeldIndex<Key32> for IndexTable32 {
+    fn for_vertices(vertices: usize) -> Self {
+        IndexTable32 {
+            slots: vec![EMPTY_SLOT; Self::slots_for(vertices)],
+            len: 0,
+        }
+    }
+    fn reserve(&mut self, more: usize, positions: &[f32]) {
+        let wanted = Self::slots_for(self.len + more);
+        if wanted > self.slots.len() {
+            self.rebuild(wanted, positions);
+        }
+    }
+    #[inline]
+    fn index_of(&mut self, key: Key32, next: u32, positions: &[f32]) -> u32 {
+        if (self.len + 1) * 4 > self.slots.len() * 3 {
+            self.rebuild(self.slots.len() * 2, positions);
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = Self::hash(key) & mask;
+        loop {
+            let vertex = self.slots[at];
+            if vertex == EMPTY_SLOT {
+                self.slots[at] = next;
+                self.len += 1;
+                return next;
+            }
+            if Self::key_at(positions, vertex) == key {
+                return vertex;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
+
 const STL_GREY: u8 = 180;
 
+type BinaryWelder = StlWelder<Key32, IndexTable32>;
+
+/// Corners welded before [`StlWelder`] checks its guess of the vertex count.
+const WELD_PROBE_CORNERS: usize = 3 * 65_536;
+
 /// Accumulates welded STL triangles.
-struct StlWelder<K> {
-    map: FxMap<K, u32>,
+struct StlWelder<K, M> {
+    map: M,
+    key: std::marker::PhantomData<K>,
     positions: Vec<f32>,
     normals: Vec<f32>,
     colors: Vec<u8>,
     indices: Vec<u32>,
+    /// Every corner the file declares, and how many have been pushed.
+    corners: usize,
+    pushed: usize,
 }
 
-impl<K: std::hash::Hash + Eq> StlWelder<K> {
+impl<K, M: WeldIndex<K>> StlWelder<K, M> {
     fn with_triangles(triangles: usize) -> Self {
         // A closed surface welds to roughly half as many vertices as
         // triangles; the buffers grow if that guess is low.
         let vertices = triangles / 2 + 16;
-        let mut map = FxMap::default();
-        map.reserve(vertices);
         StlWelder {
-            map,
+            map: M::for_vertices(vertices),
+            key: std::marker::PhantomData,
             positions: Vec::with_capacity(vertices * 3),
             normals: Vec::with_capacity(vertices * 3),
             colors: Vec::with_capacity(vertices * 3),
             indices: Vec::with_capacity(triangles * 3),
+            corners: triangles * 3,
+            pushed: 0,
         }
+    }
+
+    /// A file whose facets barely share corners (a triangle soup, or a mesh
+    /// written without shared vertices in exact coordinates) outgrows the
+    /// closed-surface guess several times over, and every doubling of the map
+    /// and the vertex buffers held the old and new allocations at once in
+    /// wasm memory, which never shrinks. Once a sample says so, size them for
+    /// the projected count in one step. A closed surface is left alone.
+    #[cold]
+    fn reserve_for_sample(&mut self) {
+        let unique = self.positions.len() / 3;
+        // Below one new vertex per two corners the guess holds.
+        if unique * 2 <= self.pushed {
+            return;
+        }
+        let projected = (unique as f64 * self.corners as f64 / self.pushed as f64 * 1.05) as usize;
+        let projected = projected.min(self.corners);
+        if projected <= self.positions.capacity() / 3 {
+            return;
+        }
+        let more = projected - unique;
+        self.map.reserve(more, &self.positions);
+        self.positions.reserve_exact(more * 3);
+        self.normals.reserve_exact(more * 3);
+        self.colors.reserve_exact(more * 3);
     }
 
     #[inline]
     fn push_corner(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: [u8; 3]) {
+        self.pushed += 1;
+        if self.pushed == WELD_PROBE_CORNERS && self.corners > WELD_PROBE_CORNERS {
+            self.reserve_for_sample();
+        }
         let next = (self.positions.len() / 3) as u32;
-        let index = *self.map.entry(key).or_insert(next);
+        let index = self.map.index_of(key, next, &self.positions);
         if index == next {
             self.positions.extend(xyz);
             self.normals.extend(normal);
@@ -312,7 +463,7 @@ fn parse_binary_stl(data: &[u8]) -> MeshResult {
     // A truncated file keeps the triangles it actually holds.
     let available = data.len().saturating_sub(84) / 50;
     let count = declared.min(available);
-    let mut welder = StlWelder::<Key32>::with_triangles(count);
+    let mut welder = BinaryWelder::with_triangles(count);
     let mut has_colors = false;
     for t in 0..count {
         let at = 84 + t * 50;
@@ -323,7 +474,7 @@ fn parse_binary_stl(data: &[u8]) -> MeshResult {
 
 /// One 50-byte binary facet into the welder.
 #[inline]
-fn push_binary_facet(welder: &mut StlWelder<Key32>, facet: &[u8], has_colors: &mut bool) {
+fn push_binary_facet(welder: &mut BinaryWelder, facet: &[u8], has_colors: &mut bool) {
     let f32_at =
         |at: usize| f32::from_le_bytes([facet[at], facet[at + 1], facet[at + 2], facet[at + 3]]);
     let normal = [f32_at(0), f32_at(4), f32_at(8)];
@@ -357,7 +508,7 @@ fn push_binary_facet(welder: &mut StlWelder<Key32>, facet: &[u8], has_colors: &m
 /// beside the welded mesh it decodes to.
 #[wasm_bindgen]
 pub struct StlStream {
-    welder: StlWelder<Key32>,
+    welder: BinaryWelder,
     header: String,
     count: usize,
     done: usize,
@@ -512,7 +663,7 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
             cursor = 1;
         }
     }
-    let mut welder = StlWelder::<Key64>::with_triangles(lines.len() / 7);
+    let mut welder = StlWelder::<Key64, FxMap<Key64, u32>>::with_triangles(lines.len() / 7);
     let mut count = 0usize;
     while cursor < lines.len() {
         let line = lines[cursor];
@@ -1288,6 +1439,83 @@ mod tests {
         )]);
         let mesh = parse_stl(&data);
         assert_eq!(mesh.vertex_count(), 2);
+    }
+
+    /// The welding rule written out with a plain map, for comparison.
+    fn reference_weld(data: &[u8]) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
+        let count = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
+        let mut map = HashMap::new();
+        let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+        let f =
+            |at: usize| f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        for t in 0..count {
+            let at = 84 + t * 50;
+            let normal = [f(at), f(at + 4), f(at + 8)];
+            for corner in 0..3 {
+                let xyz = [
+                    f(at + 12 + corner * 12),
+                    f(at + 16 + corner * 12),
+                    f(at + 20 + corner * 12),
+                ];
+                let key = xyz.map(weld_bits32);
+                let next = (positions.len() / 3) as u32;
+                let index = *map.entry(key).or_insert(next);
+                if index == next {
+                    positions.extend(xyz);
+                    normals.extend(normal);
+                }
+                indices.push(index);
+            }
+        }
+        (positions, normals, indices)
+    }
+
+    #[test]
+    fn a_binary_stl_that_barely_welds_matches_the_plain_map() {
+        // Past the sizing probe: first a soup, then facets that reuse corners,
+        // with -0, NaN and repeated coordinates mixed in.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut corners: Vec<[f32; 3]> = Vec::new();
+        let mut triangles = Vec::new();
+        for t in 0..90_000u32 {
+            let mut facet = [[0.0f32; 3]; 3];
+            for corner in &mut facet {
+                let roll = next();
+                *corner = if t >= 70_000 && roll % 3 != 0 && !corners.is_empty() {
+                    corners[(roll >> 8) as usize % corners.len()]
+                } else {
+                    match roll % 97 {
+                        0 => [-0.0, 0.0, 1.0],
+                        1 => [f32::NAN, 2.0, 3.0],
+                        _ => [
+                            (roll >> 40) as f32 / 7.0,
+                            (roll >> 20 & 0xfff) as f32,
+                            t as f32,
+                        ],
+                    }
+                };
+                corners.push(*corner);
+            }
+            triangles.push(([t as f32, 0.0, 1.0], facet, 0u16));
+        }
+        let data = binary_stl(&triangles);
+        let (positions, normals, indices) = reference_weld(&data);
+        for mut mesh in [parse_stl(&data), stream_in_pieces(&data, 4099).unwrap()] {
+            assert_eq!(mesh.take_indices(), indices);
+            let got = mesh.take_positions();
+            assert_eq!(got.len(), positions.len());
+            assert!(got
+                .iter()
+                .zip(&positions)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+            assert_eq!(mesh.take_normals(), normals);
+        }
     }
 
     fn stream_in_pieces(data: &[u8], piece: usize) -> Option<MeshResult> {
