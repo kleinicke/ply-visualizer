@@ -4,7 +4,7 @@ export function renderWebviewHtml(
   html: string,
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
-  plyPrefetchUri?: { uri: string; size: number },
+  plyPrefetchUri?: { uri: string; size: number; header?: string },
   depthPrefetchUri?: string,
   depthPrefetchSize?: number,
   webHost = false
@@ -87,7 +87,10 @@ export function renderWebviewHtml(
   const prefetch =
     (plyPrefetchUri
       ? `window.__PLY_PREFETCH__ = ${JSON.stringify(plyPrefetchUri.uri)};\n      ` +
-        `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      `
+        `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      ` +
+        (plyPrefetchUri.header !== undefined
+          ? `window.__PLY_PREFETCH_HEADER__ = ${scriptString(plyPrefetchUri.header)};\n      `
+          : '')
       : '') +
     (depthPrefetchUri
       ? `window.__DEPTH_PREFETCH__ = ${JSON.stringify(depthPrefetchUri)};\n      ` +
@@ -111,4 +114,12 @@ export function renderWebviewHtml(
   html = html.replace(/<div id="welcome-message-mount"><\/div>/, '');
 
   return html;
+}
+
+/** A string literal safe inside an inline <script>: no `</script>`, no U+2028. */
+function scriptString(value: string): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }

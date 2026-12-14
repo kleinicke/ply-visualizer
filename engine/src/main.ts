@@ -212,7 +212,8 @@ import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 // starts streaming into the parser while the viewer below initialises.
 binaryDataHandlers.startPlyPrefetch(
   (window as any).__PLY_PREFETCH__,
-  (window as any).__PLY_PREFETCH_SIZE__
+  (window as any).__PLY_PREFETCH_SIZE__,
+  (window as any).__PLY_PREFETCH_HEADER__
 );
 depthConversionPipeline.startDepthPrefetch(
   (window as any).__DEPTH_PREFETCH__,

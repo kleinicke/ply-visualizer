@@ -744,7 +744,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
   private getHtmlForWebview(
     webview: vscode.Webview,
-    plyPrefetchUri?: { uri: string; size: number },
+    plyPrefetchUri?: { uri: string; size: number; header?: string },
     depthPrefetchUri?: string,
     depthPrefetchSize?: number
   ): string {
@@ -1453,19 +1453,28 @@ function depthImagePrefetchSize(uri: vscode.Uri): number | undefined {
 function binaryPlyPrefetchUri(
   uri: vscode.Uri,
   webview: vscode.Webview
-): { uri: string; size: number } | undefined {
+): { uri: string; size: number; header?: string } | undefined {
   if (uri.scheme !== 'file') {
     return undefined;
   }
   try {
     const fd = fs.openSync(uri.fsPath, 'r');
     try {
-      const head = Buffer.alloc(1024);
+      const head = Buffer.alloc(16 * 1024);
       const read = fs.readSync(fd, head, 0, head.length, 0);
-      // The size lets the page fetch a large file as several ranges at once.
-      return isPlyBinary(head.subarray(0, read))
-        ? { uri: webview.asWebviewUri(uri).toString(), size: fs.fstatSync(fd).size }
-        : undefined;
+      if (!isPlyBinary(head.subarray(0, read))) {
+        return undefined;
+      }
+      // The size lets the page fetch a large file as several ranges at once,
+      // and the header lets it start them before its decoder has loaded.
+      const text = head.toString('latin1', 0, read);
+      const end = text.indexOf('end_header');
+      const newline = end < 0 ? -1 : text.indexOf('\n', end);
+      return {
+        uri: webview.asWebviewUri(uri).toString(),
+        size: fs.fstatSync(fd).size,
+        header: newline < 0 ? undefined : text.slice(0, newline + 1),
+      };
     } finally {
       fs.closeSync(fd);
     }
