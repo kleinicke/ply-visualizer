@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FileEntryRegistry } from './state/fileEntries';
+import { CHUNK_POINTS, chunkBoxes } from './visualization/chunkBounds';
 
 /**
  * Result from a selection operation with logging information
@@ -830,55 +831,87 @@ export class SelectionManager {
         : (positionAttribute as THREE.BufferAttribute).array;
       const stride = interleaved ? (positionAttribute as any).data.stride : 3;
       const count = positionAttribute.count;
+      const offset = interleaved ? (positionAttribute as any).offset : 0;
+      // Per-chunk bounds of a large cloud (shared with the renderer, built in
+      // the background; the first pick on a cloud starts them and scans in
+      // full). Chunks whose projected box stays out of pick range are dropped,
+      // the rest are visited nearest first, and a chunk wholly behind the best
+      // hit so far is skipped. The lowest-index tie-break below keeps the
+      // result identical to a full scan in index order.
+      const boxes = interleaved ? null : chunkBoxes(positionAttribute as THREE.BufferAttribute);
+      const span = boxes ? CHUNK_POINTS : count;
+      const plan = boxes
+        ? chunkPickPlan(
+            boxes,
+            mvpElements,
+            width,
+            height,
+            mouseScreenX,
+            mouseScreenY,
+            maxPickRadius
+          )
+        : [{ chunk: 0, nearest: -Infinity }];
 
-      for (
-        let i = 0, base = interleaved ? (positionAttribute as any).offset : 0;
-        i < count;
-        i++, base += stride
-      ) {
-        const x = array[base];
-        const y = array[base + 1];
-        const z = array[base + 2];
-
-        // Clip-space w equals the view depth for a perspective projection
-        const w = e3 * x + e7 * y + e11 * z + e15;
-        if (w < 1e-6) {
-          continue; // behind the camera
-        }
-
-        const invW = 1 / w;
-        const sx = ((e0 * x + e4 * y + e8 * z + e12) * invW * 0.5 + 0.5) * width;
-        const sy = ((e1 * x + e5 * y + e9 * z + e13) * invW * -0.5 + 0.5) * height;
-        const dx = sx - mouseScreenX;
-        const dy = sy - mouseScreenY;
-        const pixelDistanceSq = dx * dx + dy * dy;
-
-        // Front-most within pick radius wins; skip anything that cannot win
-        // before doing the per-point radius math
-        if (pixelDistanceSq > maxPickRadiusSq || w > bestDepth) {
+      for (const { chunk, nearest } of plan) {
+        if (nearest > bestDepth * (1 + 1e-9) + 1e-9) {
           continue;
         }
-        if (w === bestDepth && pixelDistanceSq >= bestPixelDistanceSq) {
-          continue;
-        }
+        const chunkStart = chunk * span;
+        const chunkEnd = Math.min(count, chunkStart + span);
+        for (
+          let i = chunkStart, base = offset + chunkStart * stride;
+          i < chunkEnd;
+          i++, base += stride
+        ) {
+          const x = array[base];
+          const y = array[base + 1];
+          const z = array[base + 2];
 
-        worldPoint.set(x, y, z).applyMatrix4(mesh.matrixWorld);
-        if (this.isClipped(worldPoint)) {
-          continue;
-        }
+          // Clip-space w equals the view depth for a perspective projection.
+          // Written as a negated test so a NaN coordinate is skipped too.
+          const w = e3 * x + e7 * y + e11 * z + e15;
+          if (!(w >= 1e-6)) {
+            continue; // behind the camera, or not a real point
+          }
 
-        const renderedSize = this.computeRenderedPointSize(material, w, canvas);
-        const pixelRadius = this.computeSelectionPixelRadius(renderedSize, w);
-        if (pixelDistanceSq > pixelRadius * pixelRadius) {
-          continue;
-        }
+          const invW = 1 / w;
+          const sx = ((e0 * x + e4 * y + e8 * z + e12) * invW * 0.5 + 0.5) * width;
+          const sy = ((e1 * x + e5 * y + e9 * z + e13) * invW * -0.5 + 0.5) * height;
+          const dx = sx - mouseScreenX;
+          const dy = sy - mouseScreenY;
+          const pixelDistanceSq = dx * dx + dy * dy;
 
-        bestMesh = mesh;
-        bestIndex = i;
-        bestDepth = w;
-        bestPixelDistanceSq = pixelDistanceSq;
-        bestRenderedSize = renderedSize;
-        bestPixelRadius = pixelRadius;
+          // Front-most within pick radius wins; skip anything that cannot win
+          // before doing the per-point radius math
+          if (!(pixelDistanceSq <= maxPickRadiusSq) || w > bestDepth) {
+            continue;
+          }
+          if (
+            w === bestDepth &&
+            (pixelDistanceSq > bestPixelDistanceSq ||
+              (pixelDistanceSq === bestPixelDistanceSq && (bestMesh !== mesh || i > bestIndex)))
+          ) {
+            continue;
+          }
+
+          worldPoint.set(x, y, z).applyMatrix4(mesh.matrixWorld);
+          if (this.isClipped(worldPoint)) {
+            continue;
+          }
+
+          const renderedSize = this.computeRenderedPointSize(material, w, canvas);
+          const pixelRadius = this.computeSelectionPixelRadius(renderedSize, w);
+          if (pixelDistanceSq > pixelRadius * pixelRadius) {
+            continue;
+          }
+
+          bestMesh = mesh;
+          bestIndex = i;
+          bestDepth = w;
+          bestPixelDistanceSq = pixelDistanceSq;
+          bestRenderedSize = renderedSize;
+          bestPixelRadius = pixelRadius;
+        }
       }
     }
 
@@ -1056,4 +1089,70 @@ export class SelectionManager {
 
     return { point: worldPoint, info, objectIndex: fileIndex, pointIndex: hit.pointIndex };
   }
+}
+
+/**
+ * The chunks of a cloud that can hold a screen-space pick, each with its
+ * nearest view depth, nearest first. A chunk is dropped when its box projects,
+ * padded by the largest pick radius, away from the cursor. A box with any
+ * corner behind the camera, or with no finite extent (all-NaN points), cannot
+ * be bounded and is kept with depth -Infinity. Inside the w > 0 half-space a
+ * perspective projection keeps every point of the box within its corners'
+ * screen rectangle, and depth is affine, so its minimum is at a corner.
+ */
+function chunkPickPlan(
+  boxes: Float32Array,
+  m: number[],
+  width: number,
+  height: number,
+  mouseX: number,
+  mouseY: number,
+  radius: number
+): { chunk: number; nearest: number }[] {
+  // One pixel absorbs rounding between corner and per-point projections.
+  const pad = radius + 1;
+  const plan: { chunk: number; nearest: number }[] = [];
+  for (let chunk = 0; chunk < boxes.length / 6; chunk++) {
+    const o = chunk * 6;
+    const minX = boxes[o];
+    const minY = boxes[o + 1];
+    const minZ = boxes[o + 2];
+    const maxX = boxes[o + 3];
+    const maxY = boxes[o + 4];
+    const maxZ = boxes[o + 5];
+    if (!(minX <= maxX && minY <= maxY && minZ <= maxZ)) {
+      plan.push({ chunk, nearest: -Infinity });
+      continue;
+    }
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    let nearest = Infinity;
+    for (let corner = 0; corner < 8; corner++) {
+      const x = corner & 1 ? maxX : minX;
+      const y = corner & 2 ? maxY : minY;
+      const z = corner & 4 ? maxZ : minZ;
+      const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+      if (!(w >= 1e-6)) {
+        nearest = -Infinity;
+        break;
+      }
+      const sx = (((m[0] * x + m[4] * y + m[8] * z + m[12]) / w) * 0.5 + 0.5) * width;
+      const sy = (((m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * -0.5 + 0.5) * height;
+      left = Math.min(left, sx);
+      right = Math.max(right, sx);
+      top = Math.min(top, sy);
+      bottom = Math.max(bottom, sy);
+      nearest = Math.min(nearest, w);
+    }
+    if (
+      nearest !== -Infinity &&
+      (mouseX < left - pad || mouseX > right + pad || mouseY < top - pad || mouseY > bottom + pad)
+    ) {
+      continue;
+    }
+    plan.push({ chunk, nearest });
+  }
+  return plan.sort((a, b) => a.nearest - b.nearest);
 }
