@@ -53,7 +53,7 @@ async function call(name: string, input: Record<string, unknown> = {}) {
   ) as vscode.LanguageModelTextPart;
   const data = JSON.parse(text.value);
   assert.ok(data.ok, JSON.stringify(data));
-  return data;
+  return { data, content: result.content };
 }
 
 suite('Format matrix in the VS Code extension', function () {
@@ -75,11 +75,11 @@ suite('Format matrix in the VS Code extension', function () {
       let objects: { name: string; vertices: number }[] = [];
       const deadline = Date.now() + 120_000;
       while (Date.now() < deadline) {
-        scene = (await call('list_3d_scenes')).scenes.find(
+        scene = (await call('list_3d_scenes')).data.scenes.find(
           (candidate: { source: string }) => candidate.source === uri.toString()
         );
         if (scene) {
-          objects = (await call('inspect_3d_scene', { scene_id: scene.scene_id })).objects;
+          objects = (await call('inspect_3d_scene', { scene_id: scene.scene_id })).data.objects;
           if (objects.length === expected.length) {
             break;
           }
@@ -93,8 +93,10 @@ suite('Format matrix in the VS Code extension', function () {
         `${file}: vertex counts match the browser golden`
       );
       const capture = await call('capture_3d_view', { scene_id: scene.scene_id });
-      const png = JSON.stringify(capture).match(/iVBOR[A-Za-z0-9+/=]+/)?.[0];
-      assert.ok(png && png.length > 1000, `${file}: the view captures a PNG`);
+      const png = capture.content.find(
+        part => part instanceof vscode.LanguageModelDataPart && part.mimeType === 'image/png'
+      ) as vscode.LanguageModelDataPart | undefined;
+      assert.ok(png && png.data.length > 1000, `${file}: the view captures a PNG`);
       await call('close_3d_scene', { scene_id: scene.scene_id });
     });
   }
