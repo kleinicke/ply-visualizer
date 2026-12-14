@@ -3992,7 +3992,7 @@ export class PointCloudVisualizer {
       return;
     }
 
-    const model = parseColmapModel(collected.model);
+    const model = await parseColmapModel(collected.model);
     const cloud = buildSparseCloud(model, colmapReconstructionName(files));
     if (!cloud) {
       this.showError(
@@ -4002,7 +4002,8 @@ export class PointCloudVisualizer {
       );
       return;
     }
-    cloud.metadata = { ...cloud.metadata, colmapModel: model };
+    // The points now live in the cloud's own buffers; the model keeps poses.
+    cloud.metadata = { ...cloud.metadata, colmapModel: { ...model, points: null } };
     // Read back by loadWithPerf's summary, so the PERF line for the
     // reconstruction reports the cloud it actually built.
     message.vertexCount = cloud.vertexCount;

@@ -1,12 +1,8 @@
 import type { SpatialData } from '../../interfaces';
 import {
-  looksLikeBinary,
-  parseCamerasBinary,
-  parseCamerasText,
-  parseImagesBinary,
-  parseImagesText,
-  parsePoints3DBinary,
-  parsePoints3DText,
+  parseColmapCameras,
+  parseColmapImages,
+  parseColmapPoints3D,
   type ColmapCamera,
   type ColmapModel,
 } from './colmapModel';
@@ -108,27 +104,14 @@ export function colmapReconstructionName(
   return grandparent ? `${grandparent}/${parent}` : parent;
 }
 
-export function parseColmapModel(files: ColmapModelFiles): ColmapModel {
+export async function parseColmapModel(files: ColmapModelFiles): Promise<ColmapModel> {
   // Encoding is decided by content, so a `.bin` that is actually text (or a
   // model exported without extensions) still reads correctly.
-  const cameras = files.cameras
-    ? looksLikeBinary(files.cameras)
-      ? parseCamerasBinary(files.cameras)
-      : parseCamerasText(new TextDecoder().decode(files.cameras))
-    : new Map<number, ColmapCamera>();
-
-  const images = files.images
-    ? looksLikeBinary(files.images)
-      ? parseImagesBinary(files.images)
-      : parseImagesText(new TextDecoder().decode(files.images))
-    : [];
-
-  const points = files.points3D
-    ? looksLikeBinary(files.points3D)
-      ? parsePoints3DBinary(files.points3D)
-      : parsePoints3DText(new TextDecoder().decode(files.points3D))
-    : [];
-
+  const [cameras, images, points] = await Promise.all([
+    files.cameras ? parseColmapCameras(files.cameras) : new Map<number, ColmapCamera>(),
+    files.images ? parseColmapImages(files.images) : [],
+    files.points3D ? parseColmapPoints3D(files.points3D) : null,
+  ]);
   return { cameras, images, points };
 }
 
@@ -139,24 +122,14 @@ export function parseColmapModel(files: ColmapModelFiles): ColmapModel {
  * -scalar UI can show reconstruction quality without any COLMAP-specific code.
  */
 export function buildSparseCloud(model: ColmapModel, fileName: string): SpatialData | null {
-  if (model.points.length === 0) {
+  const points = model.points;
+  const error = points?.scalarFields?.reprojection_error;
+  if (!points || points.vertexCount === 0 || !points.colorsArray || !error) {
     return null;
   }
-  const count = model.points.length;
-  const positions = new Float32Array(count * 3);
-  const colors = new Uint8Array(count * 3);
-  const error = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) {
-    const point = model.points[i];
-    positions[i * 3] = point.xyz[0];
-    positions[i * 3 + 1] = point.xyz[1];
-    positions[i * 3 + 2] = point.xyz[2];
-    colors[i * 3] = point.rgb[0];
-    colors[i * 3 + 1] = point.rgb[1];
-    colors[i * 3 + 2] = point.rgb[2];
-    error[i] = point.error;
-  }
+  const count = points.vertexCount;
+  const positions = points.positionsArray;
+  const colors = points.colorsArray;
 
   return {
     vertices: [],

@@ -2929,6 +2929,77 @@ function parse_at(ptr, len, format) {
 exports.parse_at = parse_at;
 
 /**
+ * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
+ * @param {Uint8Array} data
+ * @returns {string}
+ */
+function parse_colmap_cameras(data) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.parse_colmap_cameras(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+exports.parse_colmap_cameras = parse_colmap_cameras;
+
+/**
+ * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
+ * @param {Uint8Array} data
+ * @returns {string}
+ */
+function parse_colmap_images(data) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.parse_colmap_images(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+exports.parse_colmap_images = parse_colmap_images;
+
+/**
+ * The sparse cloud: positions, colours and the reprojection error as the
+ * `reprojection_error` scalar field.
+ * @param {Uint8Array} data
+ * @returns {PointCloudResult}
+ */
+function parse_colmap_points3d(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_colmap_points3d(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+exports.parse_colmap_points3d = parse_colmap_points3d;
+
+/**
  * Decode every scan and image of an E57.
  *
  * # Errors
@@ -2981,6 +3052,22 @@ function parse_e57_scan(head, xml, body, job_json, origin_x, origin_y, origin_z)
     return E57ScanJobResult.__wrap(ret[0]);
 }
 exports.parse_e57_scan = parse_e57_scan;
+
+/**
+ * A glTF or GLB flattened into one triangle mesh; see the module comment.
+ * @param {Uint8Array} data
+ * @returns {MeshResult}
+ */
+function parse_gltf(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_gltf(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return MeshResult.__wrap(ret[0]);
+}
+exports.parse_gltf = parse_gltf;
 
 /**
  * Decode a whole LAS or LAZ file.

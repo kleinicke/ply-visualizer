@@ -13,12 +13,7 @@ import {
   normalizeDepthWasmSync,
   projectDepthWasmSync,
 } from './readers/tiffWasm';
-import {
-  parseCamerasBinary,
-  parseCamerasText,
-  parseImagesBinary,
-  parseImagesText,
-} from '../formats/colmap/colmapModel';
+import { parseColmapCameras, parseColmapImages } from '../formats/colmap/colmapModel';
 import { placementFor } from '../formats/colmap/colmapPose';
 
 export interface DepthCalibration {
@@ -131,12 +126,9 @@ async function colmapCalibration(
 ): Promise<DepthCalibration> {
   const camerasFile = files[job.roles.cameras],
     imagesFile = files[job.roles.images];
-  const cameras = camerasFile.name.endsWith('.bin')
-    ? parseCamerasBinary(new Uint8Array(await camerasFile.arrayBuffer()))
-    : parseCamerasText(await camerasFile.text());
-  const images = imagesFile.name.endsWith('.bin')
-    ? parseImagesBinary(new Uint8Array(await imagesFile.arrayBuffer()))
-    : parseImagesText(await imagesFile.text());
+  // The encoding is read from the content, so a misnamed file still parses.
+  const cameras = await parseColmapCameras(new Uint8Array(await camerasFile.arrayBuffer()));
+  const images = await parseColmapImages(new Uint8Array(await imagesFile.arrayBuffer()));
   const image = images.find(image => image.name === job.colmap_image);
   if (!image) {
     throw new Error(`COLMAP image name not found: ${job.colmap_image}`);

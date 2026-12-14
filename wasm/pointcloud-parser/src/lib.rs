@@ -23,10 +23,14 @@ pub use inspection::{
 use std::mem;
 use wasm_bindgen::prelude::*;
 
+mod colmap;
+pub use colmap::{parse_colmap_cameras, parse_colmap_images, parse_colmap_points3d};
 mod text_table;
 pub use text_table::parse_text_table;
 mod e57_fast;
+mod gltf;
 mod lidar;
+pub use gltf::parse_gltf;
 mod mesh;
 mod npy;
 mod obj;

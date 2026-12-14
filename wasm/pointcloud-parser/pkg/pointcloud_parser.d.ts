@@ -699,6 +699,22 @@ export function parse_ascii_ply(data: Uint8Array): PointCloudResult;
 export function parse_at(ptr: number, len: number, format: string): PointCloudResult;
 
 /**
+ * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
+ */
+export function parse_colmap_cameras(data: Uint8Array): string;
+
+/**
+ * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
+ */
+export function parse_colmap_images(data: Uint8Array): string;
+
+/**
+ * The sparse cloud: positions, colours and the reprojection error as the
+ * `reprojection_error` scalar field.
+ */
+export function parse_colmap_points3d(data: Uint8Array): PointCloudResult;
+
+/**
  * Decode every scan and image of an E57.
  *
  * # Errors
@@ -714,6 +730,11 @@ export function parse_e57(data: Uint8Array, file_name: string): LidarCollectionR
  * Fails when the partial file cannot be opened as an E57.
  */
 export function parse_e57_scan(head: Uint8Array, xml: Uint8Array, body: Uint8Array, job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
+
+/**
+ * A glTF or GLB flattened into one triangle mesh; see the module comment.
+ */
+export function parse_gltf(data: Uint8Array): MeshResult;
 
 /**
  * Decode a whole LAS or LAZ file.

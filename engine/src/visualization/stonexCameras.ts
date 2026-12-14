@@ -88,7 +88,7 @@ function createScannerMarker(): THREE.Group {
 
   // Model axes after the viewer's X/Y display swap: X->viewer Y,
   // Y->viewer X, Z->viewer Z.
-  const positions = new Float32Array([0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 2]);
+  const positions = new Float32Array([0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2]);
   const colors = new Float32Array([
     1, 0.2, 0.2, 1, 0.2, 0.2, 0.2, 1, 0.2, 0.2, 1, 0.2, 0.2, 0.4, 1, 0.2, 0.4, 1,
   ]);
