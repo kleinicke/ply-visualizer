@@ -343,7 +343,9 @@ impl ObjBuilder {
                     self.result.texcoord_count += 1;
                 }
             }
-            b"f" => self.face(tokens)?,
+            // `fo` is the obsolete spelling of `f` that the OBJ spec still
+            // lists.
+            b"f" | b"fo" => self.face(tokens)?,
             b"l" => self.line(tokens)?,
             b"p" => self.points(tokens)?,
             b"usemtl" => {
@@ -413,7 +415,10 @@ fn without_inline_comment(line: &[u8]) -> &[u8] {
         .split(|b| b.is_ascii_whitespace())
         .next()
         .unwrap_or_default();
-    if !matches!(keyword, b"v" | b"vt" | b"vn" | b"vp" | b"f" | b"l" | b"p") {
+    if !matches!(
+        keyword,
+        b"v" | b"vt" | b"vn" | b"vp" | b"f" | b"fo" | b"l" | b"p"
+    ) {
         return line;
     }
     match line.iter().position(|&b| b == b'#') {
@@ -613,6 +618,14 @@ mod tests {
         assert_eq!(obj.take_indices(), vec![0, 1, 2]);
         assert!(obj.take_face_sizes().is_empty());
         assert!(obj.take_face_materials().is_empty());
+    }
+
+    #[test]
+    fn the_obsolete_fo_keyword_is_a_face() {
+        let text = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nfo 1 2 3 # old exporter\n";
+        let mut obj = parse_obj_native(text).unwrap();
+        assert_eq!(obj.face_count(), 1);
+        assert_eq!(obj.take_indices(), vec![0, 1, 2]);
     }
 
     #[test]

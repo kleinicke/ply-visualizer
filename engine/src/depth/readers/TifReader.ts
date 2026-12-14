@@ -1,6 +1,6 @@
 import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata } from '../types';
 import { Rgb24Converter } from './Rgb24Reader';
-import { decodeTiffWasm } from './tiffWasm';
+import { decodeTiffWasm, tiffGdalNodata } from './tiffWasm';
 import { decodeTiffInStrips } from '../depthProjectionPool';
 
 export interface TifDepthConfig {
@@ -31,6 +31,8 @@ export class TifReader implements DepthReader {
   }
 
   async read(arrayBuffer: ArrayBuffer): Promise<DepthReaderResult> {
+    // Headers only, and before the strip pool may take the buffer.
+    const nodata = await tiffGdalNodata(new Uint8Array(arrayBuffer));
     // Large stripped files decode on the projection pool, a run of strips per
     // worker; anything else (or a page without workers) in one call.
     const wasm =
@@ -52,10 +54,33 @@ export class TifReader implements DepthReader {
       );
     }
 
+    // RGB24 packing is defined on 8-bit channels: a 16-bit file contributes
+    // the high byte of each sample, as the PNG reader does. Float and 32-bit
+    // samples are not packed colour; clamping them into bytes made up a
+    // depth, so channel 0 carries the depth there as for grayscale.
+    const packable = wasm.sampleFormat !== 3 && wasm.bitsPerSample <= 16;
     const depthData =
-      channels >= 3
-        ? this.convertInterleavedRgbToDepth(data, width, height, channels)
+      channels >= 3 && packable
+        ? this.convertInterleavedRgbToDepth(
+            data,
+            width,
+            height,
+            channels,
+            wasm.bitsPerSample > 8 ? 256 : 1
+          )
         : this.extractFirstChannel(data, pixelCount, channels);
+
+    // GDAL_NODATA marks pixels without a measurement (often -9999 or
+    // -3.4e38). Projected as depths they formed a plane far behind, or in
+    // front of, the scene; NaN is what the projection drops.
+    if (nodata !== undefined) {
+      const sentinel = Math.fround(nodata);
+      for (let i = 0; i < depthData.length; i++) {
+        if (depthData[i] === sentinel) {
+          depthData[i] = NaN;
+        }
+      }
+    }
 
     const image: DepthImage = { width, height, data: depthData };
     const meta: DepthMetadata = {
@@ -64,7 +89,8 @@ export class TifReader implements DepthReader {
       decodeInfo:
         `${width}x${height} ${channels}ch ${wasm.bitsPerSample}bit ` +
         `sampleFormat=${wasm.sampleFormat} compression=${wasm.compression} ` +
-        `predictor=${wasm.predictor}`,
+        `predictor=${wasm.predictor}` +
+        (nodata !== undefined ? ` nodata=${nodata}` : ''),
     };
     return { image, meta };
   }
@@ -94,16 +120,17 @@ export class TifReader implements DepthReader {
     data: Float32Array,
     width: number,
     height: number,
-    channels: number
+    channels: number,
+    divisor: number
   ): Float32Array {
     const pixelCount = width * height;
     const rgba = new Uint8ClampedArray(pixelCount * 4);
     for (let i = 0; i < pixelCount; i++) {
       const src = i * channels;
       const dst = i * 4;
-      rgba[dst] = data[src];
-      rgba[dst + 1] = data[src + 1];
-      rgba[dst + 2] = data[src + 2];
+      rgba[dst] = Math.floor(data[src] / divisor);
+      rgba[dst + 1] = Math.floor(data[src + 1] / divisor);
+      rgba[dst + 2] = Math.floor(data[src + 2] / divisor);
       rgba[dst + 3] = 255;
     }
 

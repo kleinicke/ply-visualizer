@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { JETBRAINS_CLASSPATH, PYTHON_FILES, startExternalHost, VIZ3D_PYTHON } from './externalHost';
 
 /**
  * End-to-end format matrix: the standalone viewer opens one representative
@@ -86,54 +86,6 @@ type Golden = {
   data: Record<string, unknown>;
   rendered: { width: number; height: number; coverage: number; grid: number[] };
 };
-
-const JETBRAINS_CLASSPATH = process.env.JETBRAINS_CLASSPATH;
-
-const VIZ3D_PYTHON = process.env.VIZ3D_PYTHON;
-/** Extensions viz3d.show() accepts as paths (FORMATS in packages/python/viz3d/session.py). */
-const PYTHON_FILES =
-  /\.(ply|xyz|xyzn|xyzrgb|pcd|pts|obj|stl|off|gltf|glb|step|stp|iges|igs|brep|las|laz|e57)$/i;
-
-/**
- * Starts the JetBrains Java host or a Python session for one file (and its
- * companions); resolves to the viewer URL it prints.
- */
-async function startExternalHost(files: string[]) {
-  const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin/java') : 'java';
-  const host = JETBRAINS_CLASSPATH
-    ? spawn(
-        java,
-        [
-          '-cp',
-          JETBRAINS_CLASSPATH,
-          path.join(repo, 'jetbrains/scripts/smoke-server.java'),
-          files[0],
-          'ply',
-        ],
-        { stdio: ['pipe', 'pipe', 'ignore'] }
-      )
-    : spawn(VIZ3D_PYTHON!, [path.join(repo, 'packages/python/tests/serve_files.py'), ...files], {
-        stdio: ['pipe', 'pipe', 'ignore'],
-      });
-  const url = await new Promise<string>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Viewer host startup timed out')), 30000);
-    host.stdout.once('data', data => {
-      clearTimeout(timeout);
-      resolve(data.toString().trim());
-    });
-    host.once('error', error => {
-      clearTimeout(timeout);
-      reject(error);
-    });
-  });
-  return {
-    url,
-    stop: () => {
-      host.stdin.end('\n');
-      host.kill();
-    },
-  };
-}
 
 function readGoldens(): Record<string, Golden> {
   return fs.existsSync(GOLDEN_PATH) ? JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8')) : {};

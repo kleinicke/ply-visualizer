@@ -312,6 +312,19 @@ export interface TiffStripPlanInfo {
   fields: Float64Array;
 }
 
+/**
+ * The GDAL_NODATA sentinel of a TIFF's first page (headers only), or
+ * undefined when there is none or the module predates the binding.
+ */
+export async function tiffGdalNodata(bytes: Uint8Array): Promise<number | undefined> {
+  const ok = await initTiffWasm();
+  const wasmApi = getWasmBindgen();
+  if (!ok || typeof wasmApi?.tiff_gdal_nodata !== 'function') {
+    return undefined;
+  }
+  return wasmApi.tiff_gdal_nodata(bytes) ?? undefined;
+}
+
 /** Null when the module is not ready or the file is not a plain strip layout. */
 export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
   const wasmApi = getWasmBindgen();
@@ -782,6 +795,37 @@ export async function decodePng16Wasm(
       bitDepth: result.bit_depth,
       colorType: result.color_type,
       data: result.take_data_as_u16(),
+    };
+  } finally {
+    try {
+      result?.free?.();
+    } catch {
+      /* already freed */
+    }
+  }
+}
+
+/**
+ * Decode a 1/2/4-bit PNG with its stored values (a 4-bit sample stays 0..15;
+ * a palette expands to its RGB(A) entries). Returns null when WASM is
+ * unavailable; throws when the buffer is not such a PNG.
+ */
+export async function decodePngLowWasm(buffer: ArrayBuffer): Promise<Png16WasmResult | null> {
+  const ok = await initTiffWasm();
+  const wasmApi = getWasmBindgen();
+  if (!ok || typeof wasmApi?.decode_png_low_samples !== 'function') {
+    return null;
+  }
+  let result: any = null;
+  try {
+    result = wasmApi.decode_png_low_samples(new Uint8Array(buffer));
+    return {
+      width: result.width,
+      height: result.height,
+      channels: result.channels,
+      bitDepth: result.bit_depth,
+      colorType: result.color_type,
+      data: Uint16Array.from(result.take_data() as Uint8Array),
     };
   } finally {
     try {

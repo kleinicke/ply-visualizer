@@ -294,7 +294,10 @@ async function decodeFrame(
     } else {
       data?.sceneModel?.dispose();
     }
-    if (!signal.aborted) {
+    // A prefetched frame that fails stays quiet: it is requested again, and
+    // reported, when playback or a seek reaches it, as a host read failure is.
+    if (!signal.aborted && message.index === host.sequenceTargetIndex) {
+      pauseSequence(host);
       host.showError(
         `Sequence frame failed: ${error instanceof Error ? error.message : String(error)}`
       );

@@ -146,6 +146,21 @@ struct NpyHeader {
     dtype: DType,
     fortran_order: bool,
     data_start: usize,
+    /// A structured array of point records (`x`, `y`, `z` fields). `dtype`
+    /// then stands for one whole record and `descr` summarises its fields.
+    record: Option<Record>,
+}
+
+impl NpyHeader {
+    /// The shape callers see: a record array reads as its XYZ points, so a
+    /// trailing 3 is added, as for any other point list.
+    fn reported_shape(&self) -> Vec<usize> {
+        let mut shape = self.shape.clone();
+        if self.record.is_some() {
+            shape.push(3);
+        }
+        shape
+    }
 }
 
 fn parse_header(data: &[u8]) -> Result<NpyHeader, String> {
@@ -172,13 +187,29 @@ fn parse_header(data: &[u8]) -> Result<NpyHeader, String> {
     // and avoids failing on the padding bytes numpy aligns it with.
     let text = String::from_utf8_lossy(&data[header_start..end]).to_string();
 
-    let descr = extract_quoted(&text, "'descr'")
-        .or_else(|| extract_quoted(&text, "\"descr\""))
-        .ok_or("could not read 'descr' from the NPY header")?;
     let fortran_order = text.contains("'fortran_order': True")
         || text.contains("\"fortran_order\": True")
         || text.contains("'fortran_order':True");
     let shape = extract_shape(&text).ok_or("could not read 'shape' from the NPY header")?;
+
+    if let Some(fields) = extract_list(&text, "'descr'") {
+        let record = Record::parse(fields)?;
+        return Ok(NpyHeader {
+            dtype: DType {
+                kind: b'V',
+                size: record.itemsize,
+                little_endian: true,
+            },
+            descr: record.summary.clone(),
+            shape,
+            fortran_order,
+            data_start: end,
+            record: Some(record),
+        });
+    }
+    let descr = extract_quoted(&text, "'descr'")
+        .or_else(|| extract_quoted(&text, "\"descr\""))
+        .ok_or("could not read 'descr' from the NPY header")?;
 
     Ok(NpyHeader {
         dtype: DType::parse(&descr)?,
@@ -186,7 +217,323 @@ fn parse_header(data: &[u8]) -> Result<NpyHeader, String> {
         shape,
         fortran_order,
         data_start: end,
+        record: None,
     })
+}
+
+/// The body of a list value, `'descr': [('x', '<f4'), ...]` → the text
+/// between the brackets.
+fn extract_list<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let after = &text[text.find(key)? + key.len()..];
+    let rest = after.trim_start().strip_prefix(':')?.trim_start();
+    let body = rest.strip_prefix('[')?;
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (i, c) in body.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '[' | '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, ']') if depth == 0 => return Some(&body[..i]),
+            (None, ']') => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `text` at commas outside quotes, parentheses and brackets.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => {
+                parts.push(text[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
+fn unquote(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let quote = text.chars().next()?;
+    if (quote == '\'' || quote == '"') && text.len() >= 2 && text.ends_with(quote) {
+        Some(&text[1..text.len() - 1])
+    } else {
+        None
+    }
+}
+
+/// Bytes one element of any NumPy descr occupies (`<f4`, `|V4`, `<U8`,
+/// `<M8[ns]`), including the types a point record cannot use.
+fn descr_size(descr: &str) -> Option<usize> {
+    let rest = descr.trim_start_matches(['<', '>', '|', '=']);
+    let kind = rest.chars().next()?;
+    let digits: String = rest[1..].chars().take_while(char::is_ascii_digit).collect();
+    let size: usize = digits.parse().ok()?;
+    Some(if kind == 'U' {
+        size.checked_mul(4)?
+    } else {
+        size
+    })
+}
+
+/// One column of a point record.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Column {
+    dtype: DType,
+    offset: usize,
+}
+
+impl Column {
+    fn read(&self, record: &[u8]) -> f32 {
+        self.dtype.read(record, self.offset)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum RecordColor {
+    /// Separate red, green and blue columns.
+    Channels([Column; 3]),
+    /// PCL/ROS packing: one 4-byte `rgb`/`rgba` field, 0x00RRGGBB.
+    Packed { offset: usize, little_endian: bool },
+}
+
+/// A structured dtype read as a point record: where XYZ, colour and
+/// intensity sit in each record. Every other field is skipped.
+#[derive(Clone, PartialEq, Debug)]
+struct Record {
+    itemsize: usize,
+    xyz: [Column; 3],
+    color: Option<RecordColor>,
+    intensity: Option<Column>,
+    /// Field names and types, as the reported dtype.
+    summary: String,
+}
+
+impl Record {
+    fn parse(list: &str) -> Result<Record, String> {
+        struct Field {
+            name: String,
+            dtype: Option<DType>,
+            offset: usize,
+            count: usize,
+            size: usize,
+        }
+        let mut fields = Vec::new();
+        let mut offset = 0usize;
+        for tuple in split_top_level(list) {
+            let inner = tuple
+                .strip_prefix('(')
+                .and_then(|t| t.strip_suffix(')'))
+                .ok_or("unreadable structured NPY dtype")?;
+            let parts = split_top_level(inner);
+            let name = parts.first().and_then(|p| unquote(p));
+            let descr = parts.get(1).and_then(|p| unquote(p));
+            let (Some(name), Some(descr)) = (name, descr) else {
+                // A nested record or a titled field: not a point column, but
+                // its size is unknown, so nothing after it can be located.
+                return Err("unsupported structured NPY dtype: nested or titled fields".into());
+            };
+            let mut count = 1usize;
+            if let Some(sub) = parts.get(2) {
+                for dim in sub.trim_matches(['(', ')']).split(',') {
+                    let dim = dim.trim();
+                    if dim.is_empty() {
+                        continue;
+                    }
+                    let dim: usize = dim.parse().map_err(|_| "unreadable structured NPY dtype")?;
+                    count = count.checked_mul(dim).ok_or("NPY record is too large")?;
+                }
+            }
+            let element = descr_size(descr)
+                .ok_or_else(|| format!("unsupported field type {descr} in structured NPY"))?;
+            let size = element
+                .checked_mul(count)
+                .ok_or("NPY record is too large")?;
+            fields.push(Field {
+                name: name.to_ascii_lowercase(),
+                dtype: DType::parse(descr).ok(),
+                offset,
+                count,
+                size,
+            });
+            offset = offset.checked_add(size).ok_or("NPY record is too large")?;
+        }
+        let itemsize = offset;
+        let find = |names: &[&str], count: usize| {
+            fields
+                .iter()
+                .find(|f| f.count == count && f.dtype.is_some() && names.contains(&f.name.as_str()))
+        };
+        let column = |f: &Field, index: usize| Column {
+            dtype: f.dtype.unwrap(),
+            offset: f.offset + index * f.dtype.unwrap().size,
+        };
+        let xyz = match (find(&["x"], 1), find(&["y"], 1), find(&["z"], 1)) {
+            (Some(x), Some(y), Some(z)) => [column(x, 0), column(y, 0), column(z, 0)],
+            _ => {
+                let names = [
+                    "xyz",
+                    "points",
+                    "point",
+                    "positions",
+                    "position",
+                    "pos",
+                    "coords",
+                ];
+                let f = find(&names, 3).ok_or_else(|| {
+                    let names: Vec<_> = fields.iter().map(|f| f.name.as_str()).collect();
+                    format!(
+                        "structured NPY array has no x, y and z fields (fields: {})",
+                        names.join(", ")
+                    )
+                })?;
+                [column(f, 0), column(f, 1), column(f, 2)]
+            }
+        };
+        let color = match (
+            find(&["r", "red"], 1),
+            find(&["g", "green"], 1),
+            find(&["b", "blue"], 1),
+        ) {
+            (Some(r), Some(g), Some(b)) => Some(RecordColor::Channels([
+                column(r, 0),
+                column(g, 0),
+                column(b, 0),
+            ])),
+            _ => {
+                let names = ["rgb", "rgba", "color", "colors", "colour", "colours"];
+                if let Some(f) = find(&names, 3) {
+                    Some(RecordColor::Channels([
+                        column(f, 0),
+                        column(f, 1),
+                        column(f, 2),
+                    ]))
+                } else {
+                    find(&["rgb", "rgba"], 1)
+                        .filter(|f| f.size == 4)
+                        .map(|f| RecordColor::Packed {
+                            offset: f.offset,
+                            little_endian: f.dtype.unwrap().little_endian,
+                        })
+                }
+            }
+        };
+        let intensity =
+            find(&["intensity", "i", "reflectance", "remission"], 1).map(|f| column(f, 0));
+        let summary = fields
+            .iter()
+            .map(|f| {
+                let name: String = f
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                format!("{name}:{}", f.size)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        if itemsize == 0 {
+            return Err("structured NPY dtype has no fields".into());
+        }
+        Ok(Record {
+            itemsize,
+            xyz,
+            color,
+            intensity,
+            summary: format!("record[{summary}]"),
+        })
+    }
+
+    /// XYZ (interleaved), RGB bytes (empty without colour) and intensity
+    /// (empty without it) of `count` records.
+    fn read(&self, body: &[u8], count: usize) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
+        let records = body.chunks_exact(self.itemsize).take(count);
+        let mut xyz = Vec::with_capacity(count * 3);
+        let mut intensity = Vec::new();
+        let mut channels: Vec<f32> = Vec::new();
+        let mut packed: Vec<u8> = Vec::new();
+        for record in records {
+            for column in &self.xyz {
+                xyz.push(column.read(record));
+            }
+            if let Some(column) = &self.intensity {
+                intensity.push(column.read(record));
+            }
+            match &self.color {
+                Some(RecordColor::Channels(columns)) => {
+                    channels.extend(columns.iter().map(|c| c.read(record)));
+                }
+                Some(RecordColor::Packed {
+                    offset,
+                    little_endian,
+                }) => {
+                    let mut b = [0u8; 4];
+                    b.copy_from_slice(&record[*offset..*offset + 4]);
+                    let v = if *little_endian {
+                        u32::from_le_bytes(b)
+                    } else {
+                        u32::from_be_bytes(b)
+                    };
+                    packed.extend([(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+                }
+                None => {}
+            }
+        }
+        let colors = match &self.color {
+            Some(RecordColor::Channels(columns)) => {
+                // Integers up to 255 stay as they are (pandas writes 0..=255
+                // colours as int64); wider integer ranges keep their top
+                // byte, and floats in 0..=1 are unit colour.
+                let integer = columns.iter().all(|c| c.dtype.kind != b'f');
+                let wide = columns.iter().map(|c| c.dtype.size).max().unwrap_or(1);
+                let wide = if channels.iter().all(|&v| v <= 255.0) {
+                    1
+                } else {
+                    wide
+                };
+                let unit = !integer && channels.iter().all(|v| v.is_nan() || v.abs() <= 1.0);
+                channels
+                    .iter()
+                    .map(|&v| {
+                        let v = if integer && wide > 1 {
+                            v / 256f32.powi(wide as i32 - 1)
+                        } else if unit {
+                            v * 255.0
+                        } else {
+                            v
+                        };
+                        v.round().clamp(0.0, 255.0) as u8
+                    })
+                    .collect()
+            }
+            Some(RecordColor::Packed { .. }) => packed,
+            None => Vec::new(),
+        };
+        (xyz, colors, intensity)
+    }
 }
 
 /// The value of `key` in the header dict, when it is a quoted string.
@@ -224,6 +571,10 @@ struct NpyArray {
     shape: Vec<usize>,
     descr: String,
     values: Vec<f32>,
+    /// RGB bytes per point of a record array with colour fields.
+    colors: Vec<u8>,
+    /// Intensity per point of a record array with an intensity field.
+    intensity: Vec<f32>,
 }
 
 /// The header of a file `total_len` bytes long, checked as a read would check
@@ -266,6 +617,41 @@ fn convert_into(dtype: DType, body: &[u8], values: &mut [f32]) {
 
 fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
     let (header, count) = checked_layout(data, data.len())?;
+    if let Some(record) = &header.record {
+        let (mut values, mut colors, mut intensity) =
+            record.read(&data[header.data_start..], count);
+        if header.fortran_order && header.shape.len() > 1 {
+            // Reorder whole points, not single coordinates.
+            let order: Vec<f32> = (0..count).map(|i| i as f32).collect();
+            let order: Vec<usize> = fortran_to_c_order(&order, &header.shape)
+                .into_iter()
+                .map(|i| i as usize)
+                .collect();
+            let pick = |source: &[f32], width: usize| -> Vec<f32> {
+                order
+                    .iter()
+                    .flat_map(|&i| source[i * width..(i + 1) * width].iter().copied())
+                    .collect()
+            };
+            values = pick(&values, 3);
+            if !intensity.is_empty() {
+                intensity = pick(&intensity, 1);
+            }
+            if !colors.is_empty() {
+                colors = order
+                    .iter()
+                    .flat_map(|&i| colors[i * 3..i * 3 + 3].to_vec())
+                    .collect();
+            }
+        }
+        return Ok(NpyArray {
+            shape: header.reported_shape(),
+            descr: header.descr,
+            values,
+            colors,
+            intensity,
+        });
+    }
     let mut values = vec![0f32; count];
     convert_into(header.dtype, &data[header.data_start..], &mut values);
     if header.fortran_order {
@@ -275,6 +661,8 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
         shape: header.shape,
         descr: header.descr,
         values,
+        colors: Vec::new(),
+        intensity: Vec::new(),
     })
 }
 
@@ -283,15 +671,17 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
 /// into wasm memory next to its decoded values, and wasm memory never shrinks.
 /// `total_len` is the file's length, for the same short-data check `npy_read`
 /// makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4,
-/// "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
-/// so a caller that sees `fortranOrder` reads it that way instead.
+/// "fortranOrder":false,"structured":false}`. A Fortran-ordered array is
+/// reordered by `npy_read`, and a structured (record) array is split into
+/// points, colours and intensity by it, so a caller that sees `fortranOrder`
+/// or `structured` reads it that way instead.
 #[wasm_bindgen]
 pub fn npy_layout(header: &[u8], total_len: usize) -> Result<String, JsValue> {
     let (layout, _) = checked_layout(header, total_len).map_err(|e| JsValue::from_str(&e))?;
     Ok(format!(
-        "{{\"shape\":[{}],\"dtype\":\"{}\",\"dataStart\":{},\"itemSize\":{},\"fortranOrder\":{}}}",
+        "{{\"shape\":[{}],\"dtype\":\"{}\",\"dataStart\":{},\"itemSize\":{},\"fortranOrder\":{},\"structured\":{}}}",
         layout
-            .shape
+            .reported_shape()
             .iter()
             .map(|d| d.to_string())
             .collect::<Vec<_>>()
@@ -299,7 +689,8 @@ pub fn npy_layout(header: &[u8], total_len: usize) -> Result<String, JsValue> {
         layout.descr,
         layout.data_start,
         layout.dtype.size,
-        layout.fortran_order
+        layout.fortran_order,
+        layout.record.is_some()
     ))
 }
 
@@ -416,6 +807,8 @@ pub struct NpyArrayResult {
     shape: Vec<u32>,
     dtype: String,
     values: Vec<f32>,
+    colors: Vec<u8>,
+    intensity: Vec<f32>,
 }
 
 #[wasm_bindgen]
@@ -437,6 +830,14 @@ impl NpyArrayResult {
     pub fn take_values(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.values)
     }
+    /// RGB bytes per point; empty unless a record array has colour fields.
+    pub fn take_colors(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.colors)
+    }
+    /// Intensity per point; empty unless a record array has that field.
+    pub fn take_intensity(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.intensity)
+    }
 }
 
 /// What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
@@ -454,12 +855,12 @@ fn npy_inspect_inner(data: &[u8]) -> Result<String, String> {
             .into_iter()
             .filter_map(|(index, name)| {
                 let header = npz_member_header(&mut archive, index).ok()?;
-                Some((name, header.shape, header.descr))
+                Some((name, header.reported_shape(), header.descr))
             })
             .collect()
     } else {
         let header = parse_header(data)?;
-        vec![(String::new(), header.shape, header.descr)]
+        vec![(String::new(), header.reported_shape(), header.descr)]
     };
 
     let json = entries
@@ -513,6 +914,8 @@ fn npy_read_inner(data: &[u8], name: &str) -> Result<NpyArrayResult, String> {
         shape: array.shape.iter().map(|d| *d as u32).collect(),
         dtype: array.descr,
         values: array.values,
+        colors: array.colors,
+        intensity: array.intensity,
     })
 }
 
@@ -826,5 +1229,122 @@ mod tests {
             listing,
             "[{\"name\":\"\",\"shape\":[4,3],\"dtype\":\"<f4\"}]"
         );
+    }
+
+    fn record_npy(fields: &str, shape: &str, fortran: bool, body: &[u8]) -> Vec<u8> {
+        let dict = format!(
+            "{{'descr': [{fields}], 'fortran_order': {}, 'shape': {shape}, }}",
+            if fortran { "True" } else { "False" }
+        );
+        let mut header = dict.into_bytes();
+        while (10 + header.len() + 1) % 64 != 0 {
+            header.push(b' ');
+        }
+        header.push(b'\n');
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        out.extend((header.len() as u16).to_le_bytes());
+        out.extend(header);
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn record_arrays_read_as_points_with_packed_colour_and_intensity() {
+        // ROS/PCL layout: x, y, z, 4 bytes padding, rgb packed into a float.
+        let fields = "('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('', '|V4'), \
+                      ('rgb', '<f4'), ('intensity', '<u2')";
+        let mut body = Vec::new();
+        for (i, rgb) in [(0u32, 0x00ff_8001u32), (1, 0x0010_2030)] {
+            for v in [i as f32, i as f32 + 0.5, -(i as f32)] {
+                body.extend(v.to_le_bytes());
+            }
+            body.extend([0xaa; 4]);
+            body.extend(f32::from_bits(rgb).to_le_bytes());
+            body.extend((100u16 + i as u16).to_le_bytes());
+        }
+        let file = record_npy(fields, "(2,)", false, &body);
+        let inspected = npy_inspect_inner(&file).unwrap();
+        assert!(inspected.contains("\"shape\":[2,3]"), "{inspected}");
+        let array = npy_read_inner(&file, "").unwrap();
+        assert_eq!(array.shape, vec![2, 3]);
+        assert_eq!(array.values, vec![0.0, 0.5, -0.0, 1.0, 1.5, -1.0]);
+        assert_eq!(array.colors, vec![255, 128, 1, 16, 32, 48]);
+        assert_eq!(array.intensity, vec![100.0, 101.0]);
+    }
+
+    #[test]
+    fn record_arrays_take_xyz_and_colour_subarrays_and_small_integer_channels() {
+        let fields = "('xyz', '>f8', (3,)), ('color', '|u1', (3,))";
+        let mut body = Vec::new();
+        for v in [1.0f64, 2.0, 3.0] {
+            body.extend(v.to_be_bytes());
+        }
+        body.extend([9, 8, 7]);
+        let array = npy_read_inner(&record_npy(fields, "(1,)", false, &body), "").unwrap();
+        assert_eq!(array.values, vec![1.0, 2.0, 3.0]);
+        assert_eq!(array.colors, vec![9, 8, 7]);
+        assert!(array.intensity.is_empty());
+
+        // pandas to_records(): int64 channels that already hold 0..=255.
+        let fields = "('X', '<f4'), ('Y', '<f4'), ('Z', '<f4'), \
+                      ('red', '<i8'), ('green', '<i8'), ('blue', '<i8')";
+        let mut body = Vec::new();
+        for v in [4.0f32, 5.0, 6.0] {
+            body.extend(v.to_le_bytes());
+        }
+        for c in [200i64, 0, 255] {
+            body.extend(c.to_le_bytes());
+        }
+        let array = npy_read_inner(&record_npy(fields, "(1,)", false, &body), "").unwrap();
+        assert_eq!(array.values, vec![4.0, 5.0, 6.0]);
+        assert_eq!(array.colors, vec![200, 0, 255]);
+
+        // Unit float colour.
+        let fields = "('x', '<f4'), ('y', '<f4'), ('z', '<f4'), \
+                      ('r', '<f4'), ('g', '<f4'), ('b', '<f4')";
+        let body: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.5, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let array = npy_read_inner(&record_npy(fields, "(1,)", false, &body), "").unwrap();
+        assert_eq!(array.colors, vec![255, 128, 0]);
+    }
+
+    #[test]
+    fn fortran_ordered_record_grids_keep_whole_points_together() {
+        let fields = "('x', '<f4'), ('y', '<f4'), ('z', '<f4')";
+        // A 2x2 grid stored column-major: (0,0) (1,0) (0,1) (1,1).
+        let points = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 2.0],
+            [1.0, 1.0, 3.0],
+        ];
+        let body: Vec<u8> = points
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let array = npy_read_inner(&record_npy(fields, "(2, 2)", true, &body), "").unwrap();
+        assert_eq!(array.shape, vec![2, 2, 3]);
+        assert_eq!(
+            array.values,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 1.0, 3.0]
+        );
+    }
+
+    #[test]
+    fn record_arrays_without_coordinates_or_with_short_data_are_errors() {
+        let file = record_npy("('a', '<f4'), ('b', '<f4')", "(1,)", false, &[0; 8]);
+        let error = npy_read_inner(&file, "").unwrap_err();
+        assert!(
+            error.contains("no x, y and z fields (fields: a, b)"),
+            "{error}"
+        );
+        let fields = "('x', '<f4'), ('y', '<f4'), ('z', '<f4')";
+        let error = npy_read_inner(&record_npy(fields, "(2,)", false, &[0; 12]), "").unwrap_err();
+        assert!(error.contains("NPY data is short"), "{error}");
+        let nested = "('p', [('x', '<f4')]), ('y', '<f4')";
+        assert!(npy_read_inner(&record_npy(nested, "(1,)", false, &[0; 8]), "").is_err());
     }
 }

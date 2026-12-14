@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { EXTERNAL_HOST, openBytes, PYTHON_FILES, VIZ3D_PYTHON } from './externalHost';
 
 /**
  * A download cut short or a file still being written must not hang the
@@ -10,6 +11,11 @@ import path from 'node:path';
  * Whether a format keeps the records that are present (text rows, STL and
  * binary PCD) or refuses the file (PLY, NPY) is each reader's documented
  * policy; this spec only requires that the outcome is visible.
+ *
+ * With JETBRAINS_CLASSPATH or VIZ3D_PYTHON set, each short file is served by
+ * the JetBrains plugin's Java host (npm run test:jetbrains:damaged) or a
+ * Python session instead; those hosts read files themselves and serve one
+ * file, so the follow-up open is skipped.
  */
 const repo = path.join(__dirname, '../..');
 const FILES = [
@@ -44,17 +50,16 @@ test.describe('truncated files', () => {
   for (const file of FILES) {
     for (const fraction of [0.5, 0.05]) {
       test(`${path.basename(file)} cut to ${fraction * 100}%`, async ({ page }) => {
+        test.skip(
+          !!VIZ3D_PYTHON && !PYTHON_FILES.test(file),
+          'viz3d.show() does not open this format'
+        );
         test.setTimeout(60_000);
         const errors: string[] = [];
         page.on('pageerror', error => errors.push(error.message));
-        await page.goto('/');
-        await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
         const bytes = fs.readFileSync(path.join(repo, file));
-        await page.locator('#hiddenFileInput').setInputFiles({
-          name: path.basename(file),
-          mimeType: 'application/octet-stream',
-          buffer: bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction))),
-        });
+        const short = bytes.subarray(0, Math.max(16, Math.floor(bytes.length * fraction)));
+        await openBytes(page, path.basename(file), short);
         await expect
           .poll(
             async () => {
@@ -67,13 +72,29 @@ test.describe('truncated files', () => {
                 if ((window as any).visualizer.spatialFiles.length > 0) {
                   return 'loaded';
                 }
-                const overlay = document.querySelector('#error:not(.hidden)') as HTMLElement | null;
+                // The JetBrains bridge reports a file it could not hand over
+                // in its own alert.
+                const overlay = document.querySelector(
+                  '#error:not(.hidden), [role="alert"]'
+                ) as HTMLElement | null;
                 return overlay?.innerText.trim() ? 'error' : '';
               });
             },
             { timeout: 30_000, message: 'the viewer settles on data or an error' }
           )
           .not.toBe('');
+        expect(errors).toEqual([]);
+        if (
+          VIZ3D_PYTHON &&
+          !(await page.evaluate(() => (window as any).visualizer.spatialFiles.length))
+        ) {
+          // The Python session's own error names the failure, not just the
+          // fact that the scene is incomplete.
+          await expect(page.getByText(/Could not load the complete scene: \S/)).toBeVisible();
+        }
+        if (EXTERNAL_HOST) {
+          return;
+        }
 
         await page
           .locator('#hiddenFileInput')

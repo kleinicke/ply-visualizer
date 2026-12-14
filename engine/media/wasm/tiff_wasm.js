@@ -673,6 +673,78 @@ let wasm_bindgen = (function(exports) {
     if (Symbol.dispose) NormalizeDepthResult.prototype[Symbol.dispose] = NormalizeDepthResult.prototype.free;
     exports.NormalizeDepthResult = NormalizeDepthResult;
 
+    /**
+     * A 1/2/4-bit PNG with its stored values: greyscale keeps the sample itself
+     * (0..=15 for 4 bits, not a 0..=255 rescale), a palette expands to its 8-bit
+     * RGB(A) entries, and tRNS becomes an alpha channel at the same scale.
+     */
+    class PngLowResult {
+        static __wrap(ptr) {
+            const obj = Object.create(PngLowResult.prototype);
+            obj.__wbg_ptr = ptr;
+            PngLowResultFinalization.register(obj, obj.__wbg_ptr, obj);
+            return obj;
+        }
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            PngLowResultFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_pnglowresult_free(ptr, 0);
+        }
+        /**
+         * @returns {number}
+         */
+        get bit_depth() {
+            const ret = wasm.pnglowresult_bit_depth(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * Interleaved samples per pixel after expansion.
+         * @returns {number}
+         */
+        get channels() {
+            const ret = wasm.pnglowresult_channels(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @returns {number}
+         */
+        get color_type() {
+            const ret = wasm.pnglowresult_color_type(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @returns {number}
+         */
+        get height() {
+            const ret = wasm.pnglowresult_height(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * The samples; moved out, so a second call returns an empty array.
+         * @returns {Uint8Array}
+         */
+        take_data() {
+            const ret = wasm.pnglowresult_take_data(this.__wbg_ptr);
+            var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+            return v1;
+        }
+        /**
+         * @returns {number}
+         */
+        get width() {
+            const ret = wasm.pnglowresult_width(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+    }
+    if (Symbol.dispose) PngLowResult.prototype[Symbol.dispose] = PngLowResult.prototype.free;
+    exports.PngLowResult = PngLowResult;
+
     class PngResult {
         static __wrap(ptr) {
             const obj = Object.create(PngResult.prototype);
@@ -1308,6 +1380,9 @@ let wasm_bindgen = (function(exports) {
     exports.decode_depth_pfm = decode_depth_pfm;
 
     /**
+     * Every EXR here is a depth source: a channel named `Z`, `depth` or
+     * `distance` is decoded alone even beside RGB(A); otherwise the displayed
+     * channels, as the image viewer shows them.
      * @param {Uint8Array | number[]} data
      * @returns {ExrResult}
      */
@@ -1383,6 +1458,24 @@ let wasm_bindgen = (function(exports) {
         return PngResult.__wrap(ret[0]);
     }
     exports.decode_png16_fast = decode_png16_fast;
+
+    /**
+     * # Errors
+     *
+     * Malformed PNGs and PNGs that are not 1/2/4-bit.
+     * @param {Uint8Array | number[]} data
+     * @returns {PngLowResult}
+     */
+    function decode_png_low_samples(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_png_low_samples(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return PngLowResult.__wrap(ret[0]);
+    }
+    exports.decode_png_low_samples = decode_png_low_samples;
 
     /**
      * @param {Uint8Array | number[]} data
@@ -1766,6 +1859,19 @@ let wasm_bindgen = (function(exports) {
     exports.project_depth_inspection = project_depth_inspection;
 
     /**
+     * The GDAL_NODATA sentinel of a TIFF's first page, or undefined.
+     * @param {Uint8Array | number[]} data
+     * @returns {number | undefined}
+     */
+    function tiff_gdal_nodata(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.tiff_gdal_nodata(ptr0, len0);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    exports.tiff_gdal_nodata = tiff_gdal_nodata;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {number}
      */
@@ -1865,6 +1971,9 @@ let wasm_bindgen = (function(exports) {
     const NormalizeDepthResultFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_normalizedepthresult_free(ptr, 1));
+    const PngLowResultFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_pnglowresult_free(ptr, 1));
     const PngResultFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_pngresult_free(ptr, 1));

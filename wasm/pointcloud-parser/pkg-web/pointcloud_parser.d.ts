@@ -150,6 +150,14 @@ export class NpyArrayResult {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * RGB bytes per point; empty unless a record array has colour fields.
+     */
+    take_colors(): Uint8Array;
+    /**
+     * Intensity per point; empty unless a record array has that field.
+     */
+    take_intensity(): Float32Array;
     take_values(): Float32Array;
     /**
      * The NumPy descr string, e.g. `<f4`.
@@ -765,8 +773,10 @@ export function npy_inspect(data: Uint8Array | number[]): string;
  * into wasm memory next to its decoded values, and wasm memory never shrinks.
  * `total_len` is the file's length, for the same short-data check `npy_read`
  * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4,
- * "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
- * so a caller that sees `fortranOrder` reads it that way instead.
+ * "fortranOrder":false,"structured":false}`. A Fortran-ordered array is
+ * reordered by `npy_read`, and a structured (record) array is split into
+ * points, colours and intensity by it, so a caller that sees `fortranOrder`
+ * or `structured` reads it that way instead.
  */
 export function npy_layout(header: Uint8Array | number[], total_len: number): string;
 
@@ -873,7 +883,7 @@ export function parse_nrrd(data: Uint8Array | number[], detached: Uint8Array | n
 export function parse_obj(data: Uint8Array | number[]): ObjResult;
 
 /**
- * Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
+ * Parse an OFF mesh (Geomview `[ST][C][N][4]OFF`; text or `BINARY`).
  *
  * # Errors
  * Rejects a malformed header, counts, vertex row or face with the message the
@@ -1183,6 +1193,8 @@ export interface InitOutput {
     readonly npyarrayresult_dtype: (a: number) => [number, number];
     readonly npyarrayresult_name: (a: number) => [number, number];
     readonly npyarrayresult_shape: (a: number) => [number, number];
+    readonly npyarrayresult_take_colors: (a: number) => [number, number];
+    readonly npyarrayresult_take_intensity: (a: number) => [number, number];
     readonly npyarrayresult_take_values: (a: number) => [number, number];
     readonly nrrdvolume_channels: (a: number) => number;
     readonly nrrdvolume_ijk_to_world: (a: number) => [number, number];

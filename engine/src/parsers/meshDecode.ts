@@ -89,12 +89,13 @@ function marshalMesh(raw: RawMeshResult): WasmMesh & { metadata: Record<string, 
 export interface StlMesh extends WasmMesh {
   format: 'ascii' | 'binary';
   header: string;
-  /** Whether the file itself coloured any facet (RGB565 attribute words). */
+  /** Whether the file itself coloured any facet (VisCAM or Magics attribute words). */
   sourceHasColors: boolean;
 }
 
 export interface OffMesh extends WasmMesh {
-  offVariant: 'OFF' | 'COFF' | 'NOFF' | 'CNOFF';
+  /** Geomview's `[ST][C][N][4]OFF` keyword, plus ` BINARY` for that form. */
+  offVariant: string;
   comments: string[];
 }
 
@@ -217,7 +218,7 @@ function decodeMeshUnwrapped<K extends MeshKind>(
   }
   return {
     ...mesh,
-    offVariant: metadata.variant as OffMesh['offVariant'],
+    offVariant: metadata.variant,
     comments: (metadata.comments as string[]) ?? [],
   } as DecodedMesh<K>;
 }

@@ -66,8 +66,8 @@ test('binary STL: shared corners are welded and keep their first facet normal', 
     'quad.stl',
     binaryStl([
       { normal: [0, 0, 1], corners: [a, b, c] },
-      // RGB565 pure red on the second facet only.
-      { normal: [0, 0, -1], corners: [b, d, c], attribute: 0xf800 },
+      // VisCAM red (valid bit and red in bits 10-14) on the second facet only.
+      { normal: [0, 0, -1], corners: [b, d, c], attribute: 0xfc00 },
     ])
   );
   const file = await loaded(page);
@@ -79,7 +79,7 @@ test('binary STL: shared corners are welded and keep their first facet normal', 
   expect(file.indices).toEqual([0, 1, 2, 1, 3, 2]);
   // d is the only corner the second facet introduces.
   expect(file.normals.slice(9, 12)).toEqual([0, 0, -1]);
-  expect(file.colors).toEqual([180, 180, 180, 180, 180, 180, 180, 180, 180, 248, 0, 0]);
+  expect(file.colors).toEqual([180, 180, 180, 180, 180, 180, 180, 180, 180, 255, 0, 0]);
   expect(file.geometryHasNormals).toBe(true);
 });
 
@@ -113,6 +113,37 @@ test('OFF: polygons fan-triangulate and COFF colours reach the geometry', async 
   expect(file.colors).toEqual([255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9]);
   // No normals in the file, so the mesh computes its own for lighting.
   expect(file.geometryHasNormals).toBe(true);
+});
+
+test('OFF: Geomview STOFF and 4OFF columns open, nOFF says why it cannot', async ({ page }) => {
+  // Texture coordinates end an STOFF row and must not shift the colours.
+  await load(
+    page,
+    'textured.off',
+    Buffer.from(
+      'STCOFF\n3 1 0\n0 0 0 255 0 0 255 0.5 0.5\n1 0 0 0 255 0 255 1 0\n0 1 0 0 0 255 255 0 1\n3 0 1 2\n'
+    )
+  );
+  let file = await loaded(page);
+  expect(file.colors).toEqual([255, 0, 0, 0, 255, 0, 0, 0, 255]);
+  // 4OFF positions are homogeneous: x y z w is drawn at xyz / w.
+  await load(
+    page,
+    'homogeneous.off',
+    Buffer.from('4OFF\n3 1 0\n0 0 0 1\n2 0 0 2\n0 4 0 2\n3 0 1 2\n')
+  );
+  file = await loaded(page);
+  expect(file.positions).toEqual([0, 0, 0, 1, 0, 0, 0, 2, 0]);
+  expect(file.faceCount).toBe(1);
+
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'four-d.off',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('nOFF\n4\n1 0 0\n0 0 0 0\n'),
+  });
+  await expect(page.locator('#error:not(.hidden)')).toContainText('vertex dimension other than 3');
 });
 
 test('OBJ: material groups, polylines and relative indices', async ({ page }) => {

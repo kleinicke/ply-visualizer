@@ -126,6 +126,12 @@ jobs:
         run: VIZ3D_PYTHON="$(command -v python)" npm exec -- playwright test format-matrix --project=chromium
         working-directory: engine
 
+      # Short and damaged files through the same session: a visible error that
+      # names the failure.
+      - name: Truncated and damaged files through the Python package
+        run: VIZ3D_PYTHON="$(command -v python)" npm exec -- playwright test truncated-files damaged-headers --project=chromium
+        working-directory: engine
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -134,6 +140,13 @@ jobs:
       # The same matrix through the JetBrains plugin's real Java viewer server.
       - name: Format matrix in the JetBrains host
         run: node jetbrains/scripts/format-matrix.mjs
+
+      # Short and damaged files served by the Java host must end in data or a
+      # visible error.
+      - name: Truncated and damaged files in the JetBrains host
+        run: npm run test:jetbrains:damaged
+        env:
+          SKIP_VIEWER_BUILD: '1'
 
       - uses: actions/upload-artifact@v4
         if: always()

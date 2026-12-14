@@ -3,7 +3,10 @@
  *
  * The array is a point list when its last dimension is 3 - `(N,3)`, `(H,W,3)`,
  * `(B,H,W,3)`, any rank - and everything before that dimension is flattened, so
- * a grid of points and a list of points read the same way.
+ * a grid of points and a list of points read the same way. A structured
+ * (record) array with `x`, `y`, `z` fields reads as such a list too, with its
+ * colour and intensity fields when it has them (PCL/ROS packed `rgb`, separate
+ * `r`/`g`/`b` or `red`/`green`/`blue`, `intensity`).
  *
  * The reading itself is Rust (`wasm/pointcloud-parser/src/npy.rs`), shared with
  * the depth reader, which used to carry its own copy of the header parser. What
@@ -44,16 +47,17 @@ export class NpyParser {
       ],
       vertexCount,
       faceCount: 0,
-      hasColors: false,
+      hasColors: !!array.colors,
       hasNormals: false,
+      hasIntensity: !!array.intensity,
       // The Rust reader returns the flat XYZ buffer the geometry wants, so this
       // path no longer builds a JavaScript object per point.
       useTypedArrays: true,
       positionsArray: array.values,
-      colorsArray: null,
+      colorsArray: array.colors ?? null,
       normalsArray: null,
-      intensityArray: null,
-      scalarFields: {},
+      intensityArray: array.intensity ?? null,
+      scalarFields: array.intensity ? { intensity: array.intensity } : {},
     };
   }
 }

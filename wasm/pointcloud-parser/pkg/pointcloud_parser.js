@@ -818,6 +818,26 @@ class NpyArrayResult {
         return v1;
     }
     /**
+     * RGB bytes per point; empty unless a record array has colour fields.
+     * @returns {Uint8Array}
+     */
+    take_colors() {
+        const ret = wasm.npyarrayresult_take_colors(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Intensity per point; empty unless a record array has that field.
+     * @returns {Float32Array}
+     */
+    take_intensity() {
+        const ret = wasm.npyarrayresult_take_intensity(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @returns {Float32Array}
      */
     take_values() {
@@ -3202,8 +3222,10 @@ exports.npy_inspect = npy_inspect;
  * into wasm memory next to its decoded values, and wasm memory never shrinks.
  * `total_len` is the file's length, for the same short-data check `npy_read`
  * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4,
- * "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
- * so a caller that sees `fortranOrder` reads it that way instead.
+ * "fortranOrder":false,"structured":false}`. A Fortran-ordered array is
+ * reordered by `npy_read`, and a structured (record) array is split into
+ * points, colours and intensity by it, so a caller that sees `fortranOrder`
+ * or `structured` reads it that way instead.
  * @param {Uint8Array | number[]} header
  * @param {number} total_len
  * @returns {string}
@@ -3610,7 +3632,7 @@ function parse_obj(data) {
 exports.parse_obj = parse_obj;
 
 /**
- * Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
+ * Parse an OFF mesh (Geomview `[ST][C][N][4]OFF`; text or `BINARY`).
  *
  * # Errors
  * Rejects a malformed header, counts, vertex row or face with the message the
