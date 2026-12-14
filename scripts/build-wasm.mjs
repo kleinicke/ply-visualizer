@@ -15,6 +15,13 @@ for (const [crate, target, outDir] of [
     {
       cwd: `${root}/wasm/${crate}`,
       stdio: 'inherit',
+      // WebAssembly SIMD is available in every supported VS Code, browser and
+      // Node runtime. It speeds up the image decoder (about 10% on TIFF/PNG
+      // depth images, identical samples); the point cloud parser gains nothing.
+      env:
+        crate === 'tiff-decoder'
+          ? { ...process.env, RUSTFLAGS: '-C target-feature=+simd128' }
+          : process.env,
     }
   );
   if (result.error) throw result.error;
