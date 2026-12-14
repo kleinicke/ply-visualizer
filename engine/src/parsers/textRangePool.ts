@@ -16,8 +16,13 @@
  */
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
-import type { TextRangeReply, TextRangeRequest } from './textRangeWorker';
-import type { ParallelRowParser, RowPlan, RowsOutput } from './pointcloudWasm';
+import type {
+  PcdRangePart,
+  PcdRangeRequest,
+  TextRangeReply,
+  TextRangeRequest,
+} from './textRangeWorker';
+import type { ParallelPcdParser, ParallelRowParser, RowPlan, RowsOutput } from './pointcloudWasm';
 
 /** Below this much row data, one thread finishes before a pool would help. */
 const MIN_PARALLEL_BYTES = 32 * 1024 * 1024;
@@ -114,7 +119,7 @@ function releaseWhenIdle(): void {
   }, IDLE_RELEASE_MS);
 }
 
-function run(worker: Worker, request: TextRangeRequest): Promise<TextRangeReply> {
+function run(worker: Worker, request: TextRangeRequest | PcdRangeRequest): Promise<TextRangeReply> {
   clearTimeout(idleTimer);
   return new Promise<TextRangeReply>(resolve => {
     pending.set(request.id, resolve);
@@ -277,6 +282,63 @@ export const parseRowSlices: ParallelRowParser = async (
     return { parsedRows: parsed, positions, colors, normals, intensity, bbox };
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel row parse failed, parsing on one thread:', error);
+    return null;
+  }
+};
+
+/** Below this many records, one thread finishes before a pool would help (as the extension host). */
+const MIN_PARALLEL_PCD_ROWS = 1_000_000;
+
+/**
+ * Decode a `DATA binary` PCD's records in row ranges on the page's workers,
+ * as the extension host does on its decoder threads (`parallelPcdParse.ts`):
+ * fixed-size records split anywhere on a record boundary, and each range goes
+ * through the same `parse_pcd_binary_range`. Returns the parts in row order,
+ * or null (small file, no running pool, any failure) to decode on one thread.
+ */
+export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
+  if (rows < MIN_PARALLEL_PCD_ROWS) {
+    return null;
+  }
+  if (!pool) {
+    // Starting the pool costs more than it saves on a first open (measured on
+    // four cores), so this file decodes on one thread while the pool starts
+    // beside it; a further large file in the same viewer then uses it.
+    pool = startPool();
+    void pool.then(releaseWhenIdle);
+    return null;
+  }
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return null;
+  }
+  try {
+    const count = Math.min(workers.length, Math.ceil(rows / (MIN_PARALLEL_PCD_ROWS / 4)));
+    const step = Math.ceil(rows / count);
+    const head = data.slice(0, plan.dataStart);
+    const replies = await Promise.all(
+      Array.from({ length: count }, (_, index) => {
+        const firstRow = index * step;
+        const n = Math.max(0, Math.min(step, rows - firstRow));
+        const start = plan.dataStart + firstRow * plan.stride;
+        // Copied, as the text slices are: the worker gets its own buffer.
+        const bytes = data.slice(start, start + n * plan.stride);
+        return run(workers[index], {
+          type: 'pcdRange',
+          id: nextId++,
+          head: head.slice(),
+          bytes,
+          firstRow,
+        }).then(reply => ({ reply, count: n }));
+      })
+    ).finally(releaseWhenIdle);
+    const failed = replies.find(({ reply }) => !reply.ok || !reply.part);
+    if (failed) {
+      throw new Error(failed.reply.error ?? 'PCD range failed');
+    }
+    return replies.map(({ reply, count: n }) => ({ part: reply.part as PcdRangePart, count: n }));
+  } catch (error) {
+    console.warn('[pointcloud-wasm] parallel PCD decode failed, decoding on one thread:', error);
     return null;
   }
 };

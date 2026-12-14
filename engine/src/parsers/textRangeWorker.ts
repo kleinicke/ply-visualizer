@@ -21,6 +21,33 @@ export interface TextRangeRequest {
   rowsHint: number;
 }
 
+/** Rows `[firstRow, ...)` of a `DATA binary` PCD, as `parse_pcd_binary_range` reads them. */
+export interface PcdRangeRequest {
+  type: 'pcdRange';
+  id: number;
+  head: Uint8Array;
+  bytes: Uint8Array;
+  firstRow: number;
+}
+
+/** One PCD range, marshalled as `marshalWasmPointCloud` does. */
+export interface PcdRangePart {
+  vertexCount: number;
+  sourcePointCount?: number;
+  sourcePointIndices?: Uint32Array;
+  sourceRowsIdentity?: boolean;
+  hasColors: boolean;
+  hasNormals: boolean;
+  hasIntensity: boolean;
+  positionsArray: Float32Array;
+  colorsArray: Uint8Array | null;
+  normalsArray: Float32Array | null;
+  intensityArray: Float32Array | null;
+  bbox: Float32Array;
+  metadataJson: string;
+  scalarFields: Record<string, Float32Array>;
+}
+
 export interface TextRangeReply {
   id: number;
   ok: boolean;
@@ -30,6 +57,7 @@ export interface TextRangeReply {
   normals?: Float32Array | null;
   intensity?: Float32Array | null;
   bbox?: Float32Array;
+  part?: PcdRangePart;
 }
 
 const workerScope: any = self;
@@ -38,7 +66,48 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 
 let ready: Promise<unknown> | null = null;
 
-workerScope.onmessage = async (event: MessageEvent<TextRangeInit | TextRangeRequest>) => {
+function parsePcdRange(message: PcdRangeRequest): void {
+  const r = wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+  let part: PcdRangePart;
+  try {
+    const sourceIndices = r.take_source_indices();
+    part = {
+      sourcePointCount: r.source_count || undefined,
+      sourcePointIndices: sourceIndices.length ? sourceIndices : undefined,
+      sourceRowsIdentity: r.source_rows_identity || undefined,
+      vertexCount: r.vertex_count,
+      hasColors: r.has_colors,
+      hasNormals: r.has_normals,
+      hasIntensity: r.has_intensity,
+      positionsArray: r.take_positions(),
+      colorsArray: r.has_colors ? r.take_colors() : null,
+      normalsArray: r.has_normals ? r.take_normals() : null,
+      intensityArray: r.has_intensity ? r.take_intensity() : null,
+      bbox: r.bbox(),
+      metadataJson: r.metadata_json,
+      scalarFields: Object.fromEntries(
+        r.scalar_field_names.map((name: string, i: number) => [name, r.take_scalar_at(i)])
+      ),
+    };
+  } finally {
+    r.free();
+  }
+  const transfer = [
+    part.positionsArray,
+    part.colorsArray,
+    part.normalsArray,
+    part.intensityArray,
+    part.sourcePointIndices,
+    ...Object.values(part.scalarFields),
+  ]
+    .filter((array): array is Float32Array | Uint8Array | Uint32Array => !!array)
+    .map(array => array.buffer);
+  workerScope.postMessage({ id: message.id, ok: true, part } satisfies TextRangeReply, transfer);
+}
+
+workerScope.onmessage = async (
+  event: MessageEvent<TextRangeInit | TextRangeRequest | PcdRangeRequest>
+) => {
   const message = event.data;
   if (message.type === 'initialize') {
     ready = initWasm({ module_or_path: message.module });
@@ -49,6 +118,10 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | TextRangeRequ
       throw new Error('text range worker was not initialized');
     }
     await ready;
+    if (message.type === 'pcdRange') {
+      parsePcdRange(message);
+      return;
+    }
     const stream = wasm.row_stream(
       Uint8Array.from(message.layout),
       message.color,

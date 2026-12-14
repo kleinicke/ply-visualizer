@@ -297,6 +297,27 @@ export function setParallelRowParser(parser: ParallelRowParser | null): void {
   parallelRowParser = parser;
 }
 
+/** The layout `pcd_binary_plan` reports for a `DATA binary` PCD. */
+export interface PcdBinaryPlan {
+  dataStart: number;
+  stride: number;
+  rows: number;
+}
+
+/** Decodes `rows` records in ranges elsewhere; parts in row order, or null. */
+export type ParallelPcdParser = (
+  data: Uint8Array,
+  plan: PcdBinaryPlan,
+  rows: number
+) => Promise<{ part: WasmPointCloudResult; count: number }[] | null>;
+
+let parallelPcdParser: ParallelPcdParser | null = null;
+
+/** Let the page decode large binary PCDs on workers (`textRangePool.ts`). */
+export function setParallelPcdParser(parser: ParallelPcdParser | null): void {
+  parallelPcdParser = parser;
+}
+
 /** Column code `plan_rows` uses for a column nothing reads. */
 const SKIP_COLUMN = 11;
 
@@ -1311,8 +1332,45 @@ export async function parsePcdWasm(
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
   }
-  const result = parsePcdBinaryInChunks(wasm, data) ?? marshalWasmPointCloud(wasm.parse_pcd(data));
+  const result =
+    (await parsePcdBinaryInParallel(wasm, data)) ??
+    parsePcdBinaryInChunks(wasm, data) ??
+    marshalWasmPointCloud(wasm.parse_pcd(data));
   return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
+}
+
+/** The `DATA binary` layout and the whole records present, or null. */
+function pcdBinaryRows(
+  wasm: PointcloudWasm,
+  data: Uint8Array
+): { plan: PcdBinaryPlan; rows: number } | null {
+  if (!wasm.pcd_binary_plan || !wasm.parse_pcd_binary_range || data.length <= ROW_CHUNK_BYTES) {
+    return null;
+  }
+  const planJson = wasm.pcd_binary_plan(data.subarray(0, Math.min(data.length, 65536)));
+  if (!planJson) {
+    return null;
+  }
+  const plan = JSON.parse(planJson) as PcdBinaryPlan;
+  // Whole records actually present, as `parse_pcd` clamps them.
+  const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
+  return rows > 0 ? { plan, rows } : null;
+}
+
+/**
+ * A large `DATA binary` PCD decoded in row ranges on the page's workers
+ * (`setParallelPcdParser`), assembled exactly as the one-thread chunks are.
+ */
+async function parsePcdBinaryInParallel(
+  wasm: PointcloudWasm,
+  data: Uint8Array
+): Promise<WasmPointCloudResult | null> {
+  const layout = parallelPcdParser && pcdBinaryRows(wasm, data);
+  if (!layout) {
+    return null;
+  }
+  const parts = await parallelPcdParser!(data, layout.plan, layout.rows);
+  return parts ? assemblePcdParts(parts, layout.rows) : null;
 }
 
 /**
@@ -1329,37 +1387,48 @@ function parsePcdBinaryInChunks(
   wasm: PointcloudWasm,
   data: Uint8Array
 ): WasmPointCloudResult | null {
-  if (!wasm.pcd_binary_plan || !wasm.parse_pcd_binary_range || data.length <= ROW_CHUNK_BYTES) {
+  const layout = pcdBinaryRows(wasm, data);
+  if (!layout) {
     return null;
   }
-  const planJson = wasm.pcd_binary_plan(data.subarray(0, Math.min(data.length, 65536)));
-  if (!planJson) {
-    return null;
-  }
-  const plan = JSON.parse(planJson) as { dataStart: number; stride: number; rows: number };
-  // Whole records actually present, as `parse_pcd` clamps them.
-  const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
-  if (!(rows > 0)) {
-    return null;
-  }
+  const { plan, rows } = layout;
   const head = data.subarray(0, plan.dataStart);
   const rowsPerChunk = Math.max(1, Math.floor(ROW_CHUNK_BYTES / plan.stride));
+  function* parts() {
+    for (let firstRow = 0; firstRow < rows; firstRow += rowsPerChunk) {
+      const count = Math.min(rowsPerChunk, rows - firstRow);
+      const bodyStart = plan.dataStart + firstRow * plan.stride;
+      yield {
+        part: marshalWasmPointCloud(
+          wasm.parse_pcd_binary_range!(
+            head,
+            data.subarray(bodyStart, bodyStart + count * plan.stride),
+            firstRow
+          )
+        ),
+        count,
+      };
+    }
+  }
+  return assemblePcdParts(parts(), rows);
+}
 
+/**
+ * Join consecutive record ranges, each `count` records decoded alone, into
+ * the one result `parse_pcd` gives for the whole file. Arrays are sized for
+ * every row, so no second full-size copy is made unless rows were dropped
+ * (non-finite positions).
+ */
+function assemblePcdParts(
+  parts: Iterable<{ part: WasmPointCloudResult; count: number }>,
+  rows: number
+): WasmPointCloudResult {
   let out: WasmPointCloudResult | null = null;
   let kept = 0;
   // Allocated only once a row is dropped; until then the map is the identity.
   let indices: Uint32Array | null = null;
   const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-  for (let firstRow = 0; firstRow < rows; firstRow += rowsPerChunk) {
-    const count = Math.min(rowsPerChunk, rows - firstRow);
-    const bodyStart = plan.dataStart + firstRow * plan.stride;
-    const part = marshalWasmPointCloud(
-      wasm.parse_pcd_binary_range(
-        head,
-        data.subarray(bodyStart, bodyStart + count * plan.stride),
-        firstRow
-      )
-    );
+  for (const { part, count } of parts) {
     if (!out) {
       out = {
         ...part,

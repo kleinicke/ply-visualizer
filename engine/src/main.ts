@@ -198,14 +198,16 @@ import {
   parsePlyBytes,
   parsePlyFromRanges,
   parsePlyFromResponse,
+  parsePcdWasm,
   parsePlyWasm,
   parsePtsWasm,
   parseXyzWasm,
   readNpyWasm,
+  setParallelPcdParser,
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
-import { parseRowSlices } from './parsers/textRangePool';
+import { parsePcdRanges, parseRowSlices } from './parsers/textRangePool';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
@@ -215,6 +217,7 @@ import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 // Large text clouds decoded in the page (website, JetBrains) parse their
 // rows on workers; the extension host splits its own.
 setParallelRowParser(parseRowSlices);
+setParallelPcdParser(parsePcdRanges);
 
 // As early as the bundle allows: a binary PLY the extension named in the page
 // starts streaming into the parser while the viewer below initialises.
@@ -4549,6 +4552,9 @@ export class PointCloudVisualizer {
   parseXyzWasm,
   parseRowSlices,
   use: setParallelRowParser,
+  parsePcdWasm,
+  parsePcdRanges,
+  usePcd: setParallelPcdParser,
 };
 // Same reason: the NumPy reader's dtype and shape handling is worth testing
 // directly, not only through a depth panel that shows one pixel of the result.
