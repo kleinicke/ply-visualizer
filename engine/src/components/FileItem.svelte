@@ -5,6 +5,7 @@
   import { filesState } from '../state/files.svelte';
   import { runWithFileActivity } from '../fileActivity';
   import { getPointCloudColorOptions } from '../colorOptions';
+  import { assignedColorIndex } from '../colorMode';
   import { ensureKeyboardModifierTracking, isShiftPressed } from '../keyboardModifiers';
   import { getRenderModeOptions, hasRenderMode } from '../renderModeOptions';
   import CameraFrameList from './CameraFrameList.svelte';
@@ -96,7 +97,7 @@
       // Viridis-ish ramp for scalar-field modes.
       return 'background: linear-gradient(90deg, #440154, #31688e, #35b779, #fde725); border: 1px solid #666;';
     }
-    const color = host.fileColors[index % host.fileColors.length];
+    const color = host.fileColors[assignedColorIndex(index)];
     const colorHex = `#${Math.round(color[0] * 255)
       .toString(16)
       .padStart(2, '0')}${Math.round(color[1] * 255)

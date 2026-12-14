@@ -8,6 +8,7 @@ import { getPointCloudColorOptions, type PointCloudColorOptionsHost } from '../c
 import { pose, restore } from './agentInspection';
 import { fitAgentView } from './agentControls';
 import { comparisonState } from './agentComparison';
+import { assignedColorIndex } from '../colorMode';
 
 export function captureAgentCanvas(host: ControlHost, maxSize = 1024): HTMLCanvasElement {
   const source = host.renderer.domElement;
@@ -59,7 +60,7 @@ export function captureAgentCanvas(host: ControlHost, maxSize = 1024): HTMLCanva
       const mode = host.fileEntries.require(i).state.colorMode;
       const palette =
         mode === 'assigned'
-          ? host.fileColors[i % host.fileColors.length]
+          ? host.fileColors[assignedColorIndex(i)]
           : /^\d+$/.test(mode)
             ? host.fileColors[Number(mode)]
             : undefined;

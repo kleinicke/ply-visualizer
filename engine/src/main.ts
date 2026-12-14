@@ -612,7 +612,10 @@ export class PointCloudVisualizer {
   }
 
   // Predefined colors for different files - use shared constants
-  readonly fileColors: [number, number, number][] = DEFAULT_COLORS.FILE_COLORS;
+  // A copy per viewer: agents append colours, which must not leak into others.
+  readonly fileColors: [number, number, number][] = DEFAULT_COLORS.FILE_COLORS.map(
+    color => [...color] as [number, number, number]
+  );
 
   readonly lifetime = new ViewerLifetime();
   private readonly loopSleep = new RenderLoopSleep(
@@ -2927,7 +2930,7 @@ export class PointCloudVisualizer {
         material.color = new THREE.Color(1, 1, 1); // White base color
       } else if (colorMode === 'assigned') {
         // Use assigned color
-        const color = this.fileColors[fileIndex % this.fileColors.length];
+        const color = this.fileColors[colorModeUtils.assignedColorIndex(fileIndex)];
         material.color.setRGB(color[0], color[1], color[2]);
       } else {
         // Use color index
@@ -2963,7 +2966,7 @@ export class PointCloudVisualizer {
         material.color = new THREE.Color(1, 1, 1); // White base color
       } else if (colorMode === 'assigned') {
         // Use assigned color
-        const color = this.fileColors[fileIndex % this.fileColors.length];
+        const color = this.fileColors[colorModeUtils.assignedColorIndex(fileIndex)];
         material.color.setRGB(color[0], color[1], color[2]);
       } else {
         // Use color index
@@ -3141,9 +3144,9 @@ export class PointCloudVisualizer {
       const group = this.poseGroups[poseIndex];
       if (group) {
         const colorIdx =
-          value === 'assigned' ? fileIndex % this.fileColors.length : parseInt(value);
+          value === 'assigned' ? colorModeUtils.assignedColorIndex(fileIndex) : parseInt(value);
         const color = isNaN(colorIdx)
-          ? this.fileColors[fileIndex % this.fileColors.length]
+          ? this.fileColors[colorModeUtils.assignedColorIndex(fileIndex)]
           : this.fileColors[colorIdx];
         group.traverse(obj => {
           if ((obj as any).isInstancedMesh && obj instanceof THREE.InstancedMesh) {

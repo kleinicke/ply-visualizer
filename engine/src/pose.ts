@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FileEntryRegistry } from './state/fileEntries';
 import { insertEntryState } from './state/fileEntryState';
 import { isCameraProfileData } from './cameraProfile';
+import { assignedColorIndex } from './colorMode';
 
 export interface PoseJoint {
   x: number;
@@ -338,13 +339,13 @@ export function buildPoseGroup(
   const colorMode = host.fileEntries.require(unifiedIndex).state.colorMode ?? 'assigned';
   let baseRGB: [number, number, number];
   if (colorMode === 'assigned') {
-    baseRGB = host.fileColors[unifiedIndex % host.fileColors.length] as [number, number, number];
+    baseRGB = host.fileColors[assignedColorIndex(unifiedIndex)] as [number, number, number];
   } else {
     const colorIndex = parseInt(colorMode as string);
     if (!isNaN(colorIndex) && colorIndex >= 0 && colorIndex < host.fileColors.length) {
       baseRGB = host.fileColors[colorIndex] as [number, number, number];
     } else {
-      baseRGB = host.fileColors[unifiedIndex % host.fileColors.length] as [number, number, number];
+      baseRGB = host.fileColors[assignedColorIndex(unifiedIndex)] as [number, number, number];
     }
   }
   const baseColor = new THREE.Color(baseRGB[0], baseRGB[1], baseRGB[2]);
@@ -424,7 +425,7 @@ export function updatePoseAppearance(host: PoseHost, fileIndex: number): void {
   const group = host.poseGroups[poseIndex];
   const meta = host.poseMeta[poseIndex];
   const useDataset = host.poseUseDatasetColors[poseIndex];
-  const paletteColor = host.fileColors[fileIndex % host.fileColors.length];
+  const paletteColor = host.fileColors[assignedColorIndex(fileIndex)];
   group.traverse(obj => {
     if ((obj as any).isInstancedMesh && obj instanceof THREE.InstancedMesh) {
       const material = obj.material as THREE.MeshBasicMaterial;
