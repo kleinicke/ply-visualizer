@@ -152,7 +152,13 @@ async function answerFileRequest(host: BrowserFileDragDropHost, message: any): P
         mimeType: file.type || undefined,
       };
     } else {
-      reply = { type: 'calibrationFileSelected', ...common, content: await file.text() };
+      const data = new Uint8Array(await file.arrayBuffer());
+      reply = {
+        type: 'calibrationFileSelected',
+        ...common,
+        content: new TextDecoder().decode(data),
+        data,
+      };
     }
   } catch (error) {
     host.showError(
