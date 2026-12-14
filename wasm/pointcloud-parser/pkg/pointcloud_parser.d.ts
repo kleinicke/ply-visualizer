@@ -187,6 +187,10 @@ export class ObjResult {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * 8-bit RGB per vertex: 0-1 colours are scaled, 0-255 colours kept.
+     */
+    take_colors(): Uint8Array;
     take_face_materials(): Uint32Array;
     take_face_sizes(): Uint32Array;
     take_indices(): Uint32Array;
@@ -198,6 +202,10 @@ export class ObjResult {
     take_positions(): Float32Array;
     readonly current_material: string;
     readonly face_count: number;
+    /**
+     * Whether any vertex carried a colour.
+     */
+    readonly has_colors: boolean;
     readonly material_file: string;
     readonly material_names: string[];
     readonly normal_count: number;

@@ -239,6 +239,16 @@ export function objTriangleStarts(obj: ObjMesh): Uint32Array {
   return starts;
 }
 
+/**
+ * Whether an OBJ's `vn` list has one normal per vertex, so the n-th normal can
+ * shade the n-th vertex (Open3D and most exporters write them this way).
+ */
+export function objHasVertexNormals(data: object): boolean {
+  const obj = data as { isObjFile?: boolean; vertexCount?: number; objData?: ObjFileData };
+  const normals = obj.isObjFile ? obj.objData?.normalsArray : null;
+  return !!normals && normals.length > 0 && normals.length === (obj.vertexCount ?? 0) * 3;
+}
+
 export function objSpatialData(obj: ObjMesh, facts: FileFacts): SpatialData {
   const hasFaces = obj.faceCount > 0;
   const objData: ObjFileData = { ...obj, materialGroups: objMaterialGroups(obj) };
@@ -251,7 +261,7 @@ export function objSpatialData(obj: ObjMesh, facts: FileFacts): SpatialData {
       comments: [`Converted from OBJ file: ${facts.fileName}`],
       vertexCount: obj.vertexCount,
       faceCount: hasFaces ? obj.indicesArray.length / 3 : 0,
-      // The viewer has always drawn OBJ vertices in a flat mid grey.
+      // Vertex colours from the file; otherwise OBJ vertices are mid grey.
       hasColors: true,
       // OBJ normals are indexed per face corner, not per vertex; they stay in
       // objData and the geometry gets its own.
@@ -261,7 +271,7 @@ export function objSpatialData(obj: ObjMesh, facts: FileFacts): SpatialData {
       fileSizeInBytes: facts.fileSizeInBytes,
       useTypedArrays: true,
       positionsArray: obj.positionsArray,
-      colorsArray: greyColors(obj.vertexCount, 128),
+      colorsArray: obj.colorsArray ?? greyColors(obj.vertexCount, 128),
       normalsArray: null,
       indicesArray: hasFaces ? obj.indicesArray : null,
     } satisfies SpatialData,
