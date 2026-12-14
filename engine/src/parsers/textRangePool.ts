@@ -14,6 +14,7 @@
  * the worker code out of the extension host's bundle. Every failure returns
  * null and the caller parses on one thread.
  */
+import { takeConsumable } from '../utils/consumableBytes';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
 import type { LasRangePart, PcdRangePart, PoolRequest, TextRangeReply } from './textRangeWorker';
@@ -476,15 +477,21 @@ export const decodeMeshOnWorker: MeshDecoder = async <K extends MeshKind>(
     return null;
   }
   const worker = workers[nextMeshWorker++ % workers.length];
-  // Copied: the caller's bytes stay usable whatever happens here.
+  // Moved when the owner is done with the bytes (`markConsumable`), else
+  // copied, so the caller's bytes stay usable whatever happens here.
+  const moved = takeConsumable(data);
   const reply = await run(worker, {
     type: 'mesh',
     id: nextId++,
     kind,
-    bytes: data.slice(),
+    bytes: moved ? data : data.slice(),
   }).finally(releaseWhenIdle);
   if (!reply.ok || !reply.mesh) {
     if (reply.error === 'text range worker error') {
+      if (moved) {
+        // The bytes went down with the worker: nothing is left to decode here.
+        throw new Error(`${kind.toUpperCase()} decode worker failed`);
+      }
       return null;
     }
     throw new Error(reply.error ?? `${kind.toUpperCase()} decode failed`);
