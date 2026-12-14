@@ -8,6 +8,10 @@ const { MinifyCssPlugin } = require('./scripts/minify-css-plugin.cjs');
 
 module.exports = {
   mode: 'development',
+  // webpack 5.113 treats HTML as a module type and minifies emitted .html
+  // assets unless a rule claims them. The pages are copied verbatim and the
+  // welcome prerender edits index.html after emit, so keep them as written.
+  experiments: { html: false },
   // A Three.js + Svelte 3D viewer cannot meet webpack's default 244KiB web
   // budget (bundle is ~1.1MB minified). Keep a real budget so accidental
   // bloat (duplicate Three.js, embedded assets) still warns.
