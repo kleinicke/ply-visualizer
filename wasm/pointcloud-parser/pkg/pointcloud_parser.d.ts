@@ -424,6 +424,14 @@ export class StonexScanPoints {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * `[minX, minY, minZ, maxX, maxY, maxZ, cx, cy, cz, radius]` of the
+     * positions, bit-identical to the viewer's `positionBounds`, or empty when
+     * that cannot be promised (no points, or a NaN coordinate). Read it before
+     * `take_positions`. Computed here, on the decoding thread, so the geometry
+     * builder skips two passes over every scan on the page's main thread.
+     */
+    bounds(): Float64Array;
     take_column_azimuths(): Float64Array;
     take_intensity(): Float32Array;
     take_points_per_column(): Uint32Array;

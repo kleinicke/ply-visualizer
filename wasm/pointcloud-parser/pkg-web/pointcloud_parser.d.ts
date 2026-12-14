@@ -424,6 +424,14 @@ export class StonexScanPoints {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * `[minX, minY, minZ, maxX, maxY, maxZ, cx, cy, cz, radius]` of the
+     * positions, bit-identical to the viewer's `positionBounds`, or empty when
+     * that cannot be promised (no points, or a NaN coordinate). Read it before
+     * `take_positions`. Computed here, on the decoding thread, so the geometry
+     * builder skips two passes over every scan on the page's main thread.
+     */
+    bounds(): Float64Array;
     take_column_azimuths(): Float64Array;
     take_intensity(): Float32Array;
     take_points_per_column(): Uint32Array;
@@ -1151,6 +1159,7 @@ export interface InitOutput {
     readonly stonexcoloursession_new: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly stonexpreview_height: (a: number) => number;
     readonly stonexpreview_width: (a: number) => number;
+    readonly stonexscanpoints_bounds: (a: number) => [number, number];
     readonly stonexscanpoints_take_column_azimuths: (a: number) => [number, number];
     readonly stonexstationsession_colour_scan: (a: number, b: number) => number;
     readonly stonexstationsession_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number];
@@ -1173,7 +1182,6 @@ export interface InitOutput {
     readonly voxelmesh_vertex_count: (a: number) => number;
     readonly voxelmesh_voxel_count: (a: number) => number;
     readonly voxelmesh_voxel_size: (a: number) => [number, number];
-    readonly dealloc: (a: number, b: number) => void;
     readonly meshresult_take_colors: (a: number) => [number, number];
     readonly plyresult_take_colors: (a: number) => [number, number];
     readonly pointcloudresult_take_colors: (a: number) => [number, number];
@@ -1182,9 +1190,14 @@ export interface InitOutput {
     readonly stonexrgbimage_take_data: (a: number) => [number, number];
     readonly volumepoints_take_colors: (a: number) => [number, number];
     readonly voxelmesh_take_colors: (a: number) => [number, number];
+    readonly alloc: (a: number) => number;
     readonly stonexrgbimage_height: (a: number) => number;
     readonly stonexrgbimage_width: (a: number) => number;
     readonly stonexstationsession_recolored: (a: number) => number;
+    readonly objresult_vertex_count: (a: number) => number;
+    readonly stonexscanpoints_point_count: (a: number) => number;
+    readonly __wbg_stonexpreview_free: (a: number, b: number) => void;
+    readonly __wbg_stonexrgbimage_free: (a: number, b: number) => void;
     readonly meshresult_take_indices: (a: number) => [number, number];
     readonly meshresult_take_normals: (a: number) => [number, number];
     readonly meshresult_take_positions: (a: number) => [number, number];
@@ -1213,11 +1226,7 @@ export interface InitOutput {
     readonly voxelmesh_take_indices: (a: number) => [number, number];
     readonly voxelmesh_take_intensity: (a: number) => [number, number];
     readonly voxelmesh_take_positions: (a: number) => [number, number];
-    readonly alloc: (a: number) => number;
-    readonly objresult_vertex_count: (a: number) => number;
-    readonly stonexscanpoints_point_count: (a: number) => number;
-    readonly __wbg_stonexpreview_free: (a: number, b: number) => void;
-    readonly __wbg_stonexrgbimage_free: (a: number, b: number) => void;
+    readonly dealloc: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

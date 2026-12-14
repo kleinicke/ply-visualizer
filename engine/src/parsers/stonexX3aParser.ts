@@ -15,6 +15,7 @@
  * colour-array pass rather than a reload.
  */
 
+import type { PositionBounds } from '../visualization/positionBounds';
 import { registerPair, type UpAxis } from '../registration';
 import {
   gatherStonexPixels,
@@ -62,6 +63,8 @@ export interface StonexX3aData {
   vertices: never[];
   faces: never[];
   positionsArray: Float32Array;
+  /** Bounds of `positionsArray` from the decoder; consumed by the geometry builder. */
+  positionBounds?: PositionBounds;
   colorsArray: Uint8Array | null;
   normalsArray: null;
   intensityArray: Float32Array;
@@ -91,6 +94,8 @@ interface ScanPointRange {
   pointOffset: number;
   pointCount: number;
   photographicallyColoredPoints: number;
+  /** From the decoder, so the geometry builder can skip its own passes. */
+  positionBounds?: PositionBounds;
 }
 
 interface CameraCalibration {
@@ -1339,6 +1344,7 @@ export class StonexX3aParser {
           pointOffset,
           pointCount: outputIndex - pointOffset,
           photographicallyColoredPoints: 0,
+          positionBounds: decoded.bounds,
         });
         continue;
       }
@@ -2135,12 +2141,13 @@ function splitByScan(
   const fileName = combined.fileName ?? '';
   const ranges = combined.metadata.embeddedScanPointRanges as ScanPointRange[] | undefined;
   if (!ranges || (ranges.length <= 1 && !forceSingle)) {
+    combined.positionBounds ??= ranges?.[0]?.positionBounds;
     return [combined];
   }
   const cameraFrames = combined.metadata.stonexCameraFrames;
   const rawColors = combined.metadata.stonexRawColors as Uint8Array | null;
   const frameIndices = combined.metadata.stonexFrameIndices as Uint16Array | null;
-  return ranges.map((range, index) => {
+  return ranges.map(({ positionBounds, ...range }, index) => {
     const pointEnd = range.pointOffset + range.pointCount;
     const componentStart = range.pointOffset * 3;
     const componentEnd = pointEnd * 3;
@@ -2163,6 +2170,7 @@ function splitByScan(
           : 'No usable X3I camera frames and calibration were found',
       ],
       positionsArray: segment(combined.positionsArray, componentStart, componentEnd),
+      positionBounds,
       colorsArray: combined.colorsArray
         ? segment(combined.colorsArray, componentStart, componentEnd)
         : null,

@@ -1914,6 +1914,20 @@ class StonexScanPoints {
         wasm.__wbg_stonexscanpoints_free(ptr, 0);
     }
     /**
+     * `[minX, minY, minZ, maxX, maxY, maxZ, cx, cy, cz, radius]` of the
+     * positions, bit-identical to the viewer's `positionBounds`, or empty when
+     * that cannot be promised (no points, or a NaN coordinate). Read it before
+     * `take_positions`. Computed here, on the decoding thread, so the geometry
+     * builder skips two passes over every scan on the page's main thread.
+     * @returns {Float64Array}
+     */
+    bounds() {
+        const ret = wasm.stonexscanpoints_bounds(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get point_count() {
