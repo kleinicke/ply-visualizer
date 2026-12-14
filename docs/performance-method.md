@@ -55,6 +55,9 @@ STEPS=open,alignAll,recolorAll FILES=testfiles/lidar/Abschnitt_A.x3a ITER=4 \
   node scripts/benchmark-vscode.mjs
 ```
 
+Each run deletes its temporary VS Code profile afterwards; set
+`KEEP_PERF_PROFILE=1` to keep it and read the extension logs inside.
+
 The first run of a session pays costs that never recur: compiling and
 instantiating the WASM modules, starting the registration worker pool, the first
 shader compile, and the first GPU upload of a given size. On `Abschnitt_A.x3a`
