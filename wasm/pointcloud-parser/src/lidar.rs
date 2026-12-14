@@ -435,6 +435,10 @@ struct LasPoints {
     origin: [f64; 3],
     has_colors: bool,
     has_gps: bool,
+    /// Formats 0-5 store overlap points as classification 12, which the `las`
+    /// crate turns into "unclassified" plus an overlap flag; formats 6-10 have
+    /// a real overlap bit beside the class.
+    overlap_is_class_12: bool,
     gps: GpsOffset,
     positions: Vec<f32>,
     colors16: Vec<u16>,
@@ -460,6 +464,7 @@ impl LasPoints {
             origin,
             has_colors,
             has_gps,
+            overlap_is_class_12: !header.point_format().is_extended,
             gps,
             positions: Vec::with_capacity(count.saturating_mul(3)),
             colors16: if has_colors {
@@ -506,8 +511,14 @@ impl LasPoints {
             self.colors16.extend_from_slice(&rgb);
         }
         self.intensity.push(f32::from(point.intensity));
-        self.classification
-            .push(f32::from(u8::from(point.classification)));
+        // Report the stored class: legacy overlap points are class 12, not the
+        // "unclassified" the reader substitutes.
+        let class = if self.overlap_is_class_12 && point.is_overlap {
+            12
+        } else {
+            u8::from(point.classification)
+        };
+        self.classification.push(f32::from(class));
         self.return_number.push(f32::from(point.return_number));
         self.number_of_returns
             .push(f32::from(point.number_of_returns));
@@ -1128,6 +1139,39 @@ mod tests {
             .unwrap();
         writer.close().unwrap();
         writer.into_inner().unwrap().into_inner()
+    }
+
+    #[test]
+    fn legacy_overlap_points_keep_class_12() {
+        for (format, expected) in [(3u8, [12.0, 12.0, 1.0]), (6, [1.0, 2.0, 1.0])] {
+            let mut builder = Builder::from((1, 4));
+            builder.point_format = las::point::Format::new(format).unwrap();
+            let header = builder.into_header().unwrap();
+            let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
+            for (is_overlap, classification) in [
+                (true, las::point::Classification::Unclassified),
+                (true, las::point::Classification::Ground),
+                (false, las::point::Classification::Unclassified),
+            ] {
+                writer
+                    .write_point(Point {
+                        is_overlap,
+                        classification,
+                        gps_time: Some(0.0),
+                        color: (format == 3).then(Color::default),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+            writer.close().unwrap();
+            let bytes = writer.into_inner().unwrap().into_inner();
+            let collection = parse_las(bytes, "overlap.las").unwrap();
+            let scan = collection.scans[0].as_ref().unwrap();
+            // Format 3 stores overlap as class 12 (a legacy overlap point that
+            // was also ground loses the ground class on write); format 6 keeps
+            // the class beside a separate overlap bit.
+            assert_eq!(scan.classification, expected, "format {format}");
+        }
     }
 
     #[test]
