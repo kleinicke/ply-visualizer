@@ -983,7 +983,21 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       const files = await vscode.window.showOpenDialog({
         canSelectMany: false,
         filters: {
-          'Image Files': ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'tif', 'tiff'],
+          'Image Files': [
+            'png',
+            'jpg',
+            'jpeg',
+            'bmp',
+            'gif',
+            'webp',
+            'tif',
+            'tiff',
+            'ppm',
+            'pgm',
+            'pbm',
+            'pnm',
+            'pam',
+          ],
           'All Files': ['*'],
         },
         title: 'Select color image file',

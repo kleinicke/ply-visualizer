@@ -4,16 +4,75 @@
  * Supports multiple formats:
  * - TIFF (8/16/32-bit, uint/float, RGB/grayscale)
  * - PNG, JPEG (regular image formats)
- * - PPM (ASCII P3 format)
+ * - NetPBM: PBM/PGM/PPM (ASCII or binary) and PAM, decoded in Rust
+ * - EXR and PFM, scene-linear, encoded to sRGB in Rust
+ *
+ * The decoder is chosen from the file's first bytes, because hosts disagree
+ * about the MIME type they attach (VS Code for the Web sends none).
  *
  * Auto-detects bit depth from actual data (the reported bit depth is unreliable)
  */
 
-import { decodeTiffWasm } from './depth/readers/tiffWasm';
+import {
+  decodeFloatColorRgbaWasm,
+  decodeNetpbmRgbaWasm,
+  decodeTiffWasm,
+} from './depth/readers/tiffWasm';
 
 export interface ColorImageDimensions {
   width: number;
   height: number;
+}
+
+export type ColorImageKind = 'tiff' | 'netpbm' | 'float' | 'browser';
+
+/**
+ * Pick a decoder from the leading bytes. TIFF, NetPBM, EXR and PFM have no
+ * browser decoder; everything else (PNG, JPEG, GIF, BMP, WebP, ...) is left to the
+ * browser, which sniffs its own formats. A name or type that says TIFF still
+ * goes to the TIFF decoder so a damaged file reports a TIFF error.
+ */
+export function colorImageKind(head: Uint8Array, name: string, type: string): ColorImageKind {
+  const tiffMagic =
+    head.length >= 4 &&
+    ((head[0] === 0x49 &&
+      head[1] === 0x49 &&
+      (head[2] === 42 || head[2] === 43) &&
+      head[3] === 0) ||
+      (head[0] === 0x4d &&
+        head[1] === 0x4d &&
+        head[2] === 0 &&
+        (head[3] === 42 || head[3] === 43)));
+  if (tiffMagic) {
+    return 'tiff';
+  }
+  const netpbmMagic =
+    head.length >= 3 &&
+    head[0] === 0x50 &&
+    head[1] >= 0x31 &&
+    head[1] <= 0x37 &&
+    (head[2] === 0x20 ||
+      head[2] === 0x09 ||
+      head[2] === 0x0a ||
+      head[2] === 0x0d ||
+      head[2] === 0x23);
+  if (netpbmMagic) {
+    return 'netpbm';
+  }
+  const exrMagic =
+    head.length >= 4 && head[0] === 0x76 && head[1] === 0x2f && head[2] === 0x31 && head[3] === 1;
+  const pfmMagic =
+    head.length >= 3 &&
+    head[0] === 0x50 &&
+    (head[1] === 0x46 || head[1] === 0x66) &&
+    (head[2] === 0x0a || head[2] === 0x0d || head[2] === 0x20);
+  if (exrMagic || pfmMagic) {
+    return 'float';
+  }
+  if (/\.tiff?$/i.test(name) || /tiff/i.test(type)) {
+    return 'tiff';
+  }
+  return 'browser';
 }
 
 export type StatusCallback = (message: string, type: 'success' | 'error' | 'warning') => void;
@@ -36,19 +95,32 @@ export class ColorImageLoader {
     file: File,
     expectedDimensions: ColorImageDimensions
   ): Promise<ImageData | null> {
+    if (!expectedDimensions) {
+      this.showStatus('No depth image dimensions available for validation', 'error');
+      return null;
+    }
+    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    const kind = colorImageKind(head, file.name, file.type);
+    console.log(`Loading color image: ${file.name} (${file.size} bytes) as ${kind}`);
+    if (kind === 'netpbm' || kind === 'float') {
+      return this.loadRustRgbaImage(file, expectedDimensions, kind);
+    }
+    if (kind === 'tiff') {
+      return new Promise(resolve => this.loadTiffImage(file, expectedDimensions, resolve));
+    }
+    return this.loadBrowserImage(file, expectedDimensions);
+  }
+
+  /** PNG, JPEG, GIF, BMP, WebP and anything else the browser decodes. */
+  private loadBrowserImage(
+    file: File,
+    expectedDimensions: ColorImageDimensions
+  ): Promise<ImageData | null> {
     return new Promise(resolve => {
-      if (!expectedDimensions) {
-        this.showStatus('No depth image dimensions available for validation', 'error');
-        resolve(null);
-        return;
-      }
-
       const img = new Image();
-      const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-
+      const url = URL.createObjectURL(file);
       img.onload = () => {
-        // Validate dimensions
+        URL.revokeObjectURL(url);
         if (img.width !== expectedDimensions.width || img.height !== expectedDimensions.height) {
           this.showStatus(
             `Image dimensions (${img.width}×${img.height}) don't match depth image (${expectedDimensions.width}×${expectedDimensions.height})`,
@@ -57,44 +129,56 @@ export class ColorImageLoader {
           resolve(null);
           return;
         }
-
-        // Extract image data
+        const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
-        ctx!.drawImage(img, 0, 0);
-        const imageData = ctx!.getImageData(0, 0, img.width, img.height);
-
-        resolve(imageData);
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(img, 0, 0);
+        resolve(ctx.getImageData(0, 0, img.width, img.height));
       };
-
       img.onerror = () => {
-        this.showStatus('Failed to load color image', 'error');
+        URL.revokeObjectURL(url);
+        this.showStatus(`Failed to load color image "${file.name}"`, 'error');
         resolve(null);
       };
-
-      // Handle different file types
-      console.log(
-        `Loading color image: ${file.name}, type: ${file.type}, size: ${file.size} bytes`
-      );
-
-      if (file.name.toLowerCase().endsWith('.ppm')) {
-        // Handle PPM files
-        console.log('Loading as PPM file');
-        this.loadPpmImage(file, expectedDimensions, resolve);
-      } else if (
-        file.type.startsWith('image/') &&
-        !file.type.includes('tiff') &&
-        !file.type.includes('tif')
-      ) {
-        // Regular image files (PNG, JPEG, etc.) - not TIF
-        console.log('Loading as regular image file');
-        img.src = URL.createObjectURL(file);
-      } else {
-        // Handle TIF files with the WASM decoder
-        console.log('Loading as TIF file using the WASM decoder');
-        this.loadTiffImage(file, expectedDimensions, resolve);
-      }
+      img.src = url;
     });
+  }
+
+  /**
+   * NetPBM/PAM scaled by the file's maxval, or EXR/PFM encoded to sRGB; both
+   * are decoded to RGBA in Rust.
+   */
+  private async loadRustRgbaImage(
+    file: File,
+    dimensions: ColorImageDimensions,
+    kind: 'netpbm' | 'float'
+  ): Promise<ImageData | null> {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { width, height, rgba } = await (kind === 'netpbm'
+        ? decodeNetpbmRgbaWasm(bytes)
+        : decodeFloatColorRgbaWasm(bytes));
+      if (width !== dimensions.width || height !== dimensions.height) {
+        this.showStatus(
+          `Image dimensions (${width}×${height}) don't match depth image (${dimensions.width}×${dimensions.height})`,
+          'error'
+        );
+        return null;
+      }
+      return new ImageData(
+        new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.length),
+        width,
+        height
+      );
+    } catch (error) {
+      console.error('Error decoding color image:', error);
+      this.showStatus(
+        `Failed to load color image "${file.name}": ${error instanceof Error ? error.message : String(error)}`,
+        'error'
+      );
+      return null;
+    }
   }
 
   /**
@@ -328,114 +412,6 @@ export class ColorImageLoader {
         data[i * 4 + 3] = 255; // Alpha
       }
     }
-  }
-
-  /**
-   * Load PPM image file and convert to ImageData
-   */
-  private loadPpmImage(
-    file: File,
-    dimensions: ColorImageDimensions,
-    resolve: (value: ImageData | null) => void
-  ): void {
-    const reader = new FileReader();
-    reader.onload = e => {
-      try {
-        const text = e.target!.result as string;
-        const imageData = this.parsePpmImage(text, dimensions);
-        resolve(imageData);
-      } catch (error) {
-        console.error('Error parsing PPM file:', error);
-        this.showStatus(
-          'Failed to parse PPM file: ' + (error instanceof Error ? error.message : String(error)),
-          'error'
-        );
-        resolve(null);
-      }
-    };
-
-    reader.onerror = () => {
-      this.showStatus('Failed to read PPM file', 'error');
-      resolve(null);
-    };
-
-    reader.readAsText(file);
-  }
-
-  /**
-   * Parse PPM image format (P3 - ASCII RGB)
-   */
-  private parsePpmImage(text: string, expectedDimensions: ColorImageDimensions): ImageData {
-    const lines = text
-      .split('\n')
-      .map(line => line.trim())
-      .filter(line => line && !line.startsWith('#'));
-
-    if (lines.length < 4) {
-      throw new Error('Invalid PPM format: insufficient data');
-    }
-
-    // Check magic number
-    if (lines[0] !== 'P3') {
-      throw new Error('Unsupported PPM format: only P3 (ASCII RGB) is supported');
-    }
-
-    // Parse dimensions
-    const dimensions = lines[1].split(/\s+/).map(Number);
-    if (dimensions.length !== 2) {
-      throw new Error('Invalid PPM format: invalid dimensions line');
-    }
-
-    const [width, height] = dimensions;
-
-    // Validate dimensions match depth image
-    if (width !== expectedDimensions.width || height !== expectedDimensions.height) {
-      throw new Error(
-        `PPM dimensions (${width}×${height}) don't match depth image (${expectedDimensions.width}×${expectedDimensions.height})`
-      );
-    }
-
-    // Parse max value
-    const maxVal = parseInt(lines[2]);
-    if (isNaN(maxVal) || maxVal <= 0) {
-      throw new Error('Invalid PPM format: invalid maximum value');
-    }
-
-    // Parse RGB data
-    const rgbValues = [];
-    for (let i = 3; i < lines.length; i++) {
-      const values = lines[i].split(/\s+/).map(Number);
-      rgbValues.push(...values);
-    }
-
-    // Validate RGB data length
-    const expectedPixels = width * height * 3;
-    if (rgbValues.length !== expectedPixels) {
-      throw new Error(
-        `Invalid PPM format: expected ${expectedPixels} RGB values, got ${rgbValues.length}`
-      );
-    }
-
-    // Create ImageData
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d')!;
-    const imageData = ctx.createImageData(width, height);
-
-    // Convert PPM data to ImageData format
-    for (let i = 0; i < rgbValues.length; i += 3) {
-      const pixelIndex = (i / 3) * 4;
-      const r = Math.round((rgbValues[i] / maxVal) * 255);
-      const g = Math.round((rgbValues[i + 1] / maxVal) * 255);
-      const b = Math.round((rgbValues[i + 2] / maxVal) * 255);
-
-      imageData.data[pixelIndex] = r;
-      imageData.data[pixelIndex + 1] = g;
-      imageData.data[pixelIndex + 2] = b;
-      imageData.data[pixelIndex + 3] = 255; // Alpha
-    }
-
-    console.log(`✅ Successfully parsed PPM image: ${width}×${height}, maxVal: ${maxVal}`);
-    return imageData;
   }
 
   /**

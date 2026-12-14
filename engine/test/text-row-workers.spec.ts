@@ -320,10 +320,14 @@ test('ASCII PCD: the worker slices equal the one-thread decode', async ({ page }
       sourceCount: [split.sourcePointCount, whole.sourcePointCount],
       bbox: [Array.from(split.bbox ?? []), Array.from(whole.bbox ?? [])],
       header: [split.header, whole.header],
+      // Row 0 is NaN; row 1 packs (1, 3, 7) as the integer 66311.
+      firstColor: Array.from(split.colorsArray.slice(0, 3)),
     };
   });
   expect(result.calls).toBe(1);
   expect(result.slices).toBeGreaterThan(1);
+  // A TYPE U rgb is written as the integer, not as a float's bit pattern.
+  expect(result.firstColor).toEqual([1, 3, 7]);
   expect(result.vertexCount[0]).toBe(900_000 - Math.ceil(900_000 / 9973));
   expect(result.vertexCount[0]).toBe(result.vertexCount[1]);
   expect(result.positions).toBe(true);

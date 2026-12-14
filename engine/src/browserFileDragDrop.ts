@@ -105,7 +105,7 @@ export function initializeBrowserFileHandler(host: BrowserFileDragDropHost): voi
 
 const FILE_REQUEST_ACCEPT: Record<string, string> = {
   loadMtl: '.mtl',
-  selectColorImage: 'image/*,.tif,.tiff,.exr,.pfm,.npy',
+  selectColorImage: 'image/*,.tif,.tiff,.ppm,.pgm,.pbm,.pnm,.pam,.exr,.pfm,.npy',
   selectCalibrationFile: '',
 };
 
