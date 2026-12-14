@@ -21,18 +21,27 @@ let idleTimer: ReturnType<typeof setTimeout> | undefined;
  * per viewer otherwise. The delay lets files opened together share one.
  */
 const WORKER_IDLE_MS = 5000;
+/**
+ * After a file this large the worker ends as soon as it is idle, as the page's
+ * decode pool does (`LARGE_WORK_BYTES` in `textRangePool.ts`): its heap then
+ * holds several times the file, and a restart costs far less than keeping it.
+ */
+const LARGE_FILE_BYTES = 64 * 1024 * 1024;
+let largeSinceStart = false;
 
 function scheduleIdleTermination(): void {
   if (idleTimer !== undefined) {
     clearTimeout(idleTimer);
   }
+  const delay = largeSinceStart ? 0 : WORKER_IDLE_MS;
   idleTimer = setTimeout(() => {
     idleTimer = undefined;
     if (pending.size === 0) {
       worker?.terminate();
       worker = null;
+      largeSinceStart = false;
     }
-  }, WORKER_IDLE_MS);
+  }, delay);
 }
 let nextRequestId = 1;
 const pending = new Map<
@@ -83,6 +92,7 @@ function ensureWorker(): Worker | null {
     pending.clear();
     worker?.terminate();
     worker = null;
+    largeSinceStart = false;
   };
   return worker;
 }
@@ -231,6 +241,7 @@ export async function parseLidarFile(
       pending.set(id, { resolve, reject, fileName });
     });
     try {
+      largeSinceStart ||= data.byteLength >= LARGE_FILE_BYTES;
       decoderWorker.postMessage({ id, data, extension, fileName, module }, [data.buffer]);
     } catch (error) {
       pending.delete(id);
