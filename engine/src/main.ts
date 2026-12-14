@@ -2677,7 +2677,12 @@ export class PointCloudVisualizer {
         browserFiles: async message => {
           await browserFileDragDrop.handleBrowserFiles(
             this,
-            message.files.map(file => new File([file.data as BlobPart], file.name))
+            message.files.map(({ data, name }) => {
+              const file = new File([data as BlobPart], name);
+              // The posted bytes are read instead of the File's copy of them.
+              browserFileDragDrop.holdFileBytes(file, data);
+              return file;
+            })
           );
         },
         fileData: async message => {

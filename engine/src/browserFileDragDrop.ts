@@ -686,12 +686,31 @@ export async function loadExamplePointCloud(
   }
 }
 
+const heldFileBytes = new WeakMap<File, Uint8Array<ArrayBuffer>>();
+
 /**
- * Bytes a host already holds for the file it delivers through the file input
- * (the JetBrains bridge fetched them), so they are not copied back out of the
- * File: about 90 ms for 75 MB. Used once, and only for the file they match.
+ * Bytes this page already holds for `file` (as VS Code for the Web posts
+ * them), so `handleBrowserFiles` uses them instead of reading the File back.
  */
-function takeHeldBytes(file: File): ArrayBuffer | undefined {
+export function holdFileBytes(file: File, data: ArrayBuffer | Uint8Array): void {
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteLength === file.size) {
+    heldFileBytes.set(file, bytes as Uint8Array<ArrayBuffer>);
+  }
+}
+
+/**
+ * Bytes a host already holds for a file it delivers (posted by VS Code for the
+ * Web, or fetched by the JetBrains bridge for the file input), so they are not
+ * copied back out of the File: about 90 ms for 75 MB. Used once, and only for
+ * the file they match.
+ */
+function takeHeldBytes(file: File): ArrayBuffer | Uint8Array<ArrayBuffer> | undefined {
+  const own = heldFileBytes.get(file);
+  if (own) {
+    heldFileBytes.delete(file);
+    return own;
+  }
   const scope = globalThis as {
     __plyHeldFileBytes?: { key: string; bytes: ArrayBuffer };
   };
@@ -709,7 +728,8 @@ function takeHeldBytes(file: File): ArrayBuffer | undefined {
 }
 
 async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
-  return new Uint8Array(takeHeldBytes(file) ?? (await file.arrayBuffer()));
+  const held = takeHeldBytes(file);
+  return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
 }
 
 export async function handleBrowserFiles(
