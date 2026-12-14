@@ -84,6 +84,14 @@ test.describe('truncated files', () => {
           )
           .not.toBe('');
         expect(errors).toEqual([]);
+        if (
+          VIZ3D_PYTHON &&
+          !(await page.evaluate(() => (window as any).visualizer.spatialFiles.length))
+        ) {
+          // The Python session's own error names the failure, not just the
+          // fact that the scene is incomplete.
+          await expect(page.getByText(/Could not load the complete scene: \S/)).toBeVisible();
+        }
         if (EXTERNAL_HOST) {
           return;
         }
