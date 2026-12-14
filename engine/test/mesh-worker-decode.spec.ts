@@ -185,3 +185,101 @@ test('the worker pool is released as soon as it falls idle after a large mesh', 
   expect(result.keptAfterSmall).toBe(true);
   expect(result.runningAfterLarge).toBe(false);
 });
+
+test('bytes their owner marks consumable are moved to the worker, others are copied', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    const triangles = 200_000;
+    const make = () => {
+      const stl = new Uint8Array(84 + triangles * 50);
+      const view = new DataView(stl.buffer);
+      view.setUint32(80, triangles, true);
+      for (let t = 0; t < triangles; t++) {
+        for (let k = 0; k < 9; k++) {
+          view.setFloat32(84 + t * 50 + 12 + k * 4, (t * 9 + k) % 1000, true);
+        }
+      }
+      return stl;
+    };
+    const kept = make();
+    const copied = await hooks.decodeMeshOnWorker('stl', kept);
+    const moved = make();
+    hooks.markConsumable(moved);
+    const taken = await hooks.decodeMeshOnWorker('stl', moved);
+    // A view of part of a buffer is never moved, even when marked.
+    const backing = make();
+    const part = backing.subarray(0, backing.length);
+    hooks.markConsumable(new Uint8Array(backing.buffer, 0, backing.length - 1));
+    await hooks.decodeMeshOnWorker('stl', part);
+    const same =
+      copied.positionsArray.length === taken.positionsArray.length &&
+      copied.positionsArray.every((v: number, i: number) =>
+        Object.is(v, taken.positionsArray[i])
+      ) &&
+      copied.indicesArray.every((v: number, i: number) => v === taken.indicesArray[i]);
+    return {
+      keptLength: kept.length,
+      movedLength: moved.length,
+      partLength: part.length,
+      same,
+      vertices: taken.vertexCount,
+    };
+  });
+  expect(result.keptLength).toBeGreaterThan(8 * 1024 * 1024);
+  expect(result.movedLength).toBe(0);
+  expect(result.partLength).toBe(result.keptLength);
+  expect(result.same).toBe(true);
+  expect(result.vertices).toBeGreaterThan(0);
+});
+
+test('a large STL opened from the file picker decodes on the worker from its own bytes', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  const triangles = 200_000;
+  const stl = Buffer.alloc(84 + triangles * 50);
+  stl.writeUInt32LE(triangles, 80);
+  for (let t = 0; t < triangles; t++) {
+    // Two triangles per grid cell of a 100-wide strip, so corners are shared.
+    const cell = t >> 1;
+    const x = cell % 100;
+    const y = Math.floor(cell / 100);
+    const corners = t % 2 === 0 ? [x, y, x + 1, y, x, y + 1] : [x + 1, y, x + 1, y + 1, x, y + 1];
+    for (let k = 0; k < 3; k++) {
+      stl.writeFloatLE(corners[k * 2], 84 + t * 50 + 12 + k * 12);
+      stl.writeFloatLE(corners[k * 2 + 1], 84 + t * 50 + 16 + k * 12);
+    }
+  }
+  await page.evaluate(() => {
+    const hooks = (window as any).__plyTextRows;
+    (window as any).__meshWorkerCalls = 0;
+    hooks.useMesh(async (kind: string, data: Uint8Array) => {
+      const mesh = await hooks.decodeMeshOnWorker(kind, data);
+      (window as any).__meshWorkerCalls += mesh && data.length === 0 ? 1 : 0;
+      return mesh;
+    });
+  });
+  await page
+    .locator('#hiddenFileInput')
+    .setInputFiles({ name: 'strip.stl', mimeType: 'model/stl', buffer: stl });
+  await expect
+    .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length), {
+      timeout: 60_000,
+    })
+    .toBe(1);
+  const loaded = await page.evaluate(() => {
+    const data = (window as any).visualizer.spatialFiles[0];
+    return {
+      faces: data.faceCount,
+      vertices: data.vertexCount,
+      moved: (window as any).__meshWorkerCalls,
+    };
+  });
+  expect(loaded.faces).toBe(triangles);
+  expect(loaded.vertices).toBe(101 * 1001);
+  expect(loaded.moved).toBe(1);
+});

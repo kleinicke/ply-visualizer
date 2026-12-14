@@ -213,6 +213,7 @@ import {
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
+import { markConsumable } from './utils/consumableBytes';
 import { setStonexWorkers } from './formats/builtinFormats';
 import {
   colourStonexScansOnWorkers,
@@ -4618,6 +4619,7 @@ export class PointCloudVisualizer {
   parseObjWasm,
   parseOffWasm,
   decodeMeshOnWorker,
+  markConsumable,
   textRowPoolRunning,
   useMesh: setMeshDecoder,
   parseLidarFile,

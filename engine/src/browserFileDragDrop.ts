@@ -1,3 +1,4 @@
+import { markConsumable } from './utils/consumableBytes';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
 import { MtlParser } from './parsers/mtlParser';
@@ -734,6 +735,9 @@ async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
   return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
 }
 
+/** Meshes whose decode does not read their bytes again (see `markConsumable`). */
+const MESH_BYTES_CONSUMED = /\.(stl|obj|off)$/i;
+
 export async function handleBrowserFiles(
   host: BrowserFileDragDropHost,
   files: File[],
@@ -854,6 +858,13 @@ export async function handleBrowserFiles(
 
     // Process conventional files using shared functionality
     if (conventionalFiles.length > 0) {
+      // These bytes were read for this load alone, and a decoded mesh owns
+      // its own buffers: let the mesh worker take them instead of a copy.
+      for (const file of conventionalFiles) {
+        if (MESH_BYTES_CONSUMED.test(file.name)) {
+          markConsumable(file.data);
+        }
+      }
       const parseResults = await processFiles(conventionalFiles, {
         timingCallback: (message: string) => {
           console.log(`⏱️ ${message}`);

@@ -22,6 +22,9 @@ Local patches to preserve when updating:
   GeoTIFF metadata. The upstream all-format build hides this dependency.
 - Format-specific examples declare their required features, and public API tests
   enable only the formats present in the selected build.
+- `formats/pfm.rs` is taken whole from upstream `774d271`: it bounds the
+  declared size before allocating (a corrupt header trapped the module) and
+  reads headers written on one or two lines.
 
 `npm run lint:rust:image` and `npm run lint:rust:image:wasm` run Clippy with
 warnings treated as errors on the shared decoder and 3D image adapter, using the
