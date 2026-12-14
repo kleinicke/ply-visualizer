@@ -68,11 +68,14 @@
       } else {
         if (kind === 'image') imageMounted = true;
         else sceneMounted = true;
+        // Read the source while the viewer frame starts, not after it.
+        const reading = resident[kind] !== key ? resolveFile(source) : undefined;
+        reading?.catch(() => undefined);
         await tick();
         const adapter = await api(kind);
         if (resident[kind] !== key) {
           resident[kind] = undefined;
-          const file = await resolveFile(source);
+          const file = await (reading ?? resolveFile(source));
           if (mine !== request) return;
           if (kind === 'scene') {
             adapter.configureExport(saveExport);
