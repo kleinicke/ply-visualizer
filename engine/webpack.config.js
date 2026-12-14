@@ -1,4 +1,5 @@
 const path = require('path');
+const zlib = require('zlib');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const svelteConfig = require('./svelte.config.js');
@@ -125,6 +126,12 @@ module.exports = {
         {
           from: 'examples',
           to: 'examples',
+        },
+        {
+          // The host serves .ply uncompressed; see utils/fetchCompressedExample.ts.
+          from: 'examples/example-point-cloud.ply',
+          to: 'examples/example-point-cloud.ply.gz',
+          transform: content => zlib.gzipSync(content, { level: 9 }),
         },
         {
           from: 'manifest.webmanifest',
