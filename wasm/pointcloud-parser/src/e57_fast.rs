@@ -170,34 +170,34 @@ impl Field {
         self.values.drain(..self.head);
         self.head = 0;
         let count = (self.len * 8 - self.bit) / self.bits;
-        self.values.reserve(count);
-        let bits = self.bits;
-        let mut bit = self.bit;
+        let (bits, start) = (self.bits, self.bit);
+        // Every load below ends inside the padding.
+        let bytes = &self.bytes[..self.len + PAD];
         if bits <= 56 {
             let mask = (1u64 << bits) - 1;
-            for _ in 0..count {
+            self.values.extend((0..count).map(|i| {
+                let bit = start + i * bits;
                 let at = bit / 8;
-                let word = u64::from_le_bytes(self.bytes[at..at + 8].try_into().unwrap_or([0; 8]));
-                self.values.push((word >> (bit % 8)) & mask);
-                bit += bits;
-            }
+                let word = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+                (word >> (bit % 8)) & mask
+            }));
         } else {
             let mask = if bits == 64 {
                 u64::MAX
             } else {
                 (1u64 << bits) - 1
             };
-            for _ in 0..count {
+            self.values.extend((0..count).map(|i| {
+                let bit = start + i * bits;
                 let at = bit / 8;
-                let word =
-                    u128::from_le_bytes(self.bytes[at..at + 16].try_into().unwrap_or([0; 16]));
+                let word = u128::from_le_bytes(bytes[at..at + 16].try_into().unwrap_or([0; 16]));
                 // Truncation keeps the low 64 bits, as the crate's extract does.
                 #[allow(clippy::cast_possible_truncation)]
-                self.values.push((word >> (bit % 8)) as u64 & mask);
-                bit += bits;
-            }
+                let low = (word >> (bit % 8)) as u64;
+                low & mask
+            }));
         }
-        self.bit = bit;
+        self.bit = start + count * bits;
     }
 
     /// The crate's `RecordValue` arithmetic for the value `index` records
@@ -247,6 +247,47 @@ impl Field {
         }
     }
 
+    /// `to_f64` for the next `take` values, with the type dispatched once.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn column_f64(&self, take: usize, out: &mut Vec<f64>) {
+        out.clear();
+        if self.constant() {
+            out.resize(take, self.to_f64(0));
+            return;
+        }
+        let raw = &self.values[self.head..self.head + take];
+        match self.kind {
+            Kind::Single => out.extend(raw.iter().map(|&r| f64::from(f32::from_bits(r as u32)))),
+            Kind::Double => out.extend(raw.iter().map(|&r| f64::from_bits(r))),
+            Kind::Integer { min } => {
+                out.extend(raw.iter().map(|&r| self.integer(r, min) as f64));
+            }
+            Kind::Scaled { min, scale, offset } => {
+                out.extend(raw.iter().map(|&r| self.integer(r, min) as f64 * scale + offset));
+            }
+        }
+    }
+
+    /// `to_i64` for the next `take` values, with the type dispatched once.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn column_i64(&self, take: usize, out: &mut Vec<i64>) {
+        out.clear();
+        if self.constant() {
+            out.resize(take, self.to_i64(0));
+            return;
+        }
+        let raw = &self.values[self.head..self.head + take];
+        match self.kind {
+            Kind::Single => out.extend(raw.iter().map(|&r| f32::from_bits(r as u32) as i64)),
+            Kind::Double => out.extend(raw.iter().map(|&r| f64::from_bits(r) as i64)),
+            Kind::Integer { min } => out.extend(raw.iter().map(|&r| self.integer(r, min))),
+            Kind::Scaled { min, scale, offset } => out.extend(
+                raw.iter()
+                    .map(|&r| (self.integer(r, min) as f64 * scale + offset) as i64),
+            ),
+        }
+    }
+
     fn consume(&mut self, count: usize) {
         if !self.constant() {
             self.head += count;
@@ -261,6 +302,23 @@ fn integer_bits(min: i64, max: i64) -> usize {
     } else {
         0
     }
+}
+
+/// One packet's records, field by field, as the crate's `to_f64`/`to_i64`.
+#[derive(Default)]
+struct Columns {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    z: Vec<f64>,
+    state: Vec<i64>,
+    red: Vec<f64>,
+    green: Vec<f64>,
+    blue: Vec<f64>,
+    color_state: Vec<i64>,
+    intensity: Vec<f64>,
+    intensity_state: Vec<i64>,
+    row: Vec<i64>,
+    column: Vec<i64>,
 }
 
 /// The crate's normalisation range for colour and intensity.
@@ -489,6 +547,7 @@ pub(crate) fn decode(
 
     let records = pc.records;
     let mut emitted = 0u64;
+    let mut cols = Columns::default();
     let mut sizes = vec![0usize; fields.len()];
     while emitted < records {
         let header: [u8; 6] = reader.read_array(&mut scratch)?;
@@ -523,8 +582,35 @@ pub(crate) fn decode(
         if take == 0 {
             return None;
         }
+        let floats = |field: usize, column: &mut Vec<f64>| fields[field].column_f64(take, column);
+        let states = |field: Option<usize>, column: &mut Vec<i64>| {
+            if let Some(field) = field {
+                fields[field].column_i64(take, column);
+            } else {
+                column.clear();
+                column.resize(take, 0);
+            }
+        };
+        floats(ix, &mut cols.x);
+        floats(iy, &mut cols.y);
+        floats(iz, &mut cols.z);
+        states(cartesian_invalid, &mut cols.state);
+        if let Some([r, g, b]) = color {
+            floats(r, &mut cols.red);
+            floats(g, &mut cols.green);
+            floats(b, &mut cols.blue);
+            states(color_invalid, &mut cols.color_state);
+        }
+        if let Some(i) = intensity {
+            floats(i, &mut cols.intensity);
+            states(intensity_invalid, &mut cols.intensity_state);
+        }
+        if let (Some(r), Some(k)) = (row, column) {
+            states(Some(r), &mut cols.row);
+            states(Some(k), &mut cols.column);
+        }
         for k in 0..take {
-            let state = cartesian_invalid.map_or(0, |i| fields[i].to_i64(k));
+            let state = cols.state[k];
             if state != 0 {
                 if state == 1 || state == 2 {
                     *out.invalid += 1;
@@ -533,11 +619,7 @@ pub(crate) fn decode(
                 return None;
             }
             // The crate's pose transform, term for term.
-            let (x, y, z) = (
-                fields[ix].to_f64(k),
-                fields[iy].to_f64(k),
-                fields[iz].to_f64(k),
-            );
+            let (x, y, z) = (cols.x[k], cols.y[k], cols.z[k]);
             let wx = rotation[0] * x + rotation[3] * y + rotation[6] * z + translation[0];
             let wy = rotation[1] * x + rotation[4] * y + rotation[7] * z + translation[1];
             let wz = rotation[2] * x + rotation[5] * y + rotation[8] * z + translation[2];
@@ -548,17 +630,18 @@ pub(crate) fn decode(
                 (wz - origin[2]) as f32,
             ];
             out.positions.extend_from_slice(&xyz);
-            for ((lo, hi), v) in out.min.iter_mut().zip(out.max.iter_mut()).zip(xyz) {
-                *lo = lo.min(v);
-                *hi = hi.max(v);
-            }
-            if let (Some(channels), Some(ranges)) = (color, &ranges) {
-                let state = color_invalid.map_or(0, |i| fields[i].to_i64(k));
-                let rgb = match state {
+            out.min[0] = out.min[0].min(xyz[0]);
+            out.min[1] = out.min[1].min(xyz[1]);
+            out.min[2] = out.min[2].min(xyz[2]);
+            out.max[0] = out.max[0].max(xyz[0]);
+            out.max[1] = out.max[1].max(xyz[1]);
+            out.max[2] = out.max[2].max(xyz[2]);
+            if let Some(ranges) = &ranges {
+                let rgb = match cols.color_state[k] {
                     0 => [
-                        ranges[0].normalize(fields[channels[0]].to_f64(k)),
-                        ranges[1].normalize(fields[channels[1]].to_f64(k)),
-                        ranges[2].normalize(fields[channels[2]].to_f64(k)),
+                        ranges[0].normalize(cols.red[k]),
+                        ranges[1].normalize(cols.green[k]),
+                        ranges[2].normalize(cols.blue[k]),
                     ],
                     1 => [1.0; 3],
                     _ => return None,
@@ -569,17 +652,16 @@ pub(crate) fn decode(
                     (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
                 ]);
             }
-            if let (Some(i), Some(range)) = (intensity, &intensity_range) {
-                let state = intensity_invalid.map_or(0, |i| fields[i].to_i64(k));
-                out.intensity.push(match state {
-                    0 => range.normalize(fields[i].to_f64(k)),
+            if let Some(range) = &intensity_range {
+                out.intensity.push(match cols.intensity_state[k] {
+                    0 => range.normalize(cols.intensity[k]),
                     1 => f32::NAN,
                     _ => return None,
                 });
             }
-            if let (Some(r), Some(c)) = (row, column) {
-                out.row_index.push(fields[r].to_i64(k) as f32);
-                out.column_index.push(fields[c].to_i64(k) as f32);
+            if row.is_some() && column.is_some() {
+                out.row_index.push(cols.row[k] as f32);
+                out.column_index.push(cols.column[k] as f32);
             }
         }
         for field in &mut fields {
