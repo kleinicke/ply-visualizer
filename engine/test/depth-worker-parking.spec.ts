@@ -44,3 +44,41 @@ test('a parked depth worker keeps parameter changes decode-free and exact', asyn
     0
   );
 });
+
+/**
+ * The worker starts and its decoders compile while the camera dialog is open,
+ * so the conversion after OK does not pay for that. A dialog that is
+ * cancelled leaves an idle worker that parks like any other, and no stuck
+ * loading row in the file list.
+ */
+test('the depth worker warms up while the camera dialog is open', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.locator('#hiddenFileInput').setInputFiles(path.resolve('../testfiles/tif/depth.tif'));
+  await page.locator('#depth-ok').waitFor({ timeout: 10000 });
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const worker = await (window as any).visualizer.depthWorkerClient.worker;
+        return worker instanceof Worker;
+      })
+    )
+    .toBe(true);
+  await page.locator('#depth-ok').click();
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 15000 });
+
+  await page
+    .locator('#hiddenFileInput')
+    .setInputFiles(path.resolve('../testfiles/np/test_depth.npy'));
+  await page.locator('#depth-ok').waitFor({ timeout: 10000 });
+  await page.locator('#depth-ok').locator('..').getByRole('button', { name: 'Cancel' }).click();
+  const parked = await page.evaluate(async () => {
+    const client = (window as any).visualizer.depthWorkerClient;
+    await client.park();
+    return client.worker === undefined;
+  });
+  expect(parked).toBe(true);
+  // The cancelled file leaves no loading row behind.
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(page.locator('#file-list')).not.toContainText('Loading');
+});

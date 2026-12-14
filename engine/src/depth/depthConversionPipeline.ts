@@ -50,6 +50,8 @@ export interface DepthConversionPipelineHost {
     colorImageData?: any
   ): Promise<DepthConversionResult>;
   triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
+  /** Warm the conversion path while the camera parameters are being chosen. */
+  prepareDepthConversion?(fileName: string): void;
 }
 
 let depthPrefetch: { uri: string; bytes: Promise<ArrayBuffer> } | null = null;
@@ -160,6 +162,9 @@ export async function handleDepthData(
     const isDatasetScene = message.sceneMetadata && message.sceneMetadata.isDatasetScene;
     const depthHandling = isDatasetScene ? 'local' : shouldRequestDepthParams(isVSCode);
 
+    if (depthHandling !== 'defaults') {
+      host.prepareDepthConversion?.(message.fileName);
+    }
     if (depthHandling === 'extension') {
       // Request camera parameters from VS Code extension
       console.log('🔄 Requesting camera parameters from VS Code extension...');

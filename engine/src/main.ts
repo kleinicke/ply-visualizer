@@ -3924,6 +3924,10 @@ export class PointCloudVisualizer {
     await depthConversionPipeline.processDepthWithParams(this, requestId, cameraParams);
   }
 
+  prepareDepthConversion(fileName: string): void {
+    this.depthWorkerClient.prepare(fileName);
+  }
+
   async processDepthToPointCloud(
     depthData: ArrayBuffer | DepthBytes,
     fileName: string,
@@ -4570,7 +4574,14 @@ export class PointCloudVisualizer {
     formatDataHandlers.handleMtlData(this, message);
   }
 
+  endImmediateLoading(): void {
+    if (this.isFileLoading) {
+      this.showLoading(false);
+    }
+  }
+
   async promptForCameraParameters(fileName: string): Promise<CameraParams | null> {
+    this.prepareDepthConversion(fileName);
     return depthCameraParamsPrompt.promptForCameraParameters(fileName);
   }
 

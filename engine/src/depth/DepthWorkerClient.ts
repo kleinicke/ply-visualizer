@@ -91,6 +91,31 @@ export class DepthWorkerClient {
 
   constructor(private readonly fallbackConverter: DepthConverter) {}
 
+  /**
+   * Start the worker and compile the decoders that converting `fileName` will
+   * need, while the user is still choosing its camera parameters. The first
+   * conversion otherwise spent its first tens of milliseconds on this after
+   * the click. An unused warm worker parks after the usual idle period.
+   */
+  prepare(fileName: string): void {
+    if (this.lifetime.signal.aborted) {
+      return;
+    }
+    void tiffWasmModule();
+    if (/\.np[yz]$/i.test(fileName)) {
+      void (
+        globalThis as { __plyPointcloudWasmModule?: () => Promise<WebAssembly.Module | null> }
+      ).__plyPointcloudWasmModule?.();
+    }
+    const start = () =>
+      this.getWorker().then(() => {
+        if (this.active === 0) {
+          this.scheduleParking();
+        }
+      });
+    void (this.parking ? this.parking.then(start) : start());
+  }
+
   async processDepthToPointCloud(
     depthData: ArrayBuffer | DepthBytes,
     fileName: string,
