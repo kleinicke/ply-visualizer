@@ -6,7 +6,9 @@
 //   node jetbrains/scripts/format-matrix.mjs           # bundle viewer, run all
 //   SKIP_VIEWER_BUILD=1 node jetbrains/scripts/format-matrix.mjs -g step
 //
-// Extra arguments go to `playwright test`.
+// Extra arguments go to `playwright test`. `--specs=a,b` runs other engine
+// specs that support the Java host (truncated-files, damaged-headers) instead
+// of the format matrix.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -42,7 +44,12 @@ try {
     path.join(root, 'build/viewer-resources'),
   ].join(path.delimiter);
   // The spec's webServer (the standalone page) is unused in this mode.
-  run('npx', ['playwright', 'test', 'format-matrix', '--project=chromium', ...process.argv.slice(2)], {
+  const specsArgument = process.argv.find(argument => argument.startsWith('--specs='));
+  const specs = specsArgument
+    ? specsArgument.slice('--specs='.length).split(',')
+    : ['format-matrix'];
+  const extra = process.argv.slice(2).filter(argument => argument !== specsArgument);
+  run('npx', ['playwright', 'test', ...specs, '--project=chromium', ...extra], {
     cwd: path.join(repo, 'engine'),
     env: { ...process.env, JETBRAINS_CLASSPATH: classpath },
   });

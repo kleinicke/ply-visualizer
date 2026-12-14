@@ -1,12 +1,14 @@
 import { expect, test } from '@playwright/test';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { JETBRAINS_CLASSPATH, openBytes } from './externalHost';
 
 /**
  * Damaged headers that declare billions of records, or enormous depth images,
  * over a few bytes of data must settle on an error (or on the records that
  * are really present) without reserving gigabytes, and the next file must
- * open normally.
+ * open normally. With JETBRAINS_CLASSPATH set, the JetBrains Java host
+ * serves each file instead and the follow-up open is skipped.
  */
 const repo = path.join(__dirname, '../..');
 const body = (bytes: number) => Buffer.alloc(bytes, 1);
@@ -110,11 +112,7 @@ test.describe('damaged headers', () => {
       const errors: string[] = [];
       page.on('pageerror', error => errors.push(error.message));
       page.on('crash', () => errors.push('page crashed'));
-      await page.goto('/');
-      await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
-      await page
-        .locator('#hiddenFileInput')
-        .setInputFiles({ name, mimeType: 'application/octet-stream', buffer: bytes });
+      await openBytes(page, name, bytes);
       let outcome = '';
       await expect
         .poll(
@@ -128,7 +126,11 @@ test.describe('damaged headers', () => {
               if (files.length > 0) {
                 return `loaded ${files[0].vertexCount}`;
               }
-              const overlay = document.querySelector('#error:not(.hidden)') as HTMLElement | null;
+              // The JetBrains bridge reports a file it could not hand over
+              // in its own alert.
+              const overlay = document.querySelector(
+                '#error:not(.hidden), [role="alert"]'
+              ) as HTMLElement | null;
               return overlay?.innerText.trim() ? `error ${overlay.innerText.trim()}` : '';
             });
             return outcome;
@@ -142,6 +144,11 @@ test.describe('damaged headers', () => {
       if (outcome.startsWith('loaded')) {
         // Only records that are really present may be shown.
         expect(Number(outcome.split(' ')[1])).toBeLessThanOrEqual(100);
+      }
+
+      if (JETBRAINS_CLASSPATH) {
+        expect(errors).toEqual([]);
+        return;
       }
 
       await page

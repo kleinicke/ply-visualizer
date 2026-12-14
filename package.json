@@ -2875,6 +2875,7 @@
     "test": "node ./out/src/test/runTest.js",
     "test:python:formats": "cd engine && VIZ3D_PYTHON=${VIZ3D_PYTHON:-python3} playwright test format-matrix --project=chromium",
     "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
+    "test:jetbrains:damaged": "node jetbrains/scripts/format-matrix.mjs --specs=truncated-files,damaged-headers",
     "test:node": "node --test scripts/prune-vscode-test-cache.test.cjs && npm run compile:tests && mocha --ui tdd \"out/src/test/suite/**/*.test.js\" --ignore \"out/src/test/suite/extension.test.js\" --ignore \"out/src/test/suite/extensionAdvanced.test.js\" --ignore \"out/src/test/suite/integration.test.js\" --ignore \"out/src/test/suite/pointCloudEditorProviderAdvanced.test.js\" --ignore \"out/src/test/suite/nativeAgent.test.js\" --ignore \"out/src/test/suite/formatMatrix.test.js\"",
     "test:coverage": "npm run pretest && c8 node ./out/src/test/runTest.js",
     "coverage": "npm run test:coverage && npm run coverage:report",

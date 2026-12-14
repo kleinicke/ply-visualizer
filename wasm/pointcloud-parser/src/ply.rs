@@ -206,7 +206,9 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
-    if !data.starts_with(b"ply") {
+    // A UTF-8 byte order mark is ignored: the header's first line, which it
+    // starts, is skipped below either way.
+    if !data.starts_with(b"ply") && !data.starts_with(b"\xEF\xBB\xBFply") {
         return Err("missing PLY magic".into());
     }
     let end = find_subslice(data, b"end_header").ok_or("missing end_header")?;

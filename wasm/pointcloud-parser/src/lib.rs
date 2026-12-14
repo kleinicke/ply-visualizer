@@ -295,6 +295,9 @@ fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
                 n += 1;
                 *pos += consumed;
             }
+            // A UTF-8 byte order mark (Windows editors) before the first
+            // number: skip it alone, not the number it is glued to.
+            _ if data[*pos..].starts_with(b"\xEF\xBB\xBF") => *pos += 3,
             _ => {
                 // Non-numeric token (e.g. a comment) — skip to next ws/newline.
                 while *pos < len && data[*pos] != b'\n' && !is_ws(data[*pos]) {
@@ -506,15 +509,18 @@ fn parse_rows(
     cap: usize,
     expected: usize,
     color_mode: ColorMode,
+    skip_non_finite: bool,
 ) -> PointCloudResult {
     let mut b = Builder::new(layout.to_vec(), cap.max(1024), color_mode);
+    b.skip_nan = skip_non_finite;
     let mut vals = [0f64; 16];
     let mut pos = start;
     let len = data.len();
     while pos < len {
         // For formats with a known vertex count (PLY), stop before trailing
         // element rows (e.g. faces) so they aren't parsed as bogus vertices.
-        if expected > 0 && b.count() >= expected {
+        // Dropped non-finite rows were still declared rows.
+        if expected > 0 && b.count() + b.skipped as usize >= expected {
             break;
         }
         let n = parse_line(data, &mut pos, &mut vals);
@@ -637,7 +643,15 @@ pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResu
     // pre-sized (≈38 bytes/row for xyz, ≈75 for the 6-column variants).
     let bytes_per_row = if layout.len() >= 6 { 75 } else { 35 };
     let cap = data.len() / bytes_per_row;
-    parse_rows(data, 0, &layout, cap, 0, color_mode_from_str(color_mode))
+    parse_rows(
+        data,
+        0,
+        &layout,
+        cap,
+        0,
+        color_mode_from_str(color_mode),
+        false,
+    )
 }
 
 /// Parse a PTS point cloud. PTS has an optional leading count line + comments
@@ -691,7 +705,7 @@ pub fn parse_pts(data: &[u8]) -> PointCloudResult {
         _ => vec![Col::X, Col::Y, Col::Z],
     };
     let cap = data.len() / 40; // ~bytes per pts row
-    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte)
+    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, false)
 }
 
 /// Parse an ASCII PLY: read the header to learn the vertex count + property
@@ -730,8 +744,10 @@ pub fn parse_ascii_ply(data: &[u8]) -> Result<PointCloudResult, JsValue> {
                 let count = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 if in_vertex {
                     vertex_count = count;
-                } else if name == "face" {
-                    face_count = count;
+                } else if name == "face" || name == "tristrips" || layout.is_empty() {
+                    // Polygons make a mesh, and records of another element
+                    // before the vertices would be read as vertices.
+                    face_count += count;
                 }
             }
             Some("property") if in_vertex => {
@@ -769,6 +785,8 @@ pub fn parse_ascii_ply(data: &[u8]) -> Result<PointCloudResult, JsValue> {
         vertex_count,
         vertex_count,
         color_mode,
+        // PLY drops non-finite vertices, as `parse_ply` does.
+        true,
     ))
 }
 
@@ -1843,8 +1861,11 @@ fn ply_header_stream(buf: &[u8]) -> HeaderState {
                 let count = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 if in_vertex {
                     vertex_count = count;
-                } else if name == "face" {
-                    face_count = count;
+                } else if name == "face" || name == "tristrips" || layout.is_empty() {
+                    // Polygons make a mesh; records of another element before the
+                    // vertices would be read as vertices. Either way the file is
+                    // left to `parse_ply`.
+                    face_count += count;
                 }
             }
             Some("property") if in_vertex => {
