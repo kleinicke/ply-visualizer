@@ -6,6 +6,7 @@
  * reads from the same bytes, through the same `row_stream` builder.
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
+import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
 
 export interface TextRangeInit {
   type: 'initialize';
@@ -48,6 +49,14 @@ export interface PcdRangePart {
   scalarFields: Record<string, Float32Array>;
 }
 
+/** A whole STL, OFF or OBJ, decoded as `decodeMesh` does on the page. */
+export interface MeshRequest {
+  type: 'mesh';
+  id: number;
+  kind: MeshKind;
+  bytes: Uint8Array;
+}
+
 export interface TextRangeReply {
   id: number;
   ok: boolean;
@@ -58,6 +67,7 @@ export interface TextRangeReply {
   intensity?: Float32Array | null;
   bbox?: Float32Array;
   part?: PcdRangePart;
+  mesh?: unknown;
 }
 
 const workerScope: any = self;
@@ -106,7 +116,7 @@ function parsePcdRange(message: PcdRangeRequest): void {
 }
 
 workerScope.onmessage = async (
-  event: MessageEvent<TextRangeInit | TextRangeRequest | PcdRangeRequest>
+  event: MessageEvent<TextRangeInit | TextRangeRequest | PcdRangeRequest | MeshRequest>
 ) => {
   const message = event.data;
   if (message.type === 'initialize') {
@@ -120,6 +130,14 @@ workerScope.onmessage = async (
     await ready;
     if (message.type === 'pcdRange') {
       parsePcdRange(message);
+      return;
+    }
+    if (message.type === 'mesh') {
+      const mesh = decodeMesh(wasm as unknown as MeshWasm, message.kind, message.bytes);
+      workerScope.postMessage(
+        { id: message.id, ok: true, mesh } satisfies TextRangeReply,
+        meshBuffers(mesh)
+      );
       return;
     }
     const stream = wasm.row_stream(

@@ -198,16 +198,20 @@ import {
   parsePlyBytes,
   parsePlyFromRanges,
   parsePlyFromResponse,
+  parseObjWasm,
+  parseOffWasm,
   parsePcdWasm,
   parsePlyWasm,
   parsePtsWasm,
+  parseStlWasm,
   parseXyzWasm,
   readNpyWasm,
+  setMeshDecoder,
   setParallelPcdParser,
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
-import { parsePcdRanges, parseRowSlices } from './parsers/textRangePool';
+import { decodeMeshOnWorker, parsePcdRanges, parseRowSlices } from './parsers/textRangePool';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
@@ -218,6 +222,7 @@ import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 // rows on workers; the extension host splits its own.
 setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
+setMeshDecoder(decodeMeshOnWorker);
 
 // As early as the bundle allows: a binary PLY the extension named in the page
 // starts streaming into the parser while the viewer below initialises.
@@ -4555,6 +4560,11 @@ export class PointCloudVisualizer {
   parsePcdWasm,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
+  parseStlWasm,
+  parseObjWasm,
+  parseOffWasm,
+  decodeMeshOnWorker,
+  useMesh: setMeshDecoder,
 };
 // Same reason: the NumPy reader's dtype and shape handling is worth testing
 // directly, not only through a depth panel that shows one pixel of the result.

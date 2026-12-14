@@ -9,14 +9,23 @@
  * standalone page and Node) and marshals results into the packed typed arrays
  * the format registry expects.
  *
- * Everything here runs on the calling thread. That is what the TypeScript
- * parsers did too, so it is not a regression, and the caveat from
- * `wasmLoader.browser.ts` applies: a webview Web Worker is not a separate
- * process, so moving the work off the UI thread means the extension host, not
- * a worker.
+ * Decoding runs on the calling thread unless a host registered a worker path:
+ * browser hosts hand large text rows (`setParallelRowParser`), binary PCD
+ * ranges (`setParallelPcdParser`) and meshes (`setMeshDecoder`) to the page's
+ * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
 import { loadRegistrationWasm } from '../registration/wasmLoader';
+import {
+  decodeMesh,
+  type DecodedMesh,
+  type MeshKind,
+  type ObjMesh,
+  type OffMesh,
+  type RawMeshResult,
+  type RawObjResult,
+  type StlMesh,
+} from './meshDecode';
 
 export interface WasmPointCloudResult {
   vertexCount: number;
@@ -68,41 +77,6 @@ interface RawPlyResult extends RawResult {
   take_scalar_at(index: number): Float32Array;
   take_face_indices(): Uint32Array;
   take_face_sizes(): Uint32Array;
-}
-
-/** `MeshResult` - STL and OFF. */
-interface RawMeshResult {
-  vertex_count: number;
-  triangle_count: number;
-  has_normals: boolean;
-  has_colors: boolean;
-  metadata_json: string;
-  take_positions(): Float32Array;
-  take_normals(): Float32Array;
-  take_colors(): Uint8Array;
-  take_indices(): Uint32Array;
-  free?(): void;
-}
-
-/** `ObjResult`. */
-interface RawObjResult {
-  vertex_count: number;
-  normal_count: number;
-  texcoord_count: number;
-  face_count: number;
-  material_names: string[];
-  material_file: string;
-  current_material: string;
-  take_positions(): Float32Array;
-  take_normals(): Float32Array;
-  take_indices(): Uint32Array;
-  take_face_sizes(): Uint32Array;
-  take_face_materials(): Uint32Array;
-  take_line_indices(): Uint32Array;
-  take_line_materials(): Uint32Array;
-  take_point_indices(): Uint32Array;
-  take_point_materials(): Uint32Array;
-  free?(): void;
 }
 
 interface RawNpyResult {
@@ -1632,33 +1606,36 @@ export async function parseTextTableWasm(
   return marshalWasmPointCloud(wasm.parse_text_table(data, JSON.stringify(options)));
 }
 
-/** A triangle mesh as packed buffers: what STL and OFF decode to. */
-export interface WasmMesh {
-  vertexCount: number;
-  /** Triangles - polygons are already fan-triangulated. */
-  triangleCount: number;
-  positionsArray: Float32Array;
-  normalsArray: Float32Array | null;
-  colorsArray: Uint8Array | null;
-  indicesArray: Uint32Array;
-  hasNormals: boolean;
-  hasColors: boolean;
+/**
+ * Mesh decoders. The decoding itself lives in `meshDecode.ts`, which a worker
+ * can import without this loader; a page that registered a worker through
+ * `setMeshDecoder` decodes there and keeps its own wasm memory small.
+ */
+export type { ObjMesh, OffMesh, StlMesh, WasmMesh } from './meshDecode';
+
+/** Decodes a mesh off the calling thread, or resolves null to decode here. */
+export type MeshDecoder = <K extends MeshKind>(
+  kind: K,
+  data: Uint8Array
+) => Promise<DecodedMesh<K> | null>;
+
+let meshDecoder: MeshDecoder | null = null;
+
+/** Browser hosts hand meshes to a worker; the extension host already parses on one. */
+export function setMeshDecoder(decoder: MeshDecoder | null): void {
+  meshDecoder = decoder;
 }
 
-function marshalMesh(raw: RawMeshResult): WasmMesh & { metadata: Record<string, unknown> } {
-  const mesh = {
-    vertexCount: raw.vertex_count,
-    triangleCount: raw.triangle_count,
-    hasNormals: raw.has_normals,
-    hasColors: raw.has_colors,
-    metadata: JSON.parse(raw.metadata_json) as Record<string, unknown>,
-    positionsArray: raw.take_positions(),
-    normalsArray: raw.has_normals ? raw.take_normals() : null,
-    colorsArray: raw.has_colors ? raw.take_colors() : null,
-    indicesArray: raw.take_indices(),
-  };
-  raw.free?.();
-  return mesh;
+async function decodeMeshHere<K extends MeshKind>(
+  kind: K,
+  data: Uint8Array
+): Promise<DecodedMesh<K>> {
+  const onWorker = meshDecoder ? await meshDecoder(kind, data) : null;
+  if (onWorker) {
+    return onWorker;
+  }
+  const wasm = await requirePointcloudWasm();
+  return decodeMesh(wasm, kind, data);
 }
 
 async function requirePointcloudWasm(): Promise<PointcloudWasm> {
@@ -1670,100 +1647,15 @@ async function requirePointcloudWasm(): Promise<PointcloudWasm> {
 }
 
 /** An STL, binary or ASCII, with its corners welded into an indexed mesh. */
-export interface StlMesh extends WasmMesh {
-  format: 'ascii' | 'binary';
-  header: string;
-  /** Whether the file itself coloured any facet (RGB565 attribute words). */
-  sourceHasColors: boolean;
+export function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
+  return decodeMeshHere('stl', data);
 }
 
-export async function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
-  const wasm = await requirePointcloudWasm();
-  const { metadata, ...mesh } = marshalMesh(wasm.parse_stl(data));
-  return {
-    ...mesh,
-    format: metadata.format as StlMesh['format'],
-    header: String(metadata.header ?? ''),
-    sourceHasColors: metadata.sourceHasColors === true,
-  };
-}
-
-export interface OffMesh extends WasmMesh {
-  offVariant: 'OFF' | 'COFF' | 'NOFF' | 'CNOFF';
-  comments: string[];
-}
-
-/** Throws with the format's own message on a malformed file. */
-export async function parseOffWasm(data: Uint8Array): Promise<OffMesh> {
-  const wasm = await requirePointcloudWasm();
-  const { metadata, ...mesh } = marshalMesh(wasm.parse_off(data));
-  return {
-    ...mesh,
-    offVariant: metadata.variant as OffMesh['offVariant'],
-    comments: (metadata.comments as string[]) ?? [],
-  };
-}
-
-/**
- * An OBJ as packed buffers. Polygons are fan-triangulated into
- * `indicesArray`; `faceSizes` (null when every polygon is a triangle) and
- * `faceMaterials` keep the polygon structure that material groups need.
- * Material id 0 means "no usemtl"; names are indexed by id.
- */
-export interface ObjMesh {
-  vertexCount: number;
-  positionsArray: Float32Array;
-  /** The file's `vn` list, in file order. */
-  normalsArray: Float32Array | null;
-  normalCount: number;
-  textureCoordCount: number;
-  hasNormals: boolean;
-  hasTextures: boolean;
-  indicesArray: Uint32Array;
-  faceCount: number;
-  faceSizes: Uint32Array | null;
-  faceMaterials: Uint32Array | null;
-  lineIndices: Uint32Array;
-  lineMaterials: Uint32Array | null;
-  lineCount: number;
-  pointIndices: Uint32Array;
-  pointMaterials: Uint32Array | null;
-  pointCount: number;
-  materialNames: string[];
-  materialFile?: string;
-  currentMaterial?: string;
+export function parseOffWasm(data: Uint8Array): Promise<OffMesh> {
+  return decodeMeshHere('off', data);
 }
 
 /** Throws when a face, line or point refers to a vertex that does not exist. */
-export async function parseObjWasm(data: Uint8Array): Promise<ObjMesh> {
-  const wasm = await requirePointcloudWasm();
-  const raw = wasm.parse_obj(data);
-  const optional = (array: Uint32Array) => (array.length > 0 ? array : null);
-  const normalsArray = raw.take_normals();
-  const lineIndices = raw.take_line_indices();
-  const pointIndices = raw.take_point_indices();
-  const obj: ObjMesh = {
-    vertexCount: raw.vertex_count,
-    positionsArray: raw.take_positions(),
-    normalsArray: normalsArray.length > 0 ? normalsArray : null,
-    normalCount: raw.normal_count,
-    textureCoordCount: raw.texcoord_count,
-    hasNormals: raw.normal_count > 0,
-    hasTextures: raw.texcoord_count > 0,
-    indicesArray: raw.take_indices(),
-    faceCount: raw.face_count,
-    faceSizes: optional(raw.take_face_sizes()),
-    faceMaterials: optional(raw.take_face_materials()),
-    lineIndices,
-    lineMaterials: optional(raw.take_line_materials()),
-    lineCount: lineIndices.length / 2,
-    pointIndices,
-    pointMaterials: optional(raw.take_point_materials()),
-    pointCount: pointIndices.length,
-    materialNames: raw.material_names,
-    materialFile: raw.material_file || undefined,
-    currentMaterial: raw.current_material || undefined,
-  };
-  raw.free?.();
-  return obj;
+export function parseObjWasm(data: Uint8Array): Promise<ObjMesh> {
+  return decodeMeshHere('obj', data);
 }

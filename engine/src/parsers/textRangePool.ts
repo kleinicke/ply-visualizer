@@ -17,12 +17,20 @@
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
 import type {
+  MeshRequest,
   PcdRangePart,
   PcdRangeRequest,
   TextRangeReply,
   TextRangeRequest,
 } from './textRangeWorker';
-import type { ParallelPcdParser, ParallelRowParser, RowPlan, RowsOutput } from './pointcloudWasm';
+import type {
+  MeshDecoder,
+  ParallelPcdParser,
+  ParallelRowParser,
+  RowPlan,
+  RowsOutput,
+} from './pointcloudWasm';
+import type { DecodedMesh, MeshKind } from './meshDecode';
 
 /** Below this much row data, one thread finishes before a pool would help. */
 const MIN_PARALLEL_BYTES = 32 * 1024 * 1024;
@@ -119,7 +127,10 @@ function releaseWhenIdle(): void {
   }, IDLE_RELEASE_MS);
 }
 
-function run(worker: Worker, request: TextRangeRequest | PcdRangeRequest): Promise<TextRangeReply> {
+function run(
+  worker: Worker,
+  request: TextRangeRequest | PcdRangeRequest | MeshRequest
+): Promise<TextRangeReply> {
   clearTimeout(idleTimer);
   return new Promise<TextRangeReply>(resolve => {
     pending.set(request.id, resolve);
@@ -341,4 +352,47 @@ export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
     console.warn('[pointcloud-wasm] parallel PCD decode failed, decoding on one thread:', error);
     return null;
   }
+};
+
+/** Below this, copying the file to a worker and back costs more than it frees. */
+const MIN_WORKER_MESH_BYTES = 8 * 1024 * 1024;
+let nextMeshWorker = 0;
+
+/**
+ * Decode a large STL, OFF or OBJ on one of the page's workers, as the
+ * extension host decodes meshes on its parse pool. Welding and polygon
+ * triangulation are serial, so this is not faster on its own; it keeps a
+ * second-long decode off the UI thread, lets several meshes in one drop decode
+ * side by side, and leaves the file's peak in a worker's wasm memory, which is
+ * released with the pool instead of staying in the page's for good. Null for a
+ * small file or any failure to start the pool: the caller decodes on its own
+ * thread. A malformed file rejects with the decoder's message, as on the page.
+ */
+export const decodeMeshOnWorker: MeshDecoder = async <K extends MeshKind>(
+  kind: K,
+  data: Uint8Array
+): Promise<DecodedMesh<K> | null> => {
+  if (data.length < MIN_WORKER_MESH_BYTES) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length === 0) {
+    return null;
+  }
+  const worker = workers[nextMeshWorker++ % workers.length];
+  // Copied: the caller's bytes stay usable whatever happens here.
+  const reply = await run(worker, {
+    type: 'mesh',
+    id: nextId++,
+    kind,
+    bytes: data.slice(),
+  }).finally(releaseWhenIdle);
+  if (!reply.ok || !reply.mesh) {
+    if (reply.error === 'text range worker error') {
+      return null;
+    }
+    throw new Error(reply.error ?? `${kind.toUpperCase()} decode failed`);
+  }
+  return reply.mesh as DecodedMesh<K>;
 };
