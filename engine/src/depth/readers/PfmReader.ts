@@ -2,15 +2,24 @@ import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata } from '../ty
 import { decodeDepthPfmWasm } from './tiffWasm';
 
 /**
- * The scale line of a PFM header (the third non-comment line). Its magnitude
- * is the depth scale; its sign only says which byte order the samples use,
- * which the decoder handles. Some writers put `#` comment lines in the
- * header, which the format does not define but every common reader accepts.
+ * The scale field of a PFM header (the fourth field after the magic, width
+ * and height). Its magnitude is the depth scale; its sign only says which
+ * byte order the samples use, which the decoder handles. Some writers put `#`
+ * comment lines in the header, which the format does not define but every
+ * common reader accepts, and some put the fields on one or two lines.
  */
 function headerScale(bytes: Uint8Array): number {
   const text = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 4096)));
-  const lines = text.split('\n').filter(line => !line.trimStart().startsWith('#'));
-  const scale = parseFloat(lines[2] ?? '');
+  const fields: string[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trimStart().startsWith('#')) {
+      fields.push(...line.trim().split(/\s+/).filter(Boolean));
+    }
+    if (fields.length >= 4) {
+      break;
+    }
+  }
+  const scale = parseFloat(fields[3] ?? '');
   return Number.isFinite(scale) ? scale : 1;
 }
 

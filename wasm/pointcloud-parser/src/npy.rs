@@ -40,14 +40,14 @@ impl DType {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| format!("unsupported dtype: {descr}"))?;
         let ok = match kind {
-            b'f' => size == 4 || size == 8,
+            b'f' => size == 2 || size == 4 || size == 8,
             b'i' | b'u' => size == 1 || size == 2 || size == 4 || size == 8,
             b'b' => size == 1,
             _ => false,
         };
         if !ok {
             return Err(format!(
-                "unsupported dtype: {descr}. Supported: float32/64, int and uint 8/16/32/64, bool"
+                "unsupported dtype: {descr}. Supported: float16/32/64, int and uint 8/16/32/64, bool"
             ));
         }
         Ok(DType {
@@ -69,6 +69,7 @@ impl DType {
             }};
         }
         match (self.kind, self.size) {
+            (b'f', 2) => f16_to_f32(u16::from_le_bytes(bytes!(2))),
             (b'f', 4) => f32::from_le_bytes(bytes!(4)),
             (b'f', 8) => f64::from_le_bytes(bytes!(8)) as f32,
             (b'i', 1) => data[offset] as i8 as f32,
@@ -82,6 +83,60 @@ impl DType {
             _ => 0.0,
         }
     }
+}
+
+/// IEEE 754 half precision to f32, exactly (subnormals, infinities and NaN).
+fn f16_to_f32(half: u16) -> f32 {
+    let sign = u32::from(half >> 15) << 31;
+    let exponent = u32::from((half >> 10) & 0x1f);
+    let mantissa = u32::from(half & 0x3ff);
+    let bits = match (exponent, mantissa) {
+        (0, 0) => sign,
+        (0, _) => {
+            // Subnormal: value = mantissa * 2^-24, exact in f32.
+            let magnitude = mantissa as f32 * (1.0 / 16_777_216.0);
+            return if sign != 0 { -magnitude } else { magnitude };
+        }
+        (0x1f, 0) => sign | 0x7f80_0000,
+        (0x1f, _) => sign | 0x7fc0_0000 | (mantissa << 13),
+        _ => sign | ((exponent + 112) << 23) | (mantissa << 13),
+    };
+    f32::from_bits(bits)
+}
+
+/// Column-major (Fortran-order) values reordered to row-major, so a caller
+/// indexes every array the same way.
+fn fortran_to_c_order(values: &[f32], shape: &[usize]) -> Vec<f32> {
+    if shape.len() < 2 || values.is_empty() {
+        return values.to_vec();
+    }
+    // Stride of each axis in the column-major source.
+    let mut strides = vec![1usize; shape.len()];
+    for axis in 1..shape.len() {
+        strides[axis] = strides[axis - 1] * shape[axis - 1];
+    }
+    let mut out = Vec::with_capacity(values.len());
+    let mut index = vec![0usize; shape.len()];
+    let mut source = 0usize;
+    for _ in 0..values.len() {
+        out.push(values[source]);
+        // Advance the row-major index; the last axis moves fastest.
+        let mut axis = shape.len() - 1;
+        loop {
+            index[axis] += 1;
+            source += strides[axis];
+            if index[axis] < shape[axis] {
+                break;
+            }
+            source -= strides[axis] * shape[axis];
+            index[axis] = 0;
+            if axis == 0 {
+                break;
+            }
+            axis -= 1;
+        }
+    }
+    out
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -182,11 +237,6 @@ fn checked_layout(data: &[u8], total_len: usize) -> Result<(NpyHeader, usize), S
         .iter()
         .try_fold(1usize, |total, &dim| total.checked_mul(dim))
         .ok_or("NPY shape is too large")?;
-    if header.fortran_order && header.shape.len() > 1 {
-        // Reading column-major data as row-major produces a transposed image
-        // rather than an error, which is worse than refusing it.
-        return Err("NPY arrays saved in Fortran order are not supported".into());
-    }
     let needed = count
         .checked_mul(header.dtype.size)
         .ok_or("NPY shape is too large")?;
@@ -218,6 +268,9 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
     let (header, count) = checked_layout(data, data.len())?;
     let mut values = vec![0f32; count];
     convert_into(header.dtype, &data[header.data_start..], &mut values);
+    if header.fortran_order {
+        values = fortran_to_c_order(&values, &header.shape);
+    }
     Ok(NpyArray {
         shape: header.shape,
         descr: header.descr,
@@ -229,12 +282,14 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
 /// the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
 /// into wasm memory next to its decoded values, and wasm memory never shrinks.
 /// `total_len` is the file's length, for the same short-data check `npy_read`
-/// makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+/// makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4,
+/// "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
+/// so a caller that sees `fortranOrder` reads it that way instead.
 #[wasm_bindgen]
 pub fn npy_layout(header: &[u8], total_len: usize) -> Result<String, JsValue> {
     let (layout, _) = checked_layout(header, total_len).map_err(|e| JsValue::from_str(&e))?;
     Ok(format!(
-        "{{\"shape\":[{}],\"dtype\":\"{}\",\"dataStart\":{},\"itemSize\":{}}}",
+        "{{\"shape\":[{}],\"dtype\":\"{}\",\"dataStart\":{},\"itemSize\":{},\"fortranOrder\":{}}}",
         layout
             .shape
             .iter()
@@ -243,7 +298,8 @@ pub fn npy_layout(header: &[u8], total_len: usize) -> Result<String, JsValue> {
             .join(","),
         layout.descr,
         layout.data_start,
-        layout.dtype.size
+        layout.dtype.size,
+        layout.fortran_order
     ))
 }
 
@@ -581,15 +637,47 @@ mod tests {
     /// Column-major data read as row-major is a transposed image, not an error,
     /// so it has to be refused explicitly.
     #[test]
-    fn refuses_fortran_ordered_arrays() {
-        let dict = "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 2), }";
+    fn reads_fortran_ordered_arrays_in_row_major_order() {
+        // A 2x3 array [[1,2,3],[4,5,6]] stored column by column.
+        let dict = "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 3), }";
         let mut header = dict.as_bytes().to_vec();
         header.push(b'\n');
         let mut file = b"\x93NUMPY\x01\x00".to_vec();
         file.extend_from_slice(&(header.len() as u16).to_le_bytes());
         file.extend_from_slice(&header);
-        file.extend_from_slice(&f32_body(&[1.0, 2.0, 3.0, 4.0]));
-        assert!(read_npy(&file).unwrap_err().contains("Fortran"));
+        file.extend_from_slice(&f32_body(&[1.0, 4.0, 2.0, 5.0, 3.0, 6.0]));
+        assert_eq!(
+            read_npy(&file).unwrap().values,
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        );
+        // Three axes: element (i, j, k) sits at i + 2j + 4k in the source.
+        let shape = [2, 2, 3];
+        let source: Vec<f32> = (0..12).map(|v| v as f32).collect();
+        let c = fortran_to_c_order(&source, &shape);
+        for i in 0..2 {
+            for j in 0..2 {
+                for k in 0..3 {
+                    assert_eq!(c[i * 6 + j * 3 + k], (i + 2 * j + 4 * k) as f32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reads_float16() {
+        let halves: [u16; 6] = [0x3c00, 0xc000, 0x0001, 0x7bff, 0x7c00, 0x3555];
+        let body: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
+        let values = read_npy(&npy("<f2", &[6], &body)).unwrap().values;
+        assert_eq!(
+            values[..5],
+            [1.0, -2.0, 5.960_464_5e-8, 65504.0, f32::INFINITY]
+        );
+        assert!((values[5] - 0.333_251_95).abs() < 1e-7);
+        let big: Vec<u8> = halves.iter().flat_map(|h| h.to_be_bytes()).collect();
+        assert_eq!(
+            read_npy(&npy(">f2", &[6], &big)).unwrap().values[..2],
+            [1.0, -2.0]
+        );
     }
 
     #[test]

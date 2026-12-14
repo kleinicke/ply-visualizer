@@ -3,8 +3,9 @@ import { expect, test } from '@playwright/test';
 /**
  * A plain `.npy` is converted a chunk at a time (`npy_layout` and
  * `npy_convert`) instead of being copied whole into wasm memory. The values
- * must be what the dtype says, across chunk boundaries, and a short or
- * Fortran-ordered file must fail as before. The arrays are made in the page.
+ * must be what the dtype says, across chunk boundaries, and a short file must
+ * fail as before. A Fortran-ordered file is read whole and reordered to row
+ * major. The arrays are made in the page.
  */
 
 test('a multi-chunk big-endian float64 NPY reads exactly, and bad files still fail', async ({
@@ -55,7 +56,7 @@ test('a multi-chunk big-endian float64 NPY reads exactly, and bad files still fa
       mismatches,
       inspected: await inspectNpyWasm(file),
       short: await errorOf(file.subarray(0, file.length - 3)),
-      fortran: await errorOf(make('<f4', [2, 3], true, small)),
+      fortran: Array.from((await readNpyWasm(make('<f4', [2, 3], true, small))).values),
       uint8: Array.from(
         (await readNpyWasm(make('|u1', [4], false, new Uint8Array([0, 7, 200, 255])))).values
       ),
@@ -67,6 +68,7 @@ test('a multi-chunk big-endian float64 NPY reads exactly, and bad files still fa
   expect(result.mismatches).toBe(0);
   expect(result.inspected).toEqual([{ name: '', shape: [700_000, 3], dtype: '>f8' }]);
   expect(result.short).toContain('NPY data is short: expected 16800000 bytes, found 16799997');
-  expect(result.fortran).toContain('Fortran order');
+  // Stored column by column: [[1, 3, 5], [2, 4, 6]] in row-major order.
+  expect(result.fortran).toEqual([1, 3, 5, 2, 4, 6]);
   expect(result.uint8).toEqual([0, 7, 200, 255]);
 });

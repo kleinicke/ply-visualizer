@@ -2834,7 +2834,9 @@ export function npy_inspect(data) {
  * the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
  * into wasm memory next to its decoded values, and wasm memory never shrinks.
  * `total_len` is the file's length, for the same short-data check `npy_read`
- * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+ * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4,
+ * "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
+ * so a caller that sees `fortranOrder` reads it that way instead.
  * @param {Uint8Array} header
  * @param {number} total_len
  * @returns {string}

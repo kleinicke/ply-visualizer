@@ -24,5 +24,6 @@ html = html.replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '');
 html = html.replace(/<div id="welcome-message-mount"[^>]*>(?:[\s\S]*?<!--\/welcome-message-mount-->)?<\/div>/, '');
 html = html.replace('</body>', '<script src="../bridge.js" defer></script></body>');
 await writeFile(index, html);
-await import('./collect-notices.mjs');
+// License collection needs an offline Cargo cache; format checks skip it.
+if (process.env.SKIP_NOTICES !== '1') await import('./collect-notices.mjs');
 console.log('Bundled the local 3D engine for JetBrains; no TIFF repository required.');
