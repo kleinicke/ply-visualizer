@@ -604,6 +604,27 @@ export class StreamParser {
 }
 
 /**
+ * [`parse_text_table`] fed in pieces, so the file is never in wasm memory,
+ * which never shrinks, as a whole.
+ */
+export class TextTableStream {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The cloud, or the error the whole file gives.
+     */
+    finish(): PointCloudResult;
+    /**
+     * The options' errors are those [`parse_text_table`] reports.
+     */
+    constructor(options: string);
+    /**
+     * The next bytes of the file.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Points, their greys and their original sample values.
  */
 export class VolumePoints {
@@ -1122,6 +1143,7 @@ export interface InitOutput {
     readonly __wbg_stonexscanpoints_free: (a: number, b: number) => void;
     readonly __wbg_stonexstationsession_free: (a: number, b: number) => void;
     readonly __wbg_streamparser_free: (a: number, b: number) => void;
+    readonly __wbg_texttablestream_free: (a: number, b: number) => void;
     readonly __wbg_volumepoints_free: (a: number, b: number) => void;
     readonly __wbg_voxelmesh_free: (a: number, b: number) => void;
     readonly alloc: (a: number) => number;
@@ -1372,6 +1394,9 @@ export interface InitOutput {
     readonly streamparser_finish: (a: number) => number;
     readonly streamparser_new: (a: number, b: number, c: number, d: number) => number;
     readonly streamparser_push: (a: number, b: number, c: number) => void;
+    readonly texttablestream_finish: (a: number) => [number, number, number];
+    readonly texttablestream_new: (a: number, b: number) => [number, number, number];
+    readonly texttablestream_push: (a: number, b: number, c: number) => void;
     readonly volumepoints_point_count: (a: number) => number;
     readonly volumepoints_take_colors: (a: number) => [number, number];
     readonly volumepoints_take_intensity: (a: number) => [number, number];

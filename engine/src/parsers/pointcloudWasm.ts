@@ -125,6 +125,12 @@ interface RawRowStream {
 
 interface PointcloudWasm {
   parse_text_table(data: Uint8Array, options: string): RawResult;
+  /** `parse_text_table` fed in pieces; see `parseTextTableWasm`. */
+  TextTableStream?: new (options: string) => {
+    push(bytes: Uint8Array): void;
+    finish(): RawResult;
+    free(): void;
+  };
   parse_xyz(data: Uint8Array, variant: string, colorMode: string): RawResult;
   parse_pts(data: Uint8Array): RawResult;
   parse_float_records?(data: Uint8Array, fields: number): RawResult;
@@ -2000,7 +2006,23 @@ export async function parseTextTableWasm(
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
   }
-  return marshalWasmPointCloud(wasm.parse_text_table(data, JSON.stringify(options)));
+  const json = JSON.stringify(options);
+  if (!wasm.TextTableStream) {
+    return marshalWasmPointCloud(wasm.parse_text_table(data, json));
+  }
+  // A piece at a time: the shared module's memory never shrinks, and the
+  // whole file in one call left it that much larger for the session.
+  const stream = new wasm.TextTableStream(json);
+  try {
+    for (let at = 0; at < data.length; at += ROW_CHUNK_BYTES) {
+      stream.push(data.subarray(at, at + ROW_CHUNK_BYTES));
+    }
+  } catch (error) {
+    stream.free();
+    throw error;
+  }
+  // `finish` takes the stream, whether it returns or throws.
+  return marshalWasmPointCloud(stream.finish());
 }
 
 /**
