@@ -924,40 +924,41 @@ const inSharedMemory = (array: ArrayBufferView) =>
  * and demosaic in its own wasm memory. Same jobs, same session code, so the
  * same colours. Null when the pool cannot help; the parser colours in-page.
  */
-export const colourStonexScansOnWorkers: StonexColourScans = async (
-  jobs: StonexColourScanJob[]
-): Promise<StonexColourScanResult[] | null> => {
-  if (jobs.length < 2) {
-    return null;
-  }
-  pool ??= startPool();
-  const workers = await pool;
-  if (!workers || workers.length < 2) {
-    return null;
-  }
-  return spread(
-    workers,
-    jobs.map(job => job.scans.reduce((sum, scan) => sum + scan.positions.length, 0)),
-    index => {
-      const job = jobs[index];
-      return {
-        request: { type: 'stonexColour', id: nextId++, job },
-        // The parser made copies for the job (or views of shared memory,
-        // which are shared rather than moved).
-        transfer: [
-          ...(job.pixels instanceof Uint8Array ? [job.pixels.buffer] : []),
-          ...job.scans.flatMap(scan => [
-            scan.positions.buffer,
-            scan.azimuths.buffer,
-            scan.counts.buffer,
-            scan.activeFrames.buffer,
-          ]),
-        ],
-      };
-    },
-    reply => reply.stonexColoured!
-  );
-};
+export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
+  async (jobs: StonexColourScanJob[]): Promise<StonexColourScanResult[] | null> => {
+    if (jobs.length < 2) {
+      return null;
+    }
+    pool ??= startPool();
+    const workers = await pool;
+    if (!workers || workers.length < 2) {
+      return null;
+    }
+    return spread(
+      workers,
+      jobs.map(job => job.scans.reduce((sum, scan) => sum + scan.positions.length, 0)),
+      index => {
+        const job = jobs[index];
+        return {
+          request: { type: 'stonexColour', id: nextId++, job },
+          // The parser made copies for the job (or views of shared memory,
+          // which are shared rather than moved).
+          transfer: [
+            ...(job.pixels instanceof Uint8Array ? [job.pixels.buffer] : []),
+            ...job.scans.flatMap(scan => [
+              scan.positions.buffer,
+              scan.azimuths.buffer,
+              scan.counts.buffer,
+              scan.activeFrames.buffer,
+            ]),
+          ],
+        };
+      },
+      reply => reply.stonexColoured!
+    );
+  },
+  { parallelism: poolSize }
+);
 
 /**
  * The page's X3A point decode, on the pool: the scan records decode

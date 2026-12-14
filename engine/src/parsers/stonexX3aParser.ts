@@ -523,8 +523,63 @@ function countValidRanges(data: Uint8Array, view: DataView, start: number, rows:
   return valid;
 }
 
+/**
+ * Fewest points worth a colour job of their own. A piece repeats its frames'
+ * demosaic (~27 ms each) and a worker round trip; below a few million points
+ * that costs more than the thread saves - Abschnitt_A's 3.6M points coloured
+ * in 0.6 s as one group and 1.0 s broken up.
+ */
+const MIN_COLOUR_PIECE = 4_000_000;
+
 /** Camera previews are a 1/8-scale demosaic of each frame. */
 const FRAME_PREVIEW_SCALE = 8;
+
+/**
+ * Cuts a scan into `count` runs of whole columns holding about equal numbers
+ * of points. Columns are the scan's unit: the colour pass picks a column's
+ * candidate frames once, from its azimuth.
+ */
+function splitColumns(item: ColourWork, count: number) {
+  const { counts } = item.scan;
+  const pieces: Array<{
+    item: ColourWork;
+    columnStart: number;
+    columnEnd: number;
+    pointStart: number;
+    pointEnd: number;
+  }> = [];
+  let columnStart = 0;
+  let pointStart = 0;
+  let points = 0;
+  for (let column = 0; column < counts.length; column++) {
+    points += counts[column];
+    const last = column === counts.length - 1;
+    if (last || points >= (item.range.pointCount * (pieces.length + 1)) / count) {
+      if (points > pointStart) {
+        pieces.push({ item, columnStart, columnEnd: column + 1, pointStart, pointEnd: points });
+      }
+      columnStart = column + 1;
+      pointStart = points;
+    }
+  }
+  return pieces;
+}
+
+/**
+ * Whether a frame panned to `pan` could be a candidate for any of the columns
+ * [start, end). The colour pass admits a frame within its calibrated footprint
+ * plus a margin, capped at 30 degrees; a degree more here keeps this a
+ * superset whatever the rounding, so a piece never loses a frame it needs.
+ */
+function mayFaceColumns(pan: number, azimuths: Float64Array, start: number, end: number): boolean {
+  for (let column = start; column < end; column++) {
+    const difference = Math.abs(((((pan - azimuths[column] + 540) % 360) + 360) % 360) - 180);
+    if (difference <= 31) {
+      return true;
+    }
+  }
+  return false;
+}
 
 interface ColourWork {
   scan: { frames: CameraFrame[]; azimuths: Float64Array; counts: Uint32Array; pointOffset: number };
@@ -534,9 +589,10 @@ interface ColourWork {
 /**
  * Colour the scans on the host's threads. Scans that share a frame form one
  * job, so every frame is still demosaiced exactly once; independent groups run
- * at once. Returns false - leaving everything untouched - when there is
- * nothing to gain (fewer than two groups) or the host declines, and the caller
- * colours them in its own session.
+ * at once, and a group too large for one thread is cut into pieces of its
+ * scans (see below). Returns false - leaving everything untouched - when there
+ * is nothing to gain (fewer than two jobs) or the host declines, and the
+ * caller colours them in its own session.
  *
  * The results are the single session's: a session caches each frame's
  * demosaic and nothing else, frames keep their archive order, and each scan's
@@ -570,9 +626,6 @@ async function colourScansInParallel(
     }
     groups.push(merged);
   }
-  if (groups.length < 2) {
-    return false;
-  }
   // From shared memory each worker gathers its frames' planes itself.
   const framesPlane = (frames: CameraFrame[]) => {
     const { source, offsets } = stonexPixelSource(data, frames);
@@ -581,27 +634,104 @@ async function colourScansInParallel(
     );
     return { pixels: source, descriptorsJson };
   };
-  const plans = groups.map(group => {
-    // Archive order, as in the single session; each scan's own order below.
-    const frames = cameraFrames.filter(frame =>
-      group.some(({ scan }) => scan.frames.includes(frame))
-    );
-    const job: StonexColourScanJob = {
-      scans: group.map(({ scan, range }) => ({
-        // A view when the points are shared, else a copy to transfer.
-        positions:
-          typeof SharedArrayBuffer !== 'undefined' && positions.buffer instanceof SharedArrayBuffer
-            ? positions.subarray(scan.pointOffset * 3, (scan.pointOffset + range.pointCount) * 3)
-            : positions.slice(scan.pointOffset * 3, (scan.pointOffset + range.pointCount) * 3),
-        azimuths: scan.azimuths.slice(),
-        counts: scan.counts.slice(),
-        activeFrames: Uint32Array.from(scan.frames.map(frame => frames.indexOf(frame))),
+  const shared =
+    typeof SharedArrayBuffer !== 'undefined' && positions.buffer instanceof SharedArrayBuffer;
+  // A view when the points are shared, else a copy to transfer.
+  const pointsOf = (start: number, end: number) =>
+    shared ? positions.subarray(start * 3, end * 3) : positions.slice(start * 3, end * 3);
+
+  // One piece is a scan's columns [columnStart, columnEnd), whose points start
+  // `pointStart` into the scan.
+  interface Piece {
+    item: ColourWork;
+    columnStart: number;
+    columnEnd: number;
+    pointStart: number;
+    pointEnd: number;
+  }
+  interface Plan {
+    pieces: Piece[];
+    frames: CameraFrame[];
+    job: StonexColourScanJob;
+  }
+  const whole = (item: ColourWork): Piece => ({
+    item,
+    columnStart: 0,
+    columnEnd: item.scan.counts.length,
+    pointStart: 0,
+    pointEnd: item.range.pointCount,
+  });
+  const planOf = (pieces: Piece[], frames: CameraFrame[], previewUsedOnly: boolean): Plan => ({
+    pieces,
+    frames,
+    job: {
+      scans: pieces.map(({ item: { scan }, columnStart, columnEnd, pointStart, pointEnd }) => ({
+        positions: pointsOf(scan.pointOffset + pointStart, scan.pointOffset + pointEnd),
+        azimuths: scan.azimuths.slice(columnStart, columnEnd),
+        counts: scan.counts.slice(columnStart, columnEnd),
+        // The scan's own frame order, less frames this piece cannot see:
+        // candidates keep their relative order, so ties resolve the same way.
+        activeFrames: Uint32Array.from(
+          scan.frames.filter(frame => frames.includes(frame)).map(frame => frames.indexOf(frame))
+        ),
       })),
       ...framesPlane(frames),
       previewScale: FRAME_PREVIEW_SCALE,
-    };
-    return { group, frames, job };
+      ...(previewUsedOnly ? { previewUsedOnly } : {}),
+    },
   });
+
+  // A group far larger than an even share of the work would leave the other
+  // threads idle behind it (OHP_FRONT: three 14M-point scans, 2.5 s, on an
+  // eight-thread pool). Its scans then go out on their own, each cut into
+  // column ranges of about a share. A piece demosaics only the frames its
+  // points need, so the cost of splitting is those frames' second demosaic.
+  const parallelism = colourScans.parallelism?.() ?? 1;
+  const totalPoints = work.reduce((sum, item) => sum + item.range.pointCount, 0);
+  const share = totalPoints / Math.max(1, parallelism);
+  const plans: Plan[] = [];
+  for (const group of groups) {
+    const groupPoints = group.reduce((sum, item) => sum + item.range.pointCount, 0);
+    if (parallelism < 2 || groupPoints <= share * 1.5 || groupPoints < 2 * MIN_COLOUR_PIECE) {
+      // Archive order, as in the single session; each scan's own order kept.
+      const frames = cameraFrames.filter(frame =>
+        group.some(({ scan }) => scan.frames.includes(frame))
+      );
+      plans.push(planOf(group.map(whole), frames, false));
+      continue;
+    }
+    for (const item of group) {
+      const pieces = splitColumns(
+        item,
+        Math.max(
+          1,
+          Math.min(
+            Math.round(item.range.pointCount / share),
+            Math.floor(item.range.pointCount / MIN_COLOUR_PIECE)
+          )
+        )
+      );
+      for (const piece of pieces) {
+        const frames = cameraFrames.filter(
+          frame =>
+            item.scan.frames.includes(frame) &&
+            (pieces.length === 1 ||
+              mayFaceColumns(
+                frame.panDegrees,
+                item.scan.azimuths,
+                piece.columnStart,
+                piece.columnEnd
+              ))
+        );
+        if (frames.length > 0) {
+          plans.push(planOf([piece], frames, pieces.length > 1));
+        }
+      }
+    }
+  }
+  if (plans.length < 2) {
+    return false;
+  }
   let results;
   try {
     results = await colourScans(plans.map(plan => plan.job));
@@ -612,16 +742,16 @@ async function colourScansInParallel(
   if (
     !results ||
     results.length !== plans.length ||
-    results.some((result, index) => result.scans.length !== plans[index].group.length)
+    results.some((result, index) => result.scans.length !== plans[index].pieces.length)
   ) {
     return false;
   }
   plans.forEach((plan, index) => {
     const result = results[index];
-    plan.group.forEach(({ scan, range }, scanIndex) => {
-      const coloured = result.scans[scanIndex];
+    plan.pieces.forEach(({ item: { scan, range }, pointStart }, pieceIndex) => {
+      const coloured = result.scans[pieceIndex];
       apply(
-        scan,
+        pointStart === 0 ? scan : { ...scan, pointOffset: scan.pointOffset + pointStart },
         range,
         coloured.colours,
         coloured.frameIndices,
@@ -629,8 +759,8 @@ async function colourScansInParallel(
         coloured
       );
     });
-    plan.frames.forEach((frame, local) => {
-      frame.preview ??= result.previews[local];
+    result.previews.forEach((preview, at) => {
+      plan.frames[result.previewFrames?.[at] ?? at].preview ??= preview;
     });
   });
   // Frames no scan drew on still get their preview, as in the single session.
@@ -1435,7 +1565,8 @@ export class StonexX3aParser {
       rawColors!.set(colours, scan.pointOffset * 3);
       // Indices already address the archive's frame list.
       frameIndices!.set(scanFrames, scan.pointOffset);
-      range.photographicallyColoredPoints = totals.coloured;
+      // A scan coloured in pieces arrives once per piece.
+      range.photographicallyColoredPoints += totals.coloured;
       photographicallyColoredPoints += totals.coloured;
     };
     const colouredInParallel =
