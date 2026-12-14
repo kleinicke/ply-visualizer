@@ -3652,6 +3652,48 @@ export function pcd_binary_plan(head) {
 }
 
 /**
+ * Visit `positions` (xyz f32 triples whose first point has cloud index
+ * `first_index`) and update `state` with the front-most point whose rendered
+ * footprint covers the cursor. `mvp` and `world` are column-major 4x4
+ * matrices; `planes` holds clipping planes as (nx, ny, nz, constant) and a
+ * point on the negative side of any plane is skipped.
+ * @param {Float32Array | number[]} positions
+ * @param {number} first_index
+ * @param {Float64Array | number[]} mvp
+ * @param {Float64Array | number[]} world
+ * @param {Float64Array | number[]} planes
+ * @param {Float64Array | number[]} params
+ * @param {Float64Array} state
+ */
+export function pick_points_screen_space(positions, first_index, mvp, world, planes, params, state) {
+    const val7 = +first_index;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(mvp, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(world, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArrayF64ToWasm0(planes, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArrayF64ToWasm0(params, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passArrayF64ToWasm0(state, wasm.__wbindgen_malloc);
+        len5 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 8, 8); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 8, 8); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 8, 8); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    wasm.pick_points_screen_space(ptr0, len0, val7, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, state);
+}
+
+/**
  * Decide how a text point cloud's rows are read, from the start of the file.
  *
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
@@ -3901,6 +3943,9 @@ export function stonex_decode_scan_known_layout(record, columns, rows, column_of
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_copy_to_typed_array_680b191e71920dc1: function(arg0, arg1, arg2) {
+            new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+        },
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },

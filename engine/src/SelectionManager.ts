@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FileEntryRegistry } from './state/fileEntries';
 import { CHUNK_POINTS, chunkBoxes } from './visualization/chunkBounds';
+import { PICK_KERNEL_MIN_POINTS, PICK_KERNEL_SLICE, pickPointsKernel } from './utils/pickKernel';
 
 /**
  * Result from a selection operation with logging information
@@ -852,12 +853,80 @@ export class SelectionManager {
           )
         : [{ chunk: 0, nearest: -Infinity }];
 
+      // Large plain float clouds run the same loop in Rust (bit-identical,
+      // several times faster); the state array carries the best hit across
+      // calls and clouds.
+      const kernel =
+        !interleaved && array instanceof Float32Array && count >= PICK_KERNEL_MIN_POINTS
+          ? pickPointsKernel()
+          : null;
+      let kernelArgs: {
+        world: Float64Array;
+        planes: Float64Array;
+        params: Float64Array;
+        state: Float64Array;
+        mvp: Float64Array;
+      } | null = null;
+      if (kernel) {
+        const planes = this.context.clippingPlanes ?? [];
+        kernelArgs = {
+          mvp: Float64Array.from(mvpElements),
+          world: Float64Array.from(mesh.matrixWorld.elements),
+          planes: Float64Array.from(
+            planes.flatMap(plane => [
+              plane.normal.x,
+              plane.normal.y,
+              plane.normal.z,
+              plane.constant,
+            ])
+          ),
+          params: Float64Array.of(
+            width,
+            height,
+            mouseScreenX,
+            mouseScreenY,
+            maxPickRadiusSq,
+            material.size,
+            material.sizeAttenuation && !this.context.screenSpaceScaling ? 1 : 0,
+            canvas.clientHeight
+          ),
+          state: new Float64Array(6),
+        };
+      }
+
       for (const { chunk, nearest } of plan) {
         if (nearest > bestDepth * (1 + 1e-9) + 1e-9) {
           continue;
         }
         const chunkStart = chunk * span;
         const chunkEnd = Math.min(count, chunkStart + span);
+        if (kernel && kernelArgs) {
+          const { state } = kernelArgs;
+          for (let start = chunkStart; start < chunkEnd; start += PICK_KERNEL_SLICE) {
+            const end = Math.min(chunkEnd, start + PICK_KERNEL_SLICE);
+            state[0] = bestDepth;
+            state[1] = bestPixelDistanceSq;
+            state[2] = bestMesh === mesh ? bestIndex : -1;
+            kernel(
+              (array as Float32Array).subarray(start * 3, end * 3),
+              start,
+              kernelArgs.mvp,
+              kernelArgs.world,
+              kernelArgs.planes,
+              kernelArgs.params,
+              state
+            );
+            if (state[5] === 1) {
+              bestMesh = mesh;
+              bestDepth = state[0];
+              bestPixelDistanceSq = state[1];
+              bestIndex = state[2];
+              bestRenderedSize = state[3];
+              bestPixelRadius = state[4];
+            }
+          }
+          continue;
+        }
         for (
           let i = chunkStart, base = offset + chunkStart * stride;
           i < chunkEnd;

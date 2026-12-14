@@ -158,6 +158,7 @@ export const parse_text_table: (a: number, b: number, c: number, d: number) => [
 export const parse_xyz: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const pcd_ascii_plan: (a: number, b: number) => [number, number];
 export const pcd_binary_plan: (a: number, b: number) => [number, number];
+export const pick_points_screen_space: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: any) => void;
 export const plan_rows: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const plyresult_bbox: (a: number) => [number, number];
 export const plyresult_face_count: (a: number) => number;
