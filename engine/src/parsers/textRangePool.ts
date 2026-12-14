@@ -19,6 +19,7 @@ import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
 import type { LasRangePart, PcdRangePart, PoolRequest, TextRangeReply } from './textRangeWorker';
 import type {
   MeshDecoder,
+  ParallelPcdAsciiParser,
   ParallelPcdParser,
   ParallelRowParser,
   RowPlan,
@@ -352,6 +353,59 @@ export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
     return replies.map(({ reply, count: n }) => ({ part: reply.part as PcdRangePart, count: n }));
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel PCD decode failed, decoding on one thread:', error);
+    return null;
+  }
+};
+
+/**
+ * Decode a large `DATA ascii` PCD on the page's workers: the rows are cut at
+ * line starts, as the other text clouds are (`parseRowSlices`), and each slice
+ * goes through `parse_pcd_ascii_range`, which reads rows as `parse_pcd` does -
+ * scalar fields and the source-row map included. Parts in file order, or null
+ * (small file, no pool, any failure) to decode on one thread.
+ */
+export const parsePcdAsciiSlices: ParallelPcdAsciiParser = async (data, plan) => {
+  const dataBytes = data.length - plan.dataStart;
+  if (dataBytes < MIN_PARALLEL_BYTES) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return null;
+  }
+  try {
+    const count = Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
+    const step = Math.ceil(dataBytes / count);
+    const cuts: number[] = [plan.dataStart];
+    for (let index = 1; index < count; index++) {
+      cuts.push(lineStartFrom(data, plan.dataStart + index * step, plan.dataStart));
+    }
+    cuts.push(data.length);
+    const head = data.subarray(0, plan.dataStart);
+    const replies = await Promise.all(
+      Array.from({ length: count }, (_, index) =>
+        run(workers[index], {
+          type: 'pcdRange',
+          id: nextId++,
+          head: head.slice(),
+          // Copied, as the other slices are: the worker gets its own buffer.
+          bytes: data.slice(cuts[index], Math.max(cuts[index], cuts[index + 1])),
+          firstRow: 0,
+          ascii: true,
+        })
+      )
+    ).finally(releaseWhenIdle);
+    const failed = replies.find(reply => !reply.ok || !reply.part);
+    if (failed) {
+      throw new Error(failed.error ?? 'PCD slice failed');
+    }
+    return replies.map(reply => reply.part as PcdRangePart);
+  } catch (error) {
+    console.warn(
+      '[pointcloud-wasm] parallel ASCII PCD decode failed, decoding on one thread:',
+      error
+    );
     return null;
   }
 };

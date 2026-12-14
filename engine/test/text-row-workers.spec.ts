@@ -237,3 +237,88 @@ test('binary PCD: the worker ranges equal the one-thread decode', async ({ page 
   expect(result.bbox[0]).toEqual(result.bbox[1]);
   expect(result.header[0]).toEqual(result.header[1]);
 });
+
+test('ASCII PCD: the worker slices equal the one-thread decode', async ({ page }) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    const rows = 900_000;
+    const lines: string[] = [];
+    for (let i = 0; i < rows; i++) {
+      // Every 9973rd row has a non-finite position the decoder drops.
+      const x = i % 9973 === 0 ? 'nan' : (((i * 7919) % 100003) / 1000 - 50).toFixed(3);
+      const rgb = ((i % 256) << 16) | (((i * 3) % 256) << 8) | ((i * 7) % 256);
+      lines.push(
+        `${x} ${((i % 977) * -0.0125).toFixed(4)} ${(i / 13).toFixed(5)} ${rgb} ${i % 17}`
+      );
+      if (i % 50_000 === 0) {
+        lines.push('');
+      }
+    }
+    const text =
+      '# .PCD v0.7\nVERSION 0.7\nFIELDS x y z rgb label\nSIZE 4 4 4 4 4\n' +
+      'TYPE F F F U U\nCOUNT 1 1 1 1 1\n' +
+      `WIDTH ${rows}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS ${rows}\nDATA ascii\n` +
+      lines.join('\n') +
+      '\n';
+    const bytes = new TextEncoder().encode(text);
+    let calls = 0;
+    let slices = 0;
+    hooks.usePcdAscii(async (data: Uint8Array, plan: unknown) => {
+      calls++;
+      // The pool is started by an earlier file; the first call only starts it.
+      const parts =
+        (await hooks.parsePcdAsciiSlices(data, plan)) ??
+        (await hooks.parsePcdAsciiSlices(data, plan));
+      slices = parts?.length ?? 0;
+      return parts;
+    });
+    const split = await hooks.parsePcdWasm(bytes);
+    hooks.usePcdAscii(null);
+    const whole = await hooks.parsePcdWasm(bytes);
+    hooks.usePcdAscii(hooks.parsePcdAsciiSlices);
+    const same = (a: ArrayLike<number> | null, b: ArrayLike<number> | null) => {
+      if (!a || !b) {
+        return a === b;
+      }
+      if (a.length !== b.length) {
+        return false;
+      }
+      for (let i = 0; i < a.length; i++) {
+        if (!Object.is(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const fields = (r: any) => Object.keys(r.scalarFields ?? {}).sort();
+    return {
+      calls,
+      slices,
+      vertexCount: [split.vertexCount, whole.vertexCount],
+      positions: same(split.positionsArray, whole.positionsArray),
+      colors: same(split.colorsArray, whole.colorsArray),
+      indices: same(split.sourcePointIndices ?? null, whole.sourcePointIndices ?? null),
+      scalarNames: [fields(split), fields(whole)],
+      scalars: fields(whole).every((name: string) =>
+        same(split.scalarFields[name], whole.scalarFields[name])
+      ),
+      sourceCount: [split.sourcePointCount, whole.sourcePointCount],
+      bbox: [Array.from(split.bbox ?? []), Array.from(whole.bbox ?? [])],
+      header: [split.header, whole.header],
+    };
+  });
+  expect(result.calls).toBe(1);
+  expect(result.slices).toBeGreaterThan(1);
+  expect(result.vertexCount[0]).toBe(900_000 - Math.ceil(900_000 / 9973));
+  expect(result.vertexCount[0]).toBe(result.vertexCount[1]);
+  expect(result.positions).toBe(true);
+  expect(result.colors).toBe(true);
+  expect(result.indices).toBe(true);
+  expect(result.scalarNames[0]).toEqual(result.scalarNames[1]);
+  expect(result.scalarNames[0].length).toBeGreaterThan(0);
+  expect(result.scalars).toBe(true);
+  expect(result.sourceCount[0]).toBe(result.sourceCount[1]);
+  expect(result.bbox[0]).toEqual(result.bbox[1]);
+  expect(result.header[0]).toEqual(result.header[1]);
+});

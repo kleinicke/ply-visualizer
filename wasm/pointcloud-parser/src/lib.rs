@@ -904,12 +904,33 @@ pub fn parse_pcd(data: &[u8]) -> Result<PointCloudResult, JsValue> {
 }
 
 fn parse_pcd_ascii_rows(data: &[u8], header: &PcdHeader) -> Result<PointCloudResult, String> {
+    pcd_ascii_rows(
+        &data[header.data_start.min(data.len())..],
+        header,
+        header.vertex_count(),
+    )
+}
+
+/// Rows of a `DATA ascii` PCD's body that starts at a line start, without the
+/// header: up to `expected` counted rows (0 for no limit). Rows are counted,
+/// not points: NaN rows are dropped but still consume one of the declared
+/// POINTS, and source indices count from the body's first row.
+fn pcd_ascii_rows(
+    data: &[u8],
+    header: &PcdHeader,
+    expected: usize,
+) -> Result<PointCloudResult, String> {
     let layout = header.ascii_layout();
-    if !layout.iter().any(|c| *c == Col::X) {
+    if !layout.contains(&Col::X) {
         return Err("no x/y/z fields".into());
     }
-    let expected = header.vertex_count();
-    let mut b = Builder::new(layout, expected.max(1024), header.color_mode());
+    let capacity = if expected > 0 {
+        expected
+    } else {
+        // About one point per 24 bytes of text; the builder grows past it.
+        data.len() / 24
+    };
+    let mut b = Builder::new(layout, capacity.max(1024), header.color_mode());
     b.skip_nan = true;
     let mut vals = vec![0f64; header.counts.iter().sum::<usize>().max(header.fields.len())];
     let mut scalar_columns = Vec::new();
@@ -933,12 +954,10 @@ fn parse_pcd_ascii_rows(data: &[u8], header: &PcdHeader) -> Result<PointCloudRes
         .iter()
         .map(|(_, name)| (name.clone(), Vec::new()))
         .collect();
-    let mut pos = header.data_start;
+    let mut pos = 0;
     let mut rows = 0usize;
     let mut source_indices = Vec::new();
     while pos < data.len() {
-        // Rows are counted, not points: NaN rows are dropped but still consume
-        // one of the declared POINTS.
         if expected > 0 && rows >= expected {
             break;
         }
@@ -1294,6 +1313,27 @@ pub fn pcd_binary_plan(head: &[u8]) -> String {
     )
 }
 
+/// Where a `DATA ascii` PCD's rows start and how many it declares, as JSON
+/// `{"dataStart","rows"}` (`rows` 0: no limit), so the caller can cut them at
+/// line starts for several workers (`parse_pcd_ascii_range`). Empty for any
+/// other encoding, a header without x/y/z, or when `head` does not hold the
+/// whole header.
+#[wasm_bindgen]
+#[must_use]
+pub fn pcd_ascii_plan(head: &[u8]) -> String {
+    let Ok(header) = parse_pcd_header(head) else {
+        return String::new();
+    };
+    if header.data_kind != "ascii" || !header.ascii_layout().contains(&Col::X) {
+        return String::new();
+    }
+    format!(
+        "{{\"dataStart\":{},\"rows\":{}}}",
+        header.data_start,
+        header.vertex_count()
+    )
+}
+
 /// `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
 /// (`body`; whole records only) with the header read from `head`.
 ///
@@ -1326,6 +1366,26 @@ pub fn parse_pcd_binary_range(
     for index in &mut result.source_indices {
         *index += first_row;
     }
+    result.metadata = header.metadata_json();
+    Ok(result)
+}
+
+/// Rows of a `DATA ascii` PCD from `body`, a run of whole lines of its data,
+/// decoded as [`parse_pcd`] decodes them: so a file cut at line starts parses
+/// on several threads. Every row in `body` is read (the caller trims to the
+/// declared POINTS), and source indices count from the body's first row - the
+/// caller, knowing how many rows the earlier ranges held, offsets them.
+///
+/// # Errors
+///
+/// A header that is incomplete or not `DATA ascii`, or one without x/y/z.
+#[wasm_bindgen]
+pub fn parse_pcd_ascii_range(head: &[u8], body: &[u8]) -> Result<PointCloudResult, JsValue> {
+    let header = parse_pcd_header(head).map_err(|e| JsValue::from_str(&e))?;
+    if header.data_kind != "ascii" {
+        return Err(JsValue::from_str("not a DATA ascii PCD"));
+    }
+    let mut result = pcd_ascii_rows(body, &header, 0).map_err(|e| JsValue::from_str(&e))?;
     result.metadata = header.metadata_json();
     Ok(result)
 }
@@ -2002,6 +2062,68 @@ mod tests {
 #[cfg(test)]
 mod pcd_attribute_tests {
     use super::*;
+
+    #[test]
+    fn ascii_pcd_ranges_concatenate_to_the_whole_file() {
+        use std::fmt::Write as _;
+        // A packed rgb, an extra scalar, a NaN every seventh row, a blank line
+        // and one row past the declared POINTS, which parse_pcd drops.
+        let rows = 500u32;
+        let mut text = format!(
+            "# .PCD v0.7\nFIELDS x y z rgb label\nSIZE 4 4 4 4 4\nTYPE F F F F U\nCOUNT 1 1 1 1 1\nWIDTH {rows}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS {rows}\nDATA ascii\n"
+        );
+        let data_start = text.len();
+        for row in 0..=rows {
+            // Small rows: every value is exact in f32.
+            let value = f32::from(u16::try_from(row).unwrap());
+            let x = if row % 7 == 3 {
+                "nan".to_string()
+            } else {
+                format!("{}", value * 0.25)
+            };
+            let rgb = f32::from_bits(0x00ff_0000 | ((row % 256) << 8) | ((row * 3) % 256));
+            writeln!(text, "{x} {} 1.5 {rgb:e} {}", -value, row * 11).unwrap();
+            if row == 100 {
+                text.push('\n');
+            }
+        }
+        let data = text.into_bytes();
+        let whole = parse_pcd(&data).unwrap();
+        assert!(
+            !whole.source_indices.is_empty(),
+            "NaN rows make a real row map"
+        );
+
+        let body = &data[data_start..];
+        let line_start = |at: usize| at + body[at..].iter().position(|&b| b == b'\n').unwrap() + 1;
+        let cuts = [
+            0,
+            line_start(body.len() / 3),
+            line_start(body.len() / 2),
+            body.len(),
+        ];
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
+        let mut labels = Vec::new();
+        let mut indices = Vec::new();
+        let mut counted = 0u32;
+        for pair in cuts.windows(2) {
+            let part = parse_pcd_ascii_range(&data[..data_start], &body[pair[0]..pair[1]]).unwrap();
+            assert_eq!(part.metadata, whole.metadata);
+            positions.extend_from_slice(&part.positions);
+            colors.extend_from_slice(&part.colors);
+            labels.extend_from_slice(&part.scalars[0].1);
+            indices.extend(part.source_indices.iter().map(|i| i + counted));
+            counted += part.source_count;
+        }
+        // The caller trims to the declared rows; here the last row is extra.
+        assert_eq!(counted, rows + 1);
+        let kept = whole.vertex_count as usize;
+        assert_eq!(&positions[..kept * 3], &whole.positions[..]);
+        assert_eq!(&colors[..kept * 3], &whole.colors[..]);
+        assert_eq!(&labels[..kept], &whole.scalars[0].1[..]);
+        assert_eq!(&indices[..kept], &whole.source_indices[..]);
+    }
 
     #[test]
     fn binary_pcd_ranges_concatenate_to_the_whole_file() {

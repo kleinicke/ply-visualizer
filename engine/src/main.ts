@@ -207,6 +207,7 @@ import {
   parseXyzWasm,
   readNpyWasm,
   setMeshDecoder,
+  setParallelPcdAsciiParser,
   setParallelPcdParser,
   setParallelRowParser,
   type PlyParseResult,
@@ -217,6 +218,7 @@ import {
   decodeLidarOnWorkers,
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
+  parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
 } from './parsers/textRangePool';
@@ -234,6 +236,7 @@ import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jet
 // rows on workers; the extension host splits its own.
 setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
+setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
@@ -4592,6 +4595,8 @@ export class PointCloudVisualizer {
   parsePcdWasm,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
+  usePcdAscii: setParallelPcdAsciiParser,
+  parsePcdAsciiSlices,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,

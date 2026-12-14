@@ -25,13 +25,19 @@ export interface TextRangeRequest {
   rowsHint: number;
 }
 
-/** Rows `[firstRow, ...)` of a `DATA binary` PCD, as `parse_pcd_binary_range` reads them. */
+/**
+ * Rows `[firstRow, ...)` of a `DATA binary` PCD, as `parse_pcd_binary_range`
+ * reads them; or, with `ascii`, whole lines of a `DATA ascii` PCD as
+ * `parse_pcd_ascii_range` reads them (source rows counted from the slice's
+ * first row, and `firstRow` unused).
+ */
 export interface PcdRangeRequest {
   type: 'pcdRange';
   id: number;
   head: Uint8Array;
   bytes: Uint8Array;
   firstRow: number;
+  ascii?: boolean;
 }
 
 /** One PCD range, marshalled as `marshalWasmPointCloud` does. */
@@ -167,7 +173,9 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 let ready: Promise<unknown> | null = null;
 
 function parsePcdRange(message: PcdRangeRequest): void {
-  const r = wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+  const r = message.ascii
+    ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
+    : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
   let part: PcdRangePart;
   try {
     const sourceIndices = r.take_source_indices();

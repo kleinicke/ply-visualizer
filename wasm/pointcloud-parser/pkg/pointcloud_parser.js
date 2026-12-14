@@ -3113,6 +3113,33 @@ function parse_pcd(data) {
 exports.parse_pcd = parse_pcd;
 
 /**
+ * Rows of a `DATA ascii` PCD from `body`, a run of whole lines of its data,
+ * decoded as [`parse_pcd`] decodes them: so a file cut at line starts parses
+ * on several threads. Every row in `body` is read (the caller trims to the
+ * declared POINTS), and source indices count from the body's first row - the
+ * caller, knowing how many rows the earlier ranges held, offsets them.
+ *
+ * # Errors
+ *
+ * A header that is incomplete or not `DATA ascii`, or one without x/y/z.
+ * @param {Uint8Array} head
+ * @param {Uint8Array} body
+ * @returns {PointCloudResult}
+ */
+function parse_pcd_ascii_range(head, body) {
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_pcd_ascii_range(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+exports.parse_pcd_ascii_range = parse_pcd_ascii_range;
+
+/**
  * `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
  * (`body`; whole records only) with the header read from `head`.
  *
@@ -3271,6 +3298,31 @@ function parse_xyz(data, variant, color_mode) {
     return PointCloudResult.__wrap(ret);
 }
 exports.parse_xyz = parse_xyz;
+
+/**
+ * Where a `DATA ascii` PCD's rows start and how many it declares, as JSON
+ * `{"dataStart","rows"}` (`rows` 0: no limit), so the caller can cut them at
+ * line starts for several workers (`parse_pcd_ascii_range`). Empty for any
+ * other encoding, a header without x/y/z, or when `head` does not hold the
+ * whole header.
+ * @param {Uint8Array} head
+ * @returns {string}
+ */
+function pcd_ascii_plan(head) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.pcd_ascii_plan(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+exports.pcd_ascii_plan = pcd_ascii_plan;
 
 /**
  * Where a `DATA binary` PCD's records are, as JSON

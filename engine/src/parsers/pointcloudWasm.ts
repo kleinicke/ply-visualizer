@@ -127,6 +127,8 @@ interface PointcloudWasm {
   /** See `parsePcdBinaryInChunks`. */
   pcd_binary_plan?(head: Uint8Array): string;
   parse_pcd_binary_range?(head: Uint8Array, body: Uint8Array, firstRow: number): RawResult;
+  /** See `parsePcdAsciiInParallel`. */
+  pcd_ascii_plan?(head: Uint8Array): string;
   /** See `parseRowsInChunks`. */
   plan_rows?(head: Uint8Array, format: string, colorMode: string): string;
   row_stream?(layout: Uint8Array, color: number, rowsHint: number): RawRowStream;
@@ -292,6 +294,30 @@ let parallelPcdParser: ParallelPcdParser | null = null;
 /** Let the page decode large binary PCDs on workers (`textRangePool.ts`). */
 export function setParallelPcdParser(parser: ParallelPcdParser | null): void {
   parallelPcdParser = parser;
+}
+
+/** The layout `pcd_ascii_plan` reports for a `DATA ascii` PCD. */
+export interface PcdAsciiPlan {
+  dataStart: number;
+  /** Declared rows; 0 for no limit. */
+  rows: number;
+}
+
+/**
+ * Decodes a `DATA ascii` PCD's lines in slices elsewhere; parts in file
+ * order, each with the rows it counted and source rows from its own first
+ * row, or null.
+ */
+export type ParallelPcdAsciiParser = (
+  data: Uint8Array,
+  plan: PcdAsciiPlan
+) => Promise<WasmPointCloudResult[] | null>;
+
+let parallelPcdAsciiParser: ParallelPcdAsciiParser | null = null;
+
+/** Let the page decode large ASCII PCDs on workers (`textRangePool.ts`). */
+export function setParallelPcdAsciiParser(parser: ParallelPcdAsciiParser | null): void {
+  parallelPcdAsciiParser = parser;
 }
 
 /** Column code `plan_rows` uses for a column nothing reads. */
@@ -1363,6 +1389,7 @@ export async function parsePcdWasm(
     throw new Error('point-cloud wasm unavailable');
   }
   const result =
+    (await parsePcdAsciiInParallel(wasm, data)) ??
     (await parsePcdBinaryInParallel(wasm, data)) ??
     parsePcdBinaryInChunks(wasm, data) ??
     marshalWasmPointCloud(wasm.parse_pcd(data));
@@ -1385,6 +1412,45 @@ function pcdBinaryRows(
   // Whole records actually present, as `parse_pcd` clamps them.
   const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
   return rows > 0 ? { plan, rows } : null;
+}
+
+/**
+ * A large `DATA ascii` PCD decoded in line slices on the page's workers
+ * (`setParallelPcdAsciiParser`), each through `parse_pcd_ascii_range` - the
+ * rows `parse_pcd` reads, through the same row code - and joined as the binary
+ * ranges are. A file with rows past its declared POINTS, which `parse_pcd`
+ * drops, is left to `parse_pcd`.
+ */
+async function parsePcdAsciiInParallel(
+  wasm: PointcloudWasm,
+  data: Uint8Array
+): Promise<WasmPointCloudResult | null> {
+  const json =
+    parallelPcdAsciiParser && wasm.pcd_ascii_plan?.(data.subarray(0, Math.min(data.length, 65536)));
+  if (!json) {
+    return null;
+  }
+  const plan = JSON.parse(json) as PcdAsciiPlan;
+  const parts = await parallelPcdAsciiParser!(data, plan);
+  if (!parts) {
+    return null;
+  }
+  let rows = 0;
+  const ranges = parts.map(part => {
+    const count = part.sourcePointCount ?? 0;
+    // Each slice counted its source rows from its own first row.
+    if (rows > 0 && part.sourcePointIndices) {
+      for (let i = 0; i < part.sourcePointIndices.length; i++) {
+        part.sourcePointIndices[i] += rows;
+      }
+    }
+    rows += count;
+    return { part, count };
+  });
+  if (plan.rows > 0 && rows > plan.rows) {
+    return null;
+  }
+  return assemblePcdParts(ranges, rows);
 }
 
 /**
