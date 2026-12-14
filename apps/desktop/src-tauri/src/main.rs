@@ -199,6 +199,18 @@ fn main() {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let state = window.state::<Documents>();
                 for path in paths {
+                    // A dropped folder opens as the workspace, like Open folder….
+                    if path.is_dir() {
+                        match window.state::<workspace::Workspaces>().grant(path.clone()) {
+                            Ok(granted) => {
+                                let _ = window.emit("workspace-dropped", granted);
+                            }
+                            Err(error) => {
+                                let _ = window.emit("file-error", error);
+                            }
+                        }
+                        continue;
+                    }
                     match state.add(path.clone()) {
                         Ok(doc) => state.pending.lock().unwrap().push(doc),
                         Err(error) => {

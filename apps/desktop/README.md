@@ -29,7 +29,8 @@ choose **Keep open** to pin the document. Select file checkboxes to use
 - Text uses an escaped, read-only preview, limited to 2 MiB. Binary content
   produces an explanation. JSON is text by default.
 - Files open through native picking, drag/drop, macOS open events or executable
-  arguments. Export uses a native save dialog for rendered PNGs.
+  arguments. A dropped folder opens as the workspace, like Open folder…. Export
+  uses a native save dialog for rendered PNGs.
 
 ## Build and validate
 
