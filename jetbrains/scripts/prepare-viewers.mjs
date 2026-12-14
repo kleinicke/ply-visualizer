@@ -10,7 +10,17 @@ const build = spawnSync('npm', ['run', 'build', '--workspace=engine', '--', '--o
 if (build.status !== 0) throw new Error('3D engine build failed');
 await rm(destination, { recursive: true, force: true });
 await mkdir(destination, { recursive: true });
-await cp(output, destination, { recursive: true });
+// The plugin ships only what an IDE editor loads. Source maps were half the
+// copied bytes (about 19 MB), and the rest is website furniture: examples are
+// reachable only from the welcome screen, which IDE hosts never show.
+const websiteOnly = new Set(['examples', 'guide.html', 'manifest.webmanifest', 'robots.txt', 'sitemap.xml', 'apple-touch-icon.png']);
+await cp(output, destination, {
+  recursive: true,
+  filter: source => {
+    const relative = path.relative(output, source);
+    return !relative.endsWith('.map') && !websiteOnly.has(relative.split(path.sep)[0]);
+  },
+});
 const index = path.join(destination, 'index.html');
 let html = await readFile(index, 'utf8');
 html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => /plausible|analytics\.re4vive/.test(script) ? '' : script);
