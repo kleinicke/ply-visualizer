@@ -919,6 +919,103 @@ fn npy_read_inner(data: &[u8], name: &str) -> Result<NpyArrayResult, String> {
     })
 }
 
+/// A NumPy image as 8-bit RGBA, for colouring a depth file.
+#[wasm_bindgen]
+pub struct NpyColorRgba {
+    pub width: u32,
+    pub height: u32,
+    rgba: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl NpyColorRgba {
+    /// One-shot move of the RGBA bytes (width * height * 4).
+    pub fn take_rgba(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.rgba)
+    }
+}
+
+/// Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
+/// C = 1 to 4, channel-last when both would fit) to RGBA. Byte and bool arrays are taken as they are, 16-bit
+/// integers span 0..65535. Wider integers and floats are display values:
+/// floats within [0, 1] span that range, anything above it 0..255 (or, past
+/// that, 0..65535 and then 0..max). `name` picks an `.npz` member as in
+/// `npy_read`.
+#[wasm_bindgen]
+pub fn npy_color_rgba(data: &[u8], name: &str) -> Result<NpyColorRgba, JsValue> {
+    npy_color_rgba_inner(data, name).map_err(|e| JsValue::from_str(&e))
+}
+
+fn npy_color_rgba_inner(data: &[u8], name: &str) -> Result<NpyColorRgba, String> {
+    let array = npy_read_inner(data, name)?;
+    let dtype = DType::parse(&array.dtype)
+        .map_err(|_| "Structured NPY arrays are not colour images".to_string())?;
+    let shape: Vec<usize> = array.shape.iter().map(|&d| d as usize).collect();
+    // (height, width, channels, channel-first)
+    let (height, width, channels, planar) = match shape.as_slice() {
+        [h, w] => (*h, *w, 1, false),
+        [h, w, c] if (1..=4).contains(c) => (*h, *w, *c, false),
+        // Channel-first only when the last axis cannot be channels.
+        [c, h, w] if (1..=4).contains(c) => (*h, *w, *c, true),
+        _ => {
+            return Err(format!(
+                "A colour NPY must be (H, W), (H, W, C) or (C, H, W) with C = 1 to 4, got {:?}",
+                shape
+            ))
+        }
+    };
+    let pixels = height * width;
+    let values = &array.values;
+    if pixels == 0 || values.len() < pixels * channels {
+        return Err("Colour NPY has no pixels".into());
+    }
+    let max = values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0f32, f32::max);
+    let full_scale = match (dtype.kind, dtype.size) {
+        (b'b', _) => 1.0,
+        (b'u' | b'i', 1) => 255.0,
+        (b'u' | b'i', 2) => 65535.0,
+        (b'f', _) if max <= 1.0 => 1.0,
+        _ if max <= 255.0 => 255.0,
+        _ if max <= 65535.0 => 65535.0,
+        _ => max,
+    };
+    let byte = |v: f32| -> u8 {
+        if v.is_nan() {
+            0
+        } else {
+            (v / full_scale * 255.0).round().clamp(0.0, 255.0) as u8
+        }
+    };
+    let sample = |pixel: usize, channel: usize| -> f32 {
+        if planar {
+            values[channel * pixels + pixel]
+        } else {
+            values[pixel * channels + channel]
+        }
+    };
+    let mut rgba = vec![0u8; pixels * 4];
+    for (pixel, out) in rgba.chunks_exact_mut(4).enumerate() {
+        let gray = channels < 3;
+        out[0] = byte(sample(pixel, 0));
+        out[1] = if gray { out[0] } else { byte(sample(pixel, 1)) };
+        out[2] = if gray { out[0] } else { byte(sample(pixel, 2)) };
+        out[3] = match channels {
+            2 => byte(sample(pixel, 1)),
+            4 => byte(sample(pixel, 3)),
+            _ => 255,
+        };
+    }
+    Ok(NpyColorRgba {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1346,5 +1443,44 @@ mod tests {
         assert!(error.contains("NPY data is short"), "{error}");
         let nested = "('p', [('x', '<f4')]), ('y', '<f4')";
         assert!(npy_read_inner(&record_npy(nested, "(1,)", false, &[0; 8]), "").is_err());
+    }
+
+    #[test]
+    fn colour_images_are_read_as_rgba() {
+        // (H, W, 3) bytes.
+        let data = npy("|u1", &[1, 2, 3], &[255, 0, 0, 0, 128, 255]);
+        let mut out = npy_color_rgba_inner(&data, "").unwrap();
+        assert_eq!((out.width, out.height), (2, 1));
+        assert_eq!(out.take_rgba(), vec![255, 0, 0, 255, 0, 128, 255, 255]);
+
+        // Channel-first floats in [0, 1].
+        let mut planes = [0f32; 15];
+        planes[0] = 1.0; // red of pixel 0
+        planes[5 + 1] = 1.0; // green of pixel 1
+        planes[10] = 0.5; // blue of pixel 0
+        let body: Vec<u8> = planes.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let data = npy("<f4", &[3, 1, 5], &body);
+        let mut out = npy_color_rgba_inner(&data, "").unwrap();
+        assert_eq!((out.width, out.height), (5, 1));
+        assert_eq!(out.take_rgba()[..8], [255, 0, 128, 255, 0, 255, 0, 255]);
+
+        // Floats above 1 are 0..255 values; 16-bit gray spans 0..65535.
+        let body: Vec<u8> = [255.0f32, 51.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut out = npy_color_rgba_inner(&npy("<f4", &[1, 2], &body), "").unwrap();
+        assert_eq!(out.take_rgba(), vec![255, 255, 255, 255, 51, 51, 51, 255]);
+        let body: Vec<u8> = [65535u16, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = npy_color_rgba_inner(&npy("<u2", &[1, 2], &body), "").unwrap();
+        assert_eq!(out.take_rgba(), vec![255, 255, 255, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn colour_arrays_of_other_shapes_are_refused() {
+        let data = npy("|u1", &[5, 2, 6], &[0; 60]);
+        assert!(npy_color_rgba_inner(&data, "").is_err());
+        let data = npy("|u1", &[4], &[0; 4]);
+        assert!(npy_color_rgba_inner(&data, "").is_err());
     }
 }

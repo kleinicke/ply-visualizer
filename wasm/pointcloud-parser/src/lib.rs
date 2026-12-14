@@ -47,7 +47,7 @@ mod stonex;
 mod volume;
 pub use lidar::{parse_e57, parse_las, E57ImageResult, LidarCollectionResult, LidarScanResult};
 pub use mesh::{off_stream, parse_off, parse_stl, stl_stream, MeshResult, OffStream, StlStream};
-pub use npy::{npy_inspect, npy_read, NpyArrayResult};
+pub use npy::{npy_color_rgba, npy_inspect, npy_read, NpyArrayResult, NpyColorRgba};
 pub use obj::{parse_obj, ObjResult, ObjStream};
 pub use ply::{parse_ply, parse_ply_at, parse_ply_native, PlyResult};
 pub use registration::bindings::{

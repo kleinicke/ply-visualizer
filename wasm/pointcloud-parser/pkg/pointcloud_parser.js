@@ -851,6 +851,66 @@ if (Symbol.dispose) NpyArrayResult.prototype[Symbol.dispose] = NpyArrayResult.pr
 exports.NpyArrayResult = NpyArrayResult;
 
 /**
+ * A NumPy image as 8-bit RGBA, for colouring a depth file.
+ */
+class NpyColorRgba {
+    static __wrap(ptr) {
+        const obj = Object.create(NpyColorRgba.prototype);
+        obj.__wbg_ptr = ptr;
+        NpyColorRgbaFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NpyColorRgbaFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_npycolorrgba_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.__wbg_get_npycolorrgba_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.__wbg_get_npycolorrgba_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * One-shot move of the RGBA bytes (width * height * 4).
+     * @returns {Uint8Array}
+     */
+    take_rgba() {
+        const ret = wasm.npycolorrgba_take_rgba(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @param {number} arg0
+     */
+    set height(arg0) {
+        wasm.__wbg_set_npycolorrgba_height(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set width(arg0) {
+        wasm.__wbg_set_npycolorrgba_width(this.__wbg_ptr, arg0);
+    }
+}
+if (Symbol.dispose) NpyColorRgba.prototype[Symbol.dispose] = NpyColorRgba.prototype.free;
+exports.NpyColorRgba = NpyColorRgba;
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 class NrrdVolume {
@@ -3275,6 +3335,37 @@ function las_range_plan(data, parts) {
 exports.las_range_plan = las_range_plan;
 
 /**
+ * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
+ * C = 1 to 4, channel-last when both would fit) to RGBA. Byte and bool arrays are taken as they are, 16-bit
+ * integers span 0..65535. Wider integers and floats are display values:
+ * floats within [0, 1] span that range, anything above it 0..255 (or, past
+ * that, 0..65535 and then 0..max). `name` picks an `.npz` member as in
+ * `npy_read`.
+ * @param {Uint8Array | number[]} data
+ * @param {string} name
+ * @returns {NpyColorRgba}
+ */
+function npy_color_rgba(data, name) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.npy_color_rgba(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return NpyColorRgba.__wrap(ret[0]);
+}
+exports.npy_color_rgba = npy_color_rgba;
+
+/**
  * Convert a run of whole elements of dtype `descr` to f32.
  * @param {string} descr
  * @param {Uint8Array | number[]} body
@@ -4434,6 +4525,9 @@ const MeshResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const NpyArrayResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_npyarrayresult_free(ptr, 1));
+const NpyColorRgbaFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_npycolorrgba_free(ptr, 1));
 const NrrdVolumeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_nrrdvolume_free(ptr, 1));

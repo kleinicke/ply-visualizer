@@ -171,6 +171,21 @@ export class NpyArrayResult {
 }
 
 /**
+ * A NumPy image as 8-bit RGBA, for colouring a depth file.
+ */
+export class NpyColorRgba {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * One-shot move of the RGBA bytes (width * height * 4).
+     */
+    take_rgba(): Uint8Array;
+    height: number;
+    width: number;
+}
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 export class NrrdVolume {
@@ -790,6 +805,16 @@ export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color:
  * Fails on a header the sequential reader would also reject.
  */
 export function las_range_plan(data: Uint8Array | number[], parts: number): string;
+
+/**
+ * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
+ * C = 1 to 4, channel-last when both would fit) to RGBA. Byte and bool arrays are taken as they are, 16-bit
+ * integers span 0..65535. Wider integers and floats are display values:
+ * floats within [0, 1] span that range, anything above it 0..255 (or, past
+ * that, 0..65535 and then 0..max). `name` picks an `.npz` member as in
+ * `npy_read`.
+ */
+export function npy_color_rgba(data: Uint8Array | number[], name: string): NpyColorRgba;
 
 /**
  * Convert a run of whole elements of dtype `descr` to f32.

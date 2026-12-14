@@ -173,6 +173,10 @@ interface PointcloudWasm {
   parse_colmap_images?(data: Uint8Array): string;
   parse_colmap_points3d?(data: Uint8Array): RawResult;
   npy_read(data: Uint8Array, name: string): RawNpyResult;
+  npy_color_rgba?(
+    data: Uint8Array,
+    name: string
+  ): { width: number; height: number; take_rgba(): Uint8Array; free(): void };
   npy_layout?(header: Uint8Array, totalLength: number): string;
   npy_convert?(descr: string, body: Uint8Array): Float32Array;
   /** Present only in the browser build, where the loader attaches it. */
@@ -2093,4 +2097,31 @@ export function parseGltfWasm(data: Uint8Array): Promise<GltfMesh> {
 /** Throws when a face, line or point refers to a vertex that does not exist. */
 export function parseObjWasm(data: Uint8Array): Promise<ObjMesh> {
   return decodeMeshHere('obj', data);
+}
+
+/** Member names an `.npz` colour image is looked up by, before its first array. */
+const NPZ_COLOR_NAMES = ['rgb', 'color', 'colour', 'image', 'img'];
+
+/**
+ * A NumPy image (`(H, W)`, `(H, W, C)` or `(C, H, W)`) as 8-bit RGBA, scaled in
+ * Rust (`npy_color_rgba`). An `.npz` gives the member named like a colour
+ * image, else its first array.
+ */
+export async function npyColorRgbaWasm(
+  data: Uint8Array
+): Promise<{ width: number; height: number; rgba: Uint8Array }> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.npy_color_rgba) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  const members = (await inspectNpyWasm(data)).map(entry => entry.name);
+  const name =
+    members.find(member => NPZ_COLOR_NAMES.includes(member.toLowerCase().replace(/\.npy$/, ''))) ??
+    '';
+  const result = wasm.npy_color_rgba(data, name);
+  try {
+    return { width: result.width, height: result.height, rgba: result.take_rgba() };
+  } finally {
+    result.free();
+  }
 }
