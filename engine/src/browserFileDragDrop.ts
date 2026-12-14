@@ -17,6 +17,7 @@ import {
   FileError,
   processFiles,
   convertDepthToUnified,
+  SUPPORTED_EXTENSIONS,
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
 import {
@@ -434,7 +435,10 @@ export async function handleDropEvent(
   event.stopPropagation();
   document.body.style.backgroundColor = '';
 
-  const files = Array.from(event.dataTransfer?.files || []);
+  let files = Array.from(event.dataTransfer?.files || []);
+  if (!isVSCode) {
+    files = await expandDroppedFolders(event.dataTransfer, files);
+  }
   if (files.length > 0) {
     await handleDroppedFiles(host, files);
     return;
@@ -458,6 +462,73 @@ export async function handleDropEvent(
       return;
     }
   }
+}
+
+/** Names that open junk when a whole folder is dropped: tables, raw binaries, notes. */
+const AMBIGUOUS_IN_FOLDERS = new Set(['txt', 'csv', 'tsv', 'asc', 'bin', 'json']);
+
+/**
+ * Browser hosts receive a dropped folder as an empty file. Read the folder
+ * instead: a scene model opens with its buffers and textures beside it;
+ * otherwise the folder's point clouds and meshes open.
+ */
+export async function expandDroppedFolders(
+  transfer: DataTransfer | null,
+  files: File[]
+): Promise<File[]> {
+  const entries = Array.from(transfer?.items || []).map(item =>
+    item.kind === 'file' ? (item.webkitGetAsEntry?.() ?? null) : null
+  );
+  const folders = entries.filter(
+    (entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory
+  );
+  if (folders.length === 0) {
+    return files;
+  }
+  const plain = files.filter((_, index) => !entries[index]?.isDirectory);
+  const inside: File[] = [];
+  const walk = async (directory: FileSystemDirectoryEntry): Promise<void> => {
+    const reader = directory.createReader();
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+        reader.readEntries(resolve, reject)
+      );
+      if (batch.length === 0) {
+        return;
+      }
+      for (const entry of batch) {
+        if (inside.length >= 10_000 || entry.name.startsWith('.')) {
+          continue;
+        }
+        if (entry.isDirectory) {
+          await walk(entry as FileSystemDirectoryEntry);
+        } else {
+          inside.push(
+            await new Promise<File>((resolve, reject) =>
+              (entry as FileSystemFileEntry).file(resolve, reject)
+            )
+          );
+        }
+      }
+    }
+  };
+  for (const folder of folders) {
+    await walk(folder);
+  }
+  const extension = (file: File) => file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (inside.some(file => isSceneModel(file.name))) {
+    return [
+      ...plain,
+      ...inside.filter(file => isSceneModel(file.name) || isModelCompanion(file.name)),
+    ];
+  }
+  const geometry = new Set([...SUPPORTED_EXTENSIONS.pointClouds, ...SUPPORTED_EXTENSIONS.meshes]);
+  return [
+    ...plain,
+    ...inside.filter(
+      file => geometry.has(extension(file)) && !AMBIGUOUS_IN_FOLDERS.has(extension(file))
+    ),
+  ];
 }
 
 export function extractDroppedFilePaths(
