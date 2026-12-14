@@ -58,7 +58,12 @@ pub(crate) fn netpbm_to_rgba(bytes: &[u8]) -> Result<ColorRgba, String> {
         return Err("NetPBM image has fewer samples than its size".into());
     }
     let mut rgba = vec![0u8; pixels * 4];
-    for (out, px) in rgba.chunks_exact_mut(4).zip(samples.chunks_exact(channels)) {
+    for (out, px) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(samples.chunks_exact(channels))
+    {
         let (r, g, b, a) = match channels {
             1 => (px[0], px[0], px[0], max),
             2 => (px[0], px[0], px[0], px[1]),
@@ -118,7 +123,12 @@ pub(crate) fn float_to_rgba(bytes: &[u8]) -> Result<ColorRgba, String> {
         return Err("Float image has fewer samples than its size".into());
     }
     let mut rgba = vec![0u8; pixels * 4];
-    for (out, px) in rgba.chunks_exact_mut(4).zip(samples.chunks_exact(channels)) {
+    for (out, px) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(samples.chunks_exact(channels))
+    {
         let (r, g, b) = if channels >= 3 {
             (px[0], px[1], px[2])
         } else {
@@ -144,6 +154,68 @@ pub(crate) fn float_to_rgba(bytes: &[u8]) -> Result<ColorRgba, String> {
 #[wasm_bindgen]
 pub fn decode_float_color_rgba(bytes: &[u8]) -> Result<ColorRgba, JsValue> {
     float_to_rgba(bytes).map_err(|e| JsValue::from_str(&e))
+}
+
+/// TIFF colour: float samples are taken as [0, 1]; integer samples are
+/// scaled by the smallest of 255, 65535 and 2^32 - 1 that holds their
+/// largest value, since an 8-bit image is often stored in 16-bit samples.
+/// Three or more channels are RGB, fewer are gray; alpha is not used.
+pub(crate) fn tiff_to_rgba(bytes: &[u8]) -> Result<ColorRgba, String> {
+    let mut decoded =
+        scientific_image_decoders::decode_tiff_fast(bytes).map_err(|e| e.to_string())?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let channels = decoded.channels() as usize;
+    let float = decoded.sample_format() == 3;
+    let samples = decoded.take_data_as_f32();
+    let pixels = width as usize * height as usize;
+    if channels == 0 || samples.len() < pixels * channels {
+        return Err("TIFF has fewer samples than its size".into());
+    }
+    let used = if channels >= 3 { 3 } else { 1 };
+    let pixel_samples = || samples.chunks_exact(channels).take(pixels);
+    let full_scale = if float {
+        1.0
+    } else {
+        let max = pixel_samples()
+            .flat_map(|px| px[..used].iter().copied())
+            .fold(f32::NEG_INFINITY, f32::max);
+        if max <= 255.0 {
+            255.0
+        } else if max <= 65535.0 {
+            65535.0
+        } else {
+            4_294_967_295.0
+        }
+    };
+    let byte = |v: f32| -> u8 {
+        if v.is_nan() {
+            0
+        } else {
+            (f64::from(v) / full_scale * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        }
+    };
+    let mut rgba = vec![0u8; pixels * 4];
+    for (out, px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixel_samples()) {
+        let (r, g, b) = if used == 3 {
+            (px[0], px[1], px[2])
+        } else {
+            (px[0], px[0], px[0])
+        };
+        *out = [byte(r), byte(g), byte(b), 255];
+    }
+    Ok(ColorRgba {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// Decode a TIFF colour image to 8-bit RGBA for depth colouring.
+#[wasm_bindgen]
+pub fn decode_tiff_color_rgba(bytes: &[u8]) -> Result<ColorRgba, JsValue> {
+    tiff_to_rgba(bytes).map_err(|e| JsValue::from_str(&e))
 }
 
 /// Decode a NetPBM/PAM colour image to 8-bit RGBA for depth colouring.
@@ -235,8 +307,96 @@ mod tests {
             assert_eq!(byte, expected, "sample {i}");
         }
         assert!(rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] != px[1] || px[1] != px[2]));
+    }
+
+    /// Uncompressed chunky TIFF, one strip, `bits` per sample.
+    fn tiff(width: u16, channels: u16, bits: u16, format: u16, data: &[u8]) -> Vec<u8> {
+        let entries: u16 = 10;
+        let ifd = 8u32;
+        let extra = ifd + 2 + u32::from(entries) * 12 + 4;
+        let bps_at = extra;
+        let fmt_at = extra + 8;
+        let data_at = extra + 16;
+        let mut out = b"II*\0".to_vec();
+        out.extend(ifd.to_le_bytes());
+        out.extend(entries.to_le_bytes());
+        let photometric = if channels >= 3 { 2 } else { 1 };
+        let tag = |out: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            out.extend(value.to_le_bytes());
+        };
+        let multi = u32::from(channels);
+        tag(&mut out, 256, 3, 1, u32::from(width));
+        tag(&mut out, 257, 3, 1, 1);
+        tag(
+            &mut out,
+            258,
+            3,
+            multi,
+            if channels > 2 {
+                bps_at
+            } else {
+                u32::from(bits) | (u32::from(bits) << 16)
+            },
+        );
+        tag(&mut out, 259, 3, 1, 1);
+        tag(&mut out, 262, 3, 1, photometric);
+        tag(&mut out, 273, 4, 1, data_at);
+        tag(&mut out, 277, 3, 1, multi);
+        tag(&mut out, 278, 3, 1, 1);
+        tag(&mut out, 279, 4, 1, data.len() as u32);
+        tag(
+            &mut out,
+            339,
+            3,
+            multi,
+            if channels > 2 {
+                fmt_at
+            } else {
+                u32::from(format) | (u32::from(format) << 16)
+            },
+        );
+        out.extend(0u32.to_le_bytes());
+        out.resize(bps_at as usize, 0);
+        for _ in 0..4 {
+            out.extend(bits.to_le_bytes());
+        }
+        for _ in 0..4 {
+            out.extend(format.to_le_bytes());
+        }
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[test]
+    fn tiff_colour_scales_by_the_range_its_values_need() {
+        // 16-bit samples holding 8-bit values are scaled as 8-bit.
+        let data: Vec<u8> = [10u16, 200, 30]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut out = tiff_to_rgba(&tiff(1, 3, 16, 1, &data)).unwrap();
+        assert_eq!(out.take_rgba(), vec![10, 200, 30, 255]);
+        // Real 16-bit values span 0..65535; alpha is ignored.
+        let data: Vec<u8> = [65535u16, 0, 32768, 1000]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut out = tiff_to_rgba(&tiff(1, 4, 16, 1, &data)).unwrap();
+        assert_eq!(out.take_rgba(), vec![255, 0, 128, 255]);
+        // Float gray is taken as [0, 1], clipped.
+        let data: Vec<u8> = [0.5f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = tiff_to_rgba(&tiff(2, 1, 32, 3, &data)).unwrap();
+        assert_eq!(
+            out.take_rgba(),
+            vec![128, 128, 128, 255, 255, 255, 255, 255]
+        );
     }
 
     #[test]

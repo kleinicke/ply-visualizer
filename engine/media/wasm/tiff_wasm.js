@@ -1597,6 +1597,22 @@ let wasm_bindgen = (function(exports) {
     exports.decode_tiff = decode_tiff;
 
     /**
+     * Decode a TIFF colour image to 8-bit RGBA for depth colouring.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {ColorRgba}
+     */
+    function decode_tiff_color_rgba(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_tiff_color_rgba(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ColorRgba.__wrap(ret[0]);
+    }
+    exports.decode_tiff_color_rgba = decode_tiff_color_rgba;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {TiffResult}
      */
