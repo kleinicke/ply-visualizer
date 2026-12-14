@@ -216,6 +216,9 @@ enum Col {
     B,
     /// PCD-style single column whose float bit-pattern packs 0x00RRGGBB.
     PackedRgb,
+    /// The same packed colour in a `TYPE U` or `I` field, which an ASCII PCD
+    /// writes as the integer itself (13088197), not as a float's bits.
+    PackedRgbInt,
     Nx,
     Ny,
     Nz,
@@ -337,7 +340,9 @@ struct Builder {
 
 impl Builder {
     fn new(layout: Vec<Col>, cap: usize, color_mode: ColorMode) -> Self {
-        let uses_packed = layout.iter().any(|c| *c == Col::PackedRgb);
+        let uses_packed = layout
+            .iter()
+            .any(|c| matches!(c, Col::PackedRgb | Col::PackedRgbInt));
         let has_colors =
             uses_packed || layout.iter().any(|c| matches!(c, Col::R | Col::G | Col::B));
         let has_normals = layout
@@ -402,6 +407,7 @@ impl Builder {
                 Col::G => g = v,
                 Col::B => b = v,
                 Col::PackedRgb => packed = (v as f32).to_bits(),
+                Col::PackedRgbInt => packed = (v as i64) as u32,
                 Col::Nx => nx = v as f32,
                 Col::Ny => ny = v as f32,
                 Col::Nz => nz = v as f32,
@@ -926,7 +932,10 @@ impl PcdHeader {
     fn ascii_layout(&self) -> Vec<Col> {
         let mut layout = Vec::new();
         for i in 0..self.fields.len() {
-            layout.push(self.col_at(i));
+            layout.push(pcd_ascii_col(
+                self.col_at(i),
+                self.types.get(i).copied().unwrap_or(b'F'),
+            ));
             for _ in 1..self.count_at(i) {
                 layout.push(Col::Skip);
             }
@@ -1287,7 +1296,7 @@ impl PcdPointSink {
                 Col::Ny => ny = pcd_read_num(data, o, d.size, d.ty) as f32,
                 Col::Nz => nz = pcd_read_num(data, o, d.size, d.ty) as f32,
                 Col::Intensity => inten = pcd_read_num(data, o, d.size, d.ty) as f32,
-                Col::PackedRgb => {
+                Col::PackedRgb | Col::PackedRgbInt => {
                     // Read the raw 4 bytes as a u32 packing 0x00RRGGBB — works for
                     // both 'F 4' and 'U 4' rgb/rgba with no float round-trip (which
                     // could lose the bits when the packed value is a NaN).
@@ -1805,6 +1814,15 @@ fn ply_col(name: &str) -> Col {
     }
 }
 
+/// An ASCII PCD column: a packed colour in an integer field is the integer.
+fn pcd_ascii_col(col: Col, ty: u8) -> Col {
+    if col == Col::PackedRgb && matches!(ty, b'U' | b'I') {
+        Col::PackedRgbInt
+    } else {
+        col
+    }
+}
+
 fn pcd_col(name: &str) -> Col {
     match name {
         "x" => Col::X,
@@ -1942,7 +1960,10 @@ fn pcd_header_stream(buf: &[u8]) -> HeaderState {
     }
     let mut layout: Vec<Col> = Vec::new();
     for (i, &name) in fields.iter().enumerate() {
-        layout.push(pcd_col(name));
+        layout.push(pcd_ascii_col(
+            pcd_col(name),
+            types.get(i).copied().unwrap_or(b'F'),
+        ));
         let c = counts.get(i).copied().unwrap_or(1).max(1);
         for _ in 1..c {
             layout.push(Col::Skip);
@@ -2039,8 +2060,9 @@ impl StreamParser {
                 HeaderState::Ready(layout, count, data_start, color_mode) => {
                     self.expected = count;
                     let mut builder = Builder::new(layout, count.max(1024), color_mode);
-                    // PLY drops non-finite vertices, as `parse_ply` does.
-                    builder.skip_nan = self.format == 1;
+                    // PLY and PCD drop non-finite points, as `parse_ply`
+                    // and `parse_pcd` do.
+                    builder.skip_nan = self.format != 0;
                     self.builder = Some(builder);
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
@@ -2284,6 +2306,34 @@ mod tests {
         assert_eq!(result.intensity, vec![0.1, 0.7]);
         assert_eq!(result.source_indices, vec![0, 2]);
         assert_eq!(result.source_count, 3);
+    }
+
+    #[test]
+    fn ascii_pcd_reads_a_packed_colour_written_as_an_integer() {
+        // PCL writes a `TYPE U` rgb (or `I` rgba) field as the integer
+        // itself; reading it as a float's bits turned red 199 into 71.
+        let header = "FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n";
+        let text = format!("{header}0 0 0 13088197\n1 0 0 255\n");
+        let result = parse_pcd(text.as_bytes()).unwrap();
+        assert_eq!(result.colors, vec![199, 181, 197, 0, 0, 255]);
+        let range =
+            parse_pcd_ascii_range(header.as_bytes(), &text.as_bytes()[header.len()..]).unwrap();
+        assert_eq!(range.colors, result.colors);
+        // A signed field with the alpha byte set is negative.
+        let signed = "FIELDS x y z rgba\nSIZE 4 4 4 4\nTYPE F F F I\nCOUNT 1 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n0 0 0 -3689019\n";
+        assert_eq!(
+            parse_pcd(signed.as_bytes()).unwrap().colors,
+            vec![199, 181, 197]
+        );
+        // A float field is still the float whose bits pack the colour.
+        let float = format!(
+            "FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n0 0 0 {:e}\n",
+            f32::from_bits(13_088_197)
+        );
+        assert_eq!(
+            parse_pcd(float.as_bytes()).unwrap().colors,
+            vec![199, 181, 197]
+        );
     }
 
     #[test]
