@@ -2448,6 +2448,61 @@ if (Symbol.dispose) StreamParser.prototype[Symbol.dispose] = StreamParser.protot
 exports.StreamParser = StreamParser;
 
 /**
+ * [`parse_text_table`] fed in pieces, so the file is never in wasm memory,
+ * which never shrinks, as a whole.
+ */
+class TextTableStream {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TextTableStreamFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_texttablestream_free(ptr, 0);
+    }
+    /**
+     * The cloud, or the error the whole file gives.
+     * @returns {PointCloudResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.texttablestream_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return PointCloudResult.__wrap(ret[0]);
+    }
+    /**
+     * The options' errors are those [`parse_text_table`] reports.
+     * @param {string} options
+     */
+    constructor(options) {
+        const ptr0 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.texttablestream_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        TextTableStreamFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * The next bytes of the file.
+     * @param {Uint8Array | number[]} bytes
+     */
+    push(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.texttablestream_push(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) TextTableStream.prototype[Symbol.dispose] = TextTableStream.prototype.free;
+exports.TextTableStream = TextTableStream;
+
+/**
  * Points, their greys and their original sample values.
  */
 class VolumePoints {
@@ -4427,6 +4482,9 @@ const StonexStationSessionFinalization = (typeof FinalizationRegistry === 'undef
 const StreamParserFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_streamparser_free(ptr, 1));
+const TextTableStreamFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_texttablestream_free(ptr, 1));
 const VolumePointsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_volumepoints_free(ptr, 1));

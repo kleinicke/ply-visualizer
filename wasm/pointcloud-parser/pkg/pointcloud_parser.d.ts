@@ -604,6 +604,27 @@ export class StreamParser {
 }
 
 /**
+ * [`parse_text_table`] fed in pieces, so the file is never in wasm memory,
+ * which never shrinks, as a whole.
+ */
+export class TextTableStream {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The cloud, or the error the whole file gives.
+     */
+    finish(): PointCloudResult;
+    /**
+     * The options' errors are those [`parse_text_table`] reports.
+     */
+    constructor(options: string);
+    /**
+     * The next bytes of the file.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Points, their greys and their original sample values.
  */
 export class VolumePoints {
