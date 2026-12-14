@@ -154,7 +154,18 @@ async function main() {
     Object.assign(process.env, parentVsCode);
   }
 
-  const { results } = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  let results;
+  try {
+    ({ results } = JSON.parse(fs.readFileSync(resultFile, 'utf8')));
+  } finally {
+    // Each run leaves a full VS Code profile (tens of MB); dozens of runs fill
+    // the disk. KEEP_PERF_PROFILE=1 keeps it for reading the extension logs.
+    if (process.env.KEEP_PERF_PROFILE === '1') {
+      console.log(`Profile kept at ${tempRoot}`);
+    } else {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }
   const grouped = new Map();
   for (const row of results) {
     if (!grouped.has(row.id)) {
