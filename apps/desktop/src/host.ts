@@ -1,3 +1,4 @@
+import { companionSegments } from '../../../engine/src/models/companionPath';
 interface TauriApi {
   core: {
     invoke<T>(
@@ -74,6 +75,21 @@ export async function resolveFile(ref: import('./documents').FileRef): Promise<F
     fileCache.set(ref.id, file);
   }
   return file;
+}
+/**
+ * Reads a glTF buffer, texture or OBJ material next to a natively opened model.
+ * The native side resolves it inside the model's folder only.
+ */
+export function companionReader(ref: import('./documents').FileRef) {
+  if (ref.file || !native) {
+    return undefined;
+  }
+  return async (relative: string) => {
+    return native.core.invoke<ArrayBuffer>('read_companion', {
+      id: ref.id,
+      relative: companionSegments(relative).join('/'),
+    });
+  };
 }
 export async function openReferences() {
   return native!.core.invoke<import('./documents').FileRef[]>('open_files');

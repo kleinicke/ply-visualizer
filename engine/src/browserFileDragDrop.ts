@@ -7,7 +7,7 @@ import {
 } from './hosts/browserPreferences';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import { isSceneModel, isModelCompanion } from './models/modelFormats';
-import { loadSceneModel } from './models/loadSceneModel';
+import { loadSceneModel, type ModelResource } from './models/loadSceneModel';
 import { setupRemoteFileLoader } from './remoteFileLoader';
 import { CameraParams, DepthConversionResult, SpatialData } from './interfaces';
 import {
@@ -688,7 +688,9 @@ export async function loadExamplePointCloud(
 
 export async function handleBrowserFiles(
   host: BrowserFileDragDropHost,
-  files: File[]
+  files: File[],
+  /** Reads a model's buffers and textures from the host, for hosts that open one file at a time. */
+  readResource?: (relative: string) => Promise<ModelResource>
 ): Promise<void> {
   console.log(`🌐 Loading ${files.length} files in browser...`);
   host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
@@ -700,7 +702,7 @@ export async function handleBrowserFiles(
         bytes: new Uint8Array(await file.arrayBuffer()),
         fileName: file.name,
         files,
-        readResource: isJetBrainsHost ? readJetBrainsCompanion : undefined,
+        readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
       });
       await host.displayFiles([model]);
     }

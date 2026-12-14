@@ -1,3 +1,4 @@
+import { companionSegments } from './companionPath';
 import type { ModelResource } from './loadSceneModel';
 
 /**
@@ -6,16 +7,7 @@ import type { ModelResource } from './loadSceneModel';
  * model's own folder (`ViewerServer.companion`).
  */
 export async function readJetBrainsCompanion(relative: string): Promise<ModelResource> {
-  let decoded = relative;
-  try {
-    decoded = decodeURIComponent(relative);
-  } catch {
-    // Keep the model's own spelling.
-  }
-  const segments = decoded.replace(/\\/g, '/').replace(/^\.\//, '').split('/');
-  if (segments.some(segment => !segment || segment === '.' || segment === '..')) {
-    throw new Error(`Only files in the model's folder can be read: ${relative}`);
-  }
+  const segments = companionSegments(relative);
   const response = await fetch(`../companion/${segments.map(encodeURIComponent).join('/')}`);
   if (!response.ok) {
     throw new Error(

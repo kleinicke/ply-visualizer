@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
+mod companions;
 mod workspace;
 
 #[derive(Clone, Serialize)]
@@ -96,6 +97,31 @@ async fn read_document(id: String, app: tauri::AppHandle) -> Result<tauri::ipc::
     .map_err(|e| e.to_string())?
 }
 
+// A glTF buffer, texture or OBJ material next to an opened model.
+#[tauri::command]
+async fn read_companion(
+    id: String,
+    relative: String,
+    app: tauri::AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    let model = app
+        .state::<Documents>()
+        .paths
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or("This document has not been opened")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = companions::resolve(&validated_path(&model)?, &relative)?;
+        std::fs::read(path)
+            .map(tauri::ipc::Response::new)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // Choose the destination natively. No arbitrary write-path command is exposed.
 #[tauri::command]
 async fn save_export(
@@ -151,6 +177,7 @@ fn main() {
             open_files,
             pending_files,
             read_document,
+            read_companion,
             save_export,
             diagnostic,
             workspace::open_workspace,
