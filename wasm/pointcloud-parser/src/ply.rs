@@ -85,6 +85,18 @@ impl ScalarType {
     fn is_float(self) -> bool {
         matches!(self, ScalarType::F32 | ScalarType::F64)
     }
+
+    /// Full scale of an integer type wider than a byte, for colour channels
+    /// that may hold 16- or 32-bit intensities.
+    fn wide_int_max(self) -> Option<f64> {
+        match self {
+            ScalarType::U16 => Some(u16::MAX as f64),
+            ScalarType::I16 => Some(i16::MAX as f64),
+            ScalarType::U32 => Some(u32::MAX as f64),
+            ScalarType::I32 => Some(i32::MAX as f64),
+            _ => None,
+        }
+    }
 }
 
 /// Reads a value of `ty` at `off`, honouring the file's endianness.
@@ -341,6 +353,13 @@ fn encode_color(v: f64, is_splat: bool, unit_colors: bool) -> u8 {
     }
 }
 
+/// A wide integer colour channel read as a fraction of its type's full scale.
+#[inline(always)]
+fn full_scale_color(v: f64, ty: ScalarType) -> u8 {
+    let full = ty.wide_int_max().unwrap_or(255.0);
+    (v * 255.0 / full).clamp(0.0, 255.0).round() as u8
+}
+
 fn sh_dc_to_u8(v: f64) -> u8 {
     let c = (0.5 + SH_C0 * v) * 255.0;
     c.clamp(0.0, 255.0).round() as u8
@@ -377,6 +396,10 @@ struct VertexPlan {
     is_splat: bool,
     /// True when colours arrive as 0..1 floats rather than 0..255 bytes.
     unit_colors: bool,
+    /// Full scale of integer colour channels wider than a byte. Writers use
+    /// such types both for 0..255 values and for full-range 16-bit colour, so
+    /// the body decides: see `VertexSink::finish_colors`.
+    wide_color_max: Option<f64>,
     stride: Option<usize>,
 }
 
@@ -390,6 +413,7 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
     let mut has_normals = false;
     let mut has_intensity = false;
     let mut unit_colors = false;
+    let mut wide_color_max: Option<f64> = None;
     let mut offset = 0usize;
 
     for property in &element.properties {
@@ -440,6 +464,9 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
                 if !is_splat && ty.is_float() && !ty.is_byte() {
                     unit_colors = true;
                 }
+                if let Some(full) = ty.wide_int_max().filter(|_| !is_splat) {
+                    wide_color_max = Some(wide_color_max.map_or(full, |m: f64| m.max(full)));
+                }
             }
             Target::Nx | Target::Ny | Target::Nz => has_normals = true,
             Target::Intensity => has_intensity = true,
@@ -477,6 +504,7 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
         has_intensity,
         is_splat,
         unit_colors,
+        wide_color_max,
         stride: element.fixed_stride(),
     })
 }
@@ -583,6 +611,10 @@ struct VertexSink {
     plan: VertexPlan,
     positions: Vec<f32>,
     colors: Vec<u8>,
+    /// With wide integer colour channels: the same colours read as fractions
+    /// of the type's full scale, used instead when any value exceeds 255.
+    full_scale_colors: Vec<u8>,
+    color_peak: f64,
     normals: Vec<f32>,
     intensity: Vec<f32>,
     scalars: Vec<Vec<f32>>,
@@ -600,6 +632,12 @@ impl VertexSink {
             } else {
                 Vec::new()
             },
+            full_scale_colors: if plan.wide_color_max.is_some() {
+                Vec::with_capacity(count * 3)
+            } else {
+                Vec::new()
+            },
+            color_peak: 0.0,
             normals: if plan.has_normals {
                 Vec::with_capacity(count * 3)
             } else {
@@ -625,6 +663,9 @@ impl VertexSink {
         if self.plan.has_colors {
             self.colors.resize(n * 3, 0);
         }
+        if self.plan.wide_color_max.is_some() {
+            self.full_scale_colors.resize(n * 3, 0);
+        }
         if self.plan.has_normals {
             self.normals.resize(n * 3, 0.0);
         }
@@ -642,6 +683,7 @@ impl VertexSink {
     fn push(&mut self, values: &[f64]) {
         let mut xyz = [0f32; 3];
         let mut rgb = [0u8; 3];
+        let mut full_rgb = [0u8; 3];
         let mut normal = [0f32; 3];
         let mut inten = 0f32;
         for (i, target) in self.plan.targets.iter().enumerate() {
@@ -660,6 +702,10 @@ impl VertexSink {
                         _ => 2,
                     };
                     rgb[channel] = encode_color(v, self.plan.is_splat, self.plan.unit_colors);
+                    if self.plan.wide_color_max.is_some() {
+                        full_rgb[channel] = full_scale_color(v, self.plan.types[i]);
+                        self.color_peak = self.color_peak.max(v);
+                    }
                 }
                 Target::Nx => normal[0] = v as f32,
                 Target::Ny => normal[1] = v as f32,
@@ -676,6 +722,9 @@ impl VertexSink {
         }
         if self.plan.has_colors {
             self.colors.extend_from_slice(&rgb);
+        }
+        if self.plan.wide_color_max.is_some() {
+            self.full_scale_colors.extend_from_slice(&full_rgb);
         }
         if self.plan.has_normals {
             self.normals.extend_from_slice(&normal);
@@ -745,6 +794,13 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
             &mut face_sizes,
         )?,
     }
+
+    // Integer colour channels wider than a byte that never exceed 255 hold
+    // 8-bit colour in a wide type; anything larger is full-range colour.
+    if sink.color_peak > 255.0 {
+        sink.colors = std::mem::take(&mut sink.full_scale_colors);
+    }
+    sink.full_scale_colors = Vec::new();
 
     let actual = sink.positions.len() / 3;
     if actual != vertex_count {
@@ -867,6 +923,11 @@ impl PlyVertexStream {
             return None;
         }
         let plan = plan_vertex(first).ok()?;
+        // Wide integer colours are scaled by what the whole body holds, which a
+        // chunk-at-a-time decode cannot know yet.
+        if plan.wide_color_max.is_some() {
+            return None;
+        }
         let stride = plan.stride.filter(|stride| *stride > 0)?;
         let fields: Vec<BinaryField> = plan
             .targets
@@ -1561,6 +1622,8 @@ fn read_vertices_generic(
     let mut max = [f32::NEG_INFINITY; 3];
     let is_splat = sink.plan.is_splat;
     let unit_colors = sink.plan.unit_colors;
+    let wide_colors = sink.plan.wide_color_max.is_some();
+    let mut color_peak = sink.color_peak;
 
     for i in 0..n {
         let base = start + i * stride;
@@ -1578,6 +1641,10 @@ fn read_vertices_generic(
                         _ => 2,
                     };
                     sink.colors[i3 + channel] = encode_color(v, is_splat, unit_colors);
+                    if wide_colors {
+                        sink.full_scale_colors[i3 + channel] = full_scale_color(v, field.ty);
+                        color_peak = color_peak.max(v);
+                    }
                 }
                 Target::Nx => sink.normals[i3] = v as f32,
                 Target::Ny => sink.normals[i3 + 1] = v as f32,
@@ -1597,6 +1664,7 @@ fn read_vertices_generic(
         max[1] = max[1].max(y);
         max[2] = max[2].max(z);
     }
+    sink.color_peak = color_peak;
     sink.min = min;
     sink.max = max;
 }
@@ -1716,6 +1784,41 @@ mod tests {
         assert_eq!(result.colors, vec![10, 20, 30]);
         assert_eq!(result.normals, vec![0.0, 0.0, 1.0]);
         assert!(result.scalar_names.is_empty(), "{:?}", result.scalar_names);
+    }
+
+    #[test]
+    fn wide_integer_colours_are_scaled_only_when_they_exceed_a_byte() {
+        let head = |ty: &str, encoding: &str| {
+            format!("ply\nformat {encoding} 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty {ty} red\nproperty {ty} green\nproperty {ty} blue\nend_header\n")
+        };
+        // Full-range 16-bit colour: 32768 is mid grey, not white.
+        let ascii = format!(
+            "{}0 0 0 65535 32768 0\n1 1 1 257 0 1000\n",
+            head("ushort", "ascii")
+        );
+        assert_eq!(
+            parse_ply_inner(ascii.as_bytes()).unwrap().colors,
+            vec![255, 128, 0, 1, 0, 4]
+        );
+        let mut binary = head("ushort", "binary_little_endian").into_bytes();
+        for (xyz, rgb) in [
+            ([0f32; 3], [65535u16, 32768, 0]),
+            ([1f32; 3], [257, 0, 1000]),
+        ] {
+            binary.extend(xyz.iter().flat_map(|v| v.to_le_bytes()));
+            binary.extend(rgb.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        assert_eq!(
+            parse_ply_inner(&binary).unwrap().colors,
+            vec![255, 128, 0, 1, 0, 4]
+        );
+        assert!(PlyVertexStream::open(&binary).is_none());
+        // 8-bit colour stored in a wide type keeps its values.
+        let bytes_in_int = format!("{}0 0 0 255 128 0\n1 1 1 1 0 4\n", head("int", "ascii"));
+        assert_eq!(
+            parse_ply_inner(bytes_in_int.as_bytes()).unwrap().colors,
+            vec![255, 128, 0, 1, 0, 4]
+        );
     }
 
     #[test]
