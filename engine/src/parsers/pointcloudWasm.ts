@@ -1771,16 +1771,21 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
     throw new Error('point-cloud wasm unavailable');
   }
   const header = npyHeaderPrefix(data);
-  if (header && wasm.npy_layout && wasm.npy_convert) {
-    // A plain file converts a chunk at a time into the final array, so the
-    // file never sits whole in wasm memory beside its values. Throws the
-    // messages npy_read would.
-    const layout = JSON.parse(wasm.npy_layout(header, data.length)) as {
-      shape: number[];
-      dtype: string;
-      dataStart: number;
-      itemSize: number;
-    };
+  // A plain file converts a chunk at a time into the final array, so the file
+  // never sits whole in wasm memory beside its values. Throws the messages
+  // npy_read would. Fortran-ordered arrays need every value to reorder them,
+  // so they take npy_read below.
+  const layout =
+    header && wasm.npy_layout && wasm.npy_convert
+      ? (JSON.parse(wasm.npy_layout(header, data.length)) as {
+          shape: number[];
+          dtype: string;
+          dataStart: number;
+          itemSize: number;
+          fortranOrder?: boolean;
+        })
+      : null;
+  if (layout && !layout.fortranOrder && wasm.npy_convert) {
     const count = layout.shape.reduce((product, size) => product * size, 1);
     const values = new Float32Array(count);
     const perChunk = Math.max(1, Math.floor(NPY_CHUNK_BYTES / layout.itemSize));
