@@ -3064,6 +3064,66 @@ function fit_correspondences(source, target) {
 exports.fit_correspondences = fit_correspondences;
 
 /**
+ * The number of points in a scan of `len` bytes, or the error
+ * [`parse_float_records`] gives for a file of that size.
+ * @param {number} len
+ * @param {number} fields
+ * @returns {number}
+ */
+function float_record_count(len, fields) {
+    const ret = wasm.float_record_count(len, fields);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] >>> 0;
+}
+exports.float_record_count = float_record_count;
+
+/**
+ * One piece of a scan (whole records, the first being point `first`) into
+ * the caller's arrays: the same values and errors as [`parse_float_records`]
+ * without the file or the decoded cloud in wasm memory, which never
+ * shrinks. `ring` is ignored for 4-field records; `bounds` (`min xyz,
+ * max xyz`) is widened.
+ * @param {Uint8Array | number[]} data
+ * @param {number} fields
+ * @param {number} first
+ * @param {Float32Array} positions
+ * @param {Float32Array} intensity
+ * @param {Float32Array} ring
+ * @param {Float32Array} bounds
+ */
+function float_records_into(data, fields, first, positions, intensity, ring, bounds) {
+    const val6 = +fields;
+    const val7 = +first;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF32ToWasm0(intensity, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArrayF32ToWasm0(ring, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArrayF32ToWasm0(bounds, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.float_records_into(ptr0, len0, val6, val7, ptr1, len1, positions, ptr2, len2, intensity, ptr3, len3, ring, ptr4, len4, bounds);
+    if (ret[1]) {
+        throw takeFromExternrefTable0(ret[0]);
+    }
+}
+exports.float_records_into = float_records_into;
+
+/**
  * ICP refinement alone, from `settings.initial` (identity when absent).
  * @param {Float32Array | number[]} source
  * @param {Float32Array | number[]} target

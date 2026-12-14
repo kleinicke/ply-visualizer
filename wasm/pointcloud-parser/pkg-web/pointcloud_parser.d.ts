@@ -738,6 +738,21 @@ export function extract_isosurface(samples: Float32Array | number[], sizes: Uint
 export function fit_correspondences(source: Float32Array | number[], target: Float32Array | number[]): RegistrationResult | undefined;
 
 /**
+ * The number of points in a scan of `len` bytes, or the error
+ * [`parse_float_records`] gives for a file of that size.
+ */
+export function float_record_count(len: number, fields: number): number;
+
+/**
+ * One piece of a scan (whole records, the first being point `first`) into
+ * the caller's arrays: the same values and errors as [`parse_float_records`]
+ * without the file or the decoded cloud in wasm memory, which never
+ * shrinks. `ring` is ignored for 4-field records; `bounds` (`min xyz,
+ * max xyz`) is widened.
+ */
+export function float_records_into(data: Uint8Array | number[], fields: number, first: number, positions: Float32Array, intensity: Float32Array, ring: Float32Array, bounds: Float32Array): void;
+
+/**
  * ICP refinement alone, from `settings.initial` (identity when absent).
  */
 export function icp_refine(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;
@@ -1127,6 +1142,8 @@ export interface InitOutput {
     readonly export_inspection_ply: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number];
     readonly extract_isosurface: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly fit_correspondences: (a: number, b: number, c: number, d: number) => number;
+    readonly float_record_count: (a: number, b: number) => [number, number, number];
+    readonly float_records_into: (a: number, b: number, c: number, d: number, e: number, f: number, g: any, h: number, i: number, j: any, k: number, l: number, m: any, n: number, o: number, p: any) => [number, number];
     readonly icp_refine: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly inspection_fingerprint: (a: number, b: number) => [number, number];
     readonly isosurfacemesh_step: (a: number) => [number, number];

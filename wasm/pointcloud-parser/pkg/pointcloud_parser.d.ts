@@ -738,6 +738,21 @@ export function extract_isosurface(samples: Float32Array | number[], sizes: Uint
 export function fit_correspondences(source: Float32Array | number[], target: Float32Array | number[]): RegistrationResult | undefined;
 
 /**
+ * The number of points in a scan of `len` bytes, or the error
+ * [`parse_float_records`] gives for a file of that size.
+ */
+export function float_record_count(len: number, fields: number): number;
+
+/**
+ * One piece of a scan (whole records, the first being point `first`) into
+ * the caller's arrays: the same values and errors as [`parse_float_records`]
+ * without the file or the decoded cloud in wasm memory, which never
+ * shrinks. `ring` is ignored for 4-field records; `bounds` (`min xyz,
+ * max xyz`) is widened.
+ */
+export function float_records_into(data: Uint8Array | number[], fields: number, first: number, positions: Float32Array, intensity: Float32Array, ring: Float32Array, bounds: Float32Array): void;
+
+/**
  * ICP refinement alone, from `settings.initial` (identity when absent).
  */
 export function icp_refine(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;

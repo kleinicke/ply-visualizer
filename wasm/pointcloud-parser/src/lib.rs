@@ -29,7 +29,7 @@ mod text_table;
 pub use text_table::parse_text_table;
 mod e57_fast;
 mod float_records;
-pub use float_records::parse_float_records;
+pub use float_records::{float_record_count, float_records_into, parse_float_records};
 mod gltf;
 mod lidar;
 pub use gltf::parse_gltf;
