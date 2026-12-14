@@ -324,6 +324,7 @@ export class WebPointCloudEditorProvider
           type: 'mtlData',
           fileIndex: message.fileIndex,
           entryId: message.entryId,
+          fileName: selected[0].path.split('/').pop(),
           data: {
             materials: Object.fromEntries(parsed.materials),
             materialCount: parsed.materials.size,

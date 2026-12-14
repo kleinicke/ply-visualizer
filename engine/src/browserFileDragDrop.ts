@@ -1,5 +1,6 @@
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
+import { MtlParser } from './parsers/mtlParser';
 import {
   saveBrowserCameraConvention,
   saveBrowserDefaultDepthSettings,
@@ -58,6 +59,7 @@ export interface BrowserFileDragDropHost {
   showImmediateLoading(message: any): void;
   showError(message: string): void;
   removeFileByIndex(fileIndex: number): void;
+  deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
   promptForCameraParameters(fileName: string): Promise<CameraParams | null>;
   /** The depth worker, shared with images opened in VS Code. */
@@ -98,6 +100,68 @@ export function initializeBrowserFileHandler(host: BrowserFileDragDropHost): voi
   );
 }
 
+const FILE_REQUEST_ACCEPT: Record<string, string> = {
+  loadMtl: '.mtl',
+  selectColorImage: 'image/*,.tif,.tiff,.exr,.pfm,.npy',
+  selectCalibrationFile: '',
+};
+
+/** Resolves with the picked file, or null when the picker is dismissed. */
+function pickLocalFile(accept: string): Promise<File | null> {
+  return new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    if (accept) {
+      input.accept = accept;
+    }
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
+    input.addEventListener('cancel', () => resolve(null), { once: true });
+    input.click();
+  });
+}
+
+/**
+ * The extension answers "Load MTL", "Select color image" and "Load calibration
+ * file" with its own file dialog. Browser hosts (website, JetBrains) use the
+ * browser picker and hand the viewer the same replies.
+ */
+async function answerFileRequest(host: BrowserFileDragDropHost, message: any): Promise<void> {
+  const file = await pickLocalFile(FILE_REQUEST_ACCEPT[message.type] ?? '');
+  if (!file) {
+    return;
+  }
+  const common = { fileIndex: message.fileIndex, entryId: message.entryId, fileName: file.name };
+  let reply: Record<string, unknown>;
+  try {
+    if (message.type === 'loadMtl') {
+      const parsed = await new MtlParser().parse(new Uint8Array(await file.arrayBuffer()));
+      reply = {
+        type: 'mtlData',
+        ...common,
+        data: {
+          materials: Object.fromEntries(parsed.materials),
+          materialCount: parsed.materials.size,
+        },
+      };
+    } else if (message.type === 'selectColorImage') {
+      reply = {
+        type: 'colorImageData',
+        ...common,
+        data: await file.arrayBuffer(),
+        mimeType: file.type || undefined,
+      };
+    } else {
+      reply = { type: 'calibrationFileSelected', ...common, content: await file.text() };
+    }
+  } catch (error) {
+    host.showError(
+      `Could not read ${file.name}: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return;
+  }
+  await host.deliverBrowserFileReply(reply);
+}
+
 export function handleBrowserMessage(host: BrowserFileDragDropHost, message: any): void {
   if (!host.browserFileHandler) {
     console.error('🌐 Browser file handler not initialized');
@@ -127,6 +191,12 @@ export function handleBrowserMessage(host: BrowserFileDragDropHost, message: any
 
     case 'saveCameraConvention':
       saveBrowserCameraConvention(message.convention);
+      break;
+
+    case 'loadMtl':
+    case 'selectColorImage':
+    case 'selectCalibrationFile':
+      void answerFileRequest(host, message);
       break;
 
     default:

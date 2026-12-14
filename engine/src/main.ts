@@ -3547,6 +3547,25 @@ export class PointCloudVisualizer {
     this.splatMode.autoEnablePending();
   }
 
+  /**
+   * Browser hosts answer the viewer's file requests in-page. The reply names
+   * its entry, which may have moved or closed while the picker was open.
+   */
+  async deliverBrowserFileReply(message: any): Promise<void> {
+    const fileIndex = this.fileEntries.indexOf(message.entryId);
+    if (fileIndex < 0) {
+      return;
+    }
+    const reply = { ...message, fileIndex };
+    if (reply.type === 'mtlData') {
+      this.handleMtlData(reply);
+    } else if (reply.type === 'colorImageData') {
+      await this.handleColorImageData(reply);
+    } else if (reply.type === 'calibrationFileSelected') {
+      this.handleCalibrationFileSelected(reply);
+    }
+  }
+
   removeFileByIndex(fileIndex: number): void {
     registrationFeature.endSession(this);
     const removed = this.fileEntries.removeAt(fileIndex);
