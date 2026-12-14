@@ -8,7 +8,7 @@
     "crates/image-decoders/examples/lif_survey.rs": "6849006a606ff2fd8d6e18d755c9ff018175b4837ee35117bb93cead82f1111a",
     "crates/image-decoders/examples/nd2_plane.rs": "cf33e4323219f90c4ed42b22a0ad14325691503b57f3beb6903295ec50293d9f",
     "crates/image-decoders/examples/nd2_survey.rs": "8f91b64935344a4d57a227cf4f861dd7ee217d57fb82f113cf8b76beb44d09fa",
-    "crates/image-decoders/src/demosaic.rs": "050cdc69cb333288621c2d68a22234d8be9643d6af0b831e94be9dc7d4bb2d78",
+    "crates/image-decoders/src/demosaic.rs": "cfb641da92ed38106b9d0f0d7e94d5a365340663f783e3a7986cc5e98c0b1073",
     "crates/image-decoders/src/formats/compression.rs": "bc6013b9e50d57fe2e5e582fa073d0ce7bbb02268a3ebe926580ac1a8c1f7a44",
     "crates/image-decoders/src/formats/czi.rs": "f901617a216fce802a6be2a121b65c78fcd1ec960cda44a804902df325bf2fba",
     "crates/image-decoders/src/formats/dicom.rs": "64ea8e20f6a7e74f0316acb2d3fd9fc0aa4bb9b683636599c46acca4c2fbca74",
@@ -140,8 +140,8 @@
     "wasm/tiff-decoder/src/lib.rs": "65dfed711980dc5016d65cd5c6ee77d45568f2d71c12502f436931f72dc3c33e"
   },
   "outputs": {
-    "engine/media/wasm/tiff_wasm.js": "9a23d2e53a7899896d3438edb4e06336c471265ebe9b339dd00fe2f9974718a2",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "1f403f93eb0ecd082fadb846718eac27fea1b47edbc0dd2a57b0e7f3ce825834",
+    "engine/media/wasm/tiff_wasm.js": "9dffa09e28a6dbd955a0ddaef80ed28c7cecf7ffe9b2a3cad58aa93fd60eb1e9",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "5b9e4455fdd09a91fa1b1acf32362672280d28c83add84f3d7a0e775ed0ca34e",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "2cfb5a613f1fb79138b48cdacdbf39af2911bbcd5ef512ba0827e661390b942f",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "156eb12212b02997a5d9a108483002fd2cac54040a8a06aa5daa3d268b076c85",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "99e0ecfe74c01d73491f0f7142d87b7c4c03b8d04243dad6785d1e19cd5c1d88",
