@@ -281,6 +281,11 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
     }
 
     let mut start = end + b"end_header".len();
+    // Some writers pad header lines; spaces and tabs before the newline are
+    // still part of the header.
+    while matches!(data.get(start), Some(b' ' | b'\t')) {
+        start += 1;
+    }
     // Consume exactly the line ending that terminates `end_header`. Binary
     // payload bytes are arbitrary: the first byte of a valid float may itself
     // be 0x0a or 0x0d, so skipping all newline-looking bytes corrupts the
@@ -763,7 +768,7 @@ pub fn parse_ply_native(data: &[u8]) -> Result<(u32, u32), String> {
     parse_ply_inner(data).map(|r| (r.vertex_count, r.face_count))
 }
 
-fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
+pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     let header = parse_header(data)?;
     let vertex_element = header
         .elements
@@ -799,7 +804,13 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     sink.full_scale_colors = Vec::new();
 
     let actual = sink.positions.len() / 3;
-    if actual == vertex_count && !faces.colors.is_empty() && !sink.plan.has_colors {
+    // Strips carry no colour, so a file with both has fewer colours than
+    // faces and keeps vertex colour.
+    if actual == vertex_count
+        && !faces.colors.is_empty()
+        && faces.colors.len() == faces.sizes.len() * 3
+        && !sink.plan.has_colors
+    {
         split_vertices_by_face_color(&mut sink, &mut faces);
     }
     let Faces {
@@ -811,6 +822,12 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         return Err(format!(
             "PLY vertex data is truncated: header declares {vertex_count} vertices, but only {actual} complete records are present"
         ));
+    }
+    // PCL and Open3D write an organised cloud's invalid range pixels as NaN
+    // vertices. A point cloud drops them, as PCD does; a mesh cannot, because
+    // its faces index the vertices by position.
+    if face_sizes.is_empty() {
+        drop_non_finite_vertices(&mut sink);
     }
     if let Some((index, _)) = sink
         .positions
@@ -851,6 +868,47 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         max,
         metadata,
     })
+}
+
+/// Removes every vertex with a non-finite coordinate from all per-vertex
+/// buffers, keeping the rest in order, and recomputes the bounds from what is
+/// left. Nothing moves when every vertex is finite.
+fn drop_non_finite_vertices(sink: &mut VertexSink) {
+    let count = sink.positions.len() / 3;
+    let finite = |i: usize| {
+        sink.positions[i * 3..i * 3 + 3]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    let Some(first) = (0..count).find(|&i| !finite(i)) else {
+        return;
+    };
+    let keep: Vec<bool> = (0..count).map(finite).collect();
+    fn compact<T: Copy>(values: &mut Vec<T>, width: usize, keep: &[bool], first: usize) {
+        if values.len() != keep.len() * width {
+            return;
+        }
+        let mut write = first;
+        for read in first..keep.len() {
+            if keep[read] {
+                values.copy_within(read * width..read * width + width, write * width);
+                write += 1;
+            }
+        }
+        values.truncate(write * width);
+    }
+    compact(&mut sink.positions, 3, &keep, first);
+    compact(&mut sink.colors, 3, &keep, first);
+    compact(&mut sink.normals, 3, &keep, first);
+    compact(&mut sink.intensity, 1, &keep, first);
+    for scalar in &mut sink.scalars {
+        compact(scalar, 1, &keep, first);
+    }
+    sink.min = [f32::INFINITY; 3];
+    sink.max = [f32::NEG_INFINITY; 3];
+    for xyz in sink.positions.chunks_exact(3) {
+        widen(&mut sink.min, &mut sink.max, [xyz[0], xyz[1], xyz[2]]);
+    }
 }
 
 /// Gives faces their own colour the only way a vertex-coloured mesh can: a
@@ -985,7 +1043,7 @@ impl PlyVertexStream {
                 .elements
                 .iter()
                 .skip(1)
-                .any(|element| element.name == "face" && element.count > 0)
+                .any(|element| is_face_element(&element.name) && element.count > 0)
         {
             return None;
         }
@@ -1220,7 +1278,8 @@ fn read_ascii_body(
                     }
                 }
                 sink.push(&values);
-            } else if element.name == "face" {
+            } else if is_face_element(&element.name) {
+                faces.strips = element.name == "tristrips";
                 read_ascii_face(&line, element, face_color, faces);
             }
         }
@@ -1235,6 +1294,14 @@ struct Faces {
     indices: Vec<u32>,
     sizes: Vec<u32>,
     colors: Vec<u8>,
+    /// Whether the element being read is `tristrips`, whose index lists are
+    /// triangle strips rather than polygons.
+    strips: bool,
+}
+
+/// Whether an element holds polygons the viewer draws.
+fn is_face_element(name: &str) -> bool {
+    name == "face" || name == "tristrips"
 }
 
 /// Which colour channel a face property is, if any.
@@ -1261,6 +1328,31 @@ fn face_color_scale(element: &Element) -> Option<bool> {
 }
 
 impl Faces {
+    /// Adds the triangles of one strip, as the Stanford `tristrips` element
+    /// stores them: each index after the first two closes a triangle with the
+    /// two before it, every other triangle has its winding flipped so they all
+    /// face the same way, and -1 starts a new strip. Degenerate triangles
+    /// (which stitch strips together) are skipped but still flip the winding.
+    fn push_strip(&mut self, values: impl Iterator<Item = f64>) {
+        let (mut a, mut b): (Option<u32>, Option<u32>) = (None, None);
+        let mut odd = false;
+        for value in values {
+            if value < 0.0 {
+                (a, b, odd) = (None, None, false);
+                continue;
+            }
+            let c = value as u32;
+            if let (Some(x), Some(y)) = (a, b) {
+                if x != y && y != c && x != c {
+                    self.sizes.push(3);
+                    self.indices.extend(if odd { [y, x, c] } else { [x, y, c] });
+                }
+                odd = !odd;
+            }
+            (a, b) = (b, Some(c));
+        }
+    }
+
     /// Records the colour of the polygon just pushed.
     fn push_color(&mut self, rgb: [f64; 3], unit: bool) {
         self.colors.extend(rgb.map(|v| {
@@ -1286,7 +1378,11 @@ fn read_ascii_face(line: &[f64], element: &Element, color: Option<bool>, faces: 
             Property::List { name, .. } => {
                 let n = first.max(0.0) as usize;
                 let take = n.min(line.len() - at);
-                if (name == "vertex_indices" || name == "vertex_index") && take >= 3 && !pushed {
+                let is_vertex_list = name == "vertex_indices" || name == "vertex_index";
+                if is_vertex_list && faces.strips && !pushed {
+                    faces.push_strip(line[at..at + take].iter().copied());
+                    pushed = true;
+                } else if is_vertex_list && take >= 3 && !pushed {
                     faces.sizes.push(take as u32);
                     faces
                         .indices
@@ -1526,8 +1622,9 @@ fn read_binary_body(
                     }
                 }
             }
-        } else if element.name == "face" {
-            let color = face_color_scale(element);
+        } else if is_face_element(&element.name) {
+            faces.strips = element.name == "tristrips";
+            let color = face_color_scale(element).filter(|_| !faces.strips);
             for _ in 0..element.count {
                 if !read_face_record(data, &mut pos, element, little, color, faces) {
                     return Err(format!(
@@ -1907,7 +2004,15 @@ fn read_face_record(
                     return false;
                 }
                 let is_vertex_list = name == "vertex_indices" || name == "vertex_index";
-                if is_vertex_list && n >= 3 && !pushed {
+                if is_vertex_list && faces.strips && !pushed {
+                    let size = index_ty.size();
+                    let start = *pos;
+                    faces.push_strip(
+                        (0..n).map(|k| read_scalar(data, start + k * size, *index_ty, little)),
+                    );
+                    *pos += n * size;
+                    pushed = true;
+                } else if is_vertex_list && n >= 3 && !pushed {
                     faces.sizes.push(n as u32);
                     for _ in 0..n {
                         faces
@@ -2340,5 +2445,52 @@ mod tests {
         assert_eq!(from_fast.colors, from_generic.colors);
         assert_eq!(from_fast.bbox(), from_generic.bbox());
         assert_eq!(from_generic.take_scalar_at(0), vec![0.5, 1.5]);
+    }
+
+    #[test]
+    fn tristrips_become_triangles_with_alternating_winding() {
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nelement tristrips 1\nproperty list int int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n2 2 0\n8 0 1 2 3 -1 2 3 4\n";
+        let mut parsed = parse_ply_inner(ascii).unwrap();
+        assert_eq!(parsed.face_count, 3);
+        assert_eq!(parsed.take_face_sizes(), vec![3, 3, 3]);
+        assert_eq!(parsed.take_face_indices(), vec![0, 1, 2, 2, 1, 3, 2, 3, 4]);
+
+        let mut binary = b"ply\nformat binary_big_endian 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement tristrips 1\nproperty list uchar int vertex_indices\nend_header\n".to_vec();
+        for value in [0f32, 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.] {
+            binary.extend(value.to_be_bytes());
+        }
+        // A repeated index stitches strips: its degenerate triangles are
+        // skipped but still count towards the winding.
+        binary.push(6);
+        for index in [0i32, 1, 2, 2, 2, 3] {
+            binary.extend(index.to_be_bytes());
+        }
+        let mut parsed = parse_ply_inner(&binary).unwrap();
+        assert_eq!(parsed.take_face_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn padded_end_header_line_is_accepted() {
+        let data = b"ply \nformat ascii 1.0 \nelement vertex 1 \nproperty float x\nproperty float y\nproperty float z\nend_header \t\r\n1 2 3\n";
+        let mut parsed = parse_ply_inner(data).unwrap();
+        assert_eq!(parsed.take_positions(), vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn non_finite_points_are_dropped_from_clouds_but_not_meshes() {
+        let cloud = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float quality\nend_header\nnan nan nan 1 1 1 1\n1 2 3 10 20 30 2\n4 inf 6 40 50 60 3\n-1 5 9 70 80 90 4\n";
+        let mut parsed = parse_ply_inner(cloud).unwrap();
+        assert_eq!(parsed.vertex_count, 2);
+        assert_eq!(parsed.bbox(), vec![-1.0, 2.0, 3.0, 1.0, 5.0, 9.0]);
+        assert_eq!(parsed.take_positions(), vec![1.0, 2.0, 3.0, -1.0, 5.0, 9.0]);
+        assert_eq!(parsed.take_colors(), vec![10, 20, 30, 70, 80, 90]);
+        assert_eq!(parsed.take_scalar_at(0), vec![2.0, 4.0]);
+
+        let mesh = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\nnan 0 0\n1 1 0\n3 0 1 2\n";
+        let error = parse_ply_inner(mesh).err().unwrap();
+        assert!(
+            error.contains("non-finite x/y/z coordinate at vertex 2"),
+            "{error}"
+        );
     }
 }

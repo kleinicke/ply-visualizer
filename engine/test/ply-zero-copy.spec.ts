@@ -215,8 +215,28 @@ test('a binary point cloud decoded while it streams equals the whole-file parse'
     } catch (error) {
       truncated = String(error);
     }
-    return { streamed, whole, posted, truncated };
+    // NaN vertices (invalid range pixels from PCL or Open3D), the first and
+    // last among them, are dropped by every path alike.
+    const nanBytes = bytes.slice();
+    const nanView = new DataView(nanBytes.buffer);
+    for (const i of [0, 4_321, 150_000, vertices - 1]) {
+      nanView.setFloat32(header.length + i * stride + 4, Number.NaN, true);
+    }
+    const nanStreamedRaw = await parsePlyFromResponse(respond(nanBytes));
+    const nan = {
+      streamed: shape(nanStreamedRaw),
+      whole: shape(await parsePlyWasm(nanBytes)),
+      posted: shape(await parsePlyBytes(nanBytes)),
+      box: [0, 1, 3, 4].map(axis => (nanStreamedRaw.positionBox as Float32Array)[axis]),
+    };
+    return { streamed, whole, posted, truncated, nan };
   });
+
+  expect(outcome.nan.streamed).toEqual(outcome.nan.whole);
+  expect(outcome.nan.posted).toEqual(outcome.nan.whole);
+  expect(outcome.nan.whole.vertexCount).toBe(300_000 - 4);
+  // x runs 0, 0.5, ...; y is -i. Both ends were dropped.
+  expect(outcome.nan.box).toEqual([0.5, -(300_000 - 2), (300_000 - 2) * 0.5, -1]);
 
   expect(outcome.streamed).toEqual(outcome.whole);
   expect(outcome.posted).toEqual(outcome.whole);
@@ -227,7 +247,7 @@ test('a binary point cloud decoded while it streams equals the whole-file parse'
 
 test.describe('Fetching a binary PLY as parallel byte ranges', () => {
   // Every attribute the decoder copies, enough vertices for several scratch
-  // buffers per range, and one bad vertex deep inside the third range.
+  // buffers per range, and one NaN vertex deep inside the third range.
   const vertices = 300_000;
   const badVertex = 200_123;
   const header = Buffer.from(
@@ -261,7 +281,7 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
   const good = build(false);
   const bad = build(true);
 
-  test('ranges decode to the whole-file result, and bad input is refused', async ({ page }) => {
+  test('ranges decode to the whole-file result, NaN vertices included', async ({ page }) => {
     // The webview's resource service answers ranges with 206; the test server
     // does not, so the ranged routes are served here.
     for (const [route, file] of [
@@ -324,7 +344,17 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
           whole,
           ranged,
           early,
-          bad: await failure(() => parsePlyFromRanges('/ranged-bad.ply', size, 4)),
+          // PCL and Open3D write invalid range pixels as NaN vertices: both
+          // paths drop them, keeping every attribute aligned.
+          badWhole: shape(
+            await parsePlyWasm(new Uint8Array(await (await fetch('/ranged-bad.ply')).arrayBuffer()))
+          ),
+          badRanged: shape(await parsePlyFromRanges('/ranged-bad.ply', size, 4)),
+          // The dropped vertex sits inside the cloud, so the box is unchanged.
+          boxes: [
+            Array.from((await parsePlyFromRanges('/ranged-good.ply', size, 4)).positionBox),
+            Array.from((await parsePlyFromRanges('/ranged-bad.ply', size, 4)).positionBox),
+          ],
           // The test server ignores the Range header and answers 200.
           ignored: await failure(() => parsePlyFromRanges('/ply-zero-copy.ply', size, 4)),
           // A header that disagrees with the served file is refused.
@@ -345,7 +375,10 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
     expect(outcome.early).toEqual(outcome.whole);
     expect(outcome.lying).toContain('header changed');
     expect(outcome.ranged.vertexCount).toBe(vertices);
-    expect(outcome.bad).toContain(`non-finite x/y/z coordinate at vertex ${badVertex + 1}`);
+    expect(outcome.badRanged).toEqual(outcome.badWhole);
+    expect(outcome.badRanged.vertexCount).toBe(vertices - 1);
+    expect(outcome.boxes[1]).toEqual(outcome.boxes[0]);
+    expect(outcome.boxes[1].every(Number.isFinite)).toBe(true);
     expect(outcome.ignored).toContain('not honoured');
   });
 });

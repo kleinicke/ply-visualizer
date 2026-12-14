@@ -292,6 +292,7 @@ export const parseRowSlices: ParallelRowParser = async (
           bytes,
           layout: plan.layout,
           color: plan.color,
+          skipNonFinite: plan.skipNonFinite,
           rowsHint: Math.ceil((bytes.length / Math.max(1, rowBytes)) * 1.1),
         });
       })
@@ -301,9 +302,12 @@ export const parseRowSlices: ParallelRowParser = async (
       throw new Error(failed.error ?? 'row slice failed');
     }
     const parsed = replies.reduce((sum, reply) => sum + reply.positions!.length / 3, 0);
+    // Rows dropped for a non-finite position (PLY) still count as read.
+    const skipped = replies.reduce((sum, reply) => sum + (reply.skippedRows ?? 0), 0);
     // A declared count (PLY, PCD) ends the cloud there; rows past it are
     // dropped, as the one-thread parse drops them.
-    const vertexCount = plan.expected > 0 ? Math.min(parsed, plan.expected) : parsed;
+    const vertexCount =
+      plan.expected > 0 ? Math.min(parsed, Math.max(0, plan.expected - skipped)) : parsed;
     // Taken before joining: `concat` frees each reply as it copies it.
     const replyBoxes = replies
       .filter(reply => reply.positions!.length > 0)
@@ -349,7 +353,7 @@ export const parseRowSlices: ParallelRowParser = async (
         }
       }
     }
-    return { parsedRows: parsed, positions, colors, normals, intensity, bbox };
+    return { parsedRows: parsed + skipped, positions, colors, normals, intensity, bbox };
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel row parse failed, parsing on one thread:', error);
     return null;

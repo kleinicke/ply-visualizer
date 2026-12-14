@@ -32,6 +32,7 @@ export interface TextRangeRequest {
   layout: number[];
   color: number;
   rowsHint: number;
+  skipNonFinite?: boolean;
 }
 
 /**
@@ -186,6 +187,8 @@ export interface TextRangeReply {
   normals?: Float32Array | null;
   intensity?: Float32Array | null;
   bbox?: Float32Array;
+  /** Rows dropped for a non-finite position (`skipNonFinite`). */
+  skippedRows?: number;
   part?: PcdRangePart;
   mesh?: unknown;
   plan?: string;
@@ -421,7 +424,8 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     const stream = wasm.row_stream(
       Uint8Array.from(message.layout),
       message.color,
-      Math.min(message.rowsHint, 2 ** 32 - 1)
+      Math.min(message.rowsHint, 2 ** 32 - 1),
+      message.skipNonFinite
     );
     let result: wasm.PointCloudResult;
     try {
@@ -444,6 +448,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
         normals: result.has_normals ? result.take_normals() : null,
         intensity: result.has_intensity ? result.take_intensity() : null,
         bbox: result.bbox(),
+        skippedRows: result.skipped_rows,
       };
       const transfer = [reply.positions, reply.colors, reply.normals, reply.intensity]
         .filter((array): array is Float32Array | Uint8Array => !!array)

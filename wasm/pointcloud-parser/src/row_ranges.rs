@@ -172,10 +172,13 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
         return String::new();
     };
     let codes: Vec<String> = layout.iter().map(|c| col_code(*c).to_string()).collect();
+    // PLY drops vertices with a non-finite coordinate, as `parse_ply` does;
+    // the row parser is told so through `row_stream`.
     format!(
-        "{{\"layout\":[{}],\"color\":{},\"start\":{start},\"expected\":{expected}}}",
+        "{{\"layout\":[{}],\"color\":{},\"start\":{start},\"expected\":{expected},\"skipNonFinite\":{}}}",
         codes.join(","),
-        color_code(color)
+        color_code(color),
+        format == "ply"
     )
 }
 
@@ -187,13 +190,20 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
 /// which never shrinks.
 #[wasm_bindgen]
 #[must_use]
-pub fn row_stream(layout: &[u8], color: u8, rows_hint: u32) -> StreamParser {
+pub fn row_stream(
+    layout: &[u8],
+    color: u8,
+    rows_hint: u32,
+    skip_non_finite: Option<bool>,
+) -> StreamParser {
     let layout: Vec<Col> = layout.iter().map(|code| col_from_code(*code)).collect();
     // Sized up front from the range: growing by doubling would copy the
     // buffers and briefly hold both. Unused capacity is never touched, so it
     // costs address space rather than memory.
     let rows = usize::try_from(rows_hint).unwrap_or(usize::MAX).max(1024);
-    StreamParser::with_builder(Builder::new(layout, rows, color_from_code(color)))
+    let mut builder = Builder::new(layout, rows, color_from_code(color));
+    builder.skip_nan = skip_non_finite.unwrap_or(false);
+    StreamParser::with_builder(builder)
 }
 
 /// Parse a run of whole lines (starting at a line boundary) with a layout from
@@ -319,7 +329,7 @@ mod tests {
         let p = plan(text, "xyz", "auto").unwrap();
         let mut whole = parse_row_range(text, &p.layout, p.color);
         for chunk in 1..text.len() {
-            let mut stream = row_stream(&p.layout, p.color, 0);
+            let mut stream = row_stream(&p.layout, p.color, 0, None);
             for piece in text.chunks(chunk) {
                 stream.push(piece);
             }
@@ -384,5 +394,30 @@ mod tests {
         assert!(plan(b"ply\nformat ascii 1.0\nelement vertex 1", "ply", "auto").is_none());
         assert!(plan(b"FIELDS x y z\nDATA binary\n", "pcd", "auto").is_none());
         assert!(plan(b"1 2", "xyz", "auto").is_none());
+    }
+
+    #[test]
+    fn ply_rows_drop_non_finite_vertices_on_every_path() {
+        let text = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\nnan 0 0\n4 inf 6\n7 8 9\n";
+        let json = plan_rows(text, "ply", "auto");
+        assert!(json.contains("\"skipNonFinite\":true"), "{json}");
+        assert!(plan_rows(b"1 2 3\n", "xyz", "auto").contains("\"skipNonFinite\":false"));
+        let p = plan(text, "ply", "auto").unwrap();
+        let mut stream = row_stream(&p.layout, p.color, 0, Some(true));
+        stream.push(&text[p.start..]);
+        let mut rows = stream.finish();
+        assert_eq!(rows.skipped_rows(), 2);
+        let expected = vec![1.0, 2.0, 3.0, 7.0, 8.0, 9.0];
+        assert_eq!(rows.take_positions(), expected);
+        assert_eq!(streamed(text, "ply", "auto").0, expected);
+        // Dropped rows still count towards the declared vertices: a row past
+        // them is not part of the cloud.
+        let mut longer = text.to_vec();
+        longer.extend(b"10 11 12\n");
+        assert_eq!(streamed(&longer, "ply", "auto").0, expected);
+        assert_eq!(
+            crate::ply::parse_ply_inner(text).unwrap().take_positions(),
+            expected
+        );
     }
 }

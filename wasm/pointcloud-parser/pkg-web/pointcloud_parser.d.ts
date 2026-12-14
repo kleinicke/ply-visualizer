@@ -370,6 +370,7 @@ export class PointCloudResult {
     readonly has_normals: boolean;
     readonly metadata_json: string;
     readonly scalar_field_names: string[];
+    readonly skipped_rows: number;
     readonly source_count: number;
     readonly source_rows_identity: boolean;
     readonly vertex_count: number;
@@ -994,7 +995,7 @@ export function register_pair(source: Float32Array | number[], target: Float32Ar
  * parallel workers from each copying their whole slice into wasm memory -
  * which never shrinks.
  */
-export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number): StreamParser;
+export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number, skip_non_finite?: boolean | null): StreamParser;
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
@@ -1250,6 +1251,7 @@ export interface InitOutput {
     readonly pointcloudresult_has_normals: (a: number) => number;
     readonly pointcloudresult_metadata_json: (a: number) => [number, number];
     readonly pointcloudresult_scalar_field_names: (a: number) => [number, number];
+    readonly pointcloudresult_skipped_rows: (a: number) => number;
     readonly pointcloudresult_source_count: (a: number) => number;
     readonly pointcloudresult_source_rows_identity: (a: number) => number;
     readonly pointcloudresult_take_colors: (a: number) => [number, number];
@@ -1262,7 +1264,7 @@ export interface InitOutput {
     readonly register_pair: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly registrationresult_matrix: (a: number) => [number, number];
     readonly registrationresult_stats: (a: number) => [number, number];
-    readonly row_stream: (a: number, b: number, c: number, d: number) => number;
+    readonly row_stream: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly scalar_summary: (a: number, b: number) => [number, number];
     readonly select_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly stl_stream: (a: number, b: number, c: number) => number;

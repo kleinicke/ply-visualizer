@@ -370,6 +370,7 @@ export class PointCloudResult {
     readonly has_normals: boolean;
     readonly metadata_json: string;
     readonly scalar_field_names: string[];
+    readonly skipped_rows: number;
     readonly source_count: number;
     readonly source_rows_identity: boolean;
     readonly vertex_count: number;
@@ -994,7 +995,7 @@ export function register_pair(source: Float32Array | number[], target: Float32Ar
  * parallel workers from each copying their whole slice into wasm memory -
  * which never shrinks.
  */
-export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number): StreamParser;
+export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number, skip_non_finite?: boolean | null): StreamParser;
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.

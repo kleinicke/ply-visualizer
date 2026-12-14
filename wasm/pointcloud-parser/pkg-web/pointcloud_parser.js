@@ -1600,6 +1600,13 @@ export class PointCloudResult {
     /**
      * @returns {number}
      */
+    get skipped_rows() {
+        const ret = wasm.pointcloudresult_skipped_rows(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
     get source_count() {
         const ret = wasm.pointcloudresult_source_count(this.__wbg_ptr);
         return ret >>> 0;
@@ -3921,14 +3928,15 @@ export function register_pair(source, target, settings_json) {
  * @param {Uint8Array | number[]} layout
  * @param {number} color
  * @param {number} rows_hint
+ * @param {boolean | null} [skip_non_finite]
  * @returns {StreamParser}
  */
-export function row_stream(layout, color, rows_hint) {
+export function row_stream(layout, color, rows_hint, skip_non_finite) {
     const val2 = +color;
     const val3 = +rows_hint;
     const ptr0 = passArray8ToWasm0(layout, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.row_stream(ptr0, len0, val2, val3);
+    const ret = wasm.row_stream(ptr0, len0, val2, val3, isLikeNone(skip_non_finite) ? 0xFFFFFF : skip_non_finite ? 1 : 0);
     return StreamParser.__wrap(ret);
 }
 
@@ -4273,6 +4281,10 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function isLikeNone(x) {
+    return x === undefined || x === null;
 }
 
 function passArray16ToWasm0(arg, malloc) {

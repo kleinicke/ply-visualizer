@@ -85,6 +85,7 @@ pub(crate) fn decode(data: &[u8], fields: usize) -> Result<PointCloudResult, Str
         max,
         metadata: String::new(),
         scalars,
+        skipped_rows: 0,
     })
 }
 

@@ -87,10 +87,17 @@ pub struct PointCloudResult {
     /// none, so JS can treat it as optional.
     metadata: String,
     scalars: Vec<(String, Vec<f32>)>,
+    /// Rows dropped for a non-finite position by a row parser that skips
+    /// them (PLY), so a caller can still check the declared row count.
+    skipped_rows: u32,
 }
 
 #[wasm_bindgen]
 impl PointCloudResult {
+    #[wasm_bindgen(getter)]
+    pub fn skipped_rows(&self) -> u32 {
+        self.skipped_rows
+    }
     #[wasm_bindgen(getter)]
     pub fn source_count(&self) -> u32 {
         self.source_count
@@ -316,9 +323,12 @@ struct Builder {
     max: [f32; 3],
     color_mode: ColorMode,
     /// PCL marks an invalid range pixel with NaN coordinates rather than
-    /// omitting the point, so PCD drops those rows instead of carrying a NaN
-    /// into the geometry. The text formats have no such convention.
+    /// omitting the point, so PCD and PLY (which PCL and Open3D also write)
+    /// drop those rows instead of carrying a NaN into the geometry. The other
+    /// text formats have no such convention.
     skip_nan: bool,
+    /// Rows `skip_nan` dropped.
+    skipped: u32,
     metadata: String,
 }
 
@@ -359,6 +369,7 @@ impl Builder {
             max: [f32::NEG_INFINITY; 3],
             color_mode,
             skip_nan: false,
+            skipped: 0,
             metadata: String::new(),
         }
     }
@@ -396,6 +407,7 @@ impl Builder {
             }
         }
         if self.skip_nan && (!x.is_finite() || !y.is_finite() || !z.is_finite()) {
+            self.skipped += 1;
             return;
         }
         self.positions.push(x);
@@ -479,6 +491,7 @@ impl Builder {
             max: self.max,
             metadata: self.metadata,
             scalars: Vec::new(),
+            skipped_rows: self.skipped,
         }
     }
 }
@@ -1350,6 +1363,7 @@ impl PcdPointSink {
             max: self.max,
             metadata: String::new(),
             scalars: self.scalars,
+            skipped_rows: 0,
         }
     }
 }
@@ -1480,6 +1494,7 @@ fn pcd_binary_fast(
         max,
         metadata: String::new(),
         scalars: Vec::new(),
+        skipped_rows: 0,
     })
 }
 
@@ -2002,7 +2017,10 @@ impl StreamParser {
                 HeaderState::Reject => self.error = true,
                 HeaderState::Ready(layout, count, data_start, color_mode) => {
                     self.expected = count;
-                    self.builder = Some(Builder::new(layout, count.max(1024), color_mode));
+                    let mut builder = Builder::new(layout, count.max(1024), color_mode);
+                    // PLY drops non-finite vertices, as `parse_ply` does.
+                    builder.skip_nan = self.format == 1;
+                    self.builder = Some(builder);
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
                     self.process_data(&buf[data_start..]);
@@ -2097,7 +2115,8 @@ impl StreamParser {
         }
         let expected = self.expected;
         if let Some(b) = self.builder.as_mut() {
-            if expected > 0 && b.count() >= expected {
+            // Dropped non-finite rows (PLY) were still declared rows.
+            if expected > 0 && b.count() + b.skipped as usize >= expected {
                 return;
             }
             b.push_row(&vals, n);

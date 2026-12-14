@@ -193,6 +193,11 @@ export class PlyParser {
     // Calculate binary data start position
     const headerEndPos = headerEndIndex + 'end_header'.length;
     let dataStartPos = headerEndPos;
+    // Some writers pad header lines; spaces and tabs before the newline are
+    // still part of the header.
+    while (data[dataStartPos] === 32 || data[dataStartPos] === 9) {
+      dataStartPos++;
+    }
     if (data[dataStartPos] === 13) {
       dataStartPos++;
       if (data[dataStartPos] === 10) {

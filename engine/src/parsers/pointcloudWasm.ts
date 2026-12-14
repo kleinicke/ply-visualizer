@@ -133,7 +133,12 @@ interface PointcloudWasm {
   pcd_ascii_plan?(head: Uint8Array): string;
   /** See `parseRowsInChunks`. */
   plan_rows?(head: Uint8Array, format: string, colorMode: string): string;
-  row_stream?(layout: Uint8Array, color: number, rowsHint: number): RawRowStream;
+  row_stream?(
+    layout: Uint8Array,
+    color: number,
+    rowsHint: number,
+    skipNonFinite?: boolean
+  ): RawRowStream;
   parse_ply(data: Uint8Array): RawPlyResult;
   /** Parses a file already written into wasm memory - see `parsePlyFromResponse`. */
   parse_ply_at(ptr: number, len: number): RawPlyResult;
@@ -259,11 +264,13 @@ export interface RowPlan {
   start: number;
   /** Declared point count (PLY, PCD); 0 when the format has none. */
   expected: number;
+  /** Drop rows with a non-finite position (PLY), counting them as read. */
+  skipNonFinite?: boolean;
 }
 
 /** Rows parsed in slices and joined in file order, cut to `plan.expected`. */
 export interface RowsOutput {
-  /** Rows parsed before the cut to the declared count. */
+  /** Rows read before the cut to the declared count, dropped ones included. */
   parsedRows: number;
   positions: Float32Array;
   colors: Uint8Array | null;
@@ -481,7 +488,7 @@ async function parseAsciiPlyInParallel(
     return null;
   }
   return {
-    vertexCount: plan.expected,
+    vertexCount: rows.positions.length / 3,
     faceCount: 0,
     positionsArray: rows.positions,
     colorsArray: rows.colors,
@@ -1073,6 +1080,58 @@ function plyStreamResult(
   };
 }
 
+/**
+ * Removes the vertices with a non-finite coordinate, as `parse_ply` does for a
+ * point cloud: PCL and Open3D write an organised cloud's invalid range pixels
+ * as NaN vertices. Only runs when a stream saw one, so ordinary files never
+ * pay for the second pass; the arrays are compacted in place and trimmed.
+ */
+function dropNonFiniteVertices(
+  out: PlyOutputs,
+  count: number
+): { out: PlyOutputs; count: number; box: Float32Array } {
+  const { positions, colors, normals, intensity, scalars } = out;
+  const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  let kept = 0;
+  for (let i = 0; i < count; i++) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const z = positions[i * 3 + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      continue;
+    }
+    if (kept !== i) {
+      positions.copyWithin(kept * 3, i * 3, i * 3 + 3);
+      colors?.copyWithin(kept * 3, i * 3, i * 3 + 3);
+      normals?.copyWithin(kept * 3, i * 3, i * 3 + 3);
+      if (intensity) {
+        intensity[kept] = intensity[i];
+      }
+      for (const scalar of scalars) {
+        scalar[kept] = scalar[i];
+      }
+    }
+    box[0] = Math.min(box[0], x);
+    box[1] = Math.min(box[1], y);
+    box[2] = Math.min(box[2], z);
+    box[3] = Math.max(box[3], x);
+    box[4] = Math.max(box[4], y);
+    box[5] = Math.max(box[5], z);
+    kept++;
+  }
+  return {
+    out: {
+      positions: positions.slice(0, kept * 3),
+      colors: colors?.slice(0, kept * 3) ?? null,
+      normals: normals?.slice(0, kept * 3) ?? null,
+      intensity: intensity?.slice(0, kept) ?? null,
+      scalars: scalars.map(scalar => scalar.slice(0, kept)),
+    },
+    count: kept,
+    box,
+  };
+}
+
 /** One box around every stream's: each covers its own range of records. */
 function mergedBox(streams: RawPlyStream[]): Float32Array {
   const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
@@ -1309,14 +1368,9 @@ export async function parsePlyFromRanges(
           throw truncatedError(count, range.firstRecord + decodedCounts[index]);
         }
       });
-      // The first bad vertex in the file, wherever its range was.
-      for (let index = 0; index < ranges.length; index++) {
-        const local = streams[index].first_non_finite;
-        if (local > 0) {
-          throw new Error(
-            `PLY contains a non-finite x/y/z coordinate at vertex ${ranges[index].firstRecord + local}`
-          );
-        }
+      if (streams.some(stream => stream.first_non_finite > 0)) {
+        const kept = dropNonFiniteVertices(out, count);
+        return plyStreamResult(first, kept.out, kept.count, kept.box);
       }
       return plyStreamResult(first, out, count, mergedBox(streams));
     } finally {
@@ -1356,9 +1410,8 @@ async function streamPlyVertices(
     throw truncatedError(count, decoded);
   }
   if (stream.first_non_finite > 0) {
-    throw new Error(
-      `PLY contains a non-finite x/y/z coordinate at vertex ${stream.first_non_finite}`
-    );
+    const kept = dropNonFiniteVertices(out, count);
+    return plyStreamResult(stream, kept.out, kept.count, kept.box);
   }
   return plyStreamResult(stream, out, count, stream.bbox());
 }

@@ -414,6 +414,7 @@ impl Points {
             max,
             metadata: String::new(),
             scalars: vec![("reprojection_error".to_string(), self.errors)],
+            skipped_rows: 0,
         }
     }
 }
