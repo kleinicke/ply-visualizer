@@ -89,7 +89,7 @@ function marshalMesh(raw: RawMeshResult): WasmMesh & { metadata: Record<string, 
 export interface StlMesh extends WasmMesh {
   format: 'ascii' | 'binary';
   header: string;
-  /** Whether the file itself coloured any facet (RGB565 attribute words). */
+  /** Whether the file itself coloured any facet (VisCAM or Magics attribute words). */
   sourceHasColors: boolean;
 }
 
