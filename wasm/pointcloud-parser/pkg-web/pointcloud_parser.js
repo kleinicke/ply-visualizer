@@ -2560,20 +2560,22 @@ export function e57_images_only(data, origin_x, origin_y, origin_z, has_origin) 
 }
 
 /**
- * Plan a scan-per-worker decode of a multi-scan E57.
+ * Plan a parallel decode of an E57 across `workers`: one job per scan, and
+ * a scan larger than its share split into record ranges.
  *
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
  * @param {Uint8Array} data
+ * @param {number} workers
  * @returns {string}
  */
-export function e57_scan_plan(data) {
+export function e57_scan_plan(data, workers) {
     let deferred3_0;
     let deferred3_1;
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.e57_scan_plan(ptr0, len0);
+        const ret = wasm.e57_scan_plan(ptr0, len0, workers);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {

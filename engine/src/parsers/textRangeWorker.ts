@@ -115,9 +115,14 @@ export interface E57PlanRequest {
   type: 'e57Plan';
   id: number;
   bytes: Uint8Array;
+  /** Workers to plan for: a scan larger than its share is split into parts. */
+  workers: number;
 }
 
-/** One E57 scan: the first page, the XML region to the end, and the scan's section. */
+/**
+ * One E57 scan, or one part of it: the first page, the XML region to the
+ * end, and the scan's section (or the part's pages).
+ */
 export interface E57ScanRequest {
   type: 'e57Scan';
   id: number;
@@ -214,7 +219,7 @@ function parsePcdRange(message: PcdRangeRequest): void {
 }
 
 function e57Plan(message: E57PlanRequest): void {
-  const plan = wasm.e57_scan_plan(message.bytes);
+  const plan = wasm.e57_scan_plan(message.bytes, message.workers);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: E57EmbeddedImage[] = [];
   if (parsed.imageCount > 0) {

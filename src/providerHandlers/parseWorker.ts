@@ -189,7 +189,7 @@ export interface E57ScanJob {
   xmlStart: number;
   bodyStart: number;
   bodyEnd: number;
-  /** `{ fileLen, xmlStart, bodyStart, scanIndex, fileName, hasOrigin }`. */
+  /** `{ fileLen, xmlStart, bodyStart, scanIndex, fileName, hasOrigin, part? }`. */
   job: string;
   /** The common origin; floats, so not in the JSON. */
   origin: [number, number, number];
@@ -236,7 +236,7 @@ interface RowWasm {
   ): { encoding: string; take_colors(): Uint8Array; free(): void };
   las_range_plan(data: Uint8Array, parts: number): string;
   parse_pcd_binary_range(head: Uint8Array, body: Uint8Array, firstRow: number): unknown;
-  e57_scan_plan(data: Uint8Array): string;
+  e57_scan_plan(data: Uint8Array, workers: number): string;
   e57_images_only(data: Uint8Array, x: number, y: number, z: number, hasOrigin: boolean): unknown;
   parse_e57_scan(
     head: Uint8Array,
@@ -450,7 +450,7 @@ function plan(wasm: RowWasm, job: PlanJob): string | E57PlanResult {
   if (job.kind === 'lasPlan') {
     return wasm.las_range_plan(job.bytes, job.parts);
   }
-  const plan = wasm.e57_scan_plan(job.bytes);
+  const plan = wasm.e57_scan_plan(job.bytes, job.parts);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: WasmE57Image[] = [];
   if (parsed.imageCount > 0) {

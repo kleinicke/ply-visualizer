@@ -22,6 +22,7 @@ export const externalFixtureSpecs = [
   'global-point-color.spec.ts',
   'global-point-size.spec.ts',
   'keyboard-shortcuts.spec.ts',
+  'lidar-e57-split.spec.ts',
   'load-colour-after-points.spec.ts',
   'mcp-app.spec.ts',
   'measurement-path.spec.ts',

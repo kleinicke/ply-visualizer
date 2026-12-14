@@ -618,12 +618,13 @@ export function dealloc(ptr: number, len: number): void;
 export function e57_images_only(data: Uint8Array, origin_x: number, origin_y: number, origin_z: number, has_origin: boolean): LidarCollectionResult;
 
 /**
- * Plan a scan-per-worker decode of a multi-scan E57.
+ * Plan a parallel decode of an E57 across `workers`: one job per scan, and
+ * a scan larger than its share split into record ranges.
  *
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
  */
-export function e57_scan_plan(data: Uint8Array): string;
+export function e57_scan_plan(data: Uint8Array, workers: number): string;
 
 export function export_inspection_ply(positions: Float32Array, colors: Uint8Array, normals: Float32Array, scalars: Float32Array, names_json: string, decoded: Uint32Array, original: Uint32Array, metadata: string): Uint8Array;
 

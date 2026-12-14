@@ -28,7 +28,7 @@ import type {
 import type { DecodedMesh, MeshKind } from './meshDecode';
 import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
-import { associateE57Images } from './lidarMarshal';
+import { associateE57Images, mergeE57Parts } from './lidarMarshal';
 import type { WasmNrrdVolume } from './volumeDecode';
 
 /** Below this much row data, one thread finishes before a pool would help. */
@@ -653,7 +653,26 @@ interface E57ScanPlan {
   origin: [number, number, number] | null;
   originScan: number | null;
   imageCount: number;
-  scans: Array<{ start: number; end: number; records: number }>;
+  scans: Array<{ start: number; end: number; records: number; parts: E57Part[] }>;
+}
+
+interface E57Job {
+  index: number;
+  part: E57Part | undefined;
+  start: number;
+  end: number;
+  records: number;
+}
+
+/** A record range of one scan, decoded on its own worker (`e57_fast::E57Part`). */
+interface E57Part {
+  packet: number;
+  start: number;
+  end: number;
+  firstRecord: number;
+  endRecord: number;
+  bits: number[];
+  values: number[];
 }
 
 /**
@@ -685,53 +704,89 @@ export async function decodeE57OnWorkers(
       type: 'e57Plan',
       id: nextId++,
       bytes: data.slice(),
+      workers: workers.length,
     }).finally(releaseWhenIdle);
     if (!planned.ok || !planned.plan) {
       throw new Error(planned.error ?? 'E57 plan failed');
     }
     const plan = JSON.parse(planned.plan) as E57ScanPlan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
-    if (plan.scans.length < 2 || points < minPoints) {
+    // One job per scan, or per part of a scan the plan split.
+    const jobs = plan.scans.flatMap((span, index): E57Job[] =>
+      span.parts.length
+        ? span.parts.map(part => ({
+            index,
+            part,
+            start: part.start,
+            end: part.end,
+            records: part.endRecord - part.firstRecord,
+          }))
+        : [{ index, part: undefined, start: span.start, end: span.end, records: span.records }]
+    );
+    if (jobs.length < 2 || points < minPoints) {
       return null;
     }
     const origin = plan.origin ?? [0, 0, 0];
-    // Largest scans first, each to the least-loaded worker.
-    const order = plan.scans.map((_, index) => index);
-    order.sort((a, b) => plan.scans[b].records - plan.scans[a].records);
+    // Largest jobs first, each to the least-loaded worker.
+    const order = jobs.map((_, at) => at);
+    order.sort((a, b) => jobs[b].records - jobs[a].records);
     const load = workers.map(() => 0);
     const xml = data.subarray(plan.xmlStart);
-    const replies = await Promise.all(
-      order.map(index => {
-        const span = plan.scans[index];
+    const replies: TextRangeReply[] = new Array(jobs.length);
+    await Promise.all(
+      order.map(at => {
+        const { index, part, start, end, records } = jobs[at];
         const target = load.indexOf(Math.min(...load));
-        load[target] += span.records;
+        load[target] += records;
         return run(workers[target], {
           type: 'e57Scan',
           id: nextId++,
           head: data.slice(0, plan.pageSize),
           xml: xml.slice(),
-          body: data.slice(span.start, span.end),
+          body: data.slice(start, end),
           job: JSON.stringify({
             fileLen: data.byteLength,
             xmlStart: plan.xmlStart,
-            bodyStart: span.start,
+            bodyStart: start,
             scanIndex: index,
             fileName,
+            // Every part of the origin's scan too: the plan's origin is its
+            // first valid point, which a later part would not see.
             hasOrigin: plan.originScan !== null && index >= plan.originScan,
+            part,
           }),
           origin: [origin[0], origin[1], origin[2]],
-        }).then(reply => ({ index, reply }));
+        }).then(reply => {
+          replies[at] = reply;
+        });
       })
     ).finally(releaseWhenIdle);
-    const failed = replies.find(({ reply }) => !reply.ok || !reply.e57);
+    const failed = replies.find(reply => !reply.ok || !reply.e57);
     if (failed) {
-      throw new Error(failed.reply.error ?? 'E57 scan failed');
+      throw new Error(failed.error ?? 'E57 scan failed');
     }
-    replies.sort((a, b) => a.index - b.index);
+    // Jobs are in scan order and, within a scan, in record order.
+    const grouped: Array<{ scans: Array<SpatialData | null>; errors: string[] }> = [];
+    for (let at = 0; at < jobs.length; at++) {
+      const { scan, errors } = replies[at].e57!;
+      if (jobs[at].part && !scan) {
+        // The crate can only decode whole scans: let the one-worker decoder.
+        throw new Error(errors[0] ?? 'E57 part failed');
+      }
+      if (at > 0 && jobs[at - 1].index === jobs[at].index) {
+        grouped.at(-1)!.scans.push(scan);
+        grouped.at(-1)!.errors.push(...errors);
+      } else {
+        grouped.push({ scans: [scan], errors: [...errors] });
+      }
+    }
+    const perScan = grouped.map(({ scans, errors }) => ({
+      scan: scans[0] ? mergeE57Parts(scans as SpatialData[]) : null,
+      errors,
+    }));
     const scans: SpatialData[] = [];
     const errors: string[] = [];
-    for (const { reply } of replies) {
-      const { scan, errors: scanErrors } = reply.e57!;
+    for (const { scan, errors: scanErrors } of perScan) {
       if (scan) {
         scans.push(scan);
         // Record errors count against one cap across the file.

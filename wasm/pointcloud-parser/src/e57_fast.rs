@@ -93,6 +93,10 @@ impl LogicalReader<'_> {
         scratch[..N].try_into().ok()
     }
 
+    fn physical(&self, logical: u64) -> u64 {
+        logical / self.data_size() * self.page_size + logical % self.data_size()
+    }
+
     fn align(&mut self) {
         self.offset = self.offset.div_ceil(4) * 4;
     }
@@ -155,7 +159,8 @@ impl Field {
 
     /// Append one packet's buffer and unpack every complete value.
     fn append(&mut self, data: &[u8]) {
-        let consumed = self.bit / 8;
+        // A part's start bit can lie past this packet's bytes.
+        let consumed = (self.bit / 8).min(self.len);
         self.bytes.copy_within(consumed..self.len, 0);
         self.len -= consumed;
         self.bit -= consumed * 8;
@@ -169,7 +174,7 @@ impl Field {
         // Drop the consumed values before adding more.
         self.values.drain(..self.head);
         self.head = 0;
-        let count = (self.len * 8 - self.bit) / self.bits;
+        let count = (self.len * 8).saturating_sub(self.bit) / self.bits;
         let (bits, start) = (self.bits, self.bit);
         // Every load below ends inside the padding.
         let bytes = &self.bytes[..self.len + PAD];
@@ -198,6 +203,16 @@ impl Field {
             }));
         }
         self.bit = start + count * bits;
+    }
+
+    /// Drop up to `count` unconsumed values; returns how many remain to drop.
+    fn skip(&mut self, count: usize) -> usize {
+        if self.constant() {
+            return 0;
+        }
+        let dropped = count.min(self.available());
+        self.head += dropped;
+        count - dropped
     }
 
     /// The crate's `RecordValue` arithmetic for the value `index` records
@@ -263,7 +278,10 @@ impl Field {
                 out.extend(raw.iter().map(|&r| self.integer(r, min) as f64));
             }
             Kind::Scaled { min, scale, offset } => {
-                out.extend(raw.iter().map(|&r| self.integer(r, min) as f64 * scale + offset));
+                out.extend(
+                    raw.iter()
+                        .map(|&r| self.integer(r, min) as f64 * scale + offset),
+                );
             }
         }
     }
@@ -417,8 +435,196 @@ fn find(pc: &PointCloud, name: &RecordName) -> Option<usize> {
     pc.prototype.iter().position(|r| &r.name == name)
 }
 
+/// Where one worker starts decoding a slice of a scan's records.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct E57Part {
+    /// Logical offset of the first data packet the worker reads.
+    pub packet: u64,
+    /// The page-aligned physical bytes `[start, end)` that hold its packets.
+    pub start: u64,
+    pub end: u64,
+    /// The records it emits, `[first_record, end_record)`.
+    pub first_record: u64,
+    pub end_record: u64,
+    /// Per field: the bit in the first packet's bytestream where its first
+    /// whole value begins, and the record that value belongs to.
+    pub bits: Vec<u64>,
+    pub values: Vec<u64>,
+}
+
+fn data_reader(pages: &dyn E57Pages, page_size: u64, file_len: u64) -> Option<LogicalReader<'_>> {
+    if page_size <= CHECKSUM_SIZE || page_size > 1024 * 1024 || !file_len.is_multiple_of(page_size)
+    {
+        return None;
+    }
+    Some(LogicalReader {
+        pages,
+        page_size,
+        page_count: file_len / page_size,
+        offset: 0,
+        verified_page: None,
+    })
+}
+
+/// Position `reader` at the scan's first data packet.
+fn seek_packets(
+    reader: &mut LogicalReader<'_>,
+    pc: &PointCloud,
+    scratch: &mut Vec<u8>,
+) -> Option<()> {
+    reader.seek_physical(pc.file_offset)?;
+    let section: [u8; 32] = reader.read_array(scratch)?;
+    let section_length = u64::from_le_bytes(section[8..16].try_into().ok()?);
+    if section[0] != 1 || section_length % 4 != 0 {
+        return None;
+    }
+    reader.seek_physical(u64::from_le_bytes(section[16..24].try_into().ok()?))
+}
+
+/// Read one data packet's header and bytestream sizes; `None` for anything
+/// `decode` would leave to the crate.
+fn packet_sizes(
+    reader: &mut LogicalReader<'_>,
+    sizes: &mut [usize],
+    scratch: &mut Vec<u8>,
+) -> Option<()> {
+    let header: [u8; 6] = reader.read_array(scratch)?;
+    // Index and ignored packets: the crate's handling is kept as is.
+    if header[0] != 1 {
+        return None;
+    }
+    let packet_length = u64::from(u16::from_le_bytes([header[2], header[3]])) + 1;
+    let streams = usize::from(u16::from_le_bytes([header[4], header[5]]));
+    if packet_length % 4 != 0 || streams == 0 || streams != sizes.len() {
+        return None;
+    }
+    for size in sizes {
+        *size = usize::from(u16::from_le_bytes(reader.read_array(scratch)?));
+    }
+    Some(())
+}
+
+/// Split `pc` into up to `parts` record ranges that workers can decode on
+/// their own with `decode`, reading only the packet headers. `None` when the
+/// scan cannot be split, or when `decode` would hand the whole scan to the
+/// crate for a reason the headers show.
+pub(crate) fn split(
+    pages: &dyn E57Pages,
+    page_size: u64,
+    file_len: u64,
+    pc: &PointCloud,
+    parts: usize,
+) -> Option<Vec<E57Part>> {
+    let records = pc.records;
+    if parts < 2 || records < parts as u64 {
+        return None;
+    }
+    let bits = pc
+        .prototype
+        .iter()
+        .map(|record| Field::new(&record.data_type).bits as u64)
+        .collect::<Vec<_>>();
+    if bits.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut reader = data_reader(pages, page_size, file_len)?;
+    let mut scratch = Vec::with_capacity(64);
+    seek_packets(&mut reader, pc, &mut scratch)?;
+
+    // Per packet: its logical start, the bytes every field had before it,
+    // and the records `decode` had emitted before it.
+    let mut starts = Vec::new();
+    let mut before: Vec<Vec<u64>> = Vec::new();
+    let mut emitted_before = Vec::new();
+    let mut total = vec![0u64; bits.len()];
+    let mut sizes = vec![0usize; bits.len()];
+    let mut emitted = 0u64;
+    while emitted < records {
+        starts.push(reader.offset);
+        before.push(total.clone());
+        emitted_before.push(emitted);
+        packet_sizes(&mut reader, &mut sizes, &mut scratch)?;
+        for (sum, &size) in total.iter_mut().zip(&sizes) {
+            *sum += size as u64;
+        }
+        reader.offset += sizes.iter().sum::<usize>() as u64;
+        reader.align();
+        let ready = total
+            .iter()
+            .zip(&bits)
+            .filter(|&(_, &b)| b != 0)
+            .map(|(&sum, &b)| sum * 8 / b)
+            .min()?;
+        let next = ready.min(records);
+        // `decode` returns `None` on a packet that completes no record.
+        if next <= emitted {
+            return None;
+        }
+        emitted = next;
+    }
+    let packets = starts.len();
+    starts.push(reader.offset);
+
+    // Split before packet `q`: the records it starts at, and the earliest
+    // packet a worker must read so every field has that record's value.
+    let mut cuts = vec![(0usize, 0u64)];
+    for i in 1..parts {
+        let target = records * i as u64 / parts as u64;
+        let Some(q) = (1..packets).find(|&q| emitted_before[q] >= target) else {
+            break;
+        };
+        if q > cuts.last()?.0 {
+            cuts.push((q, emitted_before[q]));
+        }
+    }
+    if cuts.len() < 2 {
+        return None;
+    }
+    let first_value =
+        |at: usize, field: usize| (before[at][field] * 8).div_ceil(bits[field].max(1));
+    let floor = |at: u64| at / page_size * page_size;
+    let ceil = |at: u64| at.div_ceil(page_size) * page_size;
+    let mut out = Vec::with_capacity(cuts.len());
+    for (index, &(q, first_record)) in cuts.iter().enumerate() {
+        let read_from = (0..=q).rev().find(|&at| {
+            bits.iter()
+                .enumerate()
+                .all(|(field, &b)| b == 0 || first_value(at, field) <= first_record)
+        })?;
+        let (end_packet, end_record) = cuts.get(index + 1).map_or((packets, records), |&n| n);
+        out.push(E57Part {
+            packet: starts[read_from],
+            start: floor(reader.physical(starts[read_from])),
+            end: ceil(reader.physical(starts[end_packet] - 1) + 1).min(file_len),
+            first_record,
+            end_record,
+            bits: (0..bits.len())
+                .map(|field| {
+                    if bits[field] == 0 {
+                        0
+                    } else {
+                        first_value(read_from, field) * bits[field] - before[read_from][field] * 8
+                    }
+                })
+                .collect(),
+            values: (0..bits.len())
+                .map(|field| {
+                    if bits[field] == 0 {
+                        0
+                    } else {
+                        first_value(read_from, field)
+                    }
+                })
+                .collect(),
+        });
+    }
+    Some(out)
+}
+
 /// Decode `pc` into `out`. `None` means the layout or the data needs the
 /// crate's reader; `out` may then hold partial output and must be reset.
+/// With `part`, only that part's records are decoded.
 #[allow(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
@@ -431,11 +637,9 @@ pub(crate) fn decode(
     file_len: u64,
     pc: &PointCloud,
     out: &mut E57Output<'_>,
+    part: Option<&E57Part>,
 ) -> Option<()> {
-    if page_size <= CHECKSUM_SIZE || page_size > 1024 * 1024 || !file_len.is_multiple_of(page_size)
-    {
-        return None;
-    }
+    let mut reader = data_reader(pages, page_size, file_len)?;
     // Spherical coordinates go through the crate's conversion.
     if find(pc, &RecordName::SphericalRange).is_some()
         || find(pc, &RecordName::SphericalAzimuth).is_some()
@@ -529,46 +733,46 @@ pub(crate) fn decode(
         return None;
     }
 
-    let mut reader = LogicalReader {
-        pages,
-        page_size,
-        page_count: file_len / page_size,
-        offset: 0,
-        verified_page: None,
-    };
     let mut scratch = Vec::with_capacity(64 * 1024);
-    reader.seek_physical(pc.file_offset)?;
-    let section: [u8; 32] = reader.read_array(&mut scratch)?;
-    let section_length = u64::from_le_bytes(section[8..16].try_into().ok()?);
-    if section[0] != 1 || section_length % 4 != 0 {
-        return None;
-    }
-    reader.seek_physical(u64::from_le_bytes(section[16..24].try_into().ok()?))?;
-
-    let records = pc.records;
-    let mut emitted = 0u64;
+    let (mut emitted, records, mut skips) = if let Some(part) = part {
+        if part.bits.len() != fields.len()
+            || part.values.len() != fields.len()
+            || part.first_record >= part.end_record
+            || part.end_record > pc.records
+        {
+            return None;
+        }
+        reader.offset = part.packet;
+        let mut skips = Vec::with_capacity(fields.len());
+        for ((field, &bit), &value) in fields.iter_mut().zip(&part.bits).zip(&part.values) {
+            if field.constant() {
+                skips.push(0);
+                continue;
+            }
+            if value > part.first_record || bit >= field.bits as u64 {
+                return None;
+            }
+            field.bit = usize::try_from(bit).ok()?;
+            skips.push(usize::try_from(part.first_record - value).ok()?);
+        }
+        (part.first_record, part.end_record, skips)
+    } else {
+        seek_packets(&mut reader, pc, &mut scratch)?;
+        (0, pc.records, Vec::new())
+    };
     let mut cols = Columns::default();
     let mut sizes = vec![0usize; fields.len()];
     while emitted < records {
-        let header: [u8; 6] = reader.read_array(&mut scratch)?;
-        // Index and ignored packets: the crate's handling is kept as is.
-        if header[0] != 1 {
-            return None;
-        }
-        let packet_length = u64::from(u16::from_le_bytes([header[2], header[3]])) + 1;
-        let streams = usize::from(u16::from_le_bytes([header[4], header[5]]));
-        if packet_length % 4 != 0 || streams == 0 || streams != fields.len() {
-            return None;
-        }
-        for size in &mut sizes {
-            *size = usize::from(u16::from_le_bytes(reader.read_array(&mut scratch)?));
-        }
+        packet_sizes(&mut reader, &mut sizes, &mut scratch)?;
         for (field, &size) in fields.iter_mut().zip(&sizes) {
             scratch.clear();
             reader.read_into(size, &mut scratch)?;
             field.append(&scratch);
         }
         reader.align();
+        for (field, skip) in fields.iter_mut().zip(&mut skips) {
+            *skip = field.skip(*skip);
+        }
 
         let ready = fields
             .iter()
@@ -578,8 +782,12 @@ pub(crate) fn decode(
             .unwrap_or(0);
         let take = usize::try_from((records - emitted).min(ready as u64)).ok()?;
         // The crate reports a packet that completes no record as an error
-        // record; leave that behaviour to it.
+        // record; leave that behaviour to it. A part's first packets can
+        // complete none of its records (`split` checked the whole scan).
         if take == 0 {
+            if part.is_some() {
+                continue;
+            }
             return None;
         }
         let floats = |field: usize, column: &mut Vec<f64>| fields[field].column_f64(take, column);
