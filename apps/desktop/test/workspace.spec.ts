@@ -289,13 +289,16 @@ test('pinned scenes restore object appearance after another source is viewed', a
   await open(page, [cloud, fixture('testfiles/stl/test_cube_ascii.stl')]);
   const scene = page.frameLocator('iframe[title="3D engine"]');
   await expect(page.getByLabel('Point size')).toBeVisible();
-  await page.getByLabel('Point size').fill('0.05');
+  // Any non-default size proves the restore. Large points over the whole
+  // example cloud take seconds per frame in a GPU-less (software GL) browser,
+  // which blocked the page past the assertion timeout.
+  await page.getByLabel('Point size').fill('0.005');
   await page.getByLabel('Point size').press('Tab');
   await expect
     .poll(() =>
       scene.locator('body').evaluate(() => (window as any).desktopScene.snapshot().objects[0]?.size)
     )
-    .toBe(0.05);
+    .toBe(0.005);
   await page.locator('.loose button').filter({ hasText: 'test_cube_ascii.stl' }).click();
   await expect
     .poll(() =>
@@ -303,7 +306,7 @@ test('pinned scenes restore object appearance after another source is viewed', a
     )
     .toContain('cube');
   await page.locator('.tabs button').filter({ hasText: 'example-point-cloud.ply' }).click();
-  await expect(page.getByLabel('Point size')).toHaveValue('0.05');
+  await expect(page.getByLabel('Point size')).toHaveValue('0.005');
 });
 
 test('multi-page TIFF exposes page navigation and DICOM uses the scientific decoder', async ({
