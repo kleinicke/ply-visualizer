@@ -344,3 +344,74 @@ test('an oversized visible frame skips prefetch but explicit navigation still lo
     1,
   ]);
 });
+
+test('a damaged frame is reported when it is reached, not while it is prefetched', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const damaged =
+    'ply\nformat binary_little_endian 1.0\nelement vertex 2000000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n\0\0\0\0';
+  const point = (x: number) =>
+    `ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n${x} 0 0\n`;
+  // Answers every request the viewer has made, frame 1 with a damaged file.
+  const answerAll = async () => {
+    for (const request of await page.evaluate(() => (window as any).requests.splice(0))) {
+      await page.evaluate(
+        ({ request, text }) =>
+          window.postMessage(
+            {
+              type: 'sequence:file',
+              index: request.index,
+              requestId: request.requestId,
+              fileName: request.path,
+              data: new TextEncoder().encode(text),
+            },
+            '*'
+          ),
+        { request, text: request.index === 1 ? damaged : point(request.index) }
+      );
+    }
+  };
+  // Keeps answering until nothing is requested or decoding.
+  const settle = () =>
+    expect
+      .poll(async () => {
+        await answerAll();
+        return page.evaluate(
+          () => (window as any).requests.length + (window as any).visualizer.sequencePending.size
+        );
+      })
+      .toBe(0);
+  const errorText = () =>
+    page.evaluate(
+      () => (document.querySelector('#error:not(.hidden)') as HTMLElement | null)?.innerText ?? ''
+    );
+  const shown = () =>
+    page.evaluate(() => {
+      const v = (window as any).visualizer;
+      return [
+        v.sequenceIndex,
+        v.sequenceCache.get(v.sequenceIndex)?.spatial.data.positionsArray[0],
+      ];
+    });
+
+  await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    viewer.initializeSequence(['a.ply', 'b.ply', 'c.ply'], '*.ply');
+    viewer.seekSequence(0);
+  });
+  await settle();
+  expect(await shown()).toEqual([0, 0]);
+  expect(await errorText()).toBe('');
+
+  await page.evaluate(() => (window as any).visualizer.seekSequence(1));
+  await settle();
+  await expect.poll(errorText).toContain('PLY vertex data is truncated');
+  expect(await shown()).toEqual([0, 0]);
+
+  await page.evaluate(() => (window as any).visualizer.seekSequence(2));
+  await settle();
+  await expect.poll(shown).toEqual([2, 2]);
+  expect(errors).toEqual([]);
+});
