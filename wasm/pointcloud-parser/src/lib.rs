@@ -1274,25 +1274,34 @@ impl PcdPointSink {
     }
 }
 
-/// Reads the `F 4` field at `at` of a record, or 0 for a field the file lacks.
-fn pcd_f32_at(record: &[u8], at: Option<usize>) -> f32 {
-    at.map_or(0.0, |o| {
-        f32::from_le_bytes([record[o], record[o + 1], record[o + 2], record[o + 3]])
+/// Reads the `F 4` value of `row` in a field laid out as `(first byte, step
+/// between rows)`, or 0 for a field the file lacks.
+fn pcd_f32_at(block: &[u8], at: Option<(usize, usize)>, row: usize) -> f32 {
+    at.map_or(0.0, |(base, step)| {
+        let o = base + row * step;
+        f32::from_le_bytes([block[o], block[o + 1], block[o + 2], block[o + 3]])
     })
 }
 
-/// The records of `body` (whole `stride`-byte rows) decoded as
-/// [`PcdPointSink`] decodes them, for the layout nearly every binary PCD has:
-/// x/y/z, normals and intensity as `F 4`, colour as one packed rgb/rgba, and
-/// no other named field. Offsets are resolved once instead of matching every
-/// field's type for every point, and the source-row map is only built once a
-/// row is dropped: with every row kept the result says so
+/// `rows` points of `block` decoded as [`PcdPointSink`] decodes them, for the
+/// layout nearly every PCD has: x/y/z, normals and intensity as `F 4`, colour
+/// as one packed rgb/rgba, and no other named field. `locate` gives a field's
+/// first byte and the step to the same field of the next row, which covers
+/// both packed records (`DATA binary`) and columns (`binary_compressed`);
+/// every value must lie inside `block`. Offsets are resolved once instead of
+/// matching every field's type for every point, and the source-row map is
+/// only built once a row is dropped: with every row kept the result says so
 /// (`source_rows_identity`) instead of carrying an index per row. `None` for
 /// any other layout, which the general reader handles.
-fn pcd_binary_fast(body: &[u8], stride: usize, descs: &[PcdFieldDesc]) -> Option<PointCloudResult> {
+fn pcd_binary_fast(
+    block: &[u8],
+    rows: usize,
+    descs: &[PcdFieldDesc],
+    locate: impl Fn(&PcdFieldDesc) -> (usize, usize),
+) -> Option<PointCloudResult> {
     // x y z nx ny nz intensity; a later field of the same name wins, as it
     // does in `PcdPointSink::push_point`.
-    let mut at = [None::<usize>; 7];
+    let mut at = [None::<(usize, usize)>; 7];
     let mut rgb = None;
     for d in descs {
         let slot = match d.col {
@@ -1304,7 +1313,7 @@ fn pcd_binary_fast(body: &[u8], stride: usize, descs: &[PcdFieldDesc]) -> Option
             Col::Nz => 5,
             Col::Intensity => 6,
             Col::PackedRgb if d.size >= 4 => {
-                rgb = Some(d.off);
+                rgb = Some(locate(d));
                 continue;
             }
             Col::Skip if d.scalar.is_none() => continue,
@@ -1313,9 +1322,16 @@ fn pcd_binary_fast(body: &[u8], stride: usize, descs: &[PcdFieldDesc]) -> Option
         if d.ty != b'F' || d.size != 4 {
             return None;
         }
-        at[slot] = Some(d.off);
+        at[slot] = Some(locate(d));
     }
-    let rows = body.len() / stride;
+    // Every read below stays inside the block.
+    if rows > 0 {
+        for (base, step) in at.iter().flatten().chain(rgb.iter()) {
+            if base + (rows - 1) * step + 4 > block.len() {
+                return None;
+            }
+        }
+    }
     let source_count = u32::try_from(rows).ok()?;
     let has_colors = rgb.is_some();
     let has_normals = at[3].is_some() || at[4].is_some() || at[5].is_some();
@@ -1328,38 +1344,39 @@ fn pcd_binary_fast(body: &[u8], stride: usize, descs: &[PcdFieldDesc]) -> Option
     let mut dropped = false;
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
-    for (row, record) in (0u32..).zip(body.chunks_exact(stride)) {
-        let x = pcd_f32_at(record, at[0]);
-        let y = pcd_f32_at(record, at[1]);
-        let z = pcd_f32_at(record, at[2]);
+    for (index, row) in (0u32..).zip(0..rows) {
+        let x = pcd_f32_at(block, at[0], row);
+        let y = pcd_f32_at(block, at[1], row);
+        let z = pcd_f32_at(block, at[2], row);
         // PCL writes an invalid range pixel as NaN coordinates.
         if !x.is_finite() || !y.is_finite() || !z.is_finite() {
             if !dropped {
                 dropped = true;
-                source_indices = (0..row).collect();
+                source_indices = (0..index).collect();
                 source_indices.reserve(rows - source_indices.len());
             }
             continue;
         }
         if dropped {
-            source_indices.push(row);
+            source_indices.push(index);
         }
         positions.extend_from_slice(&[x, y, z]);
         min = [min[0].min(x), min[1].min(y), min[2].min(z)];
         max = [max[0].max(x), max[1].max(y), max[2].max(z)];
-        if let Some(o) = rgb {
+        if let Some((base, step)) = rgb {
             // The raw bits, as `push_point` reads them: no float round-trip.
-            colors.extend_from_slice(&[record[o + 2], record[o + 1], record[o]]);
+            let o = base + row * step;
+            colors.extend_from_slice(&[block[o + 2], block[o + 1], block[o]]);
         }
         if has_normals {
             normals.extend_from_slice(&[
-                pcd_f32_at(record, at[3]),
-                pcd_f32_at(record, at[4]),
-                pcd_f32_at(record, at[5]),
+                pcd_f32_at(block, at[3], row),
+                pcd_f32_at(block, at[4], row),
+                pcd_f32_at(block, at[5], row),
             ]);
         }
         if has_intensity {
-            intensity.push(pcd_f32_at(record, at[6]));
+            intensity.push(pcd_f32_at(block, at[6], row));
         }
     }
     let vertex_count = u32::try_from(positions.len() / 3).ok()?;
@@ -1394,7 +1411,9 @@ fn parse_pcd_binary_records(data: &[u8], header: &PcdHeader) -> Result<PointClou
     let available = data.len().saturating_sub(start) / stride;
     let n = header.vertex_count().min(available);
     if n > 0 {
-        if let Some(result) = pcd_binary_fast(&data[start..start + n * stride], stride, &descs) {
+        if let Some(result) = pcd_binary_fast(&data[start..start + n * stride], n, &descs, |d| {
+            (d.off, stride)
+        }) {
             return Ok(result);
         }
     }
@@ -1474,14 +1493,15 @@ pub fn parse_pcd_binary_range(
     }
     let (descs, stride) = pcd_field_descs(&header).map_err(|e| JsValue::from_str(&e))?;
     let rows = body.len() / stride;
-    let mut result = pcd_binary_fast(&body[..rows * stride], stride, &descs).unwrap_or_else(|| {
-        let mut sink = PcdPointSink::new(&descs, rows);
-        for row in 0..rows {
-            let base = row * stride;
-            sink.push_point(body, &descs, |d| base + d.off);
-        }
-        sink.finish()
-    });
+    let mut result = pcd_binary_fast(&body[..rows * stride], rows, &descs, |d| (d.off, stride))
+        .unwrap_or_else(|| {
+            let mut sink = PcdPointSink::new(&descs, rows);
+            for row in 0..rows {
+                let base = row * stride;
+                sink.push_point(body, &descs, |d| base + d.off);
+            }
+            sink.finish()
+        });
     // Every row kept: say so (callers expand it to `first_row..`), as
     // `parse_pcd` does, instead of an index per row.
     if result.source_indices.len() == result.source_count as usize {
@@ -1556,6 +1576,13 @@ fn parse_pcd_binary_compressed(
         return Err("binary_compressed: block shorter than the declared columns".into());
     }
 
+    let locate = |d: &PcdFieldDesc| {
+        let step = d.size * header.count_at(d.index);
+        (column_start[d.index] + d.component, step)
+    };
+    if let Some(result) = pcd_binary_fast(&block, n, &descs, locate) {
+        return Ok(result);
+    }
     let mut sink = PcdPointSink::new(&descs, n);
     for i in 0..n {
         sink.push_point(&block, &descs, |d| {
@@ -1583,7 +1610,13 @@ fn lzf_decompress(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> 
             if ip + len > input.len() || op + len > output.len() {
                 return Err("binary_compressed: literal run runs past the buffer".into());
             }
-            output[op..op + len].copy_from_slice(&input[ip..ip + len]);
+            if ip + 32 <= input.len() && op + 32 <= output.len() {
+                // A fixed-size copy the compiler turns into two vector moves;
+                // the bytes past `len` are overwritten by what follows.
+                output[op..op + 32].copy_from_slice(&input[ip..ip + 32]);
+            } else {
+                output[op..op + len].copy_from_slice(&input[ip..ip + len]);
+            }
             ip += len;
             op += len;
         } else {
@@ -1607,12 +1640,22 @@ fn lzf_decompress(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> 
             if op + len > output.len() {
                 return Err("binary_compressed: back-reference runs past the buffer".into());
             }
-            // Byte at a time on purpose: runs may overlap the write head, which
-            // is how LZF encodes repeats.
-            for _ in 0..len {
-                output[op] = output[r];
-                op += 1;
-                r += 1;
+            if r + len <= op && len <= 16 && op + 16 <= output.len() {
+                // Fixed size as above; memmove semantics keep the first `len`
+                // bytes right even where the 16 overlap the write head.
+                output.copy_within(r..r + 16, op);
+                op += len;
+            } else if r + len <= op {
+                output.copy_within(r..r + len, op);
+                op += len;
+            } else {
+                // A run that overlaps the write head repeats its last
+                // `op - r` bytes, which is how LZF encodes runs: byte at a time.
+                for _ in 0..len {
+                    output[op] = output[r];
+                    op += 1;
+                    r += 1;
+                }
             }
         }
     }
@@ -2121,6 +2164,68 @@ mod tests {
 
     /// binary_compressed is column-major: every x, then every y, and so on.
     #[test]
+    fn lzf_wide_copies_match_byte_at_a_time_decoding() {
+        // Random valid streams: literal runs of 1..=32 bytes and back-references
+        // of every length class, overlapping and not, up to the buffer's end.
+        fn reference(input: &[u8], len: usize) -> Vec<u8> {
+            let mut out = Vec::with_capacity(len);
+            let mut ip = 0;
+            while ip < input.len() {
+                let ctrl = usize::from(input[ip]);
+                ip += 1;
+                if ctrl < 32 {
+                    out.extend_from_slice(&input[ip..=ip + ctrl]);
+                    ip += ctrl + 1;
+                } else {
+                    let mut run = ctrl >> 5;
+                    if run == 7 {
+                        run += usize::from(input[ip]);
+                        ip += 1;
+                    }
+                    let mut r = out.len() - (((ctrl & 0x1f) << 8) | usize::from(input[ip])) - 1;
+                    ip += 1;
+                    for _ in 0..run + 2 {
+                        out.push(out[r]);
+                        r += 1;
+                    }
+                }
+            }
+            out
+        }
+        let mut seed = 0x2545_f491_u32;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            usize::try_from(seed).unwrap() % bound
+        };
+        for _ in 0..300 {
+            let mut stream = Vec::new();
+            let mut produced = 0usize;
+            for _ in 0..=next(60) {
+                if produced == 0 || next(2) == 0 {
+                    let run = next(32) + 1;
+                    stream.push(u8::try_from(run - 1).unwrap());
+                    stream.extend((0..run).map(|_| u8::try_from(next(256)).unwrap()));
+                    produced += run;
+                } else {
+                    let run = next(262) + 3;
+                    let dist = next(produced.min(8192));
+                    let code = (run - 2).min(7);
+                    stream.push(u8::try_from((code << 5) | (dist >> 8)).unwrap());
+                    if code == 7 {
+                        stream.push(u8::try_from(run - 9).unwrap());
+                    }
+                    stream.push(u8::try_from(dist & 0xff).unwrap());
+                    produced += run;
+                }
+            }
+            let expected = reference(&stream, produced);
+            assert_eq!(lzf_decompress(&stream, produced).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn pcd_reads_a_binary_compressed_block() {
         let mut columns: Vec<u8> = Vec::new();
         for v in [0.0f32, 1.0] {
@@ -2280,7 +2385,8 @@ mod pcd_attribute_tests {
         };
         for nan_rows in [true, false] {
             let body: Vec<u8> = (0..300).flat_map(|row| record(row, nan_rows)).collect();
-            let fast = pcd_binary_fast(&body, stride, &descs).expect("a plain float layout");
+            let fast = pcd_binary_fast(&body, 300, &descs, |d| (d.off, stride))
+                .expect("a plain float layout");
             let mut sink = PcdPointSink::new(&descs, 300);
             for row in 0..300 {
                 sink.push_point(&body, &descs, |d| row * stride + d.off);
@@ -2312,7 +2418,7 @@ mod pcd_attribute_tests {
         for other in ["FIELDS x y z label\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\nPOINTS 1\nDATA binary\n", "FIELDS x y z\nSIZE 8 8 8\nTYPE F F F\nCOUNT 1 1 1\nPOINTS 1\nDATA binary\n"] {
             let parsed = parse_pcd_header(other.as_bytes()).unwrap();
             let (descs, stride) = pcd_field_descs(&parsed).unwrap();
-            assert!(pcd_binary_fast(&vec![0; stride], stride, &descs).is_none());
+            assert!(pcd_binary_fast(&vec![0; stride], 1, &descs, |d| (d.off, stride)).is_none());
         }
     }
 
