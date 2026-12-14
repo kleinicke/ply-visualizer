@@ -18,7 +18,7 @@ import { NpyParser } from '../parsers/npyParser';
 import { inspectNpyWasm, isNpyPointCloudShape } from '../parsers/pointcloudWasm';
 import { NrrdParser } from '../parsers/nrrdParser';
 import { sampleRange } from '../visualization/isosurface';
-import { buildVolumePoints } from '../visualization/volumePoints';
+import { buildVolumePointsAsync } from '../visualization/volumePoints';
 import {
   defaultVolumeBrightnessMode,
   resolveVolumeWindow,
@@ -258,17 +258,23 @@ export function registerBuiltinFormats(
       const volume = await new NrrdParser().parse(data, fileName, timingCallback);
       const range = sampleRange(volume);
       const window = resolveVolumeWindow(volume, range);
-      const { data: pointData } = buildVolumePoints(volume, {
-        threshold: range.min,
-        step: [1, 1, 1],
-        windowCenter: window.center,
-        windowWidth: window.width,
-        brightnessMode: defaultVolumeBrightnessMode(volume),
-        volumeRange: range,
-        sliceRanges: volumeSliceRanges(volume),
-        onProgress: fraction =>
-          timingCallback?.(`🧊 Volume points: ${(fraction * 100).toFixed(0)}%`),
-      });
+      const built = await buildVolumePointsAsync(
+        volume,
+        {
+          threshold: range.min,
+          step: [1, 1, 1],
+          windowCenter: window.center,
+          windowWidth: window.width,
+          brightnessMode: defaultVolumeBrightnessMode(volume),
+          volumeRange: range,
+          sliceRanges: volumeSliceRanges(volume),
+          onProgress: fraction =>
+            timingCallback?.(`🧊 Volume points: ${(fraction * 100).toFixed(0)}%`),
+        },
+        () => false
+      );
+      // Never cancelled, so always a result.
+      const pointData = built!.data;
       return { data: { ...pointData, fileName }, type: 'spatialData' };
     },
   });

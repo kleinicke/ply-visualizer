@@ -20,7 +20,7 @@ mod tables;
 mod voxels;
 
 pub use nrrd::{parse_nrrd, NrrdVolume};
-pub use points::{build_volume_points, VolumePoints};
+pub use points::{build_volume_points_slab, VolumePoints};
 pub use voxels::{build_volume_voxels, VoxelMesh};
 
 use tables::{CORNER_OFFSETS, EDGE_CORNERS, TRI_TABLE};

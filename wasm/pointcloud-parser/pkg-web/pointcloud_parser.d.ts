@@ -518,10 +518,6 @@ export class VolumePoints {
     take_intensity(): Float32Array;
     take_positions(): Float32Array;
     readonly point_count: number;
-    /**
-     * The stride actually used: it grows until the points fit `max_points`.
-     */
-    readonly step: Uint32Array;
 }
 
 /**
@@ -560,14 +556,16 @@ export class VoxelMesh {
 export function alloc(len: number): number;
 
 /**
- * Emit one world-space point for every voxel at or above `threshold`.
+ * Emit one world-space point for every voxel at or above `threshold` on the
+ * `step` grid, for the layers in `samples`.
  *
- * `step` is the starting stride; it is multiplied by 2, 3, ... until the
- * point count fits `max_points` (0 = no limit), as the TypeScript did, so a
- * low threshold cannot allocate an unbounded buffer. The brightness arguments
- * are `build_volume_voxels`'s.
+ * `samples` holds whole k-layers of the volume (`sizes` is the whole volume)
+ * starting at layer `k_start`; only layers on the stride (`k % step[2] == 0`)
+ * are visited, and `k` stays the volume's own index for the affine and the
+ * per-slice brightness. NaN is never retained. The brightness arguments are
+ * `build_volume_voxels`'s.
  */
-export function build_volume_points(samples: Float32Array, sizes: Uint32Array, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, max_points: number, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VolumePoints;
+export function build_volume_points_slab(samples: Float32Array, sizes: Uint32Array, k_start: number, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VolumePoints;
 
 /**
  * Build the exposed shell of every retained voxel.
@@ -917,7 +915,7 @@ export interface InitOutput {
     readonly __wbg_streamparser_free: (a: number, b: number) => void;
     readonly __wbg_volumepoints_free: (a: number, b: number) => void;
     readonly __wbg_voxelmesh_free: (a: number, b: number) => void;
-    readonly build_volume_points: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number];
+    readonly build_volume_points_slab: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number];
     readonly build_volume_voxels: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number) => [number, number, number];
     readonly camera_project_points_indexed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
     readonly cloud_position_conditioning: (a: number, b: number, c: number) => number;
@@ -1103,7 +1101,6 @@ export interface InitOutput {
     readonly streamparser_new: (a: number, b: number, c: number, d: number) => number;
     readonly streamparser_push: (a: number, b: number, c: number) => void;
     readonly volumepoints_point_count: (a: number) => number;
-    readonly volumepoints_step: (a: number) => [number, number];
     readonly voxelmesh_face_count: (a: number) => number;
     readonly voxelmesh_step: (a: number) => [number, number];
     readonly voxelmesh_vertex_count: (a: number) => number;

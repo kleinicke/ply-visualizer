@@ -797,7 +797,7 @@ export async function loadDocumentContent(
 
       const volumeKey = documentUri.toString();
       const session = retainVolume(volumeKey, volume);
-      const pointData = buildInitialVolumeData(session);
+      const pointData = await buildInitialVolumeData(session);
       decorateVolumeData(pointData, volumeKey, session);
       const parseTime = performance.now();
       host.logPerf(

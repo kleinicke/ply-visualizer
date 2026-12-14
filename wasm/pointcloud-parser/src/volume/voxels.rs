@@ -45,12 +45,17 @@ pub(super) struct Brightness<'a> {
 
 impl Brightness<'_> {
     pub(super) fn grey(&self, value: f64, k: usize) -> f64 {
-        let windowed = |center: f64, width: f64| {
-            let width = width.max(f64::EPSILON);
-            let low = center - width / 2.0;
-            ((value - low) / width).clamp(0.0, 1.0)
+        self.layer(k).grey(value)
+    }
+
+    /// The grey mapping of layer `k`, resolved once so per-voxel loops do no
+    /// mode or range lookups.
+    pub(super) fn layer(&self, k: usize) -> LayerGrey {
+        let windowed = || {
+            let width = self.window_width.max(f64::EPSILON);
+            (self.window_center - width / 2.0, width)
         };
-        let mapped = match self.mode {
+        let (low, width) = match self.mode {
             "slice-auto" | "volume-auto" => {
                 let range = if self.mode == "slice-auto" {
                     self.slice_ranges.get(k * 2..k * 2 + 2)
@@ -61,19 +66,49 @@ impl Brightness<'_> {
                     Some([min, max]) if min.is_finite() && max.is_finite() => {
                         let width = max - min;
                         if width > 0.0 {
-                            ((value - min) / width).clamp(0.0, 1.0)
+                            (*min, width)
                         } else {
                             // The 2D viewer renders a constant-valued image as
                             // black after auto normalization, MONOCHROME1
-                            // included — so this returns before the inversion.
-                            return 0.0;
+                            // included — so this skips the inversion.
+                            return LayerGrey {
+                                low: 0.0,
+                                width: 1.0,
+                                black: true,
+                                monochrome1: false,
+                            };
                         }
                     }
-                    _ => windowed(self.window_center, self.window_width),
+                    _ => windowed(),
                 }
             }
-            _ => windowed(self.window_center, self.window_width),
+            _ => windowed(),
         };
+        LayerGrey {
+            low,
+            width,
+            black: false,
+            monochrome1: self.monochrome1,
+        }
+    }
+}
+
+/// One layer's sample-to-grey mapping (see [`Brightness::layer`]).
+#[derive(Clone, Copy)]
+pub(super) struct LayerGrey {
+    low: f64,
+    width: f64,
+    black: bool,
+    monochrome1: bool,
+}
+
+impl LayerGrey {
+    #[inline]
+    pub(super) fn grey(&self, value: f64) -> f64 {
+        if self.black {
+            return 0.0;
+        }
+        let mapped = ((value - self.low) / self.width).clamp(0.0, 1.0);
         let mapped = if self.monochrome1 {
             1.0 - mapped
         } else {

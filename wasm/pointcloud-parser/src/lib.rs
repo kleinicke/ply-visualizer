@@ -49,7 +49,7 @@ pub use stonex::{
     stonex_decode_frame, stonex_decode_scan, StonexRgbImage, StonexScanPoints, StonexStationSession,
 };
 pub use volume::{
-    build_volume_points, build_volume_voxels, extract_isosurface, parse_nrrd, IsosurfaceMesh,
+    build_volume_points_slab, build_volume_voxels, extract_isosurface, parse_nrrd, IsosurfaceMesh,
     NrrdVolume, VolumePoints, VoxelMesh,
 };
 

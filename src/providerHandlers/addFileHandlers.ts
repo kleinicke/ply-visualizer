@@ -628,7 +628,7 @@ export async function handleAddFileFromPath(
       const key = fileUri.toString();
       const session = retainVolume(key, volume);
       host.retainVolumeSession?.(webviewPanel, key);
-      const data = buildInitialVolumeData(session);
+      const data = await buildInitialVolumeData(session);
       decorateVolumeData(data, key, session);
       sendToWebview(webviewPanel, {
         type: 'volumeData',

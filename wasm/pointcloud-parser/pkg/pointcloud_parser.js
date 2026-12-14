@@ -2221,16 +2221,6 @@ class VolumePoints {
         return ret >>> 0;
     }
     /**
-     * The stride actually used: it grows until the points fit `max_points`.
-     * @returns {Uint32Array}
-     */
-    get step() {
-        const ret = wasm.volumepoints_step(this.__wbg_ptr);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
      * @returns {Uint8Array}
      */
     take_colors() {
@@ -2378,18 +2368,20 @@ function alloc(len) {
 exports.alloc = alloc;
 
 /**
- * Emit one world-space point for every voxel at or above `threshold`.
+ * Emit one world-space point for every voxel at or above `threshold` on the
+ * `step` grid, for the layers in `samples`.
  *
- * `step` is the starting stride; it is multiplied by 2, 3, ... until the
- * point count fits `max_points` (0 = no limit), as the TypeScript did, so a
- * low threshold cannot allocate an unbounded buffer. The brightness arguments
- * are `build_volume_voxels`'s.
+ * `samples` holds whole k-layers of the volume (`sizes` is the whole volume)
+ * starting at layer `k_start`; only layers on the stride (`k % step[2] == 0`)
+ * are visited, and `k` stays the volume's own index for the affine and the
+ * per-slice brightness. NaN is never retained. The brightness arguments are
+ * `build_volume_voxels`'s.
  * @param {Float32Array} samples
  * @param {Uint32Array} sizes
+ * @param {number} k_start
  * @param {Float64Array} ijk_to_world
  * @param {number} threshold
  * @param {Uint32Array} step
- * @param {number} max_points
  * @param {string} brightness_mode
  * @param {number} window_center
  * @param {number} window_width
@@ -2398,7 +2390,7 @@ exports.alloc = alloc;
  * @param {boolean} monochrome1
  * @returns {VolumePoints}
  */
-function build_volume_points(samples, sizes, ijk_to_world, threshold, step, max_points, brightness_mode, window_center, window_width, slice_ranges, volume_range, monochrome1) {
+function build_volume_points_slab(samples, sizes, k_start, ijk_to_world, threshold, step, brightness_mode, window_center, window_width, slice_ranges, volume_range, monochrome1) {
     const ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
@@ -2413,13 +2405,13 @@ function build_volume_points(samples, sizes, ijk_to_world, threshold, step, max_
     const len5 = WASM_VECTOR_LEN;
     const ptr6 = passArrayF64ToWasm0(volume_range, wasm.__wbindgen_malloc);
     const len6 = WASM_VECTOR_LEN;
-    const ret = wasm.build_volume_points(ptr0, len0, ptr1, len1, ptr2, len2, threshold, ptr3, len3, max_points, ptr4, len4, window_center, window_width, ptr5, len5, ptr6, len6, monochrome1);
+    const ret = wasm.build_volume_points_slab(ptr0, len0, ptr1, len1, k_start, ptr2, len2, threshold, ptr3, len3, ptr4, len4, window_center, window_width, ptr5, len5, ptr6, len6, monochrome1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return VolumePoints.__wrap(ret[0]);
 }
-exports.build_volume_points = build_volume_points;
+exports.build_volume_points_slab = build_volume_points_slab;
 
 /**
  * Build the exposed shell of every retained voxel.

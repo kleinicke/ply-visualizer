@@ -1,7 +1,7 @@
 import type { SpatialData } from '../interfaces';
 import type { VolumeData } from '../parsers/nrrdParser';
 import { volumeGreyByteForSlice, type VolumeBrightnessRequest } from './volumePresentation';
-import { buildVolumePointsWasm } from './volumeWasm';
+import { volumePointsSlabKernel, type VolumePointsSlabKernel } from './volumeWasm';
 
 export interface VolumePointsRequest extends VolumeBrightnessRequest {
   threshold: number;
@@ -82,30 +82,17 @@ export async function buildVolumePointsAsync(
   const base = request.step ?? [1, 1, 1];
   const maxPoints =
     request.maxPoints === undefined ? Number.POSITIVE_INFINITY : Math.max(1, request.maxPoints);
-  // The Rust kernel: one call instead of timer-sliced layers (a 256^3 volume
-  // took about 0.8 s here). The loop below stays for a build without it.
-  const kernel = await buildVolumePointsWasm(
-    volume.samples,
+  const kernel = await volumePointsSlabKernel(
     volume.sizes,
     volume.ijkToWorld,
     request.threshold,
-    base as [number, number, number],
-    Number.isFinite(maxPoints) ? Math.min(maxPoints, 0xffffffff) : 0,
     kernelBrightness(volume, request)
   );
   if (isCancelled()) {
     return null;
   }
   if (kernel) {
-    request.onProgress?.(1);
-    return packageVolumePoints(
-      volume,
-      request,
-      kernel.step,
-      kernel.positions,
-      kernel.intensity,
-      kernel.colors
-    );
+    return buildWithKernel(volume, request, base, maxPoints, kernel, isCancelled);
   }
   let multiplier = 1;
   let count: number | null = 0;
@@ -157,6 +144,67 @@ export async function buildVolumePointsAsync(
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   return packageVolumePoints(volume, request, step, positions, intensity, colors);
+}
+
+/** Voxels handed to the Rust kernel per call; see `volume/points.rs`. */
+const SLAB_VOXELS = 1 << 21;
+
+/**
+ * The Rust kernel, a slab of k-layers per call (a 256^3 volume took about
+ * 0.8 s in the timer-sliced loop). The count and the stride search stay here:
+ * a plain comparison loop needs no copy into wasm memory.
+ */
+async function buildWithKernel(
+  volume: VolumeData,
+  request: VolumePointsRequest,
+  base: readonly number[],
+  maxPoints: number,
+  kernel: VolumePointsSlabKernel,
+  isCancelled: () => boolean
+): Promise<VolumePointsResult | null> {
+  let multiplier = 1;
+  let count = 0;
+  let step: [number, number, number] = [1, 1, 1];
+  do {
+    step = base.map(value => Math.max(1, value * multiplier)) as [number, number, number];
+    count = countPoints(volume, request.threshold, step, maxPoints + 1);
+    multiplier++;
+  } while (count > maxPoints);
+
+  const positions = new Float32Array(count * 3);
+  const intensity = new Float32Array(count);
+  const colors = new Uint8Array(count * 3);
+  const [nx, ny, nz] = volume.sizes;
+  const layer = nx * ny;
+  const sz = step[2];
+  const layersPerSlab = Math.max(sz, Math.floor(SLAB_VOXELS / Math.max(1, layer) / sz) * sz);
+  let point = 0;
+  for (let k = 0; k < nz; k += layersPerSlab) {
+    if (isCancelled()) {
+      return null;
+    }
+    const end = Math.min(nz, k + layersPerSlab);
+    const part = kernel(slabSamples(volume.samples, k * layer, end * layer), k, step);
+    positions.set(part.positions, point * 3);
+    colors.set(part.colors, point * 3);
+    intensity.set(part.intensity, point);
+    point += part.intensity.length;
+    request.onProgress?.(end / nz);
+    if (end < nz) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    }
+  }
+  if (point !== count) {
+    throw new Error(`Volume points kernel kept ${point} voxels, expected ${count}`);
+  }
+  return packageVolumePoints(volume, request, step, positions, intensity, colors);
+}
+
+/** A slab as the f32 the kernel takes; a Float32Array source is only viewed. */
+function slabSamples(samples: VolumeData['samples'], start: number, end: number): Float32Array {
+  return samples instanceof Float32Array
+    ? samples.subarray(start, end)
+    : Float32Array.from(samples.subarray(start, end));
 }
 
 function packageVolumePoints(

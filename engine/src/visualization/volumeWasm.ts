@@ -239,7 +239,6 @@ export async function buildVolumeVoxelsWasm(
 /* eslint-disable @typescript-eslint/naming-convention -- the wasm-bindgen surface. */
 interface RawVolumePoints {
   point_count: number;
-  step: Uint32Array;
   take_positions(): Float32Array;
   take_colors(): Uint8Array;
   take_intensity(): Float32Array;
@@ -251,32 +250,36 @@ export interface WasmVolumePoints {
   positions: Float32Array;
   colors: Uint8Array;
   intensity: Float32Array;
-  step: [number, number, number];
 }
 
+/** Points for whole k-layers `slab` of the volume, starting at layer `kStart`. */
+export type VolumePointsSlabKernel = (
+  slab: Float32Array,
+  kStart: number,
+  step: readonly [number, number, number]
+) => WasmVolumePoints;
+
 /**
- * One point per retained voxel (`build_volume_points`), or null where the
- * kernel is missing and the caller keeps its own loop. `maxPoints` 0 is no
- * limit; the brightness is `buildVolumeVoxelsWasm`'s.
+ * `build_volume_points_slab` bound to one request, or null where the kernel
+ * is missing and the caller keeps its own loop. The brightness is
+ * `buildVolumeVoxelsWasm`'s.
  */
-export async function buildVolumePointsWasm(
-  samples: ArrayLike<number>,
+export async function volumePointsSlabKernel(
   sizes: readonly number[],
   ijkToWorld: readonly number[],
   threshold: number,
-  step: readonly [number, number, number],
-  maxPoints: number,
   brightness: VoxelBrightness
-): Promise<WasmVolumePoints | null> {
+): Promise<VolumePointsSlabKernel | null> {
   const wasm = (await loadVolumeWasm()) as
     | (VolumeWasm & {
-        build_volume_points?(
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- wasm-bindgen
+        build_volume_points_slab?(
           samples: Float32Array,
           sizes: Uint32Array,
+          kStart: number,
           ijkToWorld: Float64Array,
           threshold: number,
           step: Uint32Array,
-          maxPoints: number,
           brightnessMode: string,
           windowCenter: number,
           windowWidth: number,
@@ -286,32 +289,35 @@ export async function buildVolumePointsWasm(
         ): RawVolumePoints;
       })
     | null;
-  if (!wasm || typeof wasm.build_volume_points !== 'function') {
+  const build = wasm?.build_volume_points_slab;
+  if (!build) {
     return null;
   }
-  const values = samples instanceof Float32Array ? samples : Float32Array.from(samples);
-  const raw = wasm.build_volume_points(
-    values,
-    Uint32Array.from(sizes),
-    Float64Array.from(ijkToWorld),
-    threshold,
-    Uint32Array.from(step),
-    maxPoints,
-    brightness.mode,
-    brightness.windowCenter,
-    brightness.windowWidth,
-    brightness.sliceRanges,
-    brightness.volumeRange,
-    brightness.monochrome1
-  );
-  try {
-    return {
-      step: Array.from(raw.step) as [number, number, number],
-      positions: raw.take_positions(),
-      colors: raw.take_colors(),
-      intensity: raw.take_intensity(),
-    };
-  } finally {
-    raw.free?.();
-  }
+  const sizeArray = Uint32Array.from(sizes);
+  const affine = Float64Array.from(ijkToWorld);
+  return (slab, kStart, step) => {
+    const raw = build(
+      slab,
+      sizeArray,
+      kStart,
+      affine,
+      threshold,
+      Uint32Array.from(step),
+      brightness.mode,
+      brightness.windowCenter,
+      brightness.windowWidth,
+      brightness.sliceRanges,
+      brightness.volumeRange,
+      brightness.monochrome1
+    );
+    try {
+      return {
+        positions: raw.take_positions(),
+        colors: raw.take_colors(),
+        intensity: raw.take_intensity(),
+      };
+    } finally {
+      raw.free?.();
+    }
+  };
 }
