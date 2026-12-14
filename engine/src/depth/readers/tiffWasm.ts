@@ -935,3 +935,20 @@ export async function decodeDepthPfmWasm(bytes: Uint8Array) {
     result.free();
   }
 }
+
+/** NetPBM/PAM colour image as 8-bit RGBA (Rust `decode_netpbm_rgba`). */
+export async function decodeNetpbmRgbaWasm(bytes: Uint8Array) {
+  if (!(await initTiffWasm())) {
+    throw new Error('Image WASM unavailable');
+  }
+  const result = getWasmBindgen().decode_netpbm_rgba(bytes);
+  try {
+    return {
+      width: result.width as number,
+      height: result.height as number,
+      rgba: result.take_rgba() as Uint8Array,
+    };
+  } finally {
+    result.free();
+  }
+}

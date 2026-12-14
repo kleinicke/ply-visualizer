@@ -71,29 +71,111 @@ fn number(cell: &str, missing: &str, row: usize) -> Result<Option<f64>, String> 
     Ok(Some(number))
 }
 
-fn parse(data: &[u8], options: &str) -> Result<PointCloudResult, String> {
-    let o: Options = serde_json::from_str(options).map_err(|e| e.to_string())?;
-    if !["xyz", "grid"].contains(&o.mode.as_str())
-        || !o.scale.is_finite()
-        || o.scale <= 0.0
-        || o.spacing.iter().any(|v| !v.is_finite() || *v <= 0.0)
-    {
-        return Err("Spacing and scale must be positive, finite numbers".into());
+/// A table read line by line, from the whole file or pieces of it.
+struct TableReader {
+    o: Options,
+    b: Builder,
+    width: Option<usize>,
+    skipped: usize,
+    /// Physical lines seen, including the skipped header rows.
+    rows: usize,
+    /// The first row error; later rows are not read, but the rest of the
+    /// file is still checked as UTF-8, whose error the whole-file read
+    /// reported first.
+    error: Option<String>,
+    not_utf8: bool,
+    /// The start of a line whose end has not arrived.
+    pending: Vec<u8>,
+}
+
+const NOT_UTF8: &str = "Save the text file as UTF-8 first";
+
+impl TableReader {
+    fn new(options: &str) -> Result<Self, String> {
+        let o: Options = serde_json::from_str(options).map_err(|e| e.to_string())?;
+        if !["xyz", "grid"].contains(&o.mode.as_str())
+            || !o.scale.is_finite()
+            || o.scale <= 0.0
+            || o.spacing.iter().any(|v| !v.is_finite() || *v <= 0.0)
+        {
+            return Err("Spacing and scale must be positive, finite numbers".into());
+        }
+        if o.mode == "xyz"
+            && (o.columns[0] == o.columns[1]
+                || o.columns[0] == o.columns[2]
+                || o.columns[1] == o.columns[2])
+        {
+            return Err("Choose different columns for X, Y and Z".into());
+        }
+        Ok(TableReader {
+            o,
+            b: Builder::new(vec![Col::X, Col::Y, Col::Z], 1024, ColorMode::Auto),
+            width: None,
+            skipped: 0,
+            rows: 0,
+            error: None,
+            not_utf8: false,
+            pending: Vec::new(),
+        })
     }
-    if o.mode == "xyz"
-        && (o.columns[0] == o.columns[1]
-            || o.columns[0] == o.columns[2]
-            || o.columns[1] == o.columns[2])
-    {
-        return Err("Choose different columns for X, Y and Z".into());
+
+    /// The next bytes of the file.
+    fn push(&mut self, mut bytes: &[u8]) {
+        if self.not_utf8 {
+            return;
+        }
+        if !self.pending.is_empty() {
+            let Some(end) = bytes.iter().position(|&c| c == b'\n') else {
+                self.pending.extend_from_slice(bytes);
+                return;
+            };
+            let mut line = std::mem::take(&mut self.pending);
+            line.extend_from_slice(&bytes[..=end]);
+            bytes = &bytes[end + 1..];
+            self.lines(&line);
+        }
+        match bytes.iter().rposition(|&c| c == b'\n') {
+            Some(end) => {
+                self.lines(&bytes[..=end]);
+                self.pending.extend_from_slice(&bytes[end + 1..]);
+            }
+            None => self.pending.extend_from_slice(bytes),
+        }
     }
-    let text = std::str::from_utf8(data)
-        .map_err(|_| "Save the text file as UTF-8 first")?
-        .trim_start_matches('\u{feff}');
-    let mut b = Builder::new(vec![Col::X, Col::Y, Col::Z], 1024, ColorMode::Auto);
-    let mut width = None;
-    let mut skipped = 0;
-    for (r, line) in text.lines().enumerate().skip(o.skip_rows) {
+
+    /// Whole lines, each ending in a newline. A newline never falls inside
+    /// a UTF-8 sequence, so checking them piece by piece checks the file.
+    fn lines(&mut self, bytes: &[u8]) {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            self.not_utf8 = true;
+            return;
+        };
+        if self.error.is_some() {
+            return;
+        }
+        for line in text.split_terminator('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if let Err(error) = self.line(line) {
+                self.error = Some(error);
+                return;
+            }
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Result<(), String> {
+        let r = self.rows;
+        self.rows += 1;
+        // `str::lines` of the text with its byte-order marks trimmed.
+        let line = if r == 0 {
+            line.trim_start_matches('\u{feff}')
+        } else {
+            line
+        };
+        if r < self.o.skip_rows {
+            return Ok(());
+        }
+        let o = &self.o;
+        let b = &mut self.b;
         let values = cells(line, &o.delimiter)?;
         let mut push = |xyz: [f64; 3]| -> Result<(), String> {
             let xyz = xyz.map(|v| v * o.scale);
@@ -110,7 +192,7 @@ fn parse(data: &[u8], options: &str) -> Result<PointCloudResult, String> {
                     r + 1
                 ));
             }
-            if *width.get_or_insert(values.len()) != values.len() {
+            if *self.width.get_or_insert(values.len()) != values.len() {
                 return Err(format!("Row {} has a different number of heights", r + 1));
             }
             for (c, value) in values.iter().enumerate() {
@@ -121,12 +203,12 @@ fn parse(data: &[u8], options: &str) -> Result<PointCloudResult, String> {
                         z,
                     ])?;
                 } else {
-                    skipped += 1;
+                    self.skipped += 1;
                 }
             }
         } else {
             if line.trim().is_empty() {
-                continue;
+                return Ok(());
             }
             let mut xyz = [0.0; 3];
             let mut valid = true;
@@ -142,20 +224,81 @@ fn parse(data: &[u8], options: &str) -> Result<PointCloudResult, String> {
             if valid {
                 push(xyz)?;
             } else {
-                skipped += 1;
+                self.skipped += 1;
             }
         }
+        Ok(())
     }
-    if b.count() == 0 {
-        return Err("No valid points found. Check the layout and header rows.".into());
+
+    fn finish(mut self) -> Result<PointCloudResult, String> {
+        if !self.not_utf8 && !self.pending.is_empty() {
+            // The last line, without a newline (a lone `\r` stays, as in
+            // `str::lines`).
+            let last = std::mem::take(&mut self.pending);
+            match std::str::from_utf8(&last) {
+                Ok(text) => {
+                    // Byte-order marks alone are no line once trimmed.
+                    let nothing = self.rows == 0 && text.trim_start_matches('\u{feff}').is_empty();
+                    if self.error.is_none() && !nothing {
+                        if let Err(error) = self.line(text) {
+                            self.error = Some(error);
+                        }
+                    }
+                }
+                Err(_) => self.not_utf8 = true,
+            }
+        }
+        if self.not_utf8 {
+            return Err(NOT_UTF8.into());
+        }
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        if self.b.count() == 0 {
+            return Err("No valid points found. Check the layout and header rows.".into());
+        }
+        self.b.metadata = serde_json::json!({"missingSamples": self.skipped}).to_string();
+        Ok(self.b.finish())
     }
-    b.metadata = serde_json::json!({"missingSamples": skipped}).to_string();
-    Ok(b.finish())
+}
+
+fn parse(data: &[u8], options: &str) -> Result<PointCloudResult, String> {
+    let mut reader = TableReader::new(options)?;
+    reader.push(data);
+    reader.finish()
 }
 
 #[wasm_bindgen]
 pub fn parse_text_table(data: &[u8], options: &str) -> Result<PointCloudResult, JsValue> {
     parse(data, options).map_err(|e| JsValue::from_str(&e))
+}
+
+/// [`parse_text_table`] fed in pieces, so the file is never in wasm memory,
+/// which never shrinks, as a whole.
+#[wasm_bindgen]
+pub struct TextTableStream {
+    reader: TableReader,
+}
+
+#[wasm_bindgen]
+impl TextTableStream {
+    /// The options' errors are those [`parse_text_table`] reports.
+    #[wasm_bindgen(constructor)]
+    pub fn new(options: &str) -> Result<TextTableStream, JsValue> {
+        TableReader::new(options)
+            .map(|reader| TextTableStream { reader })
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// The next bytes of the file.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.reader.push(bytes);
+    }
+
+    /// The cloud, or the error the whole file gives.
+    pub fn finish(self) -> Result<PointCloudResult, JsValue> {
+        self.reader.finish().map_err(|e| JsValue::from_str(&e))
+    }
 }
 
 #[cfg(test)]
@@ -204,5 +347,83 @@ mod tests {
                 1
             );
         }
+    }
+
+    fn in_pieces(data: &[u8], options: &str, piece: usize) -> Result<PointCloudResult, String> {
+        let mut reader = TableReader::new(options)?;
+        for chunk in data.chunks(piece.max(1)) {
+            reader.push(chunk);
+        }
+        reader.finish()
+    }
+
+    /// The whole-file rule, written out as it was before the line reader.
+    fn whole_text(data: &[u8], options: &str) -> Result<Vec<String>, String> {
+        let _ = TableReader::new(options)?;
+        let text = std::str::from_utf8(data)
+            .map_err(|_| NOT_UTF8.to_string())?
+            .trim_start_matches('\u{feff}');
+        Ok(text.lines().map(str::to_owned).collect())
+    }
+
+    #[test]
+    fn pieces_read_like_the_whole_file() {
+        let mut xyz = options("xyz");
+        xyz["skipRows"] = 1.into();
+        let grid = options("grid");
+        let cases: Vec<(Vec<u8>, String)> = vec![
+            (
+                b"\xef\xbb\xbfX,Y,Z\r\n1,2,3\r\n\r\n4,5,6\n7,8,9".to_vec(),
+                xyz.to_string(),
+            ),
+            (b"X,Y,Z\n1,2,3\n4,5,6\n".to_vec(), xyz.to_string()),
+            (b"X,Y,Z\n1,2,3\r".to_vec(), xyz.to_string()),
+            (b"1,2,3\n4,-999,6\r\n7,8,9".to_vec(), grid.to_string()),
+            (b"1,2,3\n4,5\n7,8,9".to_vec(), grid.to_string()),
+            (b"1,2,3\n\n7,8,9\n".to_vec(), grid.to_string()),
+            // A row error before invalid UTF-8: the whole file reported UTF-8.
+            (b"X,Y,Z\nfoo,2,3\n1,2,\xff\n".to_vec(), xyz.to_string()),
+            (b"X,Y,Z\n1,2,3\n\xc3".to_vec(), xyz.to_string()),
+            (b"\xef\xbb\xbf".to_vec(), grid.to_string()),
+            (b"\xef\xbb\xbf\n".to_vec(), grid.to_string()),
+            (
+                "X,Y,Z\n\"1\",\"2\",\"3\"\n\u{e9}0,1,2\n"
+                    .as_bytes()
+                    .to_vec(),
+                xyz.to_string(),
+            ),
+        ];
+        for (data, options) in &cases {
+            let whole = parse(data, options);
+            // The reader agrees with the old whole-text rule on UTF-8.
+            if whole_text(data, options).is_err() {
+                assert_eq!(whole.as_ref().err().map(String::as_str), Some(NOT_UTF8));
+            }
+            for piece in [1, 2, 3, 5, 7, 64] {
+                let pieces = in_pieces(data, options, piece);
+                match (&whole, &pieces) {
+                    (Ok(a), Ok(b)) => {
+                        assert_eq!(a.positions, b.positions);
+                        assert_eq!(a.metadata, b.metadata);
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a, b),
+                    _ => panic!(
+                        "{:?}: whole {:?} vs pieces of {piece}",
+                        String::from_utf8_lossy(data),
+                        whole.as_ref().map(|r| r.vertex_count)
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crlf_table_matches_str_lines() {
+        let data = b"X,Y,Z\r\n1,2,3\r\n4,5,6\r\n";
+        let mut o = options("xyz");
+        o["skipRows"] = 1.into();
+        let result = parse(data, &o.to_string()).unwrap();
+        assert_eq!(result.vertex_count, 2);
+        assert_eq!(whole_text(data, &o.to_string()).unwrap().len(), 3);
     }
 }

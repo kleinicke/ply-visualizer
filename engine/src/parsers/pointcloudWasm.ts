@@ -125,9 +125,25 @@ interface RawRowStream {
 
 interface PointcloudWasm {
   parse_text_table(data: Uint8Array, options: string): RawResult;
+  /** `parse_text_table` fed in pieces; see `parseTextTableWasm`. */
+  TextTableStream?: new (options: string) => {
+    push(bytes: Uint8Array): void;
+    finish(): RawResult;
+    free(): void;
+  };
   parse_xyz(data: Uint8Array, variant: string, colorMode: string): RawResult;
   parse_pts(data: Uint8Array): RawResult;
   parse_float_records?(data: Uint8Array, fields: number): RawResult;
+  float_record_count?(length: number, fields: number): number;
+  float_records_into?(
+    data: Uint8Array,
+    fields: number,
+    first: number,
+    positions: Float32Array,
+    intensity: Float32Array,
+    ring: Float32Array,
+    bounds: Float32Array
+  ): void;
   parse_pcd(data: Uint8Array): RawResult;
   /** See `parsePcdBinaryInChunks`. */
   pcd_binary_plan?(head: Uint8Array): string;
@@ -605,6 +621,60 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
   );
 }
 
+/** Records per `float_records_into` call: about 4 MiB of file. */
+const FLOAT_RECORD_PIECE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * `parse_float_records` a piece at a time into arrays allocated here. The
+ * shared module's memory never shrinks, so decoding a 64 MB scan in one call
+ * left the file and the decoded cloud (about 125 MB) allocated in it for the
+ * session. Each piece now passes through and is written straight into the
+ * result. Null when the module predates these exports.
+ */
+function decodeFloatRecordsInPieces(
+  wasm: PointcloudWasm,
+  data: Uint8Array,
+  fields: 4 | 5
+): WasmPointCloudResult | null {
+  if (!wasm.float_record_count || !wasm.float_records_into) {
+    return null;
+  }
+  const count = wasm.float_record_count(data.length, fields);
+  const record = fields * 4;
+  const positions = new Float32Array(count * 3);
+  const intensity = new Float32Array(count);
+  const ring = new Float32Array(fields === 5 ? count : 0);
+  const bounds = Float32Array.of(Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity);
+  const piece = Math.max(1, Math.floor(FLOAT_RECORD_PIECE_BYTES / record));
+  for (let first = 0; first < count; first += piece) {
+    const end = Math.min(count, first + piece);
+    wasm.float_records_into(
+      data.subarray(first * record, end * record),
+      fields,
+      first,
+      positions.subarray(first * 3, end * 3),
+      intensity.subarray(first, end),
+      fields === 5 ? ring.subarray(first, end) : ring,
+      bounds
+    );
+  }
+  return {
+    sourcePointCount: count || undefined,
+    sourceRowsIdentity: true,
+    vertexCount: count,
+    hasColors: false,
+    hasNormals: false,
+    hasIntensity: true,
+    positionsArray: positions,
+    colorsArray: null,
+    normalsArray: null,
+    intensityArray: intensity,
+    bbox: bounds,
+    metadataJson: '',
+    scalarFields: fields === 5 ? { ring } : {},
+  };
+}
+
 /**
  * Headerless little-endian float32 lidar scans: `fields` is 4 for KITTI
  * (`x y z reflectance`) and 5 for nuScenes `.pcd.bin` (`... ring_index`).
@@ -619,7 +689,10 @@ export async function parseFloatRecordsWasm(
     throw new Error('point-cloud wasm unavailable');
   }
   try {
-    return marshalWasmPointCloud(wasm.parse_float_records(data, fields));
+    return (
+      decodeFloatRecordsInPieces(wasm, data, fields) ??
+      marshalWasmPointCloud(wasm.parse_float_records(data, fields))
+    );
   } catch (error) {
     // wasm-bindgen rejects with the bare string the crate returned.
     throw error instanceof Error ? error : new Error(String(error));
@@ -1933,7 +2006,23 @@ export async function parseTextTableWasm(
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
   }
-  return marshalWasmPointCloud(wasm.parse_text_table(data, JSON.stringify(options)));
+  const json = JSON.stringify(options);
+  if (!wasm.TextTableStream) {
+    return marshalWasmPointCloud(wasm.parse_text_table(data, json));
+  }
+  // A piece at a time: the shared module's memory never shrinks, and the
+  // whole file in one call left it that much larger for the session.
+  const stream = new wasm.TextTableStream(json);
+  try {
+    for (let at = 0; at < data.length; at += ROW_CHUNK_BYTES) {
+      stream.push(data.subarray(at, at + ROW_CHUNK_BYTES));
+    }
+  } catch (error) {
+    stream.free();
+    throw error;
+  }
+  // `finish` takes the stream, whether it returns or throws.
+  return marshalWasmPointCloud(stream.finish());
 }
 
 /**
