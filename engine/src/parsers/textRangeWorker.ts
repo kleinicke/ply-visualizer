@@ -7,6 +7,8 @@
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
+import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
+import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 
 export interface TextRangeInit {
   type: 'initialize';
@@ -101,7 +103,27 @@ export interface LasRangePart {
   pointSourceId: Float32Array;
 }
 
+/** Plan an E57 split by scan, and read its images, as the extension host's `e57Plan` does. */
+export interface E57PlanRequest {
+  type: 'e57Plan';
+  id: number;
+  bytes: Uint8Array;
+}
+
+/** One E57 scan: the first page, the XML region to the end, and the scan's section. */
+export interface E57ScanRequest {
+  type: 'e57Scan';
+  id: number;
+  head: Uint8Array;
+  xml: Uint8Array;
+  body: Uint8Array;
+  job: string;
+  origin: [number, number, number];
+}
+
 export type PoolRequest =
+  | E57PlanRequest
+  | E57ScanRequest
   | TextRangeRequest
   | PcdRangeRequest
   | MeshRequest
@@ -123,6 +145,8 @@ export interface TextRangeReply {
   plan?: string;
   las?: LasRangePart;
   lasColors?: { colors: Uint8Array; encoding: string };
+  images?: E57EmbeddedImage[];
+  e57?: { scan: SpatialData | null; errors: string[] };
 }
 
 const workerScope: any = self;
@@ -168,6 +192,63 @@ function parsePcdRange(message: PcdRangeRequest): void {
     .filter((array): array is Float32Array | Uint8Array | Uint32Array => !!array)
     .map(array => array.buffer);
   workerScope.postMessage({ id: message.id, ok: true, part } satisfies TextRangeReply, transfer);
+}
+
+function e57Plan(message: E57PlanRequest): void {
+  const plan = wasm.e57_scan_plan(message.bytes);
+  const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
+  let images: E57EmbeddedImage[] = [];
+  if (parsed.imageCount > 0) {
+    const origin = parsed.origin ?? [0, 0, 0];
+    const collection = wasm.e57_images_only(
+      message.bytes,
+      origin[0],
+      origin[1],
+      origin[2],
+      parsed.origin !== null
+    );
+    try {
+      images = takeE57Images(collection);
+    } finally {
+      collection.free();
+    }
+  }
+  const transfer = new Set<ArrayBuffer>();
+  for (const image of images) {
+    transfer.add(image.data.buffer as ArrayBuffer);
+    if (image.mask) {
+      transfer.add(image.mask.buffer as ArrayBuffer);
+    }
+  }
+  workerScope.postMessage({ id: message.id, ok: true, plan, images } satisfies TextRangeReply, [
+    ...transfer,
+  ]);
+}
+
+function e57Scan(message: E57ScanRequest): void {
+  const raw = wasm.parse_e57_scan(
+    message.head,
+    message.xml,
+    message.body,
+    message.job,
+    ...message.origin
+  );
+  let scan: SpatialData | null;
+  let errors: string[];
+  try {
+    const decoded = raw.take_scan();
+    errors = JSON.parse(raw.errors_json) as string[];
+    // The name `parse_e57` gives a scan; the job carries the file's for an unnamed one.
+    scan = decoded
+      ? marshalScan(decoded, (JSON.parse(message.job) as { fileName: string }).fileName)
+      : null;
+  } finally {
+    raw.free();
+  }
+  workerScope.postMessage(
+    { id: message.id, ok: true, e57: { scan, errors } } satisfies TextRangeReply,
+    scan ? (lidarTransferables([scan]) as ArrayBuffer[]) : []
+  );
 }
 
 function lasRange(message: LasRangeRequest): void {
@@ -222,6 +303,14 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     if (message.type === 'lasPlan') {
       const plan = wasm.las_range_plan(message.bytes, message.parts);
       workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
+      return;
+    }
+    if (message.type === 'e57Plan') {
+      e57Plan(message);
+      return;
+    }
+    if (message.type === 'e57Scan') {
+      e57Scan(message);
       return;
     }
     if (message.type === 'lasRange') {

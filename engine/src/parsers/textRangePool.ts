@@ -27,6 +27,7 @@ import type {
 import type { DecodedMesh, MeshKind } from './meshDecode';
 import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
+import { associateE57Images } from './lidarMarshal';
 
 /** Below this much row data, one thread finishes before a pool would help. */
 const MIN_PARALLEL_BYTES = 32 * 1024 * 1024;
@@ -411,6 +412,19 @@ interface LasRangePlan {
   ranges: Array<{ first: number; count: number; byteStart: number; byteEnd: number }>;
 }
 
+/** The point count a LAS/LAZ header declares (the 64-bit field from LAS 1.4), or 0. */
+function lasHeaderPointCount(data: Uint8Array): number {
+  if (data.length < 111 || data[0] !== 0x4c || data[1] !== 0x41 || data[2] !== 0x53) {
+    return 0;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const legacy = view.getUint32(107, true);
+  if (data[25] >= 4 && data.length >= 255) {
+    return Math.max(legacy, Number(view.getBigUint64(247, true)));
+  }
+  return legacy;
+}
+
 function concatParts<T extends Float32Array | Uint16Array>(
   parts: T[],
   make: (length: number) => T
@@ -443,6 +457,10 @@ export async function decodeLasOnWorkers(
   fileName: string,
   minPoints = MIN_PARALLEL_LAS_POINTS
 ): Promise<SpatialData | null> {
+  // The header's count first, so a small file never starts the pool.
+  if (lasHeaderPointCount(data) < minPoints) {
+    return null;
+  }
   pool ??= startPool();
   const workers = await pool;
   if (!workers || workers.length < 2) {
@@ -572,4 +590,127 @@ export async function decodeLasOnWorkers(
     console.warn('[pointcloud-wasm] parallel LAS decode failed, decoding on one worker:', error);
     return null;
   }
+}
+
+interface E57ScanPlan {
+  pageSize: number;
+  xmlStart: number;
+  origin: [number, number, number] | null;
+  originScan: number | null;
+  imageCount: number;
+  scans: Array<{ start: number; end: number; records: number }>;
+}
+
+/**
+ * Decode a multi-scan E57 one scan per page worker, as the extension host
+ * does (`parallelParseE57`). Each worker gets the header page, the XML and its
+ * scan's section; every scan is rebased on the file's first valid point
+ * (found by the plan) and decode errors share the whole-file cap of twenty,
+ * so the scans are what the one-worker `parse_e57` gives. Images are read
+ * with the plan. Null (one scan, few points, no workers, any failure) to
+ * decode on one worker.
+ */
+export async function decodeE57OnWorkers(
+  data: Uint8Array,
+  fileName: string,
+  minPoints = MIN_PARALLEL_LAS_POINTS
+): Promise<SpatialData[] | null> {
+  // No cheap point count before the plan: a file this small cannot hold
+  // enough points (the most compact E57 records take several bytes each).
+  if (data.length < minPoints * 4) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return null;
+  }
+  try {
+    const planned = await run(workers[0], {
+      type: 'e57Plan',
+      id: nextId++,
+      bytes: data.slice(),
+    }).finally(releaseWhenIdle);
+    if (!planned.ok || !planned.plan) {
+      throw new Error(planned.error ?? 'E57 plan failed');
+    }
+    const plan = JSON.parse(planned.plan) as E57ScanPlan;
+    const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
+    if (plan.scans.length < 2 || points < minPoints) {
+      return null;
+    }
+    const origin = plan.origin ?? [0, 0, 0];
+    // Largest scans first, each to the least-loaded worker.
+    const order = plan.scans.map((_, index) => index);
+    order.sort((a, b) => plan.scans[b].records - plan.scans[a].records);
+    const load = workers.map(() => 0);
+    const xml = data.subarray(plan.xmlStart);
+    const replies = await Promise.all(
+      order.map(index => {
+        const span = plan.scans[index];
+        const target = load.indexOf(Math.min(...load));
+        load[target] += span.records;
+        return run(workers[target], {
+          type: 'e57Scan',
+          id: nextId++,
+          head: data.slice(0, plan.pageSize),
+          xml: xml.slice(),
+          body: data.slice(span.start, span.end),
+          job: JSON.stringify({
+            fileLen: data.byteLength,
+            xmlStart: plan.xmlStart,
+            bodyStart: span.start,
+            scanIndex: index,
+            fileName,
+            hasOrigin: plan.originScan !== null && index >= plan.originScan,
+          }),
+          origin: [origin[0], origin[1], origin[2]],
+        }).then(reply => ({ index, reply }));
+      })
+    ).finally(releaseWhenIdle);
+    const failed = replies.find(({ reply }) => !reply.ok || !reply.e57);
+    if (failed) {
+      throw new Error(failed.reply.error ?? 'E57 scan failed');
+    }
+    replies.sort((a, b) => a.index - b.index);
+    const scans: SpatialData[] = [];
+    const errors: string[] = [];
+    for (const { reply } of replies) {
+      const { scan, errors: scanErrors } = reply.e57!;
+      if (scan) {
+        scans.push(scan);
+        // Record errors count against one cap across the file.
+        for (const error of scanErrors) {
+          if (errors.length < 20) {
+            errors.push(error);
+          }
+        }
+      } else {
+        errors.push(...scanErrors);
+      }
+    }
+    if (scans.length === 0) {
+      // The one-worker decoder reports this case with its own message.
+      return null;
+    }
+    associateE57Images(scans, planned.images ?? []);
+    if (errors.length) {
+      console.warn(`[LiDAR] ${fileName} loaded with decoder warnings:`, errors);
+    }
+    return scans;
+  } catch (error) {
+    console.warn('[pointcloud-wasm] parallel E57 decode failed, decoding on one worker:', error);
+    return null;
+  }
+}
+
+/** The page's `setParallelLidarDecoder`: LAS/LAZ by point range, E57 by scan. */
+export function decodeLidarOnWorkers(
+  data: Uint8Array,
+  extension: 'las' | 'laz' | 'e57',
+  fileName: string
+): Promise<SpatialData[] | null> {
+  return extension === 'e57'
+    ? decodeE57OnWorkers(data, fileName)
+    : decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
 }

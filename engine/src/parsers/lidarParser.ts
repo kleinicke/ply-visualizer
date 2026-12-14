@@ -194,17 +194,18 @@ function associateE57Images(scans: SpatialData[], images: E57EmbeddedImage[]): v
   }
 }
 
-/** Decodes a large LAS/LAZ on several workers, or resolves null to use the one below. */
-export type ParallelLasDecoder = (
+/** Decodes a large LAS/LAZ or multi-scan E57 on several workers, or resolves null to use the one below. */
+export type ParallelLidarDecoder = (
   data: Uint8Array,
+  extension: 'las' | 'laz' | 'e57',
   fileName: string
-) => Promise<SpatialData | null>;
+) => Promise<SpatialData[] | null>;
 
-let parallelLasDecoder: ParallelLasDecoder | null = null;
+let parallelLidarDecoder: ParallelLidarDecoder | null = null;
 
 /** Registered by the page (`textRangePool.ts`), as the text and PCD splits are. */
-export function setParallelLasDecoder(decoder: ParallelLasDecoder | null): void {
-  parallelLasDecoder = decoder;
+export function setParallelLidarDecoder(decoder: ParallelLidarDecoder | null): void {
+  parallelLidarDecoder = decoder;
 }
 
 export async function parseLidarFile(
@@ -212,10 +213,10 @@ export async function parseLidarFile(
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<SpatialData[]> {
-  if (extension !== 'e57' && parallelLasDecoder) {
-    const cloud = await parallelLasDecoder(data, fileName);
-    if (cloud) {
-      return [cloud];
+  if (parallelLidarDecoder) {
+    const scans = await parallelLidarDecoder(data, extension, fileName);
+    if (scans) {
+      return scans;
     }
   }
   // Compiled once in the page and handed to each worker, so restarting one

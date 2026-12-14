@@ -12,6 +12,7 @@ import path from 'path';
  */
 
 const chunksLaz = readFileSync(path.resolve('test/fixtures/lidar/chunks.laz'));
+const multiScanE57 = readFileSync(path.resolve('test/fixtures/lidar/multi-scan.e57'));
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
@@ -75,9 +76,9 @@ for (const kind of ['laz', 'las'] as const) {
         }
         const name = `chunks.${kind}`;
         const split = await hooks.decodeLasOnWorkers(bytes, name, 1);
-        hooks.useLas(null);
+        hooks.useLidar(null);
         const [whole] = await hooks.parseLidarFile(bytes.slice(), kind, name);
-        hooks.useLas(hooks.decodeLasOnWorkers);
+        hooks.useLidar(hooks.decodeLidarOnWorkers);
         if (!split) {
           return { split: false };
         }
@@ -122,3 +123,42 @@ for (const kind of ['laz', 'las'] as const) {
     expect(result.colorEncoding).toBeTruthy();
   });
 }
+
+test('E57: one scan per worker equals the one-worker decode', async ({ page }) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async e57 => {
+    const hooks = (window as any).__plyTextRows;
+    const bytes = Uint8Array.from(e57);
+    const split = await hooks.decodeE57OnWorkers(bytes, 'multi-scan.e57', 1);
+    hooks.useLidar(null);
+    const whole = await hooks.parseLidarFile(bytes.slice(), 'e57', 'multi-scan.e57');
+    hooks.useLidar(hooks.decodeLidarOnWorkers);
+    if (!split) {
+      return null;
+    }
+    const plain = (value: unknown): unknown =>
+      ArrayBuffer.isView(value)
+        ? {
+            type: value.constructor.name,
+            values: Array.from(value as unknown as ArrayLike<number>),
+          }
+        : Array.isArray(value)
+          ? value.map(plain)
+          : value && typeof value === 'object'
+            ? Object.fromEntries(
+                Object.entries(value)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([key, item]) => [key, plain(item)])
+              )
+            : value;
+    return {
+      scans: [split.length, whole.length],
+      same: JSON.stringify(plain(split)) === JSON.stringify(plain(whole)),
+      names: split.map((scan: any) => scan.fileName),
+    };
+  }, Array.from(multiScanE57));
+  expect(result).not.toBeNull();
+  expect(result!.scans[0]).toBeGreaterThan(1);
+  expect(result!.scans[0]).toBe(result!.scans[1]);
+  expect(result!.same).toBe(true);
+});
