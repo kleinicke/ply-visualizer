@@ -113,6 +113,19 @@ jobs:
         run: npm exec -- playwright test --project=chromium
         working-directory: engine
 
+      # After the suite, on one worker: timings need an otherwise idle browser.
+      - name: Load-time regression check
+        run: npm exec -- playwright test --project=load-time --workers=1
+        working-directory: engine
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-times
+          path: engine/test-results/load-times.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
