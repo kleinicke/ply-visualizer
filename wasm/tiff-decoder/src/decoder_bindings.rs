@@ -316,6 +316,63 @@ pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
         .map_err(js_error)
 }
 
+/// A 1/2/4-bit PNG with its stored values: greyscale keeps the sample itself
+/// (0..=15 for 4 bits, not a 0..=255 rescale), a palette expands to its 8-bit
+/// RGB(A) entries, and tRNS becomes an alpha channel at the same scale.
+#[wasm_bindgen]
+pub struct PngLowResult {
+    inner: core::LowBitPng,
+}
+
+#[wasm_bindgen]
+impl PngLowResult {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn bit_depth(&self) -> u32 {
+        self.inner.bit_depth
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn color_type(&self) -> u32 {
+        self.inner.color_type
+    }
+    /// Interleaved samples per pixel after expansion.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn channels(&self) -> u32 {
+        let pixels = u64::from(self.inner.width) * u64::from(self.inner.height);
+        if pixels == 0 {
+            return 1;
+        }
+        u32::try_from(self.inner.data.len() as u64 / pixels).unwrap_or(1)
+    }
+    /// The samples; moved out, so a second call returns an empty array.
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.data)
+    }
+}
+
+/// # Errors
+///
+/// Malformed PNGs and PNGs that are not 1/2/4-bit.
+#[wasm_bindgen]
+pub fn decode_png_low_samples(data: &[u8]) -> Result<PngLowResult, JsValue> {
+    prepare();
+    core::decode_png_low(data)
+        .map(|inner| PngLowResult { inner })
+        .map_err(js_error)
+}
+
 /// A stripped TIFF's block table and layout, for decoding it in row ranges on
 /// several workers (`decode_tiff_strip_range`). Undefined for files the
 /// range decoder does not cover; those take `decode_tiff_fast`.

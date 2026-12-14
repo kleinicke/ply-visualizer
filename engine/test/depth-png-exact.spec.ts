@@ -110,3 +110,36 @@ test('alpha does not change an 8-bit depth PNG', async ({ page }) => {
   );
   expect(distances.slice(0, 3)).toEqual([1, 2, 3]);
 });
+
+/** 16x16 4-bit greyscale PNG, two pixels per byte, high nibble first. */
+function png4(pixel: (x: number, y: number) => number) {
+  const rows: Buffer[] = [];
+  for (let y = 0; y < 16; y++) {
+    const row = Buffer.alloc(9);
+    for (let x = 0; x < 16; x++) {
+      row[1 + (x >> 1)] |= pixel(x, y) << (x & 1 ? 0 : 4);
+    }
+    rows.push(row);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(16, 0);
+  header.writeUInt32BE(16, 4);
+  header[8] = 4;
+  header[9] = 0;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('a 4-bit depth PNG keeps its stored values', async ({ page }) => {
+  // A canvas widens 4-bit samples to 8 bits (3 reads back as 51).
+  const distances = await depthDistances(
+    page,
+    png4(x => x)
+  );
+  expect(distances.slice(0, 3)).toEqual([1, 2, 3]);
+  expect(distances.at(-1)).toBe(15);
+});
