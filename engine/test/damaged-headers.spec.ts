@@ -144,6 +144,11 @@ test.describe('damaged headers', () => {
         )
         .not.toBe('');
       console.log(`${name}: ${outcome.slice(0, 200).replace(/\s+/g, ' ')}`);
+      if (VIZ3D_PYTHON && outcome.startsWith('error')) {
+        // The Python session's own error names the failure, not just the
+        // fact that the scene is incomplete.
+        await expect(page.getByText(/Could not load the complete scene: \S/)).toBeVisible();
+      }
       // The message names the damage rather than the allocation it caused.
       expect(outcome).not.toMatch(/allocation failed|out of memory|invalid array length/i);
       if (outcome.startsWith('loaded')) {
