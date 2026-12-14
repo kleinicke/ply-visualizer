@@ -401,6 +401,25 @@ struct ObjLines {
     /// A line ending in a backslash continues on the next one (long face
     /// lists from some exporters). Only those lines are copied.
     continued: Vec<u8>,
+    /// Whether the first line has been seen (it may carry a UTF-8 BOM).
+    started: bool,
+}
+
+/// A geometry statement with an inline `# comment` stripped. Only geometry:
+/// a `#` is never part of a number or index, but can be part of a material
+/// or group name.
+fn without_inline_comment(line: &[u8]) -> &[u8] {
+    let keyword = line
+        .split(|b| b.is_ascii_whitespace())
+        .next()
+        .unwrap_or_default();
+    if !matches!(keyword, b"v" | b"vt" | b"vn" | b"vp" | b"f" | b"l" | b"p") {
+        return line;
+    }
+    match line.iter().position(|&b| b == b'#') {
+        Some(at) => line[..at].trim_ascii_end(),
+        None => line,
+    }
 }
 
 impl ObjLines {
@@ -416,10 +435,15 @@ impl ObjLines {
         ObjLines {
             builder,
             continued: Vec::new(),
+            started: false,
         }
     }
 
-    fn line(&mut self, line: &[u8]) -> Result<(), String> {
+    fn line(&mut self, mut line: &[u8]) -> Result<(), String> {
+        if !self.started {
+            self.started = true;
+            line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
+        }
         let line = line.trim_ascii();
         if let Some(head) = line.strip_suffix(b"\\") {
             self.continued.extend_from_slice(head);
@@ -434,7 +458,7 @@ impl ObjLines {
         };
         let line = line.trim_ascii();
         if !line.is_empty() && line[0] != b'#' {
-            self.builder.line_of(line)?;
+            self.builder.line_of(without_inline_comment(line))?;
         }
         self.continued.clear();
         Ok(())
@@ -444,7 +468,7 @@ impl ObjLines {
         if !self.continued.is_empty() {
             let line = self.continued.trim_ascii();
             if !line.is_empty() && line[0] != b'#' {
-                self.builder.line_of(line)?;
+                self.builder.line_of(without_inline_comment(line))?;
             }
         }
         Ok(self.builder.finish())
@@ -656,5 +680,24 @@ mod tests {
         assert_eq!(obj.vertex_count(), 4);
         assert_eq!(obj.take_positions()[9..], [0.0, 1.0, 0.0]);
         assert_eq!(obj.take_indices(), vec![0, 1, 2, 0, 2, 3]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_inline_geometry_comments_are_ignored() {
+        let text = "\u{feff}v 0 0 0 # origin\nv 1 0 0\nv 0 1 0\nusemtl Material#1\nf 1 2 3 # tri\n";
+        let mut whole = parse_obj_native(text.as_bytes()).unwrap();
+        assert_eq!(whole.vertex_count(), 3);
+        assert_eq!(whole.take_indices(), vec![0, 1, 2]);
+        assert!(whole.material_names().contains(&"Material#1".to_string()));
+        // The stream sees the BOM split from the rest of its line.
+        let mut stream = ObjStream::new(text.len() as f64);
+        for piece in text.as_bytes().chunks(2) {
+            stream.push_native(piece).unwrap();
+        }
+        let mut streamed = stream.finish_native().unwrap();
+        assert_eq!(
+            streamed.take_positions(),
+            vec![0., 0., 0., 1., 0., 0., 0., 1., 0.]
+        );
     }
 }

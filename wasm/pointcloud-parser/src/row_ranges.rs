@@ -420,4 +420,30 @@ mod tests {
             expected
         );
     }
+
+    #[test]
+    fn ply_rows_leave_strips_and_leading_elements_to_parse_ply() {
+        let strips = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement tristrips 1\nproperty list int int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+        assert!(plan(strips, "ply", "auto").is_none());
+        let leading = b"ply\nformat ascii 1.0\nelement camera 1\nproperty float a\nproperty float b\nproperty float c\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n9 9 9\n1 2 3\n";
+        assert!(plan(leading, "ply", "auto").is_none());
+        let mut parsed = crate::ply::parse_ply_inner(leading).unwrap();
+        assert_eq!(parsed.take_positions(), vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_eat_the_first_number() {
+        let text = "\u{feff}1 2 3\n4 5 6\n";
+        assert_eq!(
+            crate::parse_xyz(text.as_bytes(), "xyz", "auto").take_positions(),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        );
+        let ply = "\u{feff}ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\nnan 0 0\n";
+        assert!(crate::ply::parse_ply_inner(ply.as_bytes())
+            .unwrap()
+            .take_positions()
+            .is_empty());
+        let off = "\u{feff}OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+        assert!(crate::mesh::parse_off_native(off.as_bytes()).is_ok());
+    }
 }
