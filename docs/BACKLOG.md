@@ -651,6 +651,23 @@ Remaining ideas, roughly by expected value:
    separate processes with no shared memory — "read once and hand the buffer
    over" _is_ the structured clone, and VS Code webview postMessage does not
    support transferables.
+
+   **Measured (Dec 2026, M1 16 GB, VS Code 1.106):** a prototype decoded the
+   binary PLY in the extension host (`parse_ply` on the `readFileFast` bytes)
+   and posted the arrays instead of the webview URI. Warm medians, alternating
+   A/B runs: 105 MB J5 (float xyz+rgb, 7.3M pts) 415 -> 380 ms; 203 MB
+   test_pc6_binary (double xyz+rgb, 7.9M pts) 990 -> 950 ms, inside the noise.
+   The host read is the cost, not the transfer: the 203 MB file read in 570-640
+   ms on the first read of every open (even with `readFileSync`), and in ~35 ms
+   when read again straight after, so the page cache had lost it between
+   iterations (the machine had ~80 MB of free pages; the previous cloud's memory
+   pushed it out). The webview fetch pays the same disk cost, so the hop buys
+   only the boot overlap on small files, at the price of a file-sized buffer
+   plus the decoded arrays in the extension host. Not shipped; the prototype
+   diff was kept outside the repo. Revisit only with a streaming host decode
+   that never holds the whole file (needs the node `pkg` to expose its `memory`,
+   which `PlyVertexStream` reads through).
+
 3. **Creative acceleration of the JS fetch+parse hop** (speculative, no concrete
    design yet): today the webview fetches and parses in JS on the main thread.
    Options worth exploring even without a clear win-path: doing fetch+parse in a
