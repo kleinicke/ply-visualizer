@@ -85,6 +85,9 @@ interface RawNpyResult {
   shape: Uint32Array;
   dtype: string;
   take_values(): Float32Array;
+  /** Record arrays only; absent from older builds. */
+  take_colors?(): Uint8Array;
+  take_intensity?(): Float32Array;
   free?(): void;
 }
 
@@ -1805,6 +1808,10 @@ export interface NpyArrayInfo {
 /** A decoded array. Every dtype arrives as f32 - both callers want floats. */
 export interface NpyArray extends NpyArrayInfo {
   values: Float32Array;
+  /** RGB bytes per point, from the colour fields of a record array. */
+  colors?: Uint8Array | null;
+  /** Intensity per point, from the intensity field of a record array. */
+  intensity?: Float32Array | null;
 }
 
 /**
@@ -1868,9 +1875,12 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
           dataStart: number;
           itemSize: number;
           fortranOrder?: boolean;
+          structured?: boolean;
         })
       : null;
-  if (layout && !layout.fortranOrder && wasm.npy_convert) {
+  // Record (structured) arrays are split into points, colours and intensity
+  // by npy_read, so they take that path too.
+  if (layout && !layout.fortranOrder && !layout.structured && wasm.npy_convert) {
     const count = layout.shape.reduce((product, size) => product * size, 1);
     const values = new Float32Array(count);
     const perChunk = Math.max(1, Math.floor(NPY_CHUNK_BYTES / layout.itemSize));
@@ -1894,6 +1904,14 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
     dtype: raw.dtype,
     values: raw.take_values(),
   };
+  const colors = raw.take_colors?.();
+  const intensity = raw.take_intensity?.();
+  if (colors?.length) {
+    array.colors = colors;
+  }
+  if (intensity?.length) {
+    array.intensity = intensity;
+  }
   raw.free?.();
   return array;
 }
