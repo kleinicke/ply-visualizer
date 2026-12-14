@@ -1,4 +1,5 @@
 import { parsePlyBytes } from './pointcloudWasm';
+import { boundsFromDecoder } from '../visualization/positionBounds';
 import { isGaussianSplatLayout } from '../utils/scalarFields';
 
 import type { SpatialData } from '../interfaces';
@@ -59,6 +60,13 @@ export class PlyParser {
       intensityArray: parsed.intensityArray,
       scalarFields: parsed.scalarFields,
       useTypedArrays: true,
+      // As the VS Code route does: the decoder's box saves the geometry
+      // builder one of its two passes over the positions.
+      positionBounds: boundsFromDecoder(
+        parsed.positionsArray,
+        parsed.vertexCount,
+        parsed.positionBox
+      ),
     };
   }
 

@@ -96,3 +96,17 @@ export function decoderBox(
   }
   return { min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]] };
 }
+
+/**
+ * Bounds from a decoder's box when it is usable (`decoderBox`), so the
+ * geometry builder runs only the radius pass; undefined otherwise, and the
+ * builder takes both passes as before.
+ */
+export function boundsFromDecoder(
+  values: Float32Array,
+  count: number,
+  box: ArrayLike<number> | null | undefined
+): PositionBounds | undefined {
+  const usable = decoderBox(box, count);
+  return usable ? boundsAroundBox(values, count, usable.min, usable.max) : undefined;
+}
