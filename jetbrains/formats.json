@@ -34,7 +34,11 @@
     "xyzrgb"
   ],
   "deferred": {
+    "nhdr": "Detached volume requires companion-file resolution.",
     "bin": "Ambiguous generic binary extension; needs an explicit Open as KITTI action.",
-    "nhdr": "Detached volume requires companion-file resolution."
+    "asc": "Opt-in \"3D Visualizer (text / height grid)\" editor in VS Code; generic suffix is not claimed.",
+    "csv": "Opt-in \"3D Visualizer (text / height grid)\" editor in VS Code; generic suffix is not claimed.",
+    "tsv": "Opt-in \"3D Visualizer (text / height grid)\" editor in VS Code; generic suffix is not claimed.",
+    "txt": "Opt-in \"3D Visualizer (text / height grid)\" editor in VS Code; generic suffix is not claimed."
   }
 }
