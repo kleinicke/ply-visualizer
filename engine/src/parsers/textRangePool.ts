@@ -765,9 +765,16 @@ export function decodeLidarOnWorkers(
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<SpatialData[] | null> {
-  return extension === 'e57'
-    ? decodeE57OnWorkers(data, fileName)
-    : decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
+  if (extension === 'e57') {
+    return decodeE57OnWorkers(data, fileName);
+  }
+  // Uncompressed LAS is a memory copy per point: split across the pool it
+  // was slower than the one lidar worker (about 570 ms against 455 ms for 3M
+  // points), so only LAZ, whose decompression is the cost, is split.
+  if (extension === 'las') {
+    return Promise.resolve(null);
+  }
+  return decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
 }
 
 /**
