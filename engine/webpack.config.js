@@ -1,4 +1,5 @@
 const path = require('path');
+const zlib = require('zlib');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const svelteConfig = require('./svelte.config.js');
@@ -7,6 +8,10 @@ const { MinifyCssPlugin } = require('./scripts/minify-css-plugin.cjs');
 
 module.exports = {
   mode: 'development',
+  // webpack 5.113 treats HTML as a module type and minifies emitted .html
+  // assets unless a rule claims them. The pages are copied verbatim and the
+  // welcome prerender edits index.html after emit, so keep them as written.
+  experiments: { html: false },
   // A Three.js + Svelte 3D viewer cannot meet webpack's default 244KiB web
   // budget (bundle is ~1.1MB minified). Keep a real budget so accidental
   // bloat (duplicate Three.js, embedded assets) still warns.
@@ -125,6 +130,12 @@ module.exports = {
         {
           from: 'examples',
           to: 'examples',
+        },
+        {
+          // The host serves .ply uncompressed; see utils/fetchCompressedExample.ts.
+          from: 'examples/example-point-cloud.ply',
+          to: 'examples/example-point-cloud.ply.gz',
+          transform: content => zlib.gzipSync(content, { level: 9 }),
         },
         {
           from: 'manifest.webmanifest',
