@@ -197,6 +197,13 @@ module.exports = [
       rules: [
         sharedDecoderAssets('../'),
         {
+          // DRACOLoader names its default decoders (including a 600 KB asm.js
+          // fallback) with new URL(); loadSceneModel.ts passes the glTF decoder
+          // explicitly, so the defaults are not emitted.
+          test: /DRACOLoader\.js$/,
+          parser: { url: false },
+        },
+        {
           // Matches both `.svelte` components and `.svelte.ts`/`.svelte.js`
           // rune-only state modules (Phase 1's engine/src/state/* stores).
           test: /\.svelte(\.[jt]s)?$/,

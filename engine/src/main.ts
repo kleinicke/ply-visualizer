@@ -1,3 +1,4 @@
+import './utils/absoluteDecoderUrls';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';

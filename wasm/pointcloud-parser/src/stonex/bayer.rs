@@ -86,6 +86,32 @@ pub fn sample_grbg(frame: &BayerFrame, portrait_x: f64, portrait_y: f64) -> [f64
 }
 
 /// Decodes a whole frame at `CAMERA_RGB_SCALE`.
+// One call per output column, never inlined: V8 only swaps a fresh page's
+// baseline wasm for optimised code between calls, so a whole frame decoded
+// in one call ran at baseline speed on every file open.
+#[inline(never)]
+fn decode_output_column(
+    x: usize,
+    width: usize,
+    rows: (LatticeTap, LatticeTap),
+    columns_even: &[LatticeTap],
+    columns_odd: &[LatticeTap],
+    sample: &impl Fn(LatticeTap, LatticeTap, usize, usize) -> f64,
+    data: &mut [u8],
+) {
+    let (row_even, row_odd) = rows;
+    for (y, (&column_even, &column_odd)) in columns_even.iter().zip(columns_odd).enumerate() {
+        let red = sample(column_odd, row_even, 1, 0);
+        let green =
+            (sample(column_even, row_even, 0, 0) + sample(column_odd, row_odd, 1, 1)) * 0.5;
+        let blue = sample(column_even, row_odd, 0, 1);
+        let offset = (y * width + x) * 3;
+        data[offset] = red.min(255.0).round() as u8;
+        data[offset + 1] = green.min(255.0).round() as u8;
+        data[offset + 2] = blue.min(255.0).round() as u8;
+    }
+}
+
 /// One lattice axis of `sample_lattice`, worked out once for a whole output
 /// row or column: the two clamped lattice indices and the blend weight.
 #[derive(Clone, Copy)]
@@ -158,18 +184,15 @@ pub fn decode_rgb(frame: &BayerFrame) -> RgbImage {
     // Column-major over the output: the inner loop then walks along raw rows,
     // which is where the reads are contiguous.
     for x in 0..width {
-        let (row_even, row_odd) = (rows_even[x], rows_odd[x]);
-        for y in 0..height {
-            let (column_even, column_odd) = (columns_even[y], columns_odd[y]);
-            let red = sample(column_odd, row_even, 1, 0);
-            let green =
-                (sample(column_even, row_even, 0, 0) + sample(column_odd, row_odd, 1, 1)) * 0.5;
-            let blue = sample(column_even, row_odd, 0, 1);
-            let offset = (y * width + x) * 3;
-            data[offset] = red.min(255.0).round() as u8;
-            data[offset + 1] = green.min(255.0).round() as u8;
-            data[offset + 2] = blue.min(255.0).round() as u8;
-        }
+        decode_output_column(
+            x,
+            width,
+            (rows_even[x], rows_odd[x]),
+            &columns_even,
+            &columns_odd,
+            &sample,
+            &mut data,
+        );
     }
     RgbImage {
         width,

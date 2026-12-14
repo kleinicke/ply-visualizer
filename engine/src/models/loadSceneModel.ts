@@ -175,7 +175,15 @@ export async function loadSceneModel(source: ModelSource) {
       ]);
       // Use a separate manager: the model's URL modifier only permits its
       // declared companion files, while Draco's bundled decoder is our asset.
-      const draco = new DRACOLoader();
+      // The glTF-only decoder: smaller than the general one, and with explicit
+      // URLs DRACOLoader never needs its asm.js fallback. Both webpack configs
+      // stop DRACOLoader.js from emitting those defaults (`url: false`).
+      const draco = new DRACOLoader().setDecoderPath({
+        js: new URL('three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js', import.meta.url)
+          .href,
+        wasm: new URL('three/examples/jsm/libs/draco/gltf/draco_decoder.wasm', import.meta.url)
+          .href,
+      });
       let gltf;
       try {
         gltf = await new GLTFLoader(manager)
