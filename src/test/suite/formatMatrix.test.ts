@@ -115,9 +115,14 @@ suite('Format matrix in the VS Code extension', function () {
     test(`${path.basename(file)} projects through the native depth tool`, async () => {
       const golden = goldens[file];
       assert.ok(golden, `${file} has a browser golden`);
+      // The tool reads only inside the (disposable) workspace.
+      const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      assert.ok(workspace, 'integration tests run with a workspace');
+      const copy = path.join(workspace, `.format-matrix-${Date.now()}-${path.basename(file)}`);
+      fs.copyFileSync(path.join(repo, file), copy);
       const result = (
         await call('open_depth_image', {
-          path: path.join(repo, file),
+          path: copy,
           calibration: {
             width,
             height,
@@ -140,6 +145,7 @@ suite('Format matrix in the VS Code extension', function () {
       ) as vscode.LanguageModelDataPart | undefined;
       assert.ok(png && png.data.length > 1000, `${file}: the view captures a PNG`);
       await call('close_3d_scene', { scene_id: result.scene_id });
+      fs.rmSync(copy, { force: true });
     });
   }
 });
