@@ -534,10 +534,63 @@ fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
     n
 }
 
+/// The separator of a delimited text cloud (`1,2,3` or `1;2;3`) whose first
+/// data row is not whitespace-separated, or `None` for an ordinary one.
+///
+/// Exporters such as CloudCompare offer comma and semicolon separators for
+/// `.xyz`/`.pts`; read as whitespace-separated, such a file has no rows at all.
+/// Header lines (`X,Y,Z`) and comments before the first numeric row are skipped.
+pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
+    let head = &data[..data.len().min(64 * 1024)];
+    let mut vals = [0f64; 16];
+    for line in head.split(|&b| b == b'\n').take(64) {
+        for sep in [b',', b';'] {
+            let numeric = line
+                .split(|&b| b == sep)
+                .filter(|field| {
+                    let field = String::from_utf8_lossy(field);
+                    let field = field.trim();
+                    // `;` files from comma-decimal locales write `1,5`.
+                    let field = if sep == b';' {
+                        field.replace(',', ".")
+                    } else {
+                        field.to_owned()
+                    };
+                    !field.is_empty() && field.parse::<f64>().is_ok()
+                })
+                .count();
+            if numeric >= 3 {
+                return Some(sep);
+            }
+        }
+        let mut pos = 0;
+        if parse_line(line, &mut pos, &mut vals) >= 3 {
+            return None;
+        }
+    }
+    None
+}
+
+/// `data` with `sep` turned into spaces (and, for `;`, decimal commas into
+/// points), ready for the whitespace row parser.
+fn undelimit(data: &[u8], sep: u8) -> Vec<u8> {
+    data.iter()
+        .map(|&b| match b {
+            b if b == sep => b' ',
+            b',' if sep == b';' => b'.',
+            b => b,
+        })
+        .collect()
+}
+
 /// Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
-/// the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb).
+/// the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
+/// semicolon-separated rows are accepted as well.
 #[wasm_bindgen]
 pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResult {
+    if let Some(sep) = delimited_separator(data) {
+        return parse_xyz(&undelimit(data, sep), variant, color_mode);
+    }
     let layout: Vec<Col> = match variant {
         "xyzn" => vec![Col::X, Col::Y, Col::Z, Col::Nx, Col::Ny, Col::Nz],
         "xyzrgb" => vec![Col::X, Col::Y, Col::Z, Col::R, Col::G, Col::B],
@@ -577,6 +630,9 @@ pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResu
 /// be read as 0..1 floats and turn white.
 #[wasm_bindgen]
 pub fn parse_pts(data: &[u8]) -> PointCloudResult {
+    if let Some(sep) = delimited_separator(data) {
+        return parse_pts(&undelimit(data, sep));
+    }
     let mut vals = [0f64; 16];
     let mut probe = 0usize;
     let mut n = 0usize;
@@ -1697,12 +1753,12 @@ fn ply_col(name: &str) -> Col {
         "x" => Col::X,
         "y" => Col::Y,
         "z" => Col::Z,
-        "red" | "r" => Col::R,
-        "green" | "g" => Col::G,
-        "blue" | "b" => Col::B,
-        "nx" => Col::Nx,
-        "ny" => Col::Ny,
-        "nz" => Col::Nz,
+        "red" | "r" | "diffuse_red" => Col::R,
+        "green" | "g" | "diffuse_green" => Col::G,
+        "blue" | "b" | "diffuse_blue" => Col::B,
+        "nx" | "normal_x" => Col::Nx,
+        "ny" | "normal_y" => Col::Ny,
+        "nz" | "normal_z" => Col::Nz,
         "intensity" | "reflectivity" | "reflectance" | "remission" => Col::Intensity,
         _ => Col::Skip,
     }
@@ -1865,6 +1921,9 @@ pub struct StreamParser {
     expected: usize,
     carry: Vec<u8>,
     error: bool,
+    /// XYZ only: the first chunk still has to be checked for comma- or
+    /// semicolon-separated rows, which the whole-file parser converts.
+    probe_delimiter: bool,
 }
 
 #[wasm_bindgen]
@@ -1898,6 +1957,7 @@ impl StreamParser {
             expected: 0,
             carry: Vec::new(),
             error: false,
+            probe_delimiter: fmt == 0,
         }
     }
 
@@ -1911,6 +1971,15 @@ impl StreamParser {
     pub fn push(&mut self, chunk: &[u8]) {
         if self.error {
             return;
+        }
+        if self.probe_delimiter {
+            self.probe_delimiter = false;
+            if delimited_separator(chunk).is_some() {
+                // Rows like `1,2,3`: report failure so the caller falls back
+                // to `parse_xyz`, which reads them.
+                self.error = true;
+                return;
+            }
         }
         if !self.header_done {
             // Accumulate header bytes in `carry` until the end-marker appears.
@@ -1958,6 +2027,7 @@ impl StreamParser {
             expected: 0,
             carry: Vec::new(),
             error: false,
+            probe_delimiter: false,
         }
     }
 
@@ -2037,6 +2107,36 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_comma_and_semicolon_separated_text_clouds() {
+        let spaced = parse_xyz(b"1 2 3\n4.5 5 6\n", "xyz", "auto").take_positions();
+        for text in [
+            &b"1,2,3\n4.5,5,6\n"[..],
+            b"X,Y,Z\n1, 2, 3\n4.5,5,6\n",
+            b"1;2;3\n4,5;5;6\n",
+            b"// exported\r\n1,2,3\r\n4.5,5,6\r\n",
+        ] {
+            let mut cloud = parse_xyz(text, "xyz", "auto");
+            assert_eq!(
+                cloud.take_positions(),
+                spaced,
+                "{}",
+                String::from_utf8_lossy(text)
+            );
+            // The row planner leaves them to the whole-file parser.
+            assert_eq!(crate::row_ranges::plan_rows(text, "xyz", "auto"), "");
+        }
+        let mut coloured = parse_pts(b"2\n1,2,3,100,10,20,30\n4,5,6,50,40,50,60\n");
+        assert_eq!(coloured.vertex_count(), 2);
+        assert_eq!(coloured.take_colors(), vec![10, 20, 30, 40, 50, 60]);
+        let mut stream = StreamParser::new("xyz", "auto");
+        stream.push(b"1,2,3\n");
+        assert!(stream.failed());
+        // An ordinary file is not mistaken for a delimited one.
+        assert_eq!(delimited_separator(b"# a, b, c\n1 2 3\n"), None);
+        assert_ne!(crate::row_ranges::plan_rows(b"1 2 3\n", "xyz", "auto"), "");
+    }
 
     #[test]
     fn corrupt_pcd_counts_and_compressed_lengths_are_errors() {

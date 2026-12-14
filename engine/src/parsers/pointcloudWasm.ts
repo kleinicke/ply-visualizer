@@ -228,13 +228,16 @@ export function detectXyzColorMode(data: Uint8Array, variant: string): string {
     if (!t || t.startsWith('#')) {
       continue;
     }
-    const toks = t.split(/\s+/);
+    // Comma- and semicolon-separated rows are read too; with `;` the comma is
+    // the decimal mark.
+    const semicolons = t.includes(';');
+    const toks = t.split(semicolons ? /[\s;]+/ : /[\s,]+/);
     if (toks.length < 6) {
       continue;
     }
     for (let i = 3; i < toks.length; i++) {
       const tok = toks[i];
-      if (tok.includes('.') || tok.includes('e') || tok.includes('E')) {
+      if (/[.eE]/.test(tok) || (semicolons && tok.includes(','))) {
         return 'unit';
       }
     }

@@ -27,6 +27,20 @@ const CONSUMED_PROPS: [&str; 10] = [
     "x", "y", "z", "red", "green", "blue", "alpha", "nx", "ny", "nz",
 ];
 
+/// Spellings writers use for the colour and normal channels: `diffuse_*` from
+/// older scanners and MeshLab, single letters, and PCL's `normal_*`.
+fn channel_alias(name: &str) -> &str {
+    match name {
+        "diffuse_red" | "r" => "red",
+        "diffuse_green" | "g" => "green",
+        "diffuse_blue" | "b" => "blue",
+        "normal_x" => "nx",
+        "normal_y" => "ny",
+        "normal_z" => "nz",
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ScalarType {
     I8,
@@ -279,6 +293,7 @@ fn is_gaussian_splat_layout(properties: &[Property]) -> bool {
     let mut dc = 0;
     for p in properties {
         let name = p.name().to_ascii_lowercase();
+        let name = channel_alias(&name);
         if name == "red" || name == "green" || name == "blue" {
             return false;
         }
@@ -305,7 +320,7 @@ fn is_extra_scalar(property: &Property, splat: bool) -> bool {
         Property::List { .. } => false,
         Property::Scalar { name, .. } => {
             let lower = name.to_ascii_lowercase();
-            let consumed = CONSUMED_PROPS.contains(&lower.as_str())
+            let consumed = CONSUMED_PROPS.contains(&channel_alias(&lower))
                 || is_intensity(&lower)
                 || (splat && is_splat_consumed(&lower));
             !consumed
@@ -389,7 +404,7 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
                 continue;
             }
         };
-        let target = match name.as_str() {
+        let target = match channel_alias(&name) {
             "x" => Target::X,
             "y" => Target::Y,
             "z" => Target::Z,
@@ -1673,6 +1688,16 @@ fn read_face_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_and_normal_aliases_read_as_channels() {
+        let data = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float normal_x\nproperty float normal_y\nproperty float normal_z\nproperty uchar diffuse_red\nproperty uchar diffuse_green\nproperty uchar diffuse_blue\nend_header\n1 2 3 0 0 1 10 20 30\n";
+        let result = parse_ply_inner(data).unwrap();
+        assert!(result.has_colors && result.has_normals);
+        assert_eq!(result.colors, vec![10, 20, 30]);
+        assert_eq!(result.normals, vec![0.0, 0.0, 1.0]);
+        assert!(result.scalar_names.is_empty(), "{:?}", result.scalar_names);
+    }
 
     #[test]
     fn a_corrupt_vertex_count_reports_truncation_without_reserving_it() {

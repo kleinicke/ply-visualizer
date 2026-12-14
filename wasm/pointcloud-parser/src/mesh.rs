@@ -232,18 +232,24 @@ fn is_binary_stl(data: &[u8]) -> bool {
     if data.len() < 84 {
         return false;
     }
-    let count = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
+    let count = u64::from(u32::from_le_bytes([data[80], data[81], data[82], data[83]]));
     if count > 100_000_000 {
         return false;
     }
+    // u64: on wasm32 the product of a large count overflows usize.
     let expected = 84 + count * 50;
-    let tolerance = 100usize.max(count / 10);
-    data.len().abs_diff(expected) <= tolerance
+    let tolerance = 100u64.max(count / 10);
+    (data.len() as u64).abs_diff(expected) <= tolerance
 }
 
 fn looks_like_ascii_stl(data: &[u8]) -> bool {
     let head = String::from_utf8_lossy(&data[..data.len().min(1024)]).to_lowercase();
-    head.contains("solid ") && head.contains("facet normal") && !is_binary_stl(data)
+    // `solid` may stand alone on its line: the name is optional.
+    let solid = head.contains("solid ")
+        || head.trim_start().strip_prefix("solid").is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
+        });
+    solid && head.contains("facet normal") && !is_binary_stl(data)
 }
 
 /// Parse an STL file, binary or ASCII.
@@ -672,6 +678,30 @@ pub fn parse_off_native(data: &[u8]) -> Result<MeshResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_stl_without_a_solid_name() {
+        let text = b"solid\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n";
+        assert_eq!(parse_stl(text).vertex_count(), 3);
+        assert_eq!(parse_stl(&text.replace_all_crlf()).vertex_count(), 3);
+    }
+
+    trait Crlf {
+        fn replace_all_crlf(&self) -> Vec<u8>;
+    }
+    impl Crlf for [u8] {
+        fn replace_all_crlf(&self) -> Vec<u8> {
+            self.iter()
+                .flat_map(|&b| {
+                    if b == b'\n' {
+                        vec![b'\r', b'\n']
+                    } else {
+                        vec![b]
+                    }
+                })
+                .collect()
+        }
+    }
 
     type Facet = ([f32; 3], [[f32; 3]; 3], u16);
 

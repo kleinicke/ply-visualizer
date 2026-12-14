@@ -840,7 +840,8 @@ export function parse_text_table(data: Uint8Array, options: string): PointCloudR
 
 /**
  * Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
- * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb).
+ * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
+ * semicolon-separated rows are accepted as well.
  */
 export function parse_xyz(data: Uint8Array, variant: string, color_mode: string): PointCloudResult;
 

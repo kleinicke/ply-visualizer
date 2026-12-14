@@ -3283,7 +3283,8 @@ exports.parse_text_table = parse_text_table;
 
 /**
  * Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
- * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb).
+ * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
+ * semicolon-separated rows are accepted as well.
  * @param {Uint8Array} data
  * @param {string} variant
  * @param {string} color_mode
