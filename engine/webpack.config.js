@@ -3,6 +3,7 @@ const CopyWebpackPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const svelteConfig = require('./svelte.config.js');
 const { PrerenderWelcomePlugin } = require('./scripts/prerender-welcome.cjs');
+const { MinifyCssPlugin } = require('./scripts/minify-css-plugin.cjs');
 
 module.exports = {
   mode: 'development',
@@ -102,6 +103,7 @@ module.exports = {
   },
   plugins: [
     new PrerenderWelcomePlugin(),
+    new MinifyCssPlugin(),
     new MiniCssExtractPlugin({
       filename: 'bundle.css',
     }),
