@@ -786,7 +786,7 @@ export function parse_nrrd(data: Uint8Array, detached: Uint8Array): NrrdVolume;
 export function parse_obj(data: Uint8Array): ObjResult;
 
 /**
- * Parse an ASCII OFF mesh (OFF, COFF, NOFF, CNOFF).
+ * Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
  *
  * # Errors
  * Rejects a malformed header, counts, vertex row or face with the message the
