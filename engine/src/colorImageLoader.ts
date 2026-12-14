@@ -5,6 +5,7 @@
  * - TIFF (8/16/32-bit, uint/float, RGB/grayscale)
  * - PNG, JPEG (regular image formats)
  * - NetPBM: PBM/PGM/PPM (ASCII or binary) and PAM, decoded in Rust
+ * - EXR and PFM, scene-linear, encoded to sRGB in Rust
  *
  * The decoder is chosen from the file's first bytes, because hosts disagree
  * about the MIME type they attach (VS Code for the Web sends none).
@@ -12,18 +13,22 @@
  * Auto-detects bit depth from actual data (the reported bit depth is unreliable)
  */
 
-import { decodeNetpbmRgbaWasm, decodeTiffWasm } from './depth/readers/tiffWasm';
+import {
+  decodeFloatColorRgbaWasm,
+  decodeNetpbmRgbaWasm,
+  decodeTiffWasm,
+} from './depth/readers/tiffWasm';
 
 export interface ColorImageDimensions {
   width: number;
   height: number;
 }
 
-export type ColorImageKind = 'tiff' | 'netpbm' | 'browser';
+export type ColorImageKind = 'tiff' | 'netpbm' | 'float' | 'browser';
 
 /**
- * Pick a decoder from the leading bytes. TIFF and NetPBM have no browser
- * decoder; everything else (PNG, JPEG, GIF, BMP, WebP, ...) is left to the
+ * Pick a decoder from the leading bytes. TIFF, NetPBM, EXR and PFM have no
+ * browser decoder; everything else (PNG, JPEG, GIF, BMP, WebP, ...) is left to the
  * browser, which sniffs its own formats. A name or type that says TIFF still
  * goes to the TIFF decoder so a damaged file reports a TIFF error.
  */
@@ -53,6 +58,16 @@ export function colorImageKind(head: Uint8Array, name: string, type: string): Co
       head[2] === 0x23);
   if (netpbmMagic) {
     return 'netpbm';
+  }
+  const exrMagic =
+    head.length >= 4 && head[0] === 0x76 && head[1] === 0x2f && head[2] === 0x31 && head[3] === 1;
+  const pfmMagic =
+    head.length >= 3 &&
+    head[0] === 0x50 &&
+    (head[1] === 0x46 || head[1] === 0x66) &&
+    (head[2] === 0x0a || head[2] === 0x0d || head[2] === 0x20);
+  if (exrMagic || pfmMagic) {
+    return 'float';
   }
   if (/\.tiff?$/i.test(name) || /tiff/i.test(type)) {
     return 'tiff';
@@ -87,8 +102,8 @@ export class ColorImageLoader {
     const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
     const kind = colorImageKind(head, file.name, file.type);
     console.log(`Loading color image: ${file.name} (${file.size} bytes) as ${kind}`);
-    if (kind === 'netpbm') {
-      return this.loadNetpbmImage(file, expectedDimensions);
+    if (kind === 'netpbm' || kind === 'float') {
+      return this.loadRustRgbaImage(file, expectedDimensions, kind);
     }
     if (kind === 'tiff') {
       return new Promise(resolve => this.loadTiffImage(file, expectedDimensions, resolve));
@@ -130,15 +145,20 @@ export class ColorImageLoader {
     });
   }
 
-  /** PBM/PGM/PPM (ASCII or binary) and PAM, scaled by the file's maxval in Rust. */
-  private async loadNetpbmImage(
+  /**
+   * NetPBM/PAM scaled by the file's maxval, or EXR/PFM encoded to sRGB; both
+   * are decoded to RGBA in Rust.
+   */
+  private async loadRustRgbaImage(
     file: File,
-    dimensions: ColorImageDimensions
+    dimensions: ColorImageDimensions,
+    kind: 'netpbm' | 'float'
   ): Promise<ImageData | null> {
     try {
-      const { width, height, rgba } = await decodeNetpbmRgbaWasm(
-        new Uint8Array(await file.arrayBuffer())
-      );
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { width, height, rgba } = await (kind === 'netpbm'
+        ? decodeNetpbmRgbaWasm(bytes)
+        : decodeFloatColorRgbaWasm(bytes));
       if (width !== dimensions.width || height !== dimensions.height) {
         this.showStatus(
           `Image dimensions (${width}×${height}) don't match depth image (${dimensions.width}×${dimensions.height})`,
@@ -152,7 +172,7 @@ export class ColorImageLoader {
         height
       );
     } catch (error) {
-      console.error('Error decoding NetPBM color image:', error);
+      console.error('Error decoding color image:', error);
       this.showStatus(
         `Failed to load color image "${file.name}": ${error instanceof Error ? error.message : String(error)}`,
         'error'

@@ -937,11 +937,23 @@ export async function decodeDepthPfmWasm(bytes: Uint8Array) {
 }
 
 /** NetPBM/PAM colour image as 8-bit RGBA (Rust `decode_netpbm_rgba`). */
-export async function decodeNetpbmRgbaWasm(bytes: Uint8Array) {
+export function decodeNetpbmRgbaWasm(bytes: Uint8Array) {
+  return decodeColorRgba('decode_netpbm_rgba', bytes);
+}
+
+/** EXR or PFM colour image as 8-bit sRGB RGBA (Rust `decode_float_color_rgba`). */
+export function decodeFloatColorRgbaWasm(bytes: Uint8Array) {
+  return decodeColorRgba('decode_float_color_rgba', bytes);
+}
+
+async function decodeColorRgba(
+  binding: 'decode_netpbm_rgba' | 'decode_float_color_rgba',
+  bytes: Uint8Array
+) {
   if (!(await initTiffWasm())) {
     throw new Error('Image WASM unavailable');
   }
-  const result = getWasmBindgen().decode_netpbm_rgba(bytes);
+  const result = getWasmBindgen()[binding](bytes);
   try {
     return {
       width: result.width as number,
