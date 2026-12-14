@@ -25,6 +25,7 @@ use wasm_bindgen::prelude::*;
 
 mod text_table;
 pub use text_table::parse_text_table;
+mod e57_fast;
 mod lidar;
 mod mesh;
 mod npy;
