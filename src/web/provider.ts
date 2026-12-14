@@ -142,17 +142,22 @@ export class WebPointCloudEditorProvider
   }
 
   private async sendFiles(viewer: Viewer, uris: readonly vscode.Uri[]): Promise<void> {
+    // Read while the webview boots, as the desktop host does, instead of
+    // starting only once it reports ready.
+    const reading = Promise.all(
+      uris.map(async uri => ({
+        uri,
+        name: uri.path.split('/').pop()!,
+        data: await vscode.workspace.fs.readFile(uri),
+      }))
+    );
+    // Reported below once the viewer can show it; never an unhandled rejection.
+    reading.catch(() => undefined);
     if (!(await viewer.ready.wait())) {
       return;
     }
     try {
-      const selected = await Promise.all(
-        uris.map(async uri => ({
-          uri,
-          name: uri.path.split('/').pop()!,
-          data: await vscode.workspace.fs.readFile(uri),
-        }))
-      );
+      const selected = await reading;
       const hasModels = selected.some(file => isSceneModel(file.name));
       const resources = selected
         .filter(file => isModelCompanion(file.name))
