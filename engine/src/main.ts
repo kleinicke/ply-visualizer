@@ -1,4 +1,4 @@
-import { isWebExtension } from './hosts/ideEnvironment';
+import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
 import { ViewerLifetime } from './utils/viewerLifetime';
@@ -212,6 +212,7 @@ import {
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
 import { decodeMeshOnWorker, parsePcdRanges, parseRowSlices } from './parsers/textRangePool';
+import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
@@ -223,6 +224,21 @@ import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setMeshDecoder(decodeMeshOnWorker);
+
+// Hosts that decode in the page start the decoder's download and compile now
+// rather than after the file has been read: JetBrains and VS Code for the Web
+// always have a file on the way, the website compiles once it is idle. The
+// VS Code desktop webview receives decoded data from the extension host and
+// starts its own early compile for a binary PLY (`webviewHtml.ts`).
+if (isJetBrainsHost || isWebExtension) {
+  startPointcloudWasmEarly();
+} else if (!isVSCode && typeof window !== 'undefined') {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(startPointcloudWasmEarly, { timeout: 3000 });
+  } else {
+    setTimeout(startPointcloudWasmEarly, 1000);
+  }
+}
 
 // As early as the bundle allows: a binary PLY the extension named in the page
 // starts streaming into the parser while the viewer below initialises.

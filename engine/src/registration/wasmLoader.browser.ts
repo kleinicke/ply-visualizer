@@ -33,28 +33,54 @@ let compiled: Promise<WebAssembly.Module | null> | null = null;
 export function pointcloudWasmModule(): Promise<WebAssembly.Module | null> {
   if (!compiled) {
     compiled = (async () => {
-      // Compiled by the page's inline script when the host expects a decode.
+      // Compiled by the page's inline script, or by `startPointcloudWasmEarly`,
+      // when the host expects a decode.
       const early = await (
         globalThis as { __PLY_POINTCLOUD_WASM__?: Promise<WebAssembly.Module | null> }
       ).__PLY_POINTCLOUD_WASM__;
-      if (early) {
-        return early;
-      }
-      try {
-        const url = new URL(
-          '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm',
-          // @ts-ignore -- emitted only by the web bundle, as an asset URL
-          import.meta.url
-        );
-        const response = await fetch(url);
-        return response.ok ? await WebAssembly.compile(await response.arrayBuffer()) : null;
-      } catch (error) {
-        console.warn('[pointcloud-wasm] could not compile the module for a worker:', error);
-        return null;
-      }
+      return early ?? compileFromBundle();
     })();
   }
   return compiled;
+}
+
+async function compileFromBundle(): Promise<WebAssembly.Module | null> {
+  try {
+    const url = new URL(
+      '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm',
+      // @ts-ignore -- emitted only by the web bundle, as an asset URL
+      import.meta.url
+    );
+    const response = await fetch(url);
+    if (!response.ok) {
+      return null;
+    }
+    // Streaming compile needs the wasm MIME type, which a local or IDE server
+    // may not send; the whole-buffer compile takes any.
+    return typeof WebAssembly.compileStreaming === 'function' &&
+      (response.headers.get('content-type') ?? '').includes('application/wasm')
+      ? await WebAssembly.compileStreaming(response)
+      : await WebAssembly.compile(await response.arrayBuffer());
+  } catch (error) {
+    console.warn('[pointcloud-wasm] could not compile the module for a worker:', error);
+    return null;
+  }
+}
+
+/**
+ * Start downloading and compiling the crate now, for a host that is about to
+ * decode a file in the page (the JetBrains viewer, VS Code for the Web, the
+ * website once it is idle). The page and its decoder workers then share this
+ * one compile: without it the page instantiated its own copy on the first
+ * decode, after the file had already been read, and a worker pool compiled a
+ * second one.
+ */
+export function startPointcloudWasmEarly(): void {
+  const scope = globalThis as { __PLY_POINTCLOUD_WASM__?: Promise<WebAssembly.Module | null> };
+  if (scope.__PLY_POINTCLOUD_WASM__ || compiled || ready) {
+    return;
+  }
+  scope.__PLY_POINTCLOUD_WASM__ = compileFromBundle();
 }
 
 /**
