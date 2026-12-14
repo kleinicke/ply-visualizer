@@ -975,7 +975,7 @@ class ObjResult {
      */
     get material_names() {
         const ret = wasm.objresult_material_names(this.__wbg_ptr);
-        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]).slice();
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
@@ -1182,7 +1182,7 @@ class PlyResult {
      */
     get scalar_field_names() {
         const ret = wasm.plyresult_scalar_field_names(this.__wbg_ptr);
-        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]).slice();
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
@@ -1424,7 +1424,7 @@ class PlyVertexStream {
     /**
      * `head` is the start of the file, through `end_header`. Undefined when
      * the file cannot be streamed (see the type).
-     * @param {Uint8Array} head
+     * @param {Uint8Array | number[]} head
      * @returns {PlyVertexStream | undefined}
      */
     static open(head) {
@@ -1445,7 +1445,7 @@ class PlyVertexStream {
      */
     get scalar_field_names() {
         const ret = wasm.plyvertexstream_scalar_field_names(this.__wbg_ptr);
-        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]).slice();
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
@@ -1547,7 +1547,7 @@ class PointCloudResult {
      */
     get scalar_field_names() {
         const ret = wasm.pointcloudresult_scalar_field_names(this.__wbg_ptr);
-        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]).slice();
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
@@ -1764,21 +1764,30 @@ class StonexColourSession {
      *
      * Returned frame indices address this session's frame list, which is the
      * archive's own ordering, so no remapping is needed on the way out.
-     * @param {Float32Array} positions
-     * @param {Float64Array} column_azimuths
-     * @param {Uint32Array} points_per_column
-     * @param {Uint32Array} active_frames
+     * @param {Float32Array | number[]} positions
+     * @param {Float64Array | number[]} column_azimuths
+     * @param {Uint32Array | number[]} points_per_column
+     * @param {Uint32Array | number[]} active_frames
      * @returns {StonexColourResult}
      */
     colour_scan(positions, column_azimuths, points_per_column, active_frames) {
-        const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArrayF64ToWasm0(column_azimuths, wasm.__wbindgen_malloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passArray32ToWasm0(points_per_column, wasm.__wbindgen_malloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passArray32ToWasm0(active_frames, wasm.__wbindgen_malloc);
-        const len3 = WASM_VECTOR_LEN;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(column_azimuths, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray32ToWasm0(points_per_column, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray32ToWasm0(active_frames, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
         const ret = wasm.stonexcoloursession_colour_scan(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
         return StonexColourResult.__wrap(ret);
     }
@@ -1800,14 +1809,21 @@ class StonexColourSession {
      * call and then copied again to retain it, which is 300 MB of duplication
      * on a large archive. Owning it costs one copy instead of two, and the
      * caller can drop its own reference immediately afterwards.
-     * @param {Uint8Array} pixels
+     * @param {Uint8Array | number[]} pixels
      * @param {string} frames_json
      */
     constructor(pixels, frames_json) {
-        const ptr0 = passArray8ToWasm0(pixels, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(frames_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(pixels, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(frames_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
         const ret = wasm.stonexcoloursession_new(ptr0, len0, ptr1, len1);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
@@ -2032,32 +2048,45 @@ class StonexStationSession {
      * have to be copied again to retain it; owning them costs one copy of the
      * archive instead of two, and the host keeps its own arrays untouched
      * until it reads the results back at the end.
-     * @param {Float32Array} positions
-     * @param {Uint8Array} pixels
-     * @param {Uint8Array} raw_colours
-     * @param {Uint16Array} frame_indices
-     * @param {Uint8Array} coloured
+     * @param {Float32Array | number[]} positions
+     * @param {Uint8Array | number[]} pixels
+     * @param {Uint8Array | number[]} raw_colours
+     * @param {Uint16Array | number[]} frame_indices
+     * @param {Uint8Array | number[]} coloured
      * @param {string} frames_json
      * @param {string} scans_json
      * @param {string} options_json
      */
     constructor(positions, pixels, raw_colours, frame_indices, coloured, frames_json, scans_json, options_json) {
-        const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray8ToWasm0(pixels, wasm.__wbindgen_malloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passArray8ToWasm0(raw_colours, wasm.__wbindgen_malloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passArray16ToWasm0(frame_indices, wasm.__wbindgen_malloc);
-        const len3 = WASM_VECTOR_LEN;
-        const ptr4 = passArray8ToWasm0(coloured, wasm.__wbindgen_malloc);
-        const len4 = WASM_VECTOR_LEN;
-        const ptr5 = passStringToWasm0(frames_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len5 = WASM_VECTOR_LEN;
-        const ptr6 = passStringToWasm0(scans_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len6 = WASM_VECTOR_LEN;
-        const ptr7 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len7 = WASM_VECTOR_LEN;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(pixels, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(raw_colours, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray16ToWasm0(frame_indices, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArray8ToWasm0(coloured, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+            ptr5 = passStringToWasm0(frames_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len5 = WASM_VECTOR_LEN;
+            ptr6 = passStringToWasm0(scans_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len6 = WASM_VECTOR_LEN;
+            ptr7 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len7 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 1, 1); }
+            if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
+            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 2, 2); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
         const ret = wasm.stonexstationsession_new(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
@@ -2204,17 +2233,24 @@ class StreamParser {
      * @param {string} color_mode
      */
     constructor(format, color_mode) {
-        const ptr0 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(color_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(color_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
         const ret = wasm.streamparser_new(ptr0, len0, ptr1, len1);
         this.__wbg_ptr = ret;
         StreamParserFinalization.register(this, this.__wbg_ptr, this);
         return this;
     }
     /**
-     * @param {Uint8Array} chunk
+     * @param {Uint8Array | number[]} chunk
      */
     push(chunk) {
         const ptr0 = passArray8ToWasm0(chunk, wasm.__wbindgen_malloc);
@@ -2408,36 +2444,53 @@ exports.alloc = alloc;
  * are visited, and `k` stays the volume's own index for the affine and the
  * per-slice brightness. NaN is never retained. The brightness arguments are
  * `build_volume_voxels`'s.
- * @param {Float32Array} samples
- * @param {Uint32Array} sizes
+ * @param {Float32Array | number[]} samples
+ * @param {Uint32Array | number[]} sizes
  * @param {number} k_start
- * @param {Float64Array} ijk_to_world
+ * @param {Float64Array | number[]} ijk_to_world
  * @param {number} threshold
- * @param {Uint32Array} step
+ * @param {Uint32Array | number[]} step
  * @param {string} brightness_mode
  * @param {number} window_center
  * @param {number} window_width
- * @param {Float64Array} slice_ranges
- * @param {Float64Array} volume_range
+ * @param {Float64Array | number[]} slice_ranges
+ * @param {Float64Array | number[]} volume_range
  * @param {boolean} monochrome1
  * @returns {VolumePoints}
  */
 function build_volume_points_slab(samples, sizes, k_start, ijk_to_world, threshold, step, brightness_mode, window_center, window_width, slice_ranges, volume_range, monochrome1) {
-    const ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ptr4 = passStringToWasm0(brightness_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len4 = WASM_VECTOR_LEN;
-    const ptr5 = passArrayF64ToWasm0(slice_ranges, wasm.__wbindgen_malloc);
-    const len5 = WASM_VECTOR_LEN;
-    const ptr6 = passArrayF64ToWasm0(volume_range, wasm.__wbindgen_malloc);
-    const len6 = WASM_VECTOR_LEN;
-    const ret = wasm.build_volume_points_slab(ptr0, len0, ptr1, len1, k_start, ptr2, len2, threshold, ptr3, len3, ptr4, len4, window_center, window_width, ptr5, len5, ptr6, len6, monochrome1);
+    const val8 = +k_start;
+    const val9 = +threshold;
+    const val10 = +window_center;
+    const val11 = +window_width;
+    const val12 = +monochrome1;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6;
+    try {
+        ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passStringToWasm0(brightness_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passArrayF64ToWasm0(slice_ranges, wasm.__wbindgen_malloc);
+        len5 = WASM_VECTOR_LEN;
+        ptr6 = passArrayF64ToWasm0(volume_range, wasm.__wbindgen_malloc);
+        len6 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 8, 8); }
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 8, 8); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.build_volume_points_slab(ptr0, len0, ptr1, len1, val8, ptr2, len2, val9, ptr3, len3, ptr4, len4, val10, val11, ptr5, len5, ptr6, len6, val12);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -2451,39 +2504,57 @@ exports.build_volume_points_slab = build_volume_points_slab;
  * `clip` is six inclusive bounds (i0,i1,j0,j1,k0,k1); the stride grows from
  * `step` until the face count fits `max_faces`, because a low threshold on a
  * large volume would otherwise allocate hundreds of megabytes of geometry.
- * @param {Float32Array} samples
- * @param {Uint32Array} sizes
- * @param {Float64Array} ijk_to_world
+ * @param {Float32Array | number[]} samples
+ * @param {Uint32Array | number[]} sizes
+ * @param {Float64Array | number[]} ijk_to_world
  * @param {number} threshold
- * @param {Uint32Array} step
+ * @param {Uint32Array | number[]} step
  * @param {number} max_faces
- * @param {Uint32Array} clip
+ * @param {Uint32Array | number[]} clip
  * @param {string} brightness_mode
  * @param {number} window_center
  * @param {number} window_width
- * @param {Float64Array} slice_ranges
- * @param {Float64Array} volume_range
+ * @param {Float64Array | number[]} slice_ranges
+ * @param {Float64Array | number[]} volume_range
  * @param {boolean} monochrome1
  * @returns {VoxelMesh}
  */
 function build_volume_voxels(samples, sizes, ijk_to_world, threshold, step, max_faces, clip, brightness_mode, window_center, window_width, slice_ranges, volume_range, monochrome1) {
-    const ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ptr4 = passArray32ToWasm0(clip, wasm.__wbindgen_malloc);
-    const len4 = WASM_VECTOR_LEN;
-    const ptr5 = passStringToWasm0(brightness_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len5 = WASM_VECTOR_LEN;
-    const ptr6 = passArrayF64ToWasm0(slice_ranges, wasm.__wbindgen_malloc);
-    const len6 = WASM_VECTOR_LEN;
-    const ptr7 = passArrayF64ToWasm0(volume_range, wasm.__wbindgen_malloc);
-    const len7 = WASM_VECTOR_LEN;
-    const ret = wasm.build_volume_voxels(ptr0, len0, ptr1, len1, ptr2, len2, threshold, ptr3, len3, max_faces, ptr4, len4, ptr5, len5, window_center, window_width, ptr6, len6, ptr7, len7, monochrome1);
+    const val9 = +threshold;
+    const val10 = +max_faces;
+    const val11 = +window_center;
+    const val12 = +window_width;
+    const val13 = +monochrome1;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7;
+    try {
+        ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArray32ToWasm0(clip, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passStringToWasm0(brightness_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len5 = WASM_VECTOR_LEN;
+        ptr6 = passArrayF64ToWasm0(slice_ranges, wasm.__wbindgen_malloc);
+        len6 = WASM_VECTOR_LEN;
+        ptr7 = passArrayF64ToWasm0(volume_range, wasm.__wbindgen_malloc);
+        len7 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 8, 8); }
+        if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 8, 8); }
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.build_volume_voxels(ptr0, len0, ptr1, len1, ptr2, len2, val9, ptr3, len3, val10, ptr4, len4, ptr5, len5, val11, val12, ptr6, len6, ptr7, len7, val13);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -2503,32 +2574,48 @@ exports.build_volume_voxels = build_volume_voxels;
  * @param {number} fy
  * @param {number} cx
  * @param {number} cy
- * @param {Float64Array} coefficients
- * @param {Float32Array} positions
- * @param {Uint32Array} indices
- * @param {Float64Array} transform
+ * @param {Float64Array | number[]} coefficients
+ * @param {Float32Array | number[]} positions
+ * @param {Uint32Array | number[]} indices
+ * @param {Float64Array | number[]} transform
  * @param {number} max_normalized_x
  * @param {number} max_normalized_y
  * @returns {Float32Array}
  */
 function camera_project_points_indexed(camera_model, fx, fy, cx, cy, coefficients, positions, indices, transform, max_normalized_x, max_normalized_y) {
-    const ptr0 = passStringToWasm0(camera_model, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF64ToWasm0(coefficients, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ptr4 = passArrayF64ToWasm0(transform, wasm.__wbindgen_malloc);
-    const len4 = WASM_VECTOR_LEN;
-    const ret = wasm.camera_project_points_indexed(ptr0, len0, fx, fy, cx, cy, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, max_normalized_x, max_normalized_y);
+    const val6 = +fx;
+    const val7 = +fy;
+    const val8 = +cx;
+    const val9 = +cy;
+    const val10 = +max_normalized_x;
+    const val11 = +max_normalized_y;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+    try {
+        ptr0 = passStringToWasm0(camera_model, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(coefficients, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArrayF64ToWasm0(transform, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 8, 8); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.camera_project_points_indexed(ptr0, len0, val6, val7, val8, val9, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val10, val11);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v6 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    var v12 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v6;
+    return v12;
 }
 exports.camera_project_points_indexed = camera_project_points_indexed;
 
@@ -2538,14 +2625,15 @@ exports.camera_project_points_indexed = camera_project_points_indexed;
  * A caller ordering a multi-cloud alignment uses this to tell which clouds can
  * be placed from a blind search and which have to wait for a neighbour: see
  * `position_conditioning`.
- * @param {Float32Array} points
+ * @param {Float32Array | number[]} points
  * @param {number} cell
  * @returns {number}
  */
 function cloud_position_conditioning(points, cell) {
+    const val2 = +cell;
     const ptr0 = passArrayF32ToWasm0(points, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.cloud_position_conditioning(ptr0, len0, cell);
+    const ret = wasm.cloud_position_conditioning(ptr0, len0, val2);
     return ret;
 }
 exports.cloud_position_conditioning = cloud_position_conditioning;
@@ -2553,36 +2641,52 @@ exports.cloud_position_conditioning = cloud_position_conditioning;
 /**
  * Coarse stage alone, for callers that want the shortlist without paying for
  * refinement.
- * @param {Float32Array} source
- * @param {Float32Array} target
+ * @param {Float32Array | number[]} source
+ * @param {Float32Array | number[]} target
  * @param {string} settings_json
  * @returns {RegistrationResult | undefined}
  */
 function coarse_align(source, target, settings_json) {
-    const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.coarse_align(ptr0, len0, ptr1, len1, ptr2, len2);
     return ret === 0 ? undefined : RegistrationResult.__wrap(ret);
 }
 exports.coarse_align = coarse_align;
 
 /**
- * @param {Uint32Array} a
- * @param {Uint32Array} b
+ * @param {Uint32Array | number[]} a
+ * @param {Uint32Array | number[]} b
  * @param {string} operation
  * @returns {Uint32Array}
  */
 function combine_point_indices(a, b, operation) {
-    const ptr0 = passArray32ToWasm0(a, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray32ToWasm0(b, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(operation, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray32ToWasm0(a, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(b, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(operation, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.combine_point_indices(ptr0, len0, ptr1, len1, ptr2, len2);
     var v4 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
@@ -2606,7 +2710,7 @@ exports.dealloc = dealloc;
  *
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {number} origin_x
  * @param {number} origin_y
  * @param {number} origin_z
@@ -2614,9 +2718,13 @@ exports.dealloc = dealloc;
  * @returns {LidarCollectionResult}
  */
 function e57_images_only(data, origin_x, origin_y, origin_z, has_origin) {
+    const val2 = +origin_x;
+    const val3 = +origin_y;
+    const val4 = +origin_z;
+    const val5 = +has_origin;
     const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.e57_images_only(ptr0, len0, origin_x, origin_y, origin_z, has_origin);
+    const ret = wasm.e57_images_only(ptr0, len0, val2, val3, val4, val5);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -2630,60 +2738,74 @@ exports.e57_images_only = e57_images_only;
  *
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {number} workers
  * @returns {string}
  */
 function e57_scan_plan(data, workers) {
-    let deferred3_0;
-    let deferred3_1;
+    let deferred4_0;
+    let deferred4_1;
     try {
+        const val2 = +workers;
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.e57_scan_plan(ptr0, len0, workers);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
+        const ret = wasm.e57_scan_plan(ptr0, len0, val2);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
         if (ret[3]) {
-            ptr2 = 0; len2 = 0;
+            ptr3 = 0; len3 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
     } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 exports.e57_scan_plan = e57_scan_plan;
 
 /**
- * @param {Float32Array} positions
- * @param {Uint8Array} colors
- * @param {Float32Array} normals
- * @param {Float32Array} scalars
+ * @param {Float32Array | number[]} positions
+ * @param {Uint8Array | number[]} colors
+ * @param {Float32Array | number[]} normals
+ * @param {Float32Array | number[]} scalars
  * @param {string} names_json
- * @param {Uint32Array} decoded
- * @param {Uint32Array} original
+ * @param {Uint32Array | number[]} decoded
+ * @param {Uint32Array | number[]} original
  * @param {string} metadata
  * @returns {Uint8Array}
  */
 function export_inspection_ply(positions, colors, normals, scalars, names_json, decoded, original, metadata) {
-    const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passArrayF32ToWasm0(scalars, wasm.__wbindgen_malloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ptr4 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len4 = WASM_VECTOR_LEN;
-    const ptr5 = passArray32ToWasm0(decoded, wasm.__wbindgen_malloc);
-    const len5 = WASM_VECTOR_LEN;
-    const ptr6 = passArray32ToWasm0(original, wasm.__wbindgen_malloc);
-    const len6 = WASM_VECTOR_LEN;
-    const ptr7 = passStringToWasm0(metadata, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len7 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArrayF32ToWasm0(scalars, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passStringToWasm0(names_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passArray32ToWasm0(decoded, wasm.__wbindgen_malloc);
+        len5 = WASM_VECTOR_LEN;
+        ptr6 = passArray32ToWasm0(original, wasm.__wbindgen_malloc);
+        len6 = WASM_VECTOR_LEN;
+        ptr7 = passStringToWasm0(metadata, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len7 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 1, 1); }
+        if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 4, 4); }
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 4, 4); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.export_inspection_ply(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7);
     var v9 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
@@ -2696,24 +2818,35 @@ exports.export_inspection_ply = export_inspection_ply;
  *
  * `sizes` is the volume's (nx, ny, nz); `ijk_to_world` is its row-major 4x4;
  * `step` is the per-axis decimation, which the caller has already chosen.
- * @param {Float32Array} samples
- * @param {Uint32Array} sizes
- * @param {Float64Array} ijk_to_world
+ * @param {Float32Array | number[]} samples
+ * @param {Uint32Array | number[]} sizes
+ * @param {Float64Array | number[]} ijk_to_world
  * @param {number} threshold
- * @param {Uint32Array} step
+ * @param {Uint32Array | number[]} step
  * @param {number} max_triangles
  * @returns {IsosurfaceMesh}
  */
 function extract_isosurface(samples, sizes, ijk_to_world, threshold, step, max_triangles) {
-    const ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ret = wasm.extract_isosurface(ptr0, len0, ptr1, len1, ptr2, len2, threshold, ptr3, len3, max_triangles);
+    const val5 = +threshold;
+    const val6 = +max_triangles;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.extract_isosurface(ptr0, len0, ptr1, len1, ptr2, len2, val5, ptr3, len3, val6);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -2723,15 +2856,22 @@ exports.extract_isosurface = extract_isosurface;
 
 /**
  * Closed-form fit from matched correspondences.
- * @param {Float32Array} source
- * @param {Float32Array} target
+ * @param {Float32Array | number[]} source
+ * @param {Float32Array | number[]} target
  * @returns {RegistrationResult | undefined}
  */
 function fit_correspondences(source, target) {
-    const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.fit_correspondences(ptr0, len0, ptr1, len1);
     return ret === 0 ? undefined : RegistrationResult.__wrap(ret);
 }
@@ -2739,25 +2879,33 @@ exports.fit_correspondences = fit_correspondences;
 
 /**
  * ICP refinement alone, from `settings.initial` (identity when absent).
- * @param {Float32Array} source
- * @param {Float32Array} target
+ * @param {Float32Array | number[]} source
+ * @param {Float32Array | number[]} target
  * @param {string} settings_json
  * @returns {RegistrationResult | undefined}
  */
 function icp_refine(source, target, settings_json) {
-    const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.icp_refine(ptr0, len0, ptr1, len1, ptr2, len2);
     return ret === 0 ? undefined : RegistrationResult.__wrap(ret);
 }
 exports.icp_refine = icp_refine;
 
 /**
- * @param {Float32Array} points
+ * @param {Float32Array | number[]} points
  * @returns {string}
  */
 function inspection_fingerprint(points) {
@@ -2777,15 +2925,17 @@ function inspection_fingerprint(points) {
 exports.inspection_fingerprint = inspection_fingerprint;
 
 /**
- * @param {Uint16Array} colors16
+ * @param {Uint16Array | number[]} colors16
  * @param {number} max_color
  * @param {number} above_byte
  * @returns {LasColorBytes}
  */
 function las_colors_to_bytes(colors16, max_color, above_byte) {
+    const val2 = +max_color;
+    const val3 = +above_byte;
     const ptr0 = passArray16ToWasm0(colors16, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.las_colors_to_bytes(ptr0, len0, max_color, above_byte);
+    const ret = wasm.las_colors_to_bytes(ptr0, len0, val2, val3);
     return LasColorBytes.__wrap(ret);
 }
 exports.las_colors_to_bytes = las_colors_to_bytes;
@@ -2796,28 +2946,29 @@ exports.las_colors_to_bytes = las_colors_to_bytes;
  *
  * # Errors
  * Fails on a header the sequential reader would also reject.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {number} parts
  * @returns {string}
  */
 function las_range_plan(data, parts) {
-    let deferred3_0;
-    let deferred3_1;
+    let deferred4_0;
+    let deferred4_1;
     try {
+        const val2 = +parts;
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.las_range_plan(ptr0, len0, parts);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
+        const ret = wasm.las_range_plan(ptr0, len0, val2);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
         if (ret[3]) {
-            ptr2 = 0; len2 = 0;
+            ptr3 = 0; len3 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
     } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 exports.las_range_plan = las_range_plan;
@@ -2825,14 +2976,21 @@ exports.las_range_plan = las_range_plan;
 /**
  * Convert a run of whole elements of dtype `descr` to f32.
  * @param {string} descr
- * @param {Uint8Array} body
+ * @param {Uint8Array | number[]} body
  * @returns {Float32Array}
  */
 function npy_convert(descr, body) {
-    const ptr0 = passStringToWasm0(descr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(descr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.npy_convert(ptr0, len0, ptr1, len1);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
@@ -2847,7 +3005,7 @@ exports.npy_convert = npy_convert;
  * What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
  * `{name, shape, dtype}`. Callers use it to decide whether a file is a point
  * cloud or a depth image, and which member of an archive to ask for.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {string}
  */
 function npy_inspect(data) {
@@ -2880,28 +3038,29 @@ exports.npy_inspect = npy_inspect;
  * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4,
  * "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
  * so a caller that sees `fortranOrder` reads it that way instead.
- * @param {Uint8Array} header
+ * @param {Uint8Array | number[]} header
  * @param {number} total_len
  * @returns {string}
  */
 function npy_layout(header, total_len) {
-    let deferred3_0;
-    let deferred3_1;
+    let deferred4_0;
+    let deferred4_1;
     try {
+        const val2 = +total_len;
         const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.npy_layout(ptr0, len0, total_len);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
+        const ret = wasm.npy_layout(ptr0, len0, val2);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
         if (ret[3]) {
-            ptr2 = 0; len2 = 0;
+            ptr3 = 0; len3 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
     } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 exports.npy_layout = npy_layout;
@@ -2909,15 +3068,22 @@ exports.npy_layout = npy_layout;
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
  * a plain `.npy`, and an empty name takes the archive's first array.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {string} name
  * @returns {NpyArrayResult}
  */
 function npy_read(data, name) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.npy_read(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
@@ -2930,7 +3096,7 @@ exports.npy_read = npy_read;
  * Parse an ASCII PLY: read the header to learn the vertex count + property
  * order, then parse the vertex rows. Falls back to an error string the JS side
  * can catch (and use its own parser) on anything unexpected.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {PointCloudResult}
  */
 function parse_ascii_ply(data) {
@@ -2952,9 +3118,11 @@ exports.parse_ascii_ply = parse_ascii_ply;
  * @returns {PointCloudResult}
  */
 function parse_at(ptr, len, format) {
+    const val2 = +ptr;
+    const val3 = +len;
     const ptr0 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_at(ptr, len, ptr0, len0);
+    const ret = wasm.parse_at(val2, val3, ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -2964,7 +3132,7 @@ exports.parse_at = parse_at;
 
 /**
  * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {string}
  */
 function parse_colmap_cameras(data) {
@@ -2991,7 +3159,7 @@ exports.parse_colmap_cameras = parse_colmap_cameras;
 
 /**
  * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {string}
  */
 function parse_colmap_images(data) {
@@ -3019,7 +3187,7 @@ exports.parse_colmap_images = parse_colmap_images;
 /**
  * The sparse cloud: positions, colours and the reprojection error as the
  * `reprojection_error` scalar field.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {PointCloudResult}
  */
 function parse_colmap_points3d(data) {
@@ -3038,15 +3206,22 @@ exports.parse_colmap_points3d = parse_colmap_points3d;
  *
  * # Errors
  * Fails when the file is not a readable E57 or none of its scans decode.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {string} file_name
  * @returns {LidarCollectionResult}
  */
 function parse_e57(data, file_name) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(file_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(file_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.parse_e57(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
@@ -3061,9 +3236,9 @@ exports.parse_e57 = parse_e57;
  *
  * # Errors
  * Fails when the partial file cannot be opened as an E57.
- * @param {Uint8Array} head
- * @param {Uint8Array} xml
- * @param {Uint8Array} body
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} xml
+ * @param {Uint8Array | number[]} body
  * @param {string} job_json
  * @param {number} origin_x
  * @param {number} origin_y
@@ -3071,15 +3246,27 @@ exports.parse_e57 = parse_e57;
  * @returns {E57ScanJobResult}
  */
 function parse_e57_scan(head, xml, body, job_json, origin_x, origin_y, origin_z) {
-    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(xml, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passStringToWasm0(job_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_e57_scan(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, origin_x, origin_y, origin_z);
+    const val5 = +origin_x;
+    const val6 = +origin_y;
+    const val7 = +origin_z;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(xml, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(job_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.parse_e57_scan(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5, val6, val7);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -3089,7 +3276,7 @@ exports.parse_e57_scan = parse_e57_scan;
 
 /**
  * A glTF or GLB flattened into one triangle mesh; see the module comment.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {MeshResult}
  */
 function parse_gltf(data) {
@@ -3109,15 +3296,22 @@ exports.parse_gltf = parse_gltf;
  * # Errors
  * Fails on a malformed header or point record, or a file too large to
  * decode within the wasm memory limit.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {string} file_name
  * @returns {LidarCollectionResult}
  */
 function parse_las(data, file_name) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(file_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(file_name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.parse_las(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
@@ -3133,23 +3327,33 @@ exports.parse_las = parse_las;
  *
  * # Errors
  * Fails when the range needs bytes it was not given, or on corrupt data.
- * @param {Uint8Array} head
- * @param {Uint8Array} tail
- * @param {Uint8Array} body
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} tail
+ * @param {Uint8Array | number[]} body
  * @param {string} job_json
  * @param {number} gps_offset
  * @returns {LasRangeResult}
  */
 function parse_las_range(head, tail, body, job_json, gps_offset) {
-    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(tail, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passStringToWasm0(job_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_las_range(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, gps_offset);
+    const val5 = +gps_offset;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(tail, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(job_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.parse_las_range(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -3160,15 +3364,22 @@ exports.parse_las_range = parse_las_range;
 /**
  * Parse a NRRD volume. `payload` supplies a detached data file when the header
  * names one; pass an empty slice otherwise.
- * @param {Uint8Array} data
- * @param {Uint8Array} detached
+ * @param {Uint8Array | number[]} data
+ * @param {Uint8Array | number[]} detached
  * @returns {NrrdVolume}
  */
 function parse_nrrd(data, detached) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(detached, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(detached, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.parse_nrrd(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
@@ -3182,7 +3393,7 @@ exports.parse_nrrd = parse_nrrd;
  *
  * # Errors
  * Fails when a face, line or point refers to a vertex that does not exist.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {ObjResult}
  */
 function parse_obj(data) {
@@ -3202,7 +3413,7 @@ exports.parse_obj = parse_obj;
  * # Errors
  * Rejects a malformed header, counts, vertex row or face with the message the
  * viewer shows.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {MeshResult}
  */
 function parse_off(data) {
@@ -3221,7 +3432,7 @@ exports.parse_off = parse_off;
  *
  * One entry point rather than one per encoding: the caller cannot know which
  * it has without reading the header, and the header is read here.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {PointCloudResult}
  */
 function parse_pcd(data) {
@@ -3245,15 +3456,22 @@ exports.parse_pcd = parse_pcd;
  * # Errors
  *
  * A header that is incomplete or not `DATA ascii`, or one without x/y/z.
- * @param {Uint8Array} head
- * @param {Uint8Array} body
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} body
  * @returns {PointCloudResult}
  */
 function parse_pcd_ascii_range(head, body) {
-    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.parse_pcd_ascii_range(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
@@ -3274,17 +3492,25 @@ exports.parse_pcd_ascii_range = parse_pcd_ascii_range;
  * # Errors
  *
  * A header that is incomplete or not `DATA binary`.
- * @param {Uint8Array} head
- * @param {Uint8Array} body
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} body
  * @param {number} first_row
  * @returns {PointCloudResult}
  */
 function parse_pcd_binary_range(head, body, first_row) {
-    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_pcd_binary_range(ptr0, len0, ptr1, len1, first_row);
+    const val3 = +first_row;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.parse_pcd_binary_range(ptr0, len0, ptr1, len1, val3);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -3295,7 +3521,7 @@ exports.parse_pcd_binary_range = parse_pcd_binary_range;
 /**
  * Parse a PLY file in either encoding, with faces, scalar fields and 3DGS
  * colour synthesis.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {PlyResult}
  */
 function parse_ply(data) {
@@ -3342,7 +3568,7 @@ exports.parse_ply_at = parse_ply_at;
  * PTS colors are always 0-255 integers, so `ColorMode::Byte` is forced rather
  * than left to the value heuristic — otherwise a dark row like `1 1 1` would
  * be read as 0..1 floats and turn white.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {PointCloudResult}
  */
 function parse_pts(data) {
@@ -3356,24 +3582,32 @@ exports.parse_pts = parse_pts;
 /**
  * Parse a run of whole lines (starting at a line boundary) with a layout from
  * [`plan_rows`].
- * @param {Uint8Array} data
- * @param {Uint8Array} layout
+ * @param {Uint8Array | number[]} data
+ * @param {Uint8Array | number[]} layout
  * @param {number} color
  * @returns {PointCloudResult}
  */
 function parse_row_range(data, layout, color) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(layout, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_row_range(ptr0, len0, ptr1, len1, color);
+    const val3 = +color;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(layout, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.parse_row_range(ptr0, len0, ptr1, len1, val3);
     return PointCloudResult.__wrap(ret);
 }
 exports.parse_row_range = parse_row_range;
 
 /**
  * Parse an STL file, binary or ASCII.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @returns {MeshResult}
  */
 function parse_stl(data) {
@@ -3385,15 +3619,22 @@ function parse_stl(data) {
 exports.parse_stl = parse_stl;
 
 /**
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {string} options
  * @returns {PointCloudResult}
  */
 function parse_text_table(data, options) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.parse_text_table(ptr0, len0, ptr1, len1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
@@ -3406,18 +3647,26 @@ exports.parse_text_table = parse_text_table;
  * Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
  * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
  * semicolon-separated rows are accepted as well.
- * @param {Uint8Array} data
+ * @param {Uint8Array | number[]} data
  * @param {string} variant
  * @param {string} color_mode
  * @returns {PointCloudResult}
  */
 function parse_xyz(data, variant, color_mode) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(variant, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(color_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(variant, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(color_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.parse_xyz(ptr0, len0, ptr1, len1, ptr2, len2);
     return PointCloudResult.__wrap(ret);
 }
@@ -3429,7 +3678,7 @@ exports.parse_xyz = parse_xyz;
  * line starts for several workers (`parse_pcd_ascii_range`). Empty for any
  * other encoding, a header without x/y/z, or when `head` does not hold the
  * whole header.
- * @param {Uint8Array} head
+ * @param {Uint8Array | number[]} head
  * @returns {string}
  */
 function pcd_ascii_plan(head) {
@@ -3453,7 +3702,7 @@ exports.pcd_ascii_plan = pcd_ascii_plan;
  * `{"dataStart","stride","rows"}`, so the caller can split them into row
  * ranges for several workers (`parse_pcd_binary_range`). Empty for any other
  * encoding, or when `head` does not hold the whole header.
- * @param {Uint8Array} head
+ * @param {Uint8Array | number[]} head
  * @returns {string}
  */
 function pcd_binary_plan(head) {
@@ -3481,7 +3730,7 @@ exports.pcd_binary_plan = pcd_binary_plan;
  * an empty string when the sample is not enough to decide (a header longer
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.
- * @param {Uint8Array} head
+ * @param {Uint8Array | number[]} head
  * @param {string} format
  * @param {string} color_mode
  * @returns {string}
@@ -3490,12 +3739,20 @@ function plan_rows(head, format, color_mode) {
     let deferred4_0;
     let deferred4_1;
     try {
-        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(color_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(color_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
         const ret = wasm.plan_rows(ptr0, len0, ptr1, len1, ptr2, len2);
         deferred4_0 = ret[0];
         deferred4_1 = ret[1];
@@ -3507,21 +3764,30 @@ function plan_rows(head, format, color_mode) {
 exports.plan_rows = plan_rows;
 
 /**
- * @param {Float32Array} source
- * @param {Float32Array} target
+ * @param {Float32Array | number[]} source
+ * @param {Float32Array | number[]} target
  * @param {number} radius
  * @param {boolean} paired
  * @returns {Float32Array}
  */
 function point_distances(source, target, radius, paired) {
-    const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.point_distances(ptr0, len0, ptr1, len1, radius, paired);
-    var v3 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    const val3 = +radius;
+    const val4 = +paired;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.point_distances(ptr0, len0, ptr1, len1, val3, val4);
+    var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v3;
+    return v5;
 }
 exports.point_distances = point_distances;
 
@@ -3530,18 +3796,26 @@ exports.point_distances = point_distances;
  *
  * `source` and `target` are flat xyz triples in world space. Returns
  * `undefined` when nothing could be registered.
- * @param {Float32Array} source
- * @param {Float32Array} target
+ * @param {Float32Array | number[]} source
+ * @param {Float32Array | number[]} target
  * @param {string} settings_json
  * @returns {RegistrationResult | undefined}
  */
 function register_pair(source, target, settings_json) {
-    const ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len2 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passArrayF32ToWasm0(source, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(target, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(settings_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.register_pair(ptr0, len0, ptr1, len1, ptr2, len2);
     return ret === 0 ? undefined : RegistrationResult.__wrap(ret);
 }
@@ -3554,22 +3828,24 @@ exports.register_pair = register_pair;
  * them), then `finish`. Holding only the current chunk is what keeps eight
  * parallel workers from each copying their whole slice into wasm memory -
  * which never shrinks.
- * @param {Uint8Array} layout
+ * @param {Uint8Array | number[]} layout
  * @param {number} color
  * @param {number} rows_hint
  * @returns {StreamParser}
  */
 function row_stream(layout, color, rows_hint) {
+    const val2 = +color;
+    const val3 = +rows_hint;
     const ptr0 = passArray8ToWasm0(layout, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.row_stream(ptr0, len0, color, rows_hint);
+    const ret = wasm.row_stream(ptr0, len0, val2, val3);
     return StreamParser.__wrap(ret);
 }
 exports.row_stream = row_stream;
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
- * @param {Float32Array} values
+ * @param {Float32Array | number[]} values
  * @returns {string}
  */
 function scalar_summary(values) {
@@ -3589,27 +3865,38 @@ function scalar_summary(values) {
 exports.scalar_summary = scalar_summary;
 
 /**
- * @param {Float32Array} positions
- * @param {Float32Array} values
- * @param {Float32Array} accepted
- * @param {Float64Array} matrix
- * @param {Float64Array} bounds
- * @param {Float64Array} plane
+ * @param {Float32Array | number[]} positions
+ * @param {Float32Array | number[]} values
+ * @param {Float32Array | number[]} accepted
+ * @param {Float64Array | number[]} matrix
+ * @param {Float64Array | number[]} bounds
+ * @param {Float64Array | number[]} plane
  * @returns {Uint32Array}
  */
 function select_point_indices(positions, values, accepted, matrix, bounds, plane) {
-    const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArrayF32ToWasm0(accepted, wasm.__wbindgen_malloc);
-    const len2 = WASM_VECTOR_LEN;
-    const ptr3 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
-    const len3 = WASM_VECTOR_LEN;
-    const ptr4 = passArrayF64ToWasm0(bounds, wasm.__wbindgen_malloc);
-    const len4 = WASM_VECTOR_LEN;
-    const ptr5 = passArrayF64ToWasm0(plane, wasm.__wbindgen_malloc);
-    const len5 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF32ToWasm0(accepted, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArrayF64ToWasm0(bounds, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passArrayF64ToWasm0(plane, wasm.__wbindgen_malloc);
+        len5 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 8, 8); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 8, 8); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 8, 8); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
     const ret = wasm.select_point_indices(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5);
     var v7 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
@@ -3624,7 +3911,7 @@ exports.select_point_indices = select_point_indices;
  * is in progress so the TypeScript decode can be compared against this one on
  * real frames; the colour pass will call it internally rather than handing
  * images back across the boundary.
- * @param {Uint8Array} pixels
+ * @param {Uint8Array | number[]} pixels
  * @param {number} raw_width
  * @param {number} raw_height
  * @param {number} image_width
@@ -3632,9 +3919,13 @@ exports.select_point_indices = select_point_indices;
  * @returns {StonexRgbImage}
  */
 function stonex_decode_frame(pixels, raw_width, raw_height, image_width, image_height) {
+    const val2 = +raw_width;
+    const val3 = +raw_height;
+    const val4 = +image_width;
+    const val5 = +image_height;
     const ptr0 = passArray8ToWasm0(pixels, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.stonex_decode_frame(ptr0, len0, raw_width, raw_height, image_width, image_height);
+    const ret = wasm.stonex_decode_frame(ptr0, len0, val2, val3, val4, val5);
     return StonexRgbImage.__wrap(ret);
 }
 exports.stonex_decode_frame = stonex_decode_frame;
@@ -3645,7 +3936,7 @@ exports.stonex_decode_frame = stonex_decode_frame;
  * `record` is the member's bytes on their own. Exposed while the port is in
  * progress so the TypeScript decoder can be checked against this one on the
  * real archives.
- * @param {Uint8Array} record
+ * @param {Uint8Array | number[]} record
  * @returns {StonexScanPoints}
  */
 function stonex_decode_scan(record) {
@@ -3663,7 +3954,7 @@ exports.stonex_decode_scan = stonex_decode_scan;
  * Decodes a scan whose layout was already validated and counted by the archive
  * parser. Avoids scanning every range a second time merely to rediscover the
  * same valid-point count before decoding it.
- * @param {Uint8Array} record
+ * @param {Uint8Array | number[]} record
  * @param {number} columns
  * @param {number} rows
  * @param {number} column_offset
@@ -3672,9 +3963,14 @@ exports.stonex_decode_scan = stonex_decode_scan;
  * @returns {StonexScanPoints}
  */
 function stonex_decode_scan_known_layout(record, columns, rows, column_offset, column_stride, valid_points) {
+    const val2 = +columns;
+    const val3 = +rows;
+    const val4 = +column_offset;
+    const val5 = +column_stride;
+    const val6 = +valid_points;
     const ptr0 = passArray8ToWasm0(record, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.stonex_decode_scan_known_layout(ptr0, len0, columns, rows, column_offset, column_stride, valid_points);
+    const ret = wasm.stonex_decode_scan_known_layout(ptr0, len0, val2, val3, val4, val5, val6);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -3684,22 +3980,21 @@ exports.stonex_decode_scan_known_layout = stonex_decode_scan_known_layout;
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg___wbindgen_throw_344f42d3211c4765: function(arg0, arg1) {
+        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbindgen_cast_0000000000000001: function(arg0, arg1) {
+        __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
         },
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
-            const offset = table.grow(4);
             table.set(0, undefined);
-            table.set(offset + 0, undefined);
-            table.set(offset + 1, null);
-            table.set(offset + 2, true);
-            table.set(offset + 3, false);
+            table.set(1024, undefined);
+            table.set(1025, null);
+            table.set(1026, true);
+            table.set(1027, false);
         },
     };
     return {
@@ -3842,7 +4137,8 @@ function getFloat64ArrayMemory0() {
 }
 
 function getStringFromWasm0(ptr, len) {
-    return decodeText(ptr >>> 0, len);
+    ptr = ptr >>> 0;
+    return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
 }
 
 let cachedUint16ArrayMemory0 = null;
@@ -3947,10 +4243,10 @@ function takeFromExternrefTable0(idx) {
     return value;
 }
 
-let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
+let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 cachedTextDecoder.decode();
-function decodeText(ptr, len) {
-    return cachedTextDecoder.decode(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+function decodeText(bytes) {
+    return cachedTextDecoder.decode(bytes);
 }
 
 const cachedTextEncoder = new TextEncoder();

@@ -293,7 +293,7 @@ export class PlyVertexStream {
      * `head` is the start of the file, through `end_header`. Undefined when
      * the file cannot be streamed (see the type).
      */
-    static open(head: Uint8Array): PlyVertexStream | undefined;
+    static open(head: Uint8Array | number[]): PlyVertexStream | undefined;
     positions_ptr(): number;
     scalar_ptr(index: number): number;
     /**
@@ -387,7 +387,7 @@ export class StonexColourSession {
      * Returned frame indices address this session's frame list, which is the
      * archive's own ordering, so no remapping is needed on the way out.
      */
-    colour_scan(positions: Float32Array, column_azimuths: Float64Array, points_per_column: Uint32Array, active_frames: Uint32Array): StonexColourResult;
+    colour_scan(positions: Float32Array | number[], column_azimuths: Float64Array | number[], points_per_column: Uint32Array | number[], active_frames: Uint32Array | number[]): StonexColourResult;
     /**
      * Builds the camera-panel thumbnail from the same decoded image used for
      * point colouring. Keeping this here avoids demosaicing every frame again
@@ -401,7 +401,7 @@ export class StonexColourSession {
      * on a large archive. Owning it costs one copy instead of two, and the
      * caller can drop its own reference immediately afterwards.
      */
-    constructor(pixels: Uint8Array, frames_json: string);
+    constructor(pixels: Uint8Array | number[], frames_json: string);
 }
 
 export class StonexPreview {
@@ -475,7 +475,7 @@ export class StonexStationSession {
      * archive instead of two, and the host keeps its own arrays untouched
      * until it reads the results back at the end.
      */
-    constructor(positions: Float32Array, pixels: Uint8Array, raw_colours: Uint8Array, frame_indices: Uint16Array, coloured: Uint8Array, frames_json: string, scans_json: string, options_json: string);
+    constructor(positions: Float32Array | number[], pixels: Uint8Array | number[], raw_colours: Uint8Array | number[], frame_indices: Uint16Array | number[], coloured: Uint8Array | number[], frames_json: string, scans_json: string, options_json: string);
     /**
      * This scan's colours, for publishing it before the rest are done.
      */
@@ -515,7 +515,7 @@ export class StreamParser {
     [Symbol.dispose](): void;
     finish(): PointCloudResult;
     constructor(format: string, color_mode: string);
-    push(chunk: Uint8Array): void;
+    push(chunk: Uint8Array | number[]): void;
     /**
      * True if a parse error occurred; the caller should discard and use the JS
      * parser (the result from `finish` would be empty/partial).
@@ -581,7 +581,7 @@ export function alloc(len: number): number;
  * per-slice brightness. NaN is never retained. The brightness arguments are
  * `build_volume_voxels`'s.
  */
-export function build_volume_points_slab(samples: Float32Array, sizes: Uint32Array, k_start: number, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VolumePoints;
+export function build_volume_points_slab(samples: Float32Array | number[], sizes: Uint32Array | number[], k_start: number, ijk_to_world: Float64Array | number[], threshold: number, step: Uint32Array | number[], brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array | number[], volume_range: Float64Array | number[], monochrome1: boolean): VolumePoints;
 
 /**
  * Build the exposed shell of every retained voxel.
@@ -590,7 +590,7 @@ export function build_volume_points_slab(samples: Float32Array, sizes: Uint32Arr
  * `step` until the face count fits `max_faces`, because a low threshold on a
  * large volume would otherwise allocate hundreds of megabytes of geometry.
  */
-export function build_volume_voxels(samples: Float32Array, sizes: Uint32Array, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, max_faces: number, clip: Uint32Array, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VoxelMesh;
+export function build_volume_voxels(samples: Float32Array | number[], sizes: Uint32Array | number[], ijk_to_world: Float64Array | number[], threshold: number, step: Uint32Array | number[], max_faces: number, clip: Uint32Array | number[], brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array | number[], volume_range: Float64Array | number[], monochrome1: boolean): VoxelMesh;
 
 /**
  * Project selected 3D points after applying a row-major 4x4 transform.
@@ -600,7 +600,7 @@ export function build_volume_voxels(samples: Float32Array, sizes: Uint32Array, i
  * rejected points are returned as NaN pairs. `max_normalized_x/y` provide an
  * optional pre-distortion calibration-domain guard (use infinity to disable).
  */
-export function camera_project_points_indexed(camera_model: string, fx: number, fy: number, cx: number, cy: number, coefficients: Float64Array, positions: Float32Array, indices: Uint32Array, transform: Float64Array, max_normalized_x: number, max_normalized_y: number): Float32Array;
+export function camera_project_points_indexed(camera_model: string, fx: number, fy: number, cx: number, cy: number, coefficients: Float64Array | number[], positions: Float32Array | number[], indices: Uint32Array | number[], transform: Float64Array | number[], max_normalized_x: number, max_normalized_y: number): Float32Array;
 
 /**
  * Smallest eigenvalue of a cloud's normalized normal-covariance, in [0, 1/3].
@@ -609,15 +609,15 @@ export function camera_project_points_indexed(camera_model: string, fx: number, 
  * be placed from a blind search and which have to wait for a neighbour: see
  * `position_conditioning`.
  */
-export function cloud_position_conditioning(points: Float32Array, cell: number): number;
+export function cloud_position_conditioning(points: Float32Array | number[], cell: number): number;
 
 /**
  * Coarse stage alone, for callers that want the shortlist without paying for
  * refinement.
  */
-export function coarse_align(source: Float32Array, target: Float32Array, settings_json: string): RegistrationResult | undefined;
+export function coarse_align(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;
 
-export function combine_point_indices(a: Uint32Array, b: Uint32Array, operation: string): Uint32Array;
+export function combine_point_indices(a: Uint32Array | number[], b: Uint32Array | number[], operation: string): Uint32Array;
 
 /**
  * Free a buffer previously returned by `alloc`.
@@ -631,7 +631,7 @@ export function dealloc(ptr: number, len: number): void;
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
  */
-export function e57_images_only(data: Uint8Array, origin_x: number, origin_y: number, origin_z: number, has_origin: boolean): LidarCollectionResult;
+export function e57_images_only(data: Uint8Array | number[], origin_x: number, origin_y: number, origin_z: number, has_origin: boolean): LidarCollectionResult;
 
 /**
  * Plan a parallel decode of an E57 across `workers`: one job per scan, and
@@ -640,9 +640,9 @@ export function e57_images_only(data: Uint8Array, origin_x: number, origin_y: nu
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
  */
-export function e57_scan_plan(data: Uint8Array, workers: number): string;
+export function e57_scan_plan(data: Uint8Array | number[], workers: number): string;
 
-export function export_inspection_ply(positions: Float32Array, colors: Uint8Array, normals: Float32Array, scalars: Float32Array, names_json: string, decoded: Uint32Array, original: Uint32Array, metadata: string): Uint8Array;
+export function export_inspection_ply(positions: Float32Array | number[], colors: Uint8Array | number[], normals: Float32Array | number[], scalars: Float32Array | number[], names_json: string, decoded: Uint32Array | number[], original: Uint32Array | number[], metadata: string): Uint8Array;
 
 /**
  * Extract an isosurface at `threshold`.
@@ -650,21 +650,21 @@ export function export_inspection_ply(positions: Float32Array, colors: Uint8Arra
  * `sizes` is the volume's (nx, ny, nz); `ijk_to_world` is its row-major 4x4;
  * `step` is the per-axis decimation, which the caller has already chosen.
  */
-export function extract_isosurface(samples: Float32Array, sizes: Uint32Array, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, max_triangles: number): IsosurfaceMesh;
+export function extract_isosurface(samples: Float32Array | number[], sizes: Uint32Array | number[], ijk_to_world: Float64Array | number[], threshold: number, step: Uint32Array | number[], max_triangles: number): IsosurfaceMesh;
 
 /**
  * Closed-form fit from matched correspondences.
  */
-export function fit_correspondences(source: Float32Array, target: Float32Array): RegistrationResult | undefined;
+export function fit_correspondences(source: Float32Array | number[], target: Float32Array | number[]): RegistrationResult | undefined;
 
 /**
  * ICP refinement alone, from `settings.initial` (identity when absent).
  */
-export function icp_refine(source: Float32Array, target: Float32Array, settings_json: string): RegistrationResult | undefined;
+export function icp_refine(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;
 
-export function inspection_fingerprint(points: Float32Array): string;
+export function inspection_fingerprint(points: Float32Array | number[]): string;
 
-export function las_colors_to_bytes(colors16: Uint16Array, max_color: number, above_byte: number): LasColorBytes;
+export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color: number, above_byte: number): LasColorBytes;
 
 /**
  * Split a LAS/LAZ file into about `parts` ranges a worker each can decode on
@@ -673,19 +673,19 @@ export function las_colors_to_bytes(colors16: Uint16Array, max_color: number, ab
  * # Errors
  * Fails on a header the sequential reader would also reject.
  */
-export function las_range_plan(data: Uint8Array, parts: number): string;
+export function las_range_plan(data: Uint8Array | number[], parts: number): string;
 
 /**
  * Convert a run of whole elements of dtype `descr` to f32.
  */
-export function npy_convert(descr: string, body: Uint8Array): Float32Array;
+export function npy_convert(descr: string, body: Uint8Array | number[]): Float32Array;
 
 /**
  * What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
  * `{name, shape, dtype}`. Callers use it to decide whether a file is a point
  * cloud or a depth image, and which member of an archive to ask for.
  */
-export function npy_inspect(data: Uint8Array): string;
+export function npy_inspect(data: Uint8Array | number[]): string;
 
 /**
  * A plain `.npy`'s layout from its header alone, for a caller that converts
@@ -696,20 +696,20 @@ export function npy_inspect(data: Uint8Array): string;
  * "fortranOrder":false}`. A Fortran-ordered array is reordered by `npy_read`,
  * so a caller that sees `fortranOrder` reads it that way instead.
  */
-export function npy_layout(header: Uint8Array, total_len: number): string;
+export function npy_layout(header: Uint8Array | number[], total_len: number): string;
 
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
  * a plain `.npy`, and an empty name takes the archive's first array.
  */
-export function npy_read(data: Uint8Array, name: string): NpyArrayResult;
+export function npy_read(data: Uint8Array | number[], name: string): NpyArrayResult;
 
 /**
  * Parse an ASCII PLY: read the header to learn the vertex count + property
  * order, then parse the vertex rows. Falls back to an error string the JS side
  * can catch (and use its own parser) on anything unexpected.
  */
-export function parse_ascii_ply(data: Uint8Array): PointCloudResult;
+export function parse_ascii_ply(data: Uint8Array | number[]): PointCloudResult;
 
 /**
  * Parse a buffer already sitting in WASM memory at `ptr`/`len`.
@@ -719,18 +719,18 @@ export function parse_at(ptr: number, len: number, format: string): PointCloudRe
 /**
  * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
  */
-export function parse_colmap_cameras(data: Uint8Array): string;
+export function parse_colmap_cameras(data: Uint8Array | number[]): string;
 
 /**
  * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
  */
-export function parse_colmap_images(data: Uint8Array): string;
+export function parse_colmap_images(data: Uint8Array | number[]): string;
 
 /**
  * The sparse cloud: positions, colours and the reprojection error as the
  * `reprojection_error` scalar field.
  */
-export function parse_colmap_points3d(data: Uint8Array): PointCloudResult;
+export function parse_colmap_points3d(data: Uint8Array | number[]): PointCloudResult;
 
 /**
  * Decode every scan and image of an E57.
@@ -738,7 +738,7 @@ export function parse_colmap_points3d(data: Uint8Array): PointCloudResult;
  * # Errors
  * Fails when the file is not a readable E57 or none of its scans decode.
  */
-export function parse_e57(data: Uint8Array, file_name: string): LidarCollectionResult;
+export function parse_e57(data: Uint8Array | number[], file_name: string): LidarCollectionResult;
 
 /**
  * Decode scan `scan_index` from the first page, the XML region and the
@@ -747,12 +747,12 @@ export function parse_e57(data: Uint8Array, file_name: string): LidarCollectionR
  * # Errors
  * Fails when the partial file cannot be opened as an E57.
  */
-export function parse_e57_scan(head: Uint8Array, xml: Uint8Array, body: Uint8Array, job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
+export function parse_e57_scan(head: Uint8Array | number[], xml: Uint8Array | number[], body: Uint8Array | number[], job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
 
 /**
  * A glTF or GLB flattened into one triangle mesh; see the module comment.
  */
-export function parse_gltf(data: Uint8Array): MeshResult;
+export function parse_gltf(data: Uint8Array | number[]): MeshResult;
 
 /**
  * Decode a whole LAS or LAZ file.
@@ -761,7 +761,7 @@ export function parse_gltf(data: Uint8Array): MeshResult;
  * Fails on a malformed header or point record, or a file too large to
  * decode within the wasm memory limit.
  */
-export function parse_las(data: Uint8Array, file_name: string): LidarCollectionResult;
+export function parse_las(data: Uint8Array | number[], file_name: string): LidarCollectionResult;
 
 /**
  * Decode one range from a plan made by [`las_range_plan`]. `head`, `tail`
@@ -771,13 +771,13 @@ export function parse_las(data: Uint8Array, file_name: string): LidarCollectionR
  * # Errors
  * Fails when the range needs bytes it was not given, or on corrupt data.
  */
-export function parse_las_range(head: Uint8Array, tail: Uint8Array, body: Uint8Array, job_json: string, gps_offset: number): LasRangeResult;
+export function parse_las_range(head: Uint8Array | number[], tail: Uint8Array | number[], body: Uint8Array | number[], job_json: string, gps_offset: number): LasRangeResult;
 
 /**
  * Parse a NRRD volume. `payload` supplies a detached data file when the header
  * names one; pass an empty slice otherwise.
  */
-export function parse_nrrd(data: Uint8Array, detached: Uint8Array): NrrdVolume;
+export function parse_nrrd(data: Uint8Array | number[], detached: Uint8Array | number[]): NrrdVolume;
 
 /**
  * Parse a Wavefront OBJ.
@@ -785,7 +785,7 @@ export function parse_nrrd(data: Uint8Array, detached: Uint8Array): NrrdVolume;
  * # Errors
  * Fails when a face, line or point refers to a vertex that does not exist.
  */
-export function parse_obj(data: Uint8Array): ObjResult;
+export function parse_obj(data: Uint8Array | number[]): ObjResult;
 
 /**
  * Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
@@ -794,7 +794,7 @@ export function parse_obj(data: Uint8Array): ObjResult;
  * Rejects a malformed header, counts, vertex row or face with the message the
  * viewer shows.
  */
-export function parse_off(data: Uint8Array): MeshResult;
+export function parse_off(data: Uint8Array | number[]): MeshResult;
 
 /**
  * Parse a PCD point cloud in any of its three encodings.
@@ -802,7 +802,7 @@ export function parse_off(data: Uint8Array): MeshResult;
  * One entry point rather than one per encoding: the caller cannot know which
  * it has without reading the header, and the header is read here.
  */
-export function parse_pcd(data: Uint8Array): PointCloudResult;
+export function parse_pcd(data: Uint8Array | number[]): PointCloudResult;
 
 /**
  * Rows of a `DATA ascii` PCD from `body`, a run of whole lines of its data,
@@ -815,7 +815,7 @@ export function parse_pcd(data: Uint8Array): PointCloudResult;
  *
  * A header that is incomplete or not `DATA ascii`, or one without x/y/z.
  */
-export function parse_pcd_ascii_range(head: Uint8Array, body: Uint8Array): PointCloudResult;
+export function parse_pcd_ascii_range(head: Uint8Array | number[], body: Uint8Array | number[]): PointCloudResult;
 
 /**
  * `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
@@ -830,13 +830,13 @@ export function parse_pcd_ascii_range(head: Uint8Array, body: Uint8Array): Point
  *
  * A header that is incomplete or not `DATA binary`.
  */
-export function parse_pcd_binary_range(head: Uint8Array, body: Uint8Array, first_row: number): PointCloudResult;
+export function parse_pcd_binary_range(head: Uint8Array | number[], body: Uint8Array | number[], first_row: number): PointCloudResult;
 
 /**
  * Parse a PLY file in either encoding, with faces, scalar fields and 3DGS
  * colour synthesis.
  */
-export function parse_ply(data: Uint8Array): PlyResult;
+export function parse_ply(data: Uint8Array | number[]): PlyResult;
 
 /**
  * Parse a PLY already sitting in wasm memory at `ptr`/`len`.
@@ -862,27 +862,27 @@ export function parse_ply_at(ptr: number, len: number): PlyResult;
  * than left to the value heuristic — otherwise a dark row like `1 1 1` would
  * be read as 0..1 floats and turn white.
  */
-export function parse_pts(data: Uint8Array): PointCloudResult;
+export function parse_pts(data: Uint8Array | number[]): PointCloudResult;
 
 /**
  * Parse a run of whole lines (starting at a line boundary) with a layout from
  * [`plan_rows`].
  */
-export function parse_row_range(data: Uint8Array, layout: Uint8Array, color: number): PointCloudResult;
+export function parse_row_range(data: Uint8Array | number[], layout: Uint8Array | number[], color: number): PointCloudResult;
 
 /**
  * Parse an STL file, binary or ASCII.
  */
-export function parse_stl(data: Uint8Array): MeshResult;
+export function parse_stl(data: Uint8Array | number[]): MeshResult;
 
-export function parse_text_table(data: Uint8Array, options: string): PointCloudResult;
+export function parse_text_table(data: Uint8Array | number[], options: string): PointCloudResult;
 
 /**
  * Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
  * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
  * semicolon-separated rows are accepted as well.
  */
-export function parse_xyz(data: Uint8Array, variant: string, color_mode: string): PointCloudResult;
+export function parse_xyz(data: Uint8Array | number[], variant: string, color_mode: string): PointCloudResult;
 
 /**
  * Where a `DATA ascii` PCD's rows start and how many it declares, as JSON
@@ -891,7 +891,7 @@ export function parse_xyz(data: Uint8Array, variant: string, color_mode: string)
  * other encoding, a header without x/y/z, or when `head` does not hold the
  * whole header.
  */
-export function pcd_ascii_plan(head: Uint8Array): string;
+export function pcd_ascii_plan(head: Uint8Array | number[]): string;
 
 /**
  * Where a `DATA binary` PCD's records are, as JSON
@@ -899,7 +899,7 @@ export function pcd_ascii_plan(head: Uint8Array): string;
  * ranges for several workers (`parse_pcd_binary_range`). Empty for any other
  * encoding, or when `head` does not hold the whole header.
  */
-export function pcd_binary_plan(head: Uint8Array): string;
+export function pcd_binary_plan(head: Uint8Array | number[]): string;
 
 /**
  * Decide how a text point cloud's rows are read, from the start of the file.
@@ -911,9 +911,9 @@ export function pcd_binary_plan(head: Uint8Array): string;
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.
  */
-export function plan_rows(head: Uint8Array, format: string, color_mode: string): string;
+export function plan_rows(head: Uint8Array | number[], format: string, color_mode: string): string;
 
-export function point_distances(source: Float32Array, target: Float32Array, radius: number, paired: boolean): Float32Array;
+export function point_distances(source: Float32Array | number[], target: Float32Array | number[], radius: number, paired: boolean): Float32Array;
 
 /**
  * Coarse sweep and/or ICP refinement, per `settings_json`.
@@ -921,7 +921,7 @@ export function point_distances(source: Float32Array, target: Float32Array, radi
  * `source` and `target` are flat xyz triples in world space. Returns
  * `undefined` when nothing could be registered.
  */
-export function register_pair(source: Float32Array, target: Float32Array, settings_json: string): RegistrationResult | undefined;
+export function register_pair(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;
 
 /**
  * A streaming row parser preset with a layout from [`plan_rows`] and room
@@ -931,14 +931,14 @@ export function register_pair(source: Float32Array, target: Float32Array, settin
  * parallel workers from each copying their whole slice into wasm memory -
  * which never shrinks.
  */
-export function row_stream(layout: Uint8Array, color: number, rows_hint: number): StreamParser;
+export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number): StreamParser;
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
  */
-export function scalar_summary(values: Float32Array): string;
+export function scalar_summary(values: Float32Array | number[]): string;
 
-export function select_point_indices(positions: Float32Array, values: Float32Array, accepted: Float32Array, matrix: Float64Array, bounds: Float64Array, plane: Float64Array): Uint32Array;
+export function select_point_indices(positions: Float32Array | number[], values: Float32Array | number[], accepted: Float32Array | number[], matrix: Float64Array | number[], bounds: Float64Array | number[], plane: Float64Array | number[]): Uint32Array;
 
 /**
  * Demosaics one X3I frame.
@@ -948,7 +948,7 @@ export function select_point_indices(positions: Float32Array, values: Float32Arr
  * real frames; the colour pass will call it internally rather than handing
  * images back across the boundary.
  */
-export function stonex_decode_frame(pixels: Uint8Array, raw_width: number, raw_height: number, image_width: number, image_height: number): StonexRgbImage;
+export function stonex_decode_frame(pixels: Uint8Array | number[], raw_width: number, raw_height: number, image_width: number, image_height: number): StonexRgbImage;
 
 /**
  * Decodes one X3R record's points.
@@ -957,11 +957,11 @@ export function stonex_decode_frame(pixels: Uint8Array, raw_width: number, raw_h
  * progress so the TypeScript decoder can be checked against this one on the
  * real archives.
  */
-export function stonex_decode_scan(record: Uint8Array): StonexScanPoints;
+export function stonex_decode_scan(record: Uint8Array | number[]): StonexScanPoints;
 
 /**
  * Decodes a scan whose layout was already validated and counted by the archive
  * parser. Avoids scanning every range a second time merely to rediscover the
  * same valid-point count before decoding it.
  */
-export function stonex_decode_scan_known_layout(record: Uint8Array, columns: number, rows: number, column_offset: number, column_stride: number, valid_points: number): StonexScanPoints;
+export function stonex_decode_scan_known_layout(record: Uint8Array | number[], columns: number, rows: number, column_offset: number, column_stride: number, valid_points: number): StonexScanPoints;
