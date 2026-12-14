@@ -431,6 +431,9 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     } finally {
       stream.free();
     }
+    // The slice is in the result now; free it before the result is copied
+    // out, rather than whenever this worker next collects.
+    releaseBytes(message.bytes);
     try {
       const reply: TextRangeReply = {
         id: message.id,
@@ -456,3 +459,15 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     } satisfies TextRangeReply);
   }
 };
+
+/** Free a request's bytes now if they own their whole buffer. */
+function releaseBytes(bytes: Uint8Array): void {
+  const buffer = bytes.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  if (
+    typeof buffer.transfer === 'function' &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === buffer.byteLength
+  ) {
+    buffer.transfer(0);
+  }
+}
