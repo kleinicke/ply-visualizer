@@ -659,11 +659,25 @@ export function las_colors_to_bytes(colors16: Uint16Array, max_color: number, ab
 export function las_range_plan(data: Uint8Array, parts: number): string;
 
 /**
+ * Convert a run of whole elements of dtype `descr` to f32.
+ */
+export function npy_convert(descr: string, body: Uint8Array): Float32Array;
+
+/**
  * What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
  * `{name, shape, dtype}`. Callers use it to decide whether a file is a point
  * cloud or a depth image, and which member of an archive to ask for.
  */
 export function npy_inspect(data: Uint8Array): string;
+
+/**
+ * A plain `.npy`'s layout from its header alone, for a caller that converts
+ * the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
+ * into wasm memory next to its decoded values, and wasm memory never shrinks.
+ * `total_len` is the file's length, for the same short-data check `npy_read`
+ * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+ */
+export function npy_layout(header: Uint8Array, total_len: number): string;
 
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
@@ -986,7 +1000,9 @@ export interface InitOutput {
     readonly meshresult_metadata_json: (a: number) => [number, number];
     readonly meshresult_triangle_count: (a: number) => number;
     readonly meshresult_vertex_count: (a: number) => number;
+    readonly npy_convert: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly npy_inspect: (a: number, b: number) => [number, number, number, number];
+    readonly npy_layout: (a: number, b: number, c: number) => [number, number, number, number];
     readonly npy_read: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly npyarrayresult_dtype: (a: number) => [number, number];
     readonly npyarrayresult_name: (a: number) => [number, number];

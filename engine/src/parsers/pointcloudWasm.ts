@@ -141,6 +141,8 @@ interface PointcloudWasm {
   parse_obj(data: Uint8Array): RawObjResult;
   npy_inspect(data: Uint8Array): string;
   npy_read(data: Uint8Array, name: string): RawNpyResult;
+  npy_layout?(header: Uint8Array, totalLength: number): string;
+  npy_convert?(descr: string, body: Uint8Array): Float32Array;
   /** Present only in the browser build, where the loader attaches it. */
   memory?: WebAssembly.Memory;
 }
@@ -1547,6 +1549,25 @@ export interface NpyArray extends NpyArrayInfo {
 }
 
 /**
+ * A plain `.npy` up to the end of its header, or null for anything else (an
+ * archive, whose directory is at its end, or a header that runs past the
+ * file). Inspecting and reading copied the whole file into wasm memory, which
+ * never shrinks, before looking at the header.
+ */
+function npyHeaderPrefix(data: Uint8Array): Uint8Array | null {
+  const magic = [0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59];
+  if (data.length < 12 || magic.some((byte, index) => data[index] !== byte)) {
+    return null;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const end = data[6] === 1 ? 10 + view.getUint16(8, true) : 12 + view.getUint32(8, true);
+  return end <= data.length ? data.subarray(0, end) : null;
+}
+
+/** Bytes converted per `npy_convert` call: wasm memory holds about one chunk. */
+const NPY_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
  * What a `.npy` or `.npz` holds, without decoding any of it.
  *
  * Cheap enough to call during file-type detection: it reads headers, and for an
@@ -1560,7 +1581,7 @@ export async function inspectNpyWasm(data: Uint8Array): Promise<NpyArrayInfo[]> 
     throw new Error('point-cloud wasm unavailable');
   }
   try {
-    return JSON.parse(wasm.npy_inspect(data)) as NpyArrayInfo[];
+    return JSON.parse(wasm.npy_inspect(npyHeaderPrefix(data) ?? data)) as NpyArrayInfo[];
   } catch {
     return [];
   }
@@ -1574,6 +1595,33 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
+  }
+  const header = npyHeaderPrefix(data);
+  if (header && wasm.npy_layout && wasm.npy_convert) {
+    // A plain file converts a chunk at a time into the final array, so the
+    // file never sits whole in wasm memory beside its values. Throws the
+    // messages npy_read would.
+    const layout = JSON.parse(wasm.npy_layout(header, data.length)) as {
+      shape: number[];
+      dtype: string;
+      dataStart: number;
+      itemSize: number;
+    };
+    const count = layout.shape.reduce((product, size) => product * size, 1);
+    const values = new Float32Array(count);
+    const perChunk = Math.max(1, Math.floor(NPY_CHUNK_BYTES / layout.itemSize));
+    for (let first = 0; first < count; first += perChunk) {
+      const last = Math.min(count, first + perChunk);
+      const start = layout.dataStart + first * layout.itemSize;
+      values.set(
+        wasm.npy_convert(
+          layout.dtype,
+          data.subarray(start, start + (last - first) * layout.itemSize)
+        ),
+        first
+      );
+    }
+    return { name: '', shape: layout.shape, dtype: layout.dtype, values };
   }
   const raw = wasm.npy_read(data, name);
   const array: NpyArray = {

@@ -2789,6 +2789,27 @@ function las_range_plan(data, parts) {
 exports.las_range_plan = las_range_plan;
 
 /**
+ * Convert a run of whole elements of dtype `descr` to f32.
+ * @param {string} descr
+ * @param {Uint8Array} body
+ * @returns {Float32Array}
+ */
+function npy_convert(descr, body) {
+    const ptr0 = passStringToWasm0(descr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.npy_convert(ptr0, len0, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v3;
+}
+exports.npy_convert = npy_convert;
+
+/**
  * What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
  * `{name, shape, dtype}`. Callers use it to decide whether a file is a point
  * cloud or a depth image, and which member of an archive to ask for.
@@ -2816,6 +2837,38 @@ function npy_inspect(data) {
     }
 }
 exports.npy_inspect = npy_inspect;
+
+/**
+ * A plain `.npy`'s layout from its header alone, for a caller that converts
+ * the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
+ * into wasm memory next to its decoded values, and wasm memory never shrinks.
+ * `total_len` is the file's length, for the same short-data check `npy_read`
+ * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+ * @param {Uint8Array} header
+ * @param {number} total_len
+ * @returns {string}
+ */
+function npy_layout(header, total_len) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.npy_layout(ptr0, len0, total_len);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+exports.npy_layout = npy_layout;
 
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for

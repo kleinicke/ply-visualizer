@@ -84,6 +84,7 @@ impl DType {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
 struct NpyHeader {
     shape: Vec<usize>,
     descr: String,
@@ -169,7 +170,9 @@ struct NpyArray {
     values: Vec<f32>,
 }
 
-fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
+/// The header of a file `total_len` bytes long, checked as a read would check
+/// it, and the element count. Only the header has to be in `data`.
+fn checked_layout(data: &[u8], total_len: usize) -> Result<(NpyHeader, usize), String> {
     let header = parse_header(data)?;
     let count: usize = header.shape.iter().product();
     if header.fortran_order && header.shape.len() > 1 {
@@ -178,29 +181,34 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
         return Err("NPY arrays saved in Fortran order are not supported".into());
     }
     let needed = count * header.dtype.size;
-    let available = data.len() - header.data_start;
+    let available = total_len.saturating_sub(header.data_start);
     if available < needed {
         return Err(format!(
             "NPY data is short: expected {needed} bytes, found {available}"
         ));
     }
+    Ok((header, count))
+}
 
-    let body = &data[header.data_start..];
-    let mut values = vec![0f32; count];
-    let dtype = header.dtype;
+/// Convert whole elements of `body` into `values`.
+fn convert_into(dtype: DType, body: &[u8], values: &mut [f32]) {
     // Native little-endian float32 is the common case and is a straight
     // reinterpretation; everything else goes through the per-element reader.
     if dtype.kind == b'f' && dtype.size == 4 && dtype.little_endian {
-        for (i, value) in values.iter_mut().enumerate() {
-            let o = i * 4;
-            *value = f32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]);
+        for (value, bytes) in values.iter_mut().zip(body.chunks_exact(4)) {
+            *value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         }
     } else {
         for (i, value) in values.iter_mut().enumerate() {
             *value = dtype.read(body, i * dtype.size);
         }
     }
+}
 
+fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
+    let (header, count) = checked_layout(data, data.len())?;
+    let mut values = vec![0f32; count];
+    convert_into(header.dtype, &data[header.data_start..], &mut values);
     Ok(NpyArray {
         shape: header.shape,
         descr: header.descr,
@@ -208,31 +216,117 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
     })
 }
 
+/// A plain `.npy`'s layout from its header alone, for a caller that converts
+/// the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
+/// into wasm memory next to its decoded values, and wasm memory never shrinks.
+/// `total_len` is the file's length, for the same short-data check `npy_read`
+/// makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+#[wasm_bindgen]
+pub fn npy_layout(header: &[u8], total_len: usize) -> Result<String, JsValue> {
+    let (layout, _) = checked_layout(header, total_len).map_err(|e| JsValue::from_str(&e))?;
+    Ok(format!(
+        "{{\"shape\":[{}],\"dtype\":\"{}\",\"dataStart\":{},\"itemSize\":{}}}",
+        layout
+            .shape
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        layout.descr,
+        layout.data_start,
+        layout.dtype.size
+    ))
+}
+
+/// Convert a run of whole elements of dtype `descr` to f32.
+#[wasm_bindgen]
+pub fn npy_convert(descr: &str, body: &[u8]) -> Result<Vec<f32>, JsValue> {
+    let dtype = DType::parse(descr).map_err(|e| JsValue::from_str(&e))?;
+    let mut values = vec![0f32; body.len() / dtype.size];
+    convert_into(dtype, body, &mut values);
+    Ok(values)
+}
+
 fn is_npz(data: &[u8]) -> bool {
     data.len() >= 4 && data[..4] == [0x50, 0x4b, 0x03, 0x04]
 }
 
-/// Every `.npy` member of an archive, in the order the archive lists them.
-fn npz_members(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("not a readable NPZ: {e}"))?;
-    let mut members = Vec::new();
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("unreadable NPZ entry {i}: {e}"))?;
-        let name = entry.name().to_string();
-        if !name.to_ascii_lowercase().ends_with(".npy") {
-            continue;
+fn open_npz(data: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
+    zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("not a readable NPZ: {e}"))
+}
+
+/// The `.npy` members of an archive as (entry index, key), in archive order;
+/// numpy names a member `<key>.npy` and the key is what callers ask for.
+fn npz_keys(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Vec<(usize, String)> {
+    (0..archive.len())
+        .filter_map(|i| {
+            let name = archive.name_for_index(i)?;
+            name.to_ascii_lowercase()
+                .ends_with(".npy")
+                .then(|| (i, name[..name.len() - 4].to_string()))
+        })
+        .collect()
+}
+
+/// The start of member `index`: enough for its header, not its data. Inflating
+/// every member in full just to list their shapes held the whole archive,
+/// decompressed, in wasm memory, which never shrinks.
+fn npz_member_header(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    index: usize,
+) -> Result<NpyHeader, String> {
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|e| format!("unreadable NPZ entry {index}: {e}"))?;
+    let mut prefix = vec![0u8; 12];
+    let read = read_up_to(&mut entry, &mut prefix)?;
+    prefix.truncate(read);
+    if prefix.len() >= 10 && &prefix[..6] == b"\x93NUMPY" {
+        let header_end = match prefix[6] {
+            1 => 10 + u16::from_le_bytes([prefix[8], prefix[9]]) as usize,
+            _ if prefix.len() >= 12 => {
+                12 + u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]) as usize
+            }
+            _ => prefix.len(),
+        };
+        if header_end > prefix.len() {
+            let start = prefix.len();
+            prefix.resize(header_end, 0);
+            let more = read_up_to(&mut entry, &mut prefix[start..])?;
+            prefix.truncate(start + more);
         }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("could not decompress {name}: {e}"))?;
-        // numpy names the member `<key>.npy`; the key is what callers ask for.
-        members.push((name[..name.len() - 4].to_string(), bytes));
     }
-    Ok(members)
+    parse_header(&prefix)
+}
+
+/// Fill `buffer` from `reader` until it is full or the stream ends.
+fn read_up_to(reader: &mut impl Read, buffer: &mut [u8]) -> Result<usize, String> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(format!("could not decompress NPZ member: {error}")),
+        }
+    }
+    Ok(filled)
+}
+
+/// Inflate the one member a read asked for.
+fn npz_member(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    index: usize,
+    name: &str,
+) -> Result<Vec<u8>, String> {
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|e| format!("unreadable NPZ entry {index}: {e}"))?;
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not decompress {name}.npy: {e}"))?;
+    Ok(bytes)
 }
 
 /// One array, decoded to f32.
@@ -276,10 +370,11 @@ pub fn npy_inspect(data: &[u8]) -> Result<String, JsValue> {
 
 fn npy_inspect_inner(data: &[u8]) -> Result<String, String> {
     let entries: Vec<(String, Vec<usize>, String)> = if is_npz(data) {
-        npz_members(data)?
+        let mut archive = open_npz(data)?;
+        npz_keys(&mut archive)
             .into_iter()
-            .filter_map(|(name, bytes)| {
-                let header = parse_header(&bytes).ok()?;
+            .filter_map(|(index, name)| {
+                let header = npz_member_header(&mut archive, index).ok()?;
                 Some((name, header.shape, header.descr))
             })
             .collect()
@@ -316,19 +411,20 @@ pub fn npy_read(data: &[u8], name: &str) -> Result<NpyArrayResult, JsValue> {
 
 fn npy_read_inner(data: &[u8], name: &str) -> Result<NpyArrayResult, String> {
     let (key, array) = if is_npz(data) {
-        let members = npz_members(data)?;
-        if members.is_empty() {
+        let mut archive = open_npz(data)?;
+        let keys = npz_keys(&mut archive);
+        if keys.is_empty() {
             return Err("NPZ archive contains no .npy members".into());
         }
-        let chosen = if name.is_empty() {
-            &members[0]
+        let (index, key) = if name.is_empty() {
+            keys.into_iter().next().unwrap()
         } else {
-            members
-                .iter()
-                .find(|(member, _)| member == name)
+            keys.into_iter()
+                .find(|(_, member)| member == name)
                 .ok_or_else(|| format!("NPZ archive has no array named \"{name}\""))?
         };
-        (chosen.0.clone(), read_npy(&chosen.1)?)
+        let bytes = npz_member(&mut archive, index, &key)?;
+        (key, read_npy(&bytes)?)
     } else {
         (String::new(), read_npy(data)?)
     };
@@ -512,6 +608,76 @@ mod tests {
             let mask = npy_read_inner(&archive, "mask").unwrap();
             assert_eq!(mask.values, vec![0.0, 1.0, 1.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn inspecting_an_npz_reads_member_headers_and_skips_broken_members() {
+        // A version-2 header (u32 length) longer than the first read, and a
+        // member whose header claims more than the member holds.
+        let mut v2 = b"\x93NUMPY\x02\x00".to_vec();
+        let dict = format!(
+            "{{'descr': '<f4', 'fortran_order': False, 'shape': (3, 1), }}{}\n",
+            " ".repeat(300)
+        );
+        v2.extend_from_slice(&(dict.len() as u32).to_le_bytes());
+        v2.extend_from_slice(dict.as_bytes());
+        v2.extend_from_slice(&f32_body(&[1.0, 2.0, 3.0]));
+        let mut short = npy("<f4", &[1], &f32_body(&[1.0]));
+        short.truncate(9);
+        for compress in [false, true] {
+            let archive = npz(
+                &[
+                    ("long.npy", v2.clone()),
+                    ("short.npy", short.clone()),
+                    ("big.npy", npy("<f4", &[4096, 3], &vec![0; 4096 * 12])),
+                ],
+                compress,
+            );
+            let listing = npy_inspect_inner(&archive).unwrap();
+            assert!(
+                listing.contains("{\"name\":\"long\",\"shape\":[3,1],\"dtype\":\"<f4\"}"),
+                "{listing}"
+            );
+            assert!(
+                listing.contains("\"name\":\"big\",\"shape\":[4096,3]"),
+                "{listing}"
+            );
+            assert!(!listing.contains("short"), "{listing}");
+            assert_eq!(
+                npy_read_inner(&archive, "long").unwrap().values,
+                vec![1.0, 2.0, 3.0]
+            );
+        }
+    }
+
+    #[test]
+    fn inspecting_needs_only_the_header_of_a_plain_npy() {
+        let file = npy("<f4", &[2, 3], &f32_body(&[0.0; 6]));
+        let header_end = 10 + u16::from_le_bytes([file[8], file[9]]) as usize;
+        let listing = npy_inspect_inner(&file[..header_end]).unwrap();
+        assert!(listing.contains("\"shape\":[2,3]"), "{listing}");
+    }
+
+    #[test]
+    fn chunked_conversion_matches_a_whole_read() {
+        let body: Vec<u8> = (0..60u32)
+            .flat_map(|v| (v as f64 * -1.25).to_be_bytes())
+            .collect();
+        let file = npy(">f8", &[20, 3], &body);
+        let header_end = 10 + u16::from_le_bytes([file[8], file[9]]) as usize;
+        let (layout, count) = checked_layout(&file[..header_end], file.len()).unwrap();
+        assert_eq!(count, 60);
+        let mut chunked = vec![0f32; count];
+        let data = &file[layout.data_start..];
+        for (index, part) in chunked.chunks_mut(7).enumerate() {
+            let start = index * 7 * 8;
+            convert_into(layout.dtype, &data[start..start + part.len() * 8], part);
+        }
+        assert_eq!(chunked, read_npy(&file).unwrap().values);
+        assert_eq!(
+            checked_layout(&file[..header_end], file.len() - 1).unwrap_err(),
+            "NPY data is short: expected 480 bytes, found 479"
+        );
     }
 
     #[test]
