@@ -70,6 +70,69 @@ pub struct TiffRegionResult {
     pub blocks_decoded: u32,
 }
 
+/// The parsed block index for one page. It contains owned metadata only.
+/// The compressed bytes stay in a single buffer for the life of the source.
+pub(crate) enum PagePlan {
+    Fax(super::bilevel::BilevelPlan),
+    Raster(FloatStripPlan),
+}
+
+impl PagePlan {
+    pub(crate) fn read(data: &[u8], page_index: u32) -> Result<Self, DecodeError> {
+        if let Some(plan) = super::bilevel::bilevel_plan(data, page_index) {
+            return Ok(Self::Fax(plan));
+        }
+        super::float_strip_plan_for_page(data, page_index)
+            .map(Self::Raster)
+            .ok_or_else(|| {
+                DecodeError::new("Region decode: this file's layout is decoded as a whole image")
+            })
+    }
+
+    pub(crate) fn decode(
+        &self,
+        data: &[u8],
+        region: TiffRegion,
+    ) -> Result<TiffRegionResult, DecodeError> {
+        match self {
+            Self::Fax(plan) => plan.region(data, region),
+            Self::Raster(plan) => decode_region(data, plan, region),
+        }
+    }
+}
+
+/// A local TIFF retained across viewport requests. Keep only the most recent
+/// page's index so navigating a stack does not accumulate block tables.
+pub struct TiffRegionSource {
+    data: Vec<u8>,
+    cached: Option<(u32, PagePlan)>,
+}
+
+impl TiffRegionSource {
+    #[must_use]
+    pub fn new(data: Vec<u8>) -> Self {
+        Self { data, cached: None }
+    }
+
+    /// # Errors
+    /// The page is unsupported, the rectangle is outside it or a block is invalid.
+    pub fn decode(
+        &mut self,
+        page_index: u32,
+        region: TiffRegion,
+    ) -> Result<TiffRegionResult, DecodeError> {
+        let plan = match &mut self.cached {
+            Some((index, plan)) if *index == page_index => plan,
+            cache => {
+                &mut cache
+                    .insert((page_index, PagePlan::read(&self.data, page_index)?))
+                    .1
+            }
+        };
+        plan.decode(&self.data, region)
+    }
+}
+
 /// Whether a page can be decoded a region at a time. Cheap: reads the IFD only.
 pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
     plan.planar_configuration == 1
@@ -80,8 +143,7 @@ pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
 /// Decode `region` of the page described by `plan`.
 ///
 /// `data` is the whole file; only the blocks the region touches are read from
-/// it. Blocks a sparse file never wrote (byte count 0) read as zeros, as
-/// libtiff does.
+/// it. Blocks a sparse file never wrote (byte count 0) read as zeros.
 pub fn decode_region(
     data: &[u8],
     plan: &FloatStripPlan,
@@ -98,9 +160,19 @@ pub fn decode_region(
 
     let channels = plan.channels as usize;
     let bytes_per_sample = plan.bits_per_sample as usize / 8;
-    let pixel_bytes = channels * bytes_per_sample;
+    // Check both the packed raster and its eventual Float32 conversion.
+    // On wasm32 even a valid full-page request can exceed the address space.
+    let overflow = || DecodeError::new("Region decode: raster size overflow");
+    let pixel_bytes = channels
+        .checked_mul(bytes_per_sample)
+        .ok_or_else(overflow)?;
+    let samples = (region.width as usize)
+        .checked_mul(region.height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .filter(|&n| n <= isize::MAX as usize / bytes_per_sample.max(4))
+        .ok_or_else(overflow)?;
     let out_row_bytes = region.width as usize * pixel_bytes;
-    let mut raster = vec![0u8; out_row_bytes * region.height as usize];
+    let mut raster = vec![0u8; samples * bytes_per_sample];
 
     // A strip is a full-width block; a tile is `tile_width` wide. Everything
     // below is the same for both once the block geometry is known.
@@ -122,13 +194,19 @@ pub fn decode_region(
     let first_block_row = region.y as usize / block_height;
     let last_block_row = (region.y as usize + region.height as usize - 1) / block_height;
 
-    let block_row_bytes = block_width * pixel_bytes;
-    let mut block_buffer = vec![0u8; block_height * block_row_bytes];
+    let block_row_bytes = block_width.checked_mul(pixel_bytes).ok_or_else(overflow)?;
+    // Raw blocks can be addressed directly, including when a single strip
+    // spans the whole image. Allocate scratch only for decompression.
+    let mut scratch = super::strips::BlockScratch::default();
+    let mut block_buffer = Vec::new();
     let mut blocks_decoded = 0u32;
 
     for block_row in first_block_row..=last_block_row {
         for block_col in first_block_col..=last_block_col {
-            let index = block_row * blocks_across + block_col;
+            let index = block_row
+                .checked_mul(blocks_across)
+                .and_then(|n| n.checked_add(block_col))
+                .ok_or_else(overflow)?;
             let (Some(&offset), Some(&count)) = (plan.offsets.get(index), plan.counts.get(index))
             else {
                 return Err(DecodeError::new(
@@ -145,31 +223,46 @@ pub fn decode_region(
                 block_height.min(plan.height as usize - block_first_row)
             };
 
+            blocks_decoded += 1;
             if count == 0 {
-                // Sparse: never written, reads as zeros.
-                block_buffer.iter_mut().for_each(|byte| *byte = 0);
+                // A sparse block leaves the zero-initialized output untouched.
+                continue;
+            }
+            let start = usize::try_from(offset)
+                .map_err(|_| DecodeError::new("Region decode: invalid block offset"))?;
+            let end = offset
+                .checked_add(count)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n <= data.len())
+                .ok_or_else(|| {
+                    DecodeError::new("Region decode: block byte range outside the file")
+                })?;
+            let expected = rows_in_block
+                .checked_mul(block_row_bytes)
+                .filter(|&n| n <= isize::MAX as usize)
+                .ok_or_else(|| DecodeError::new("Region decode: block size overflow"))?;
+            let block = if plan.compression == 1 && plan.predictor == 1 {
+                data[start..end].get(..expected).ok_or_else(|| {
+                    DecodeError::new("Region decode: raw block shorter than its geometry")
+                })?
             } else {
-                let start = offset as usize;
-                let end = start.saturating_add(count as usize);
-                if end > data.len() {
-                    return Err(DecodeError::new(
-                        "Region decode: block byte range outside the file",
-                    ));
-                }
+                block_buffer.resize(expected, 0);
                 decode_block_rows(
                     &data[start..end],
                     plan,
                     block_width,
                     rows_in_block,
-                    &mut block_buffer[..rows_in_block * block_row_bytes],
+                    &mut block_buffer,
+                    &mut scratch,
                 )?;
-            }
-            blocks_decoded += 1;
+                &block_buffer
+            };
 
             // Copy the part of this block that is inside the region.
             let block_first_col = block_col * block_width;
             let copy_first_col = block_first_col.max(region.x as usize);
-            let copy_last_col = (block_first_col + block_width)
+            let copy_last_col = block_first_col
+                .saturating_add(block_width)
                 .min(region.x as usize + region.width as usize)
                 .min(plan.width as usize);
             if copy_last_col <= copy_first_col {
@@ -180,7 +273,8 @@ pub fn decode_region(
             let dest_col_offset = (copy_first_col - region.x as usize) * pixel_bytes;
 
             let copy_first_row = block_first_row.max(region.y as usize);
-            let copy_last_row = (block_first_row + rows_in_block)
+            let copy_last_row = block_first_row
+                .saturating_add(rows_in_block)
                 .min(region.y as usize + region.height as usize)
                 .min(plan.height as usize);
             for image_row in copy_first_row..copy_last_row {
@@ -188,7 +282,7 @@ pub fn decode_region(
                     (image_row - block_first_row) * block_row_bytes + source_col_offset;
                 let dest_start = (image_row - region.y as usize) * out_row_bytes + dest_col_offset;
                 raster[dest_start..dest_start + copy_bytes]
-                    .copy_from_slice(&block_buffer[source_start..source_start + copy_bytes]);
+                    .copy_from_slice(&block[source_start..source_start + copy_bytes]);
             }
         }
     }
@@ -204,12 +298,10 @@ pub fn decode_region(
         (raster, plan.channels)
     };
 
-    // The conversion is the plan's own, applied to a plan of the region's
-    // shape — the same bytes-to-samples rules as a whole-image decode.
-    let mut region_plan = plan.clone();
-    region_plan.width = region.width;
-    region_plan.height = region.height;
-    let data_f32 = strip_bytes_to_f32(&raster, &region_plan);
+    // Conversion reads sample layout and byte order only. The slice
+    // determines the sample count, so even a one-pixel crop can borrow
+    // the page plan without duplicating its entire tile index.
+    let data_f32 = strip_bytes_to_f32(&raster, plan);
 
     Ok(TiffRegionResult {
         region,
@@ -322,6 +414,22 @@ mod tests {
                 height: 256,
             },
         ]
+    }
+
+    #[test]
+    fn oversized_region_returns_an_error_before_allocating() {
+        let data = std::fs::read("../../test-samples/cog_2band_pyramid.tif").unwrap();
+        let mut plan = float_strip_plan_for_page(&data, 0).unwrap();
+        plan.width = u32::MAX;
+        plan.height = u32::MAX;
+        let region = TiffRegion {
+            x: 0,
+            y: 0,
+            width: plan.width,
+            height: plan.height,
+        };
+        let error = decode_region(&data, &plan, region).unwrap_err();
+        assert!(error.to_string().contains("raster size overflow"));
     }
 
     #[test]

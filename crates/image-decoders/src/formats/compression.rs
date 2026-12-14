@@ -3,11 +3,116 @@
 #[cfg(any(feature = "tiff", feature = "czi"))]
 use crate::DecodeError;
 
+/// TIFF compression 32773 and DICOM RLE (PS3.5 Annex G.3) use the
+/// same PackBits packets. Decode directly into the caller's exact-sized
+/// plane, strip or tile. A trailing pad byte is not part of the output.
+#[cfg(any(feature = "tiff", feature = "dicom"))]
+pub(crate) fn unpack_bits(mut src: &[u8], mut dst: &mut [u8]) -> Result<(), &'static str> {
+    while !dst.is_empty() {
+        let (&control, rest) = src.split_first().ok_or("segment ends mid-frame")?;
+        src = rest;
+        if control == 128 {
+            continue;
+        }
+        let count = if control < 128 {
+            control as usize + 1
+        } else {
+            257 - control as usize
+        };
+        // Short packets dominate separate photo channels. Fixed-width
+        // stores avoid one variable-sized copy or fill per small packet.
+        // Subsequent packets overwrite the extra bytes before success.
+        if count <= 16 && dst.len() >= 16 && src.len() >= 16 {
+            if control < 128 {
+                dst[..16].copy_from_slice(&src[..16]);
+                src = &src[count..];
+            } else {
+                dst[..16].fill(src[0]);
+                src = &src[1..];
+            }
+            dst = &mut dst[count..];
+            continue;
+        }
+        let (run, next) = dst
+            .split_at_mut_checked(count)
+            .ok_or("segment decodes to more bytes than the plane holds")?;
+        if control < 128 {
+            let (literal, rest) = src
+                .split_at_checked(count)
+                .ok_or("literal run overruns the segment")?;
+            run.copy_from_slice(literal);
+            src = rest;
+        } else {
+            let (&value, rest) = src
+                .split_first()
+                .ok_or("replicate run overruns the segment")?;
+            run.fill(value);
+            src = rest;
+        }
+        dst = next;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, any(feature = "tiff", feature = "dicom")))]
+#[test]
+fn packbits_bounds_and_padding() {
+    // Every short packet size must leave the following packet intact,
+    // including the last bytes where a wide store would exceed the output.
+    for n in 1..=16u8 {
+        let mut packets = vec![n - 1];
+        packets.extend(0..n);
+        if n > 1 {
+            packets.extend([0u8.wrapping_sub(n - 1), 200]);
+        }
+        packets.push(31);
+        packets.extend(0..32);
+        let mut expected = (0..n).collect::<Vec<_>>();
+        if n > 1 {
+            expected.extend(std::iter::repeat_n(200, usize::from(n)));
+        }
+        expected.extend(0..32);
+        let mut actual = vec![255; expected.len()];
+        unpack_bits(&packets, &mut actual).unwrap();
+        assert_eq!(actual, expected);
+        assert!(unpack_bits(&packets[..packets.len() - 1], &mut actual).is_err());
+    }
+    let mut dst = [0; 132];
+    unpack_bits(&[128, 1, 42, 23, 129, 99, 255, 7, 0], &mut dst).unwrap();
+    assert_eq!(&dst[..2], &[42, 23]);
+    assert_eq!(&dst[2..130], &[99; 128]);
+    assert_eq!(&dst[130..], &[7, 7]);
+    let literal: Vec<_> = (0..128).collect();
+    let mut block = vec![127];
+    block.extend_from_slice(&literal);
+    unpack_bits(&block, &mut dst[..128]).unwrap();
+    assert_eq!(&dst[..128], literal);
+    for bad in [&[128][..], &[1, 33], &[255], &[254, 1], &[2, 1, 2, 3]] {
+        assert!(unpack_bits(bad, &mut dst[..2]).is_err());
+    }
+}
+
 /// Decode TIFF-flavoured LZW into exactly the byte count the container's
 /// geometry declares. CZI compression 2 uses the same MSB-first stream and
 /// TIFF code-width transition as TIFF compression 5.
+///
+/// A well-formed stream goes through `decode_tiff_lzw_fast`; anything it does
+/// not accept (invalid code, a stream that ends early) is re-run through weezl
+/// so malformed input succeeds or fails exactly as it always has.
 #[cfg(any(feature = "tiff", feature = "czi"))]
 pub(crate) fn decode_tiff_lzw(
+    block: &[u8],
+    expected_len: usize,
+    context: &str,
+) -> Result<Vec<u8>, DecodeError> {
+    if let Some(out) = decode_tiff_lzw_fast(block, expected_len) {
+        return Ok(out);
+    }
+    decode_tiff_lzw_reference(block, expected_len, context)
+}
+
+#[cfg(any(feature = "tiff", feature = "czi"))]
+fn decode_tiff_lzw_reference(
     block: &[u8],
     expected_len: usize,
     context: &str,
@@ -47,6 +152,138 @@ pub(crate) fn decode_tiff_lzw(
         )));
     }
     Ok(out)
+}
+
+#[cfg(any(feature = "tiff", feature = "czi"))]
+/// Fast TIFF LZW (MSB-first, early change) decoder: dictionary entries are
+/// `(start, len)` slices of the output already written, so a code is emitted
+/// with one wide copy instead of walking a prefix chain byte by byte.
+///
+/// Returns `None` for anything it does not handle exactly as the reference
+/// decoder would (invalid code, stream ending before `expected_len` bytes);
+/// the caller then runs the reference decoder to decide success or error.
+fn decode_tiff_lzw_fast(block: &[u8], expected_len: usize) -> Option<Vec<u8>> {
+    const CLEAR: u32 = 256;
+    const END: u32 = 257;
+    const FIRST: usize = 258;
+    // A table entry is at most 4095 - 258 + 2 bytes; the slack lets every copy
+    // move whole 16-byte chunks without a bounds special case.
+    const SLACK: usize = 16;
+    // weezl fills the table up to code 4095 (4096 entries) and then stops adding.
+    const FULL: usize = 4096;
+
+    if expected_len == 0 {
+        return Some(Vec::new());
+    }
+    let mut out = vec![0u8; expected_len + SLACK];
+    let mut starts = [0u32; 4096];
+    let mut lens = [0u16; 4096];
+
+    let mut input_pos = 0usize;
+    let mut acc = 0u64;
+    let mut have = 0u32;
+    let mut width = 9u32;
+    let mut next = FIRST;
+    // The previous code's string as (start, len) in `out`.
+    let mut prev: Option<(usize, usize)> = None;
+    let mut pos = 0usize;
+
+    while pos < expected_len {
+        if have < width {
+            if let Some(word) = block.get(input_pos..input_pos + 4) {
+                acc = (acc << 32)
+                    | u64::from(u32::from_be_bytes([word[0], word[1], word[2], word[3]]));
+                have += 32;
+                input_pos += 4;
+            } else {
+                while have < width {
+                    let byte = *block.get(input_pos)?;
+                    acc = (acc << 8) | u64::from(byte);
+                    have += 8;
+                    input_pos += 1;
+                }
+            }
+        }
+        have -= width;
+        let code = ((acc >> have) & ((1u64 << width) - 1)) as u32;
+
+        if code < CLEAR {
+            out[pos] = code as u8;
+            if let Some((ps, pl)) = prev {
+                if next < FULL {
+                    starts[next] = ps as u32;
+                    lens[next] = (pl + 1) as u16;
+                    if next >= (1usize << width) - 2 && width < 12 {
+                        width += 1;
+                    }
+                    next += 1;
+                }
+            }
+            prev = Some((pos, 1));
+            pos += 1;
+        } else if code == CLEAR {
+            width = 9;
+            next = FIRST;
+            prev = None;
+        } else if code == END {
+            break;
+        } else {
+            let (ps, pl) = prev?;
+            let code = code as usize;
+            let len;
+            if code < next {
+                let src = starts[code] as usize;
+                len = lens[code] as usize;
+                if pos + len + SLACK <= out.len() {
+                    copy_wide(&mut out, src, pos, len);
+                } else {
+                    for i in 0..len.min(expected_len - pos) {
+                        out[pos + i] = out[src + i];
+                    }
+                }
+            } else if code == next {
+                len = pl + 1;
+                if pos + len + SLACK <= out.len() {
+                    copy_wide(&mut out, ps, pos, pl);
+                } else {
+                    for i in 0..pl.min(expected_len - pos) {
+                        out[pos + i] = out[ps + i];
+                    }
+                }
+                if pos + pl < out.len() {
+                    out[pos + pl] = out[ps];
+                }
+            } else {
+                return None;
+            }
+            if next < FULL {
+                starts[next] = ps as u32;
+                lens[next] = (pl + 1) as u16;
+                if next >= (1usize << width) - 2 && width < 12 {
+                    width += 1;
+                }
+                next += 1;
+            }
+            prev = Some((pos, len));
+            pos += len;
+        }
+    }
+    if pos < expected_len {
+        return None;
+    }
+    out.truncate(expected_len);
+    Some(out)
+}
+
+#[cfg(any(feature = "tiff", feature = "czi"))]
+#[inline(always)]
+fn copy_wide(out: &mut [u8], src: usize, dst: usize, len: usize) {
+    let mut offset = 0;
+    while offset < len {
+        let chunk: [u8; 16] = out[src + offset..src + offset + 16].try_into().unwrap();
+        out[dst + offset..dst + offset + 16].copy_from_slice(&chunk);
+        offset += 16;
+    }
 }
 
 /// Inflate one zlib stream (a TIFF Deflate strip or tile).
@@ -368,7 +605,7 @@ pub(crate) fn decode_czi_chunked(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_tiff_lzw;
+    use super::{decode_tiff_lzw, decode_tiff_lzw_fast, decode_tiff_lzw_reference};
 
     #[test]
     fn shared_lzw_round_trips_across_code_width_changes() {
@@ -382,6 +619,134 @@ mod tests {
             decode_tiff_lzw(&encoded, input.len(), "shared LZW fixture").unwrap(),
             input
         );
+    }
+
+    fn lzw_encode(input: &[u8]) -> Vec<u8> {
+        weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+            .encode(input)
+            .expect("encode fixture")
+    }
+
+    /// Deterministic byte streams with very different string-length profiles.
+    fn lzw_fixtures() -> Vec<Vec<u8>> {
+        let mut state = 0x1234_5678_u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as u8
+        };
+        let noise: Vec<u8> = (0..70_000).map(|_| next()).collect();
+        let runs: Vec<u8> = (0..70_000).map(|i| ((i / 700) & 0xff) as u8).collect();
+        let smooth: Vec<u8> = (0..300_000)
+            .map(|i| ((i / 3) as f32 * 0.01).sin().mul_add(60.0, 128.0) as u8 + (next() & 3))
+            .collect();
+        let repeated: Vec<u8> = (0..200_000).map(|i| b"abcabcabd"[i % 9]).collect();
+        vec![
+            vec![7],
+            vec![0, 0, 0, 0, 0],
+            (0..=255).collect(),
+            noise,
+            runs,
+            smooth,
+            repeated,
+        ]
+    }
+
+    #[test]
+    fn fast_lzw_matches_weezl_on_every_fixture_and_length() {
+        for input in lzw_fixtures() {
+            let encoded = lzw_encode(&input);
+            // The whole stream, and prefixes that stop mid-code-width-change,
+            // mid-string and right at the end of the data.
+            for len in [input.len(), input.len() / 2, input.len().min(1000), 1] {
+                let fast = decode_tiff_lzw_fast(&encoded, len).expect("valid stream");
+                let reference = decode_tiff_lzw_reference(&encoded, len, "ref").unwrap();
+                assert_eq!(fast, reference);
+                assert_eq!(fast, input[..len]);
+            }
+        }
+    }
+
+    /// A non-standard stream that keeps going after the table is full (no
+    /// Clear code) and then refers to the last table entry, 4095, twice.
+    #[test]
+    fn fast_lzw_matches_weezl_after_the_table_fills_without_clear() {
+        let mut codes = vec![256_u16];
+        let (mut width, mut next, mut prev) = (9_u32, 258_usize, false);
+        let mut bits: Vec<(u16, u32)> = Vec::new();
+        let push = |code: u16, codes: &mut Vec<u16>| codes.push(code);
+        for i in 0..4000_u16 {
+            push(i % 256, &mut codes);
+        }
+        for code in [4095, 7, 4095, 9, 257] {
+            push(code, &mut codes);
+        }
+        // Writer side of the decoder's code-width schedule (TIFF early change).
+        for &code in &codes {
+            bits.push((code, width));
+            if code == 256 {
+                (width, next, prev) = (9, 258, false);
+                continue;
+            }
+            if prev && next < 4096 {
+                if next >= (1 << width) - 2 && width < 12 {
+                    width += 1;
+                }
+                next += 1;
+            }
+            prev = true;
+        }
+        let mut stream = Vec::new();
+        let (mut acc, mut have) = (0_u64, 0_u32);
+        for (code, width) in bits {
+            acc = (acc << width) | u64::from(code);
+            have += width;
+            while have >= 8 {
+                have -= 8;
+                stream.push((acc >> have) as u8);
+            }
+        }
+        if have > 0 {
+            stream.push((acc << (8 - have)) as u8);
+        }
+
+        let reference = weezl::decode::Decoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+            .decode(&stream)
+            .expect("weezl decodes the full-table stream");
+        if let Some(fast) = decode_tiff_lzw_fast(&stream, reference.len()) {
+            assert_eq!(fast, reference);
+        }
+        assert_eq!(
+            decode_tiff_lzw(&stream, reference.len(), "full").unwrap(),
+            reference
+        );
+    }
+
+    #[test]
+    fn fast_lzw_declines_what_weezl_rejects_or_cannot_finish() {
+        let input: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
+        let encoded = lzw_encode(&input);
+        // Asking for more bytes than the stream holds.
+        assert!(decode_tiff_lzw_fast(&encoded, input.len() + 1).is_none());
+        // Truncation before the last codes.
+        let cut = &encoded[..encoded.len() / 2];
+        assert!(decode_tiff_lzw_fast(cut, input.len()).is_none());
+        assert_eq!(
+            decode_tiff_lzw(cut, input.len(), "cut").is_err(),
+            decode_tiff_lzw_reference(cut, input.len(), "cut").is_err()
+        );
+        // Corrupted codes: whatever happens must match the reference decoder.
+        for flip in [3_usize, 17, 100, 400, 1500] {
+            let mut bad = encoded.clone();
+            let at = flip % bad.len();
+            bad[at] ^= 0xa5;
+            let combined = decode_tiff_lzw(&bad, input.len(), "bad");
+            let reference = decode_tiff_lzw_reference(&bad, input.len(), "bad");
+            match (combined, reference) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b),
+                (Err(_), Err(_)) => {}
+                _ => panic!("fast and reference LZW disagree about success"),
+            }
+        }
     }
 
     #[cfg(feature = "czi")]

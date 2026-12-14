@@ -30,6 +30,19 @@ struct HdrHeader {
     data_offset: usize,
 }
 
+/// A Radiance resolution line other than the standard `-Y h +X w`.
+fn is_other_orientation(line: &str) -> bool {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let axis = |token: &str| matches!(token, "-Y" | "+Y" | "-X" | "+X");
+    parts.len() == 4
+        && axis(parts[0])
+        && axis(parts[2])
+        && parts[0][1..] != parts[2][1..]
+        && parts[1].parse::<usize>().is_ok()
+        && parts[3].parse::<usize>().is_ok()
+        && !(parts[0] == "-Y" && parts[2] == "+X")
+}
+
 fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
     let mut offset = 0usize;
     let mut width = 0usize;
@@ -63,6 +76,12 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
             exposure = value.trim().parse::<f32>().unwrap_or(1.0);
         } else if let Some(value) = line.strip_prefix("GAMMA=") {
             gamma = value.trim().parse::<f32>().unwrap_or(1.0);
+        } else if is_other_orientation(line) {
+            // A valid resolution line in one of the seven rarer orientations
+            // (flipped or rotated); say so rather than hunting further.
+            return Err(DecodeError::new(format!(
+                "HDR orientation \"{line}\" is not supported (only the standard -Y height +X width)"
+            )));
         } else if line.starts_with("-Y ") && line.contains(" +X ") {
             let mut parts = line.split_whitespace();
             if parts.next() == Some("-Y") {
@@ -103,7 +122,7 @@ fn parse_header(data: &[u8]) -> Result<HdrHeader, DecodeError> {
 }
 
 /// RGBE exponent byte to its linear scale, `2^(e - 128) / 255`.
-fn exponent_scales() -> [f32; 256] {
+pub(crate) fn exponent_scales() -> [f32; 256] {
     let mut scales = [0f32; 256];
     for (e, scale) in scales.iter_mut().enumerate().skip(1) {
         *scale = 2f32.powi(e as i32 - 128) / 255.0;
@@ -207,7 +226,7 @@ fn decode_old_scanline(
             let (r, rest) = scanline.split_at_mut(width);
             let (g, rest) = rest.split_at_mut(width);
             let (b, e) = rest.split_at_mut(width);
-            for (x, pixel) in pixels.chunks_exact(4).enumerate() {
+            for (x, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
                 r[x] = pixel[0];
                 g[x] = pixel[1];
                 b[x] = pixel[2];
@@ -230,7 +249,7 @@ fn decode_old_scanline(
                 return Err(DecodeError::new("Bad old-style HDR run"));
             }
             let count = (pixel[3] as usize) << shift;
-            if x + count > width {
+            if count > width - x {
                 return Err(DecodeError::new("Old-style HDR run overflows the scanline"));
             }
             if write {
@@ -257,7 +276,9 @@ fn decode_old_scanline(
 /// Whether any pixel of a flat scanline is an old-style run marker.
 fn has_old_run(pixels: &[u8]) -> bool {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|p| p[0] == 1 && p[1] == 1 && p[2] == 1)
 }
 
@@ -279,6 +300,50 @@ fn convert_row(scanline: &[u8], width: usize, scales: &[f32; 256], out: &mut [f3
     }
 }
 
+/// A row always contains at least one four-byte pixel or an RLE marker.
+/// Reject impossible shapes before allocating a scanline, plan or image.
+fn checked_pixels(width: usize, rows: usize, bytes: usize) -> Result<usize, DecodeError> {
+    if width == 0 || rows == 0 || rows > bytes / 4 {
+        return Err(DecodeError::new("Invalid or truncated HDR scanlines"));
+    }
+    width
+        .checked_mul(rows)
+        .filter(|&n| n <= isize::MAX as usize / 4)
+        .ok_or_else(|| DecodeError::new("HDR dimensions overflow"))
+}
+
+/// Run-length scanlines can be tiny, so the file length alone cannot bound
+/// the raster a header claims; a corrupt width then reserved up to gigabytes
+/// that WebAssembly memory never gives back. When the output would be much
+/// larger than the bytes behind it, walk the runs first (no pixels written,
+/// a few bytes per run) so a file that does not hold its scanlines is an
+/// error before anything is allocated. Ordinary files skip the walk.
+fn ensure_scanlines_present(
+    data: &[u8],
+    offset: usize,
+    width: usize,
+    rows: usize,
+    output_bytes: usize,
+) -> Result<(), DecodeError> {
+    const WALK_ABOVE_RATIO: usize = 16;
+    let available = data.len().saturating_sub(offset);
+    if output_bytes / WALK_ABOVE_RATIO <= available {
+        return Ok(());
+    }
+    let mut cursor = offset;
+    for _ in 0..rows {
+        decode_scanline(data, &mut cursor, width, &mut [])?;
+    }
+    Ok(())
+}
+
+fn float_samples(pixels: usize) -> Result<usize, DecodeError> {
+    if pixels > isize::MAX as usize / 12 {
+        return Err(DecodeError::new("HDR RGB output too large"));
+    }
+    Ok(pixels * 3)
+}
+
 pub(crate) fn decode_hdr_impl(data: &[u8]) -> Result<HdrResult, DecodeError> {
     let start_time = crate::time::now_ms();
     let header = parse_header(data)?;
@@ -286,13 +351,12 @@ pub(crate) fn decode_hdr_impl(data: &[u8]) -> Result<HdrResult, DecodeError> {
     let (width, height) = (header.width, header.height);
     let mut offset = header.data_offset;
 
-    let pixel_count = width
-        .checked_mul(height)
-        .ok_or_else(|| DecodeError::new("HDR dimensions overflow"))?;
+    let samples = float_samples(checked_pixels(width, height, data.len() - offset)?)?;
+    ensure_scanlines_present(data, offset, width, height, samples * 4)?;
     let mut scanline = vec![0u8; width * 4];
     // parse-hdr's historical fourth channel was always constant alpha=1.
     // Omitting it saves 100 MiB for a 5120² image at every later handoff.
-    let mut output = vec![0f32; pixel_count * 3];
+    let mut output = vec![0f32; samples];
     let scales = exponent_scales();
     let mut rle_time = 0.0;
     let mut convert_time = 0.0;
@@ -345,7 +409,8 @@ pub struct HdrScanlinePlan {
 
 pub(crate) fn hdr_scanline_plan(data: &[u8]) -> Result<HdrScanlinePlan, DecodeError> {
     let header = parse_header(data)?;
-    let mut offsets = Vec::with_capacity(header.height + 1);
+    checked_pixels(header.width, header.height, data.len() - header.data_offset)?;
+    let mut offsets = Vec::new();
     let mut offset = header.data_offset;
     for _ in 0..header.height {
         offsets.push(offset as u64);
@@ -370,13 +435,82 @@ pub(crate) fn decode_hdr_rows(
     width: usize,
     rows: usize,
 ) -> Result<Vec<f32>, DecodeError> {
+    let samples = float_samples(checked_pixels(width, rows, blob.len())?)?;
+    ensure_scanlines_present(blob, 0, width, rows, samples * 4)?;
     let mut scanline = vec![0u8; width * 4];
     let scales = exponent_scales();
-    let mut out = vec![0f32; rows * width * 3];
+    let mut out = vec![0f32; samples];
     let mut offset = 0usize;
     for row in out.chunks_exact_mut(width * 3) {
         decode_scanline(blob, &mut offset, width, &mut scanline)?;
         convert_row(&scanline, width, &scales, row);
+    }
+    Ok(out)
+}
+
+/// Lossless packed Radiance pixels with the extrema of their decoded RGB samples.
+pub struct HdrRgbeRows {
+    pub data: Vec<u8>,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Retain the lossless RGBE source for GPU display. Like the float path,
+/// this accepts flat, old-style and per-channel RLE scanlines.
+pub(crate) fn decode_hdr_rgbe_rows(
+    blob: &[u8],
+    width: usize,
+    rows: usize,
+) -> Result<HdrRgbeRows, DecodeError> {
+    let count = checked_pixels(width, rows, blob.len())?;
+    ensure_scanlines_present(blob, 0, width, rows, count * 4)?;
+    let mut scanline = vec![0u8; width * 4];
+    let mut out = vec![0u8; count * 4];
+    let scales = exponent_scales();
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut offset = 0;
+    for row in out.chunks_exact_mut(width * 4) {
+        decode_scanline(blob, &mut offset, width, &mut scanline)?;
+        let (r, rest) = scanline.split_at(width);
+        let (g, rest) = rest.split_at(width);
+        let (b, e) = rest.split_at(width);
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = [r[x], g[x], b[x], e[x]];
+            // All components share one non-negative scale, including black.
+            // Compare the byte mantissas first to save a float multiply.
+            let scale = scales[e[x] as usize];
+            let low = f32::from(r[x].min(g[x]).min(b[x])) * scale;
+            let high = f32::from(r[x].max(g[x]).max(b[x])) * scale;
+            if low < min {
+                min = low;
+            }
+            if high > max {
+                max = high;
+            }
+        }
+    }
+    Ok(HdrRgbeRows {
+        data: out,
+        min,
+        max,
+    })
+}
+
+pub(crate) fn expand_hdr_rgbe(bytes: &[u8]) -> Result<Vec<f32>, DecodeError> {
+    let (pixels, tail) = bytes.as_chunks::<4>();
+    if !tail.is_empty() {
+        return Err(DecodeError::new("Partial HDR RGBE pixel"));
+    }
+    let scales = exponent_scales();
+    let mut out = Vec::with_capacity(float_samples(pixels.len())?);
+    for &[r, g, b, e] in pixels {
+        let scale = scales[e as usize];
+        out.extend_from_slice(&[
+            f32::from(r) * scale,
+            f32::from(g) * scale,
+            f32::from(b) * scale,
+        ]);
     }
     Ok(out)
 }
@@ -424,6 +558,97 @@ mod tests {
             out.extend_from_slice(p);
         }
         out
+    }
+
+    #[test]
+    fn packed_hdr_retains_all_exponents_and_split_boundaries() {
+        let (width, height) = (257, 17);
+        let mut px = pixels(width, height);
+        for (e, p) in px.iter_mut().enumerate() {
+            p[3] = (e % 256) as u8;
+        }
+        for file in [flat_file(width, height, &px), rle_file(width, height, &px)] {
+            let expected = decode_hdr_impl(&file).unwrap().data_f32;
+            let plan = hdr_scanline_plan(&file).unwrap();
+            for parts in [1, 2, 4, 8] {
+                let mut packed = Vec::new();
+                for i in 0..parts {
+                    let start = i * height / parts;
+                    let end = (i + 1) * height / parts;
+                    let blob = &file[plan.offsets[start] as usize..plan.offsets[end] as usize];
+                    let rows = decode_hdr_rgbe_rows(blob, width, end - start).unwrap();
+                    let rgb = &expected[start * width * 3..end * width * 3];
+                    assert_eq!(rows.min, rgb.iter().copied().fold(f32::INFINITY, f32::min));
+                    assert_eq!(
+                        rows.max,
+                        rgb.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+                    );
+                    packed.extend(rows.data);
+                }
+                assert_eq!(packed, px.as_flattened());
+                assert_eq!(expand_hdr_rgbe(&packed).unwrap(), expected);
+            }
+        }
+    }
+
+    /// A single-colour image in per-channel runs: about 190 times smaller
+    /// than its float output, so the decoder walks it before allocating.
+    fn solid_rle_file(width: usize, height: usize, pixel: [u8; 4]) -> Vec<u8> {
+        let mut out = header(width, height);
+        for _ in 0..height {
+            out.extend_from_slice(&[2, 2, (width >> 8) as u8, width as u8]);
+            for value in pixel {
+                let mut left = width;
+                while left > 0 {
+                    let run = left.min(127);
+                    out.extend_from_slice(&[128 + run as u8, value]);
+                    left -= run;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn compressed_scanlines_are_checked_before_the_raster_is_allocated() {
+        let (width, height) = (1000, 40);
+        let file = solid_rle_file(width, height, [64, 128, 32, 129]);
+        let decoded = decode_hdr_impl(&file).unwrap().data_f32;
+        assert_eq!(decoded.len(), width * height * 3);
+        // Exponent 129 scales each mantissa by 2 / 255.
+        let expected = [64.0f32, 128.0, 32.0].map(|m| m * 2.0 / 255.0);
+        assert!(decoded.as_chunks::<3>().0.iter().all(|p| *p == expected));
+        // The same bytes under a header claiming 64x the rows, or a width the
+        // scanlines do not have: errors, from walking the runs.
+        let body = &file[header(width, height).len()..];
+        for (w, h) in [(width, height * 64), (65536, height)] {
+            let mut corrupt = header(w, h);
+            corrupt.extend_from_slice(body);
+            assert!(decode_hdr_impl(&corrupt).is_err(), "{w}x{h}");
+            assert!(decode_hdr_rows(body, w, h).is_err(), "{w}x{h} rows");
+            assert!(decode_hdr_rgbe_rows(body, w, h).is_err(), "{w}x{h} rgbe");
+        }
+    }
+
+    #[test]
+    fn other_orientations_are_named_in_the_error() {
+        for line in ["+Y 2 +X 3", "-Y 2 -X 3", "+X 3 -Y 2"] {
+            let data = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n{line}\n").into_bytes();
+            let error = decode_hdr_impl(&data).err().unwrap().to_string();
+            assert!(error.contains("orientation"), "{line}: {error}");
+        }
+    }
+
+    #[test]
+    fn invalid_hdr_dimensions_are_rejected_before_allocation() {
+        for (width, height) in [(0, 1), (1, 0), (usize::MAX, 1), (1, usize::MAX)] {
+            let file = flat_file(width, height, &[[1, 2, 3, 4]]);
+            assert!(hdr_scanline_plan(&file).is_err());
+            assert!(decode_hdr_impl(&file).is_err());
+            assert!(decode_hdr_rows(&[0; 4], width, height).is_err());
+            assert!(decode_hdr_rgbe_rows(&[0; 4], width, height).is_err());
+        }
+        assert!(expand_hdr_rgbe(&[1, 2, 3]).is_err());
     }
 
     #[test]

@@ -38,8 +38,32 @@ mod pipeline;
 #[cfg(any(feature = "tiff", feature = "exr", feature = "png", feature = "hdr"))]
 mod time;
 #[cfg(feature = "tiff")]
-pub use formats::tiff::region::{TiffRegion, TiffRegionResult};
+pub use formats::tiff::region::{TiffRegion, TiffRegionResult, TiffRegionSource};
 pub use pipeline::stats;
+
+/// Reverse each complete sample without interpreting floating-point bits.
+/// Fixed-width chunks allow vector shuffles for the common raster layouts.
+pub fn swap_sample_bytes(data: &mut [u8], width: usize) {
+    match width {
+        0 | 1 => {}
+        2 => data
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse()),
+        4 => data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse()),
+        8 => data
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse()),
+        _ => data.chunks_exact_mut(width).for_each(<[u8]>::reverse),
+    }
+}
 
 #[cfg(feature = "czi")]
 use formats::czi::{
@@ -166,7 +190,11 @@ pub struct ExrZipPlan {
     /// shown as 1.0), as `decode_exr_fast` selects them.
     pub selection: Vec<i32>,
     pub displayed_names: Vec<String>,
+    /// The blocks joined, only when `offsets` is empty.
     pub compressed: Vec<u8>,
+    /// Where each block's compressed bytes start in the planned file, in block
+    /// order, or empty when the blocks are in `compressed` instead.
+    pub offsets: Vec<u32>,
     pub counts: Vec<u32>,
     pub y_coordinates: Vec<i32>,
     pub all_tags_json: String,
@@ -368,6 +396,44 @@ impl DecodedArray {
 }
 
 impl DecodedArray {
+    /// Unsigned 16-bit-carrier samples whose numeric range is `0..=type_max`
+    /// (a 12-bit source keeps 4095, not the carrier's 65535).
+    #[allow(dead_code)]
+    pub(crate) fn from_u16(
+        width: u32,
+        height: u32,
+        channels: u32,
+        bits_per_sample: u32,
+        type_max: f64,
+        format_label: String,
+        samples: Vec<u16>,
+    ) -> Self {
+        DecodedArray {
+            width,
+            height,
+            channels,
+            bits_per_sample,
+            sample_format: 1,
+            type_min: 0.0,
+            type_max,
+            source_numeric_type: "uint16".into(),
+            sample_kind: 2,
+            format_label,
+            metadata_json: "{}".into(),
+            data_f32: Vec::new(),
+            data_u8: Vec::new(),
+            data_u16: samples,
+            source_data_offset: 0,
+            can_reuse_source: false,
+            taken: false,
+            data_min: 0.0,
+            data_max: 0.0,
+            non_finite_count: 0.0,
+            valid_count: 0.0,
+        }
+        .finalize_stats()
+    }
+
     /// Enforces the one-shot contract shared by the three takers. The samples
     /// live in ONE of the three buffers, so claiming any of them consumes the
     /// result: asking for the wrong carrier is a caller bug too, and is better
@@ -938,7 +1004,9 @@ impl TiffResult {
             3 => {
                 // Already float32
                 self.data
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
                     .collect()
             }
@@ -1078,37 +1146,62 @@ pub fn decode_tiff_region(
     width: u32,
     height: u32,
 ) -> Result<formats::tiff::region::TiffRegionResult, DecodeError> {
-    let plan = formats::tiff::float_strip_plan_for_page(data, page_index).ok_or_else(|| {
-        DecodeError::new("Region decode: this file's layout is decoded as a whole image")
-    })?;
-    formats::tiff::region::decode_region(
-        data,
-        &plan,
-        formats::tiff::region::TiffRegion {
-            x,
-            y,
-            width,
-            height,
-        },
-    )
+    let region = formats::tiff::region::TiffRegion {
+        x,
+        y,
+        width,
+        height,
+    };
+    formats::tiff::region::PagePlan::read(data, page_index)?.decode(data, region)
 }
 
-/// A bounded preview is available for large single-page scalar float TIFFs.
+/// Images above either limit cannot be drawn on one browser canvas.
+#[cfg(feature = "tiff")]
+const MAX_CANVAS_PIXELS: u64 = 16_384 * 16_384;
+#[cfg(feature = "tiff")]
+const MAX_CANVAS_SIDE: u32 = 32_767;
+
+#[cfg(feature = "tiff")]
+fn halvings_to_fit(width: u32, height: u32, limit: u32) -> u32 {
+    let mut reduction = 2;
+    while width.div_ceil(reduction) > limit || height.div_ceil(reduction) > limit {
+        reduction *= 2;
+    }
+    reduction
+}
+
+/// The fax page to show as an overview with regions, and its reduction.
+#[cfg(feature = "tiff")]
+fn bilevel_preview(data: &[u8]) -> Option<(formats::tiff::bilevel::BilevelPlan, u32)> {
+    let plan = formats::tiff::bilevel::bilevel_plan(data, 0)?;
+    let too_large = u64::from(plan.width) * u64::from(plan.height) > MAX_CANVAS_PIXELS
+        || plan.width.max(plan.height) > MAX_CANVAS_SIDE;
+    if !too_large || tiff_page_count(data).ok() != Some(1) {
+        return None;
+    }
+    // Finer than for float images: text has to stay readable while zooming.
+    let reduction = halvings_to_fit(plan.width, plan.height, 8192);
+    Some((plan, reduction))
+}
+
+/// A bounded preview is available for large single-page scalar TIFFs and
+/// for fax scans too large for a canvas.
 /// Keep this conservative: region decoding must preserve the native samples.
 #[cfg(feature = "tiff")]
 pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
-    let Some(plan) = formats::tiff::float_strip_plan_for(data) else {
+    if let Some((_, reduction)) = bilevel_preview(data) {
+        return reduction;
+    }
+    let Some(mut plan) = formats::tiff::float_strip_plan_for_page(data, 0) else {
         return 0;
     };
-    if plan.width as u64 * plan.height as u64 <= 130_000_000
-        || plan.channels != 1
-        || plan.sample_format != 3
-        || plan.bits_per_sample != 32
+    if !plan.needs_scalar_preview()
         || !formats::tiff::region::region_decode_supported(&plan)
         || tiff_page_count(data).ok() != Some(1)
     {
         return 0;
     }
+    plan.split_raw_preview_bands();
     let block_width = if plan.is_tiled() {
         plan.tile_width
     } else {
@@ -1119,52 +1212,68 @@ pub fn tiff_preview_reduction(data: &[u8]) -> u32 {
     } else {
         plan.rows_per_strip
     };
-    // A stored block is the minimum allocation even for a one-pixel request.
+    // Raw contiguous strips may already be split into independent bands.
+    // A compressed block is still the minimum allocation for one pixel.
     if block_width as u64 * block_height as u64 > 8_000_000 {
         return 0;
     }
-    let mut reduction = 2;
-    while plan.width.div_ceil(reduction) > 4096 || plan.height.div_ceil(reduction) > 4096 {
-        reduction *= 2;
-    }
-    reduction
+    halvings_to_fit(plan.width, plan.height, 4096)
 }
 
-/// Everything a bounded preview reports except its pixels and range, with the
-/// plan and reduction that produce them.
+/// What a preview takes from the file's layout.
 #[cfg(feature = "tiff")]
-fn tiff_preview_shell(
-    data: &[u8],
-) -> Result<(TiffResult, formats::tiff::strips::FloatStripPlan, u32), DecodeError> {
-    let reduction = tiff_preview_reduction(data);
-    if reduction == 0 {
-        return Err(DecodeError::new("TIFF has no bounded preview route"));
+struct PreviewSource {
+    width: u32,
+    height: u32,
+    reduction: u32,
+    bits_per_sample: u32,
+    sample_format: u32,
+    compression: u32,
+    predictor: u32,
+    rows_per_strip: u32,
+    block_count: usize,
+    byte_count_total: u64,
+    byte_count_max: u64,
+    tile_width: u32,
+    tile_length: u32,
+    /// Independent row bands for oversized, uncompressed strips.
+    detail_rows: Option<u32>,
+    /// Black-and-white content, which the viewer keeps filtering when shrunk.
+    line_art: bool,
+}
+
+/// Everything a bounded preview reports except its pixels and range.
+#[cfg(feature = "tiff")]
+fn tiff_preview_shell(data: &[u8], source: &PreviewSource) -> Result<TiffResult, DecodeError> {
+    let reduction = source.reduction;
+    let width = source.width.div_ceil(reduction);
+    let height = source.height.div_ceil(reduction);
+    let mut meta = formats::tiff::strip_metadata_for(data)?;
+    if source.detail_rows.is_some() {
+        meta.page_directory_json =
+            formats::tiff::pages::page_directory_json_with_rows(data, source.detail_rows);
     }
-    let plan = formats::tiff::float_strip_plan_for(data)
-        .ok_or_else(|| DecodeError::new("TIFF has no bounded preview route"))?;
-    let width = plan.width.div_ceil(reduction);
-    let height = plan.height.div_ceil(reduction);
-    let meta = formats::tiff::strip_metadata_for(data)?;
     let directory = format!(
-        "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":1,\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true}}]",
-        meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, reduction, width, height
+        "{},{{\"index\":1,\"width\":{},\"height\":{},\"samplesPerPixel\":1,\"kind\":\"overview\",\"parent\":0,\"reduction\":{},\"blockWidth\":{},\"blockHeight\":{},\"generated\":true{}}}]",
+        meta.page_directory_json.trim_end().trim_end_matches(']'), width, height, reduction, width, height,
+        if source.line_art { ",\"lineArt\":true" } else { "" }
     );
-    let result = TiffResult {
+    Ok(TiffResult {
         width,
         height,
         channels: 1,
-        bits_per_sample: 32,
-        sample_format: 3,
-        compression: plan.compression,
-        predictor: plan.predictor,
+        bits_per_sample: source.bits_per_sample,
+        sample_format: source.sample_format,
+        compression: source.compression,
+        predictor: source.predictor,
         photometric_interpretation: 1,
         planar_configuration: 1,
-        rows_per_strip: plan.rows_per_strip,
-        strip_count: u32::try_from(plan.offsets.len()).unwrap_or(u32::MAX),
-        strip_byte_count_total: plan.counts.iter().sum(),
-        strip_byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
-        tile_width: plan.tile_width,
-        tile_length: plan.tile_length,
+        rows_per_strip: source.rows_per_strip,
+        strip_count: u32::try_from(source.block_count).unwrap_or(u32::MAX),
+        strip_byte_count_total: source.byte_count_total,
+        strip_byte_count_max: source.byte_count_max,
+        tile_width: source.tile_width,
+        tile_length: source.tile_length,
         tile_count: 0,
         direct_decode: false,
         data: Vec::new(),
@@ -1180,8 +1289,74 @@ fn tiff_preview_shell(
         ome_xml: meta.ome_xml,
         geo_json: meta.geo_json,
         page_directory_json: directory,
+    })
+}
+
+/// The shell of a scalar preview with the plan that produces its pixels.
+#[cfg(feature = "tiff")]
+fn scalar_preview_shell(
+    data: &[u8],
+) -> Result<(TiffResult, formats::tiff::strips::FloatStripPlan, u32), DecodeError> {
+    let no_route = || DecodeError::new("TIFF has no bounded preview route");
+    let reduction = tiff_preview_reduction(data);
+    if reduction == 0 {
+        return Err(no_route());
+    }
+    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0).ok_or_else(no_route)?;
+    // Preserve the actual strip count, sizes and RowsPerStrip for metadata.
+    let mut source = PreviewSource {
+        width: plan.width,
+        height: plan.height,
+        reduction,
+        bits_per_sample: plan.bits_per_sample,
+        sample_format: plan.sample_format,
+        compression: plan.compression,
+        predictor: plan.predictor,
+        rows_per_strip: plan.rows_per_strip,
+        block_count: plan.offsets.len(),
+        byte_count_total: plan.counts.iter().sum(),
+        byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
+        tile_width: plan.tile_width,
+        tile_length: plan.tile_length,
+        detail_rows: None,
+        line_art: false,
     };
-    Ok((result, plan, reduction))
+    plan.split_raw_preview_bands();
+    if plan.rows_per_strip != source.rows_per_strip {
+        source.detail_rows = Some(plan.rows_per_strip);
+    }
+    Ok((tiff_preview_shell(data, &source)?, plan, reduction))
+}
+
+#[cfg(feature = "tiff")]
+fn bilevel_preview_shell(
+    data: &[u8],
+    plan: &formats::tiff::bilevel::BilevelPlan,
+    reduction: u32,
+) -> Result<TiffResult, DecodeError> {
+    let (rows_per_strip, tile_width, tile_length) = if plan.tiled {
+        (0, plan.block_width, plan.block_height)
+    } else {
+        (plan.block_height, 0, 0)
+    };
+    let source = PreviewSource {
+        width: plan.width,
+        height: plan.height,
+        reduction,
+        bits_per_sample: 8,
+        sample_format: 1,
+        compression: plan.compression,
+        predictor: 1,
+        rows_per_strip,
+        block_count: plan.offsets.len(),
+        byte_count_total: plan.counts.iter().sum(),
+        byte_count_max: *plan.counts.iter().max().unwrap_or(&0),
+        tile_width,
+        tile_length,
+        detail_rows: None,
+        line_art: true,
+    };
+    tiff_preview_shell(data, &source)
 }
 
 /// `decode_tiff_preview` without its pixels and range: what a caller that
@@ -1192,11 +1367,15 @@ fn tiff_preview_shell(
 /// A TIFF with no bounded preview route.
 #[cfg(feature = "tiff")]
 pub fn tiff_preview_header(data: &[u8]) -> Result<TiffResult, DecodeError> {
-    tiff_preview_shell(data).map(|(result, _, _)| result)
+    if let Some((plan, reduction)) = bilevel_preview(data) {
+        return bilevel_preview_shell(data, &plan, reduction);
+    }
+    scalar_preview_shell(data).map(|(result, _, _)| result)
 }
 
-/// Generate a nearest-sample overview without allocating the full raster.
-/// Full-image finite min/max are accumulated while each stored block is read
+/// Generate an overview without allocating the full raster: area-averaged for
+/// fax scans, nearest-sample for float images, where
+/// full-image finite min/max are accumulated while each stored block is read
 /// once. The original file remains authoritative for region/picker requests.
 ///
 /// # Errors
@@ -1205,7 +1384,15 @@ pub fn tiff_preview_header(data: &[u8]) -> Result<TiffResult, DecodeError> {
 #[cfg(feature = "tiff")]
 pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
     use formats::tiff::region::{decode_region, TiffRegion};
-    let (mut result, plan, reduction) = tiff_preview_shell(data)?;
+    if let Some((plan, reduction)) = bilevel_preview(data) {
+        let mut result = bilevel_preview_shell(data, &plan, reduction)?;
+        let (pixels, min, max) = plan.overview(data, reduction)?;
+        result.data = pixels;
+        result.min_value = f64::from(min);
+        result.max_value = f64::from(max);
+        return Ok(result);
+    }
+    let (mut result, plan, reduction) = scalar_preview_shell(data)?;
     let width = result.width;
     let mut pixels = vec![0.0f32; width as usize * result.height as usize];
     let mut min = f32::INFINITY;
@@ -1253,7 +1440,18 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
             }
         }
     }
-    result.data_f32 = pixels;
+    // Every u8/u16 value is exactly representable in the region's f32
+    // carrier. Return the same compact layout as a full-resolution decode.
+    match (plan.sample_format, plan.bits_per_sample) {
+        (1, 8) => result.data = pixels.into_iter().map(|v| v as u8).collect(),
+        (1, 16) => {
+            result.data = pixels
+                .into_iter()
+                .flat_map(|v| (v as u16).to_le_bytes())
+                .collect()
+        }
+        _ => result.data_f32 = pixels,
+    }
     result.min_value = f64::from(min);
     result.max_value = f64::from(max);
     Ok(result)
@@ -1284,23 +1482,37 @@ pub fn decode_tiff_preview_range(
     plan: &TiffFloatStripPlan,
     reduction: u32,
 ) -> Result<TiffPreviewRange, DecodeError> {
-    use formats::tiff::strips::{decode_unit_into, strip_bytes_to_f32};
-    if reduction == 0 || plan.channels != 1 || plan.bits_per_sample != 32 || plan.sample_format != 3
+    use formats::tiff::strips::decode_unit_into;
+    let mut scratch = formats::tiff::strips::BlockScratch::default();
+    if reduction == 0
+        || plan.width == 0
+        || plan.height == 0
+        || plan.channels != 1
+        || !matches!(
+            (plan.sample_format, plan.bits_per_sample),
+            (3, 32) | (1, 8 | 16)
+        )
     {
         return Err(DecodeError::new(
-            "Preview range: not a single-channel float32 preview",
+            "Preview range: unsupported scalar samples",
         ));
     }
     let inner = inner_plan(plan);
     let width = plan.width as usize;
     let step = reduction as usize;
-    let row_bytes = inner.row_bytes();
+    let little_endian = inner.predictor == 3 || inner.little_endian;
+    let swap = little_endian != cfg!(target_endian = "little");
     let blocks_per_unit = inner.blocks_per_unit().max(1);
+    if !counts.len().is_multiple_of(blocks_per_unit) {
+        return Err(DecodeError::new("Preview range: incomplete tile row"));
+    }
     let units = counts.len() / blocks_per_unit;
     let mut out = Vec::new();
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
-    let mut band = Vec::new();
+    let mut samples = Vec::<f32>::new();
+    let mut integers = Vec::<u8>::new();
+    let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
     let mut in_pos = 0usize;
     for index in 0..units {
         let unit = first_strip as usize + index;
@@ -1308,7 +1520,7 @@ pub fn decode_tiff_preview_range(
         if rows == 0 {
             break;
         }
-        let mut blocks: Vec<&[u8]> = Vec::with_capacity(blocks_per_unit);
+        blocks.clear();
         for block in 0..blocks_per_unit {
             let count = counts[index * blocks_per_unit + block] as usize;
             let end = in_pos
@@ -1320,11 +1532,108 @@ pub fn decode_tiff_preview_range(
             blocks.push(&blob[in_pos..end]);
             in_pos = end;
         }
-        band.clear();
-        band.resize(rows * row_bytes, 0);
-        decode_unit_into(&blocks, &inner, unit, rows, &mut band)?;
-        let samples = strip_bytes_to_f32(&band, &inner);
-        let (low, high, _) = pipeline::stats::finite_range_mono_f32(&samples);
+        let pixels = rows
+            .checked_mul(width)
+            .filter(|&n| n <= isize::MAX as usize / 4)
+            .ok_or_else(|| DecodeError::new("Preview range: band too large"))?;
+        if plan.sample_format == 1 {
+            // Scan compact samples in place. Only widen values on the preview
+            // grid, keeping even a full tile row out of the float scratch.
+            let size = plan.bits_per_sample as usize / 8;
+            let raw = inner.compression == 1
+                && inner.predictor == 1
+                && !inner.is_tiled()
+                && blocks[0].len() == pixels * size;
+            let values = if raw && (size == 1 || little_endian) {
+                blocks[0]
+            } else {
+                integers.resize(pixels * size, 0);
+                decode_unit_into(&blocks, &inner, unit, rows, &mut integers, &mut scratch)?;
+                if size == 2 && !little_endian {
+                    for pair in integers.as_chunks_mut::<2>().0 {
+                        pair.swap(0, 1);
+                    }
+                }
+                integers.as_slice()
+            };
+            let (low, high) = if size == 1 {
+                raw_range_u8(values)
+            } else {
+                raw_range_u16_le(values)
+            };
+            min = min.min(low as f32);
+            max = max.max(high as f32);
+            let first_row = inner.first_row(unit);
+            for (local, row) in values.chunks_exact(width * size).enumerate() {
+                if !(first_row + local).is_multiple_of(step) {
+                    continue;
+                }
+                if size == 1 {
+                    out.extend(row.iter().step_by(step).map(|&v| f32::from(v)));
+                } else {
+                    out.extend(
+                        row.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .step_by(step)
+                            .map(|&v| f32::from(u16::from_le_bytes(v))),
+                    );
+                }
+            }
+            continue;
+        }
+        if !swap && inner.compression == 1 && inner.predictor == 1 && inner.is_tiled() {
+            let first_row = inner.first_row(unit);
+            if let Some((low, high)) =
+                raw_tile_row_preview_f32(&blocks, &inner, width, rows, first_row, step, &mut out)
+            {
+                if low < min {
+                    min = low;
+                }
+                if high > max {
+                    max = high;
+                }
+                continue;
+            }
+        }
+        let native = if !swap
+            && inner.compression == 1
+            && inner.predictor == 1
+            && !inner.is_tiled()
+            && blocks[0].len() == pixels * 4
+        {
+            // SAFETY: all f32 bit patterns are valid. Borrow only a fully
+            // aligned block and keep the original bytes immutable throughout.
+            match unsafe { blocks[0].align_to::<f32>() } {
+                ([], values, []) => Some(values),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let values = if let Some(values) = native {
+            values
+        } else {
+            // Decode into the aligned sample band itself. The decoder writes
+            // every row, so consecutive strips reuse storage without clearing.
+            samples.resize(pixels, 0.0);
+            // SAFETY: the initialized, exclusively borrowed f32 slice spans
+            // exactly this many bytes. All bit patterns are valid f32 values.
+            let band = unsafe {
+                std::slice::from_raw_parts_mut(
+                    samples.as_mut_ptr().cast::<u8>(),
+                    std::mem::size_of_val(samples.as_slice()),
+                )
+            };
+            decode_unit_into(&blocks, &inner, unit, rows, band, &mut scratch)?;
+            if swap {
+                for sample in &mut samples {
+                    *sample = f32::from_bits(sample.to_bits().swap_bytes());
+                }
+            }
+            samples.as_slice()
+        };
+        let (low, high, _) = pipeline::stats::finite_range_mono_f32(values);
         if low < min {
             min = low;
         }
@@ -1336,7 +1645,7 @@ pub fn decode_tiff_preview_range(
             if !(first_row + local).is_multiple_of(step) {
                 continue;
             }
-            let row = &samples[local * width..(local + 1) * width];
+            let row = &values[local * width..(local + 1) * width];
             out.extend(row.iter().step_by(step));
         }
     }
@@ -1347,11 +1656,76 @@ pub fn decode_tiff_preview_range(
     })
 }
 
+/// One row of native-endian raw float tiles, read in place: the finite range
+/// of the visible samples (never the padding) and this band's preview rows.
+/// `None` when a tile is short or unaligned; the caller then assembles the band.
+#[cfg(feature = "tiff")]
+fn raw_tile_row_preview_f32(
+    blocks: &[&[u8]],
+    plan: &formats::tiff::strips::FloatStripPlan,
+    width: usize,
+    rows: usize,
+    first_row: usize,
+    step: usize,
+    out: &mut Vec<f32>,
+) -> Option<(f32, f32)> {
+    let tile_width = plan.tile_width as usize;
+    let tile_length = plan.tile_length as usize;
+    let mut tiles = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        // SAFETY: all f32 bit patterns are valid; the bytes stay immutable.
+        match unsafe { block.align_to::<f32>() } {
+            ([], values, []) if values.len() == tile_width * tile_length => tiles.push(values),
+            _ => return None,
+        }
+    }
+    if tiles.len() * tile_width < width || rows > tile_length {
+        return None;
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for (index, tile) in tiles.iter().enumerate() {
+        let columns = tile_width.min(width.saturating_sub(index * tile_width));
+        // A full tile is one contiguous scan; the right edge skips its padding.
+        let visible = &tile[..rows * tile_width];
+        let (span, take) = if columns == tile_width {
+            (visible.len(), visible.len())
+        } else {
+            (tile_width, columns)
+        };
+        for part in visible.chunks_exact(span) {
+            let (low, high, _) = pipeline::stats::finite_range_mono_f32(&part[..take]);
+            if low < min {
+                min = low;
+            }
+            if high > max {
+                max = high;
+            }
+        }
+    }
+    for local in 0..rows {
+        if !(first_row + local).is_multiple_of(step) {
+            continue;
+        }
+        let mut x = 0;
+        while x < width {
+            let tile = tiles[x / tile_width];
+            let column = x % tile_width;
+            out.push(tile[local * tile_width + column]);
+            x += step;
+        }
+    }
+    Some((min, max))
+}
+
 /// Whether `decode_tiff_region` can serve this page at all, without decoding.
 /// Lets a caller decide between a region strategy and the whole-image one
 /// before committing to either.
 #[cfg(feature = "tiff")]
 pub fn tiff_region_decode_available(data: &[u8], page_index: u32) -> bool {
+    if formats::tiff::bilevel::bilevel_plan(data, page_index).is_some() {
+        return true;
+    }
     formats::tiff::float_strip_plan_for_page(data, page_index)
         .map(|plan| formats::tiff::region::region_decode_supported(&plan))
         .unwrap_or(false)
@@ -1401,7 +1775,7 @@ pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
 }
 
 #[cfg(feature = "png")]
-pub use formats::png::PngRgba8;
+pub use formats::png::{decode_png_low, LowBitPng, PngRgba8};
 
 /// A PNG as 8-bit RGBA, identical to UPNG's `toRGBA8` for every PNG it
 /// accepts (see the format module).
@@ -1420,13 +1794,20 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, DecodeError> {
     decode_png16_impl(data)
 }
 
+/// [`decode_png16_fast`] that also returns 8-bit greyscale/RGB(A) samples
+/// unchanged, for PNGs a browser decode would colour-manage.
+#[cfg(feature = "png")]
+pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, DecodeError> {
+    formats::png::decode_png_samples_impl(data)
+}
+
 #[cfg(feature = "hdr")]
 pub fn decode_hdr_fast(data: &[u8]) -> Result<HdrResult, DecodeError> {
     decode_hdr_impl(data)
 }
 
 #[cfg(feature = "hdr")]
-pub use formats::hdr::HdrScanlinePlan;
+pub use formats::hdr::{HdrRgbeRows, HdrScanlinePlan};
 
 /// Where each scanline of an HDR file starts, for decoding scanline ranges in
 /// parallel with `decode_hdr_rows`.
@@ -1448,6 +1829,37 @@ pub fn hdr_scanline_plan(data: &[u8]) -> Result<HdrScanlinePlan, DecodeError> {
 #[cfg(feature = "hdr")]
 pub fn decode_hdr_rows(blob: &[u8], width: u32, rows: u32) -> Result<Vec<f32>, DecodeError> {
     formats::hdr::decode_hdr_rows(blob, width as usize, rows as usize)
+}
+
+/// Decode HDR scanlines to packed RGBE for display.
+///
+/// # Errors
+///
+/// Malformed or truncated scanlines.
+#[cfg(feature = "hdr")]
+pub fn decode_hdr_rgbe_rows(
+    blob: &[u8],
+    width: u32,
+    rows: u32,
+) -> Result<HdrRgbeRows, DecodeError> {
+    formats::hdr::decode_hdr_rgbe_rows(blob, width as usize, rows as usize)
+}
+
+/// Expand packed RGBE pixels into the same RGB samples as the whole-file decoder.
+///
+/// # Errors
+///
+/// Incomplete pixels or oversized output.
+#[cfg(feature = "hdr")]
+pub fn expand_hdr_rgbe(bytes: &[u8]) -> Result<Vec<f32>, DecodeError> {
+    formats::hdr::expand_hdr_rgbe(bytes)
+}
+
+/// Exact RGBE multipliers for GPU display, including black for exponent zero.
+#[cfg(feature = "hdr")]
+#[must_use]
+pub fn hdr_exponent_scales() -> [f32; 256] {
+    formats::hdr::exponent_scales()
 }
 
 #[cfg(feature = "psd")]
@@ -1585,6 +1997,14 @@ pub fn decode_jxl_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     Ok(formats::jxl::decode_jxl_impl(data)?.into())
 }
 
+/// Standalone lossless JPEG (`SOF3`), which browsers cannot decode. The core
+/// build answers with an `[external-codec:lossless JPEG]` error and the
+/// webview retries in the heavy-codec module.
+#[cfg(feature = "png")]
+pub fn decode_jpeg_lossless_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
+    formats::ljpeg::decode(data)
+}
+
 #[cfg(feature = "dicom")]
 pub fn decode_dicom_fast(data: &[u8], frame_index: u32) -> Result<DecodedArray, DecodeError> {
     Ok(decode_dicom_impl(data, frame_index)?.into())
@@ -1661,7 +2081,7 @@ pub fn decode_lif_fast(data: &[u8], options_json: &str) -> Result<DecodedArray, 
 
 /// The pieces of a partially read file as a `SparseFile`: `blob` holds them
 /// back to back, `lengths[i]` bytes each, read from file offset `offsets[i]`.
-#[cfg(any(feature = "nd2", feature = "lif"))]
+#[cfg(any(feature = "nd2", feature = "lif", feature = "npy"))]
 fn sparse_pieces<'a>(
     blob: &'a [u8],
     offsets: &[f64],
@@ -1700,6 +2120,32 @@ fn sparse_pieces<'a>(
         as_usize(file_size, "file size")?,
         pieces,
     ))
+}
+
+/// Decode one C-order NPY plane with only its header and sample range.
+#[cfg(feature = "npy")]
+pub fn decode_npy_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    NumpyDataset::decode_ranged(&file, options_json)
+}
+
+/// Decode one uncompressed NIfTI plane with only its header and sample range.
+#[cfg(feature = "npy")]
+pub fn decode_nifti_ranged(
+    blob: &[u8],
+    offsets: &[f64],
+    lengths: &[u32],
+    file_size: f64,
+    options_json: &str,
+) -> Result<DecodedArray, DecodeError> {
+    let file = sparse_pieces(blob, offsets, lengths, file_size)?;
+    NiftiDataset::decode_ranged(&file, options_json)
 }
 
 /// `decode_nd2_fast` on a partially read file (see `sparse_pieces`). A plane
@@ -1836,8 +2282,9 @@ pub use decode_ppm_fast as decode_netpbm;
 /// A "strip" in this API is a UNIT OF WORK: one strip of a stripped file, or
 /// one whole tile ROW of a tiled one. Both are full-width bands of the image,
 /// which is what lets a worker return rows the caller places at a single
-/// offset. `offsets`/`counts` list every BLOCK — one per strip, or
-/// `blocks_across` per tile row, in row-major order.
+/// offset. `offsets`/`counts` list blocks in row-major order, with
+/// all separate planes of a strip or tile next to one another.
+#[derive(Clone)]
 pub struct TiffFloatStripPlan {
     pub width: u32,
     pub height: u32,
@@ -1873,8 +2320,26 @@ pub struct TiffFloatStripPlan {
 }
 
 #[cfg(feature = "tiff")]
+impl TiffFloatStripPlan {
+    pub fn blocks_per_unit(&self) -> usize {
+        formats::tiff::strips::blocks_per_band(
+            self.blocks_across,
+            self.channels,
+            self.planar_configuration,
+        )
+    }
+}
+
+#[cfg(feature = "tiff")]
 pub fn tiff_float_strip_plan(data: &[u8]) -> Option<TiffFloatStripPlan> {
-    formats::tiff::float_strip_plan_for(data).map(|plan| TiffFloatStripPlan {
+    let mut plan = formats::tiff::float_strip_plan_for_page(data, 0)?;
+    // Only the single-image preview uses virtual bands. Multi-page loads
+    // retain physical strip boundaries for navigation and metadata.
+    if plan.compression == 1 && plan.needs_scalar_preview() && tiff_page_count(data).ok() == Some(1)
+    {
+        plan.split_raw_preview_bands();
+    }
+    Some(TiffFloatStripPlan {
         width: plan.width,
         height: plan.height,
         channels: plan.channels,
@@ -1923,6 +2388,28 @@ pub fn decode_tiff_float_strip_range(
     Ok(formats::tiff::strips::strip_bytes_to_f32(&raster, &inner))
 }
 
+/// `decode_tiff_float_strip_range` plus the finite `(min, max)` of the
+/// returned f32 samples, `(inf, -inf)` when there are none.
+///
+/// Workers used to scan the returned samples in JavaScript. This scans the
+/// same converted values while they are still in cache, so the reported range
+/// is exactly the range of what the caller receives.
+///
+/// # Errors
+///
+/// As `decode_tiff_float_strip_range`.
+#[cfg(feature = "tiff")]
+pub fn decode_tiff_float_strip_range_with_range(
+    blob: &[u8],
+    counts: &[u32],
+    first_strip: u32,
+    plan: &TiffFloatStripPlan,
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    let samples = decode_tiff_float_strip_range(blob, counts, first_strip, plan)?;
+    let (min, max, _) = pipeline::stats::finite_range_mono_f32(&samples);
+    Ok((samples, f64::from(min), f64::from(max)))
+}
+
 /// The internal plan carries the geometry; the public one is the wire form.
 #[cfg(feature = "tiff")]
 fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPlan {
@@ -1953,6 +2440,7 @@ fn inner_plan(plan: &TiffFloatStripPlan) -> formats::tiff::strips::FloatStripPla
 
 /// Metadata accompanying a strip-parallel decode.
 pub struct TiffStripMetadata {
+    pub rows_per_strip: u32,
     pub page_count: u32,
     pub photometric_interpretation: u32,
     pub all_tags_json: String,
@@ -1964,6 +2452,7 @@ pub struct TiffStripMetadata {
 #[cfg(feature = "tiff")]
 pub fn tiff_strip_metadata(data: &[u8]) -> Result<TiffStripMetadata, DecodeError> {
     formats::tiff::strip_metadata_for(data).map(|m| TiffStripMetadata {
+        rows_per_strip: m.rows_per_strip,
         page_count: m.page_count,
         photometric_interpretation: m.photometric_interpretation,
         all_tags_json: m.all_tags_json,
@@ -2000,9 +2489,7 @@ pub fn decode_tiff_strip_range_raw(
     // Predictor 3 already yields little-endian samples.
     let big_endian = plan.predictor != 3 && !plan.little_endian;
     if big_endian && bytes_per_sample > 1 {
-        for sample in raster.chunks_exact_mut(bytes_per_sample) {
-            sample.reverse();
-        }
+        swap_sample_bytes(&mut raster, bytes_per_sample);
     }
     if plan.photometric_interpretation == 5 {
         raster = formats::tiff::convert_cmyk_u8_to_rgb(raster, plan.channels).0;
@@ -2095,17 +2582,19 @@ pub fn split_sample_planes(
 
 #[cfg(feature = "tiff")]
 fn raw_range_u8(raster: &[u8]) -> (f64, f64) {
-    match (raster.iter().min(), raster.iter().max()) {
-        (Some(&min), Some(&max)) => (f64::from(min), f64::from(max)),
-        _ => (f64::INFINITY, f64::NEG_INFINITY),
+    if raster.is_empty() {
+        return (f64::INFINITY, f64::NEG_INFINITY);
     }
+    // One vectorizable pass over the block, shared with the full decoder.
+    let (min, max) = pipeline::stats::compute_stats_u8(raster);
+    (f64::from(min), f64::from(max))
 }
 
 #[cfg(feature = "tiff")]
 fn raw_range_u16_le(raster: &[u8]) -> (f64, f64) {
     let mut min = u16::MAX;
     let mut max = u16::MIN;
-    for pair in raster.chunks_exact(2) {
+    for pair in raster.as_chunks::<2>().0 {
         let value = u16::from_le_bytes([pair[0], pair[1]]);
         min = min.min(value);
         max = max.max(value);
@@ -2124,8 +2613,8 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
     const LANES: usize = 8;
     let mut mins = [f32::INFINITY; LANES];
     let mut maxs = [f32::NEG_INFINITY; LANES];
-    let mut blocks = raster.chunks_exact(4 * LANES);
-    for block in &mut blocks {
+    let (blocks, tail) = raster.as_chunks::<{ 4 * LANES }>();
+    for block in blocks {
         for lane in 0..LANES {
             let at = lane * 4;
             let value =
@@ -2148,7 +2637,7 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
             max = maxs[lane];
         }
     }
-    for sample in blocks.remainder().chunks_exact(4) {
+    for sample in tail.as_chunks::<4>().0 {
         let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
         if value < min {
             min = value;
@@ -2160,7 +2649,7 @@ fn raw_range_f32_le(raster: &[u8]) -> (f64, f64) {
     if min.is_infinite() || max.is_infinite() {
         min = f32::INFINITY;
         max = f32::NEG_INFINITY;
-        for sample in raster.chunks_exact(4) {
+        for sample in raster.as_chunks::<4>().0 {
             let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
             if value.is_finite() {
                 if value < min {
@@ -2185,12 +2674,6 @@ pub use formats::tiff::remote::{
 #[cfg(feature = "sgi")]
 pub fn decode_sgi_fast(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     formats::sgi::decode(data)
-}
-
-/// Raw 8/16-bit PNG samples, without display color or gamma conversion.
-#[cfg(feature = "png")]
-pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, DecodeError> {
-    formats::png::decode_png_samples_impl(data, true)
 }
 
 #[cfg(all(test, feature = "tiff"))]
@@ -2278,6 +2761,8 @@ mod raw_range_tests {
     }
 }
 
+#[cfg(feature = "npy")]
+pub use formats::nifti::NiftiDataset;
 /// Indexed NumPy arrays with cached member inflation and selected-plane decoding.
 #[cfg(feature = "npy")]
 pub use formats::numpy_dataset::NumpyDataset;

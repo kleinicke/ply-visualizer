@@ -1223,6 +1223,32 @@ fn decompress_subblock(
     Ok(decompressed)
 }
 
+/// Converts one contiguous run of little-endian samples to f32.
+type RowConverter = fn(&[u8], &mut [f32]);
+
+/// The row converter for a validated pixel type id, matching [`read_sample`]
+/// followed by the `f64 -> f32` store.
+fn row_converter(pixel_type_id: i32) -> Option<RowConverter> {
+    fn run<const N: usize>(src: &[u8], dst: &mut [f32], f: impl Fn([u8; N]) -> f32) {
+        let (chunks, _) = src.as_chunks::<N>();
+        for (d, c) in dst.iter_mut().zip(chunks) {
+            *d = f(*c);
+        }
+    }
+    Some(match pixel_type_id {
+        0 | 3 | 9 => |src, dst| run::<1>(src, dst, |c| f32::from(c[0])),
+        1 | 4 => |src, dst| run::<2>(src, dst, |c| f32::from(u16::from_le_bytes(c))),
+        2 | 8 => |src, dst| run::<4>(src, dst, f32::from_le_bytes),
+        // i32 -> f64 is exact, so a direct i32 -> f32 rounds identically.
+        #[allow(clippy::cast_precision_loss)]
+        12 => |src, dst| run::<4>(src, dst, |c| i32::from_le_bytes(c) as f32),
+        // f64 sources round to the f32 carrier by design.
+        #[allow(clippy::cast_possible_truncation)]
+        13 => |src, dst| run::<8>(src, dst, |c| f64::from_le_bytes(c) as f32),
+        _ => return None,
+    })
+}
+
 /// Decode `tiles` (each with its segment's bytes, starting at the segment
 /// header) into `region`. Later subblocks overwrite earlier ones where mosaic
 /// tiles overlap, as in the file's directory order. A subblock's stored pixel
@@ -1301,6 +1327,50 @@ fn compose_region(
             )
         };
 
+        let stored_x = to_i64(tile_width);
+        let stored_y = to_i64(tile_height);
+        let swap_bgr = pixel_type.bgr && !tile_is_rgb;
+        // Unscaled tiles at full resolution map output pixel to stored pixel
+        // 1:1, so each row is one contiguous run converted in a single pass.
+        let convert = if factor == 1
+            && size_x == stored_x
+            && size_y == stored_y
+            && (!swap_bgr || channels >= 3)
+        {
+            row_converter(plane.pixel_type_id)
+        } else {
+            None
+        };
+        if let Some(convert) = convert {
+            let pixel_bytes = mul(channels, bytes_per_channel)?;
+            let run = non_negative_usize(end_col - first_col);
+            for out_y in first_row..end_row {
+                let row = non_negative_usize(origin_y + out_y - start_y);
+                let source_row = add(tile_start, mul(row, stride)?)?;
+                let col = non_negative_usize(origin_x + first_col - start_x);
+                let source = get_slice(
+                    tile,
+                    add(source_row, mul(col, pixel_bytes)?)?,
+                    mul(run, pixel_bytes)?,
+                    "CZI",
+                )?;
+                let target = add(
+                    mul(mul(non_negative_usize(out_y), out_width)?, channels)?,
+                    non_negative_usize(first_col) * channels,
+                )?;
+                let Some(dest) = out.get_mut(target..target + run * channels) else {
+                    continue;
+                };
+                convert(source, dest);
+                if swap_bgr {
+                    // BGR(A) types are stored channel-reversed for the colour triple.
+                    for pixel in dest.chunks_exact_mut(channels) {
+                        pixel.swap(0, 2);
+                    }
+                }
+            }
+            continue;
+        }
         let stored_x = to_i64(tile_width);
         let stored_y = to_i64(tile_height);
         for out_y in first_row..end_row {
@@ -1931,5 +2001,326 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.message().starts_with("[external-codec:JPEG XR]"));
+    }
+
+    // ---- compose_region against the previous per-sample implementation ----
+
+    use super::{
+        add, locate_subblock, mul, non_negative_usize, read_sample, to_i64, CziDimension,
+        CziDirectoryEntry, CziPlane, CziRegion, DecodeError, SubblockLayout,
+    };
+    use super::{compose_region, decompress_subblock};
+    use std::collections::HashMap;
+
+    /// The per-sample `compose_region` used before the row-wise fast path.
+    fn compose_region_oracle(
+        all: &[CziDirectoryEntry],
+        plane: &CziPlane,
+        tiles: &[(usize, &[u8])],
+        region: &CziRegion,
+    ) -> Result<Vec<f32>, DecodeError> {
+        let pixel_type = &plane.pixel_type;
+        let channels = pixel_type.channels as usize;
+        let bytes_per_channel = pixel_type.bytes_per_channel as usize;
+        let (out_width, out_height) = region.output_size();
+        let factor = i64::from(region.factor);
+
+        let pixel_count = mul(mul(out_width, out_height)?, channels)?;
+        // `vec![0f32; n]` panics on a request the allocator cannot express; a plane
+        // too large for the target must be a decode error, never an abort.
+        let mut out: Vec<f32> = Vec::new();
+        out.try_reserve_exact(pixel_count).map_err(|_| {
+            DecodeError::new(format!(
+                "CZI plane is too large to decode on this target: {out_width}x{out_height}x{channels} samples"
+            ))
+        })?;
+        out.resize(pixel_count, 0.0);
+
+        let origin_x = plane.min_x + region.x;
+        let origin_y = plane.min_y + region.y;
+
+        for &(index, data) in tiles {
+            let entry = &all[index];
+            let layout = locate_subblock(entry, data, pixel_type)?;
+            let SubblockLayout {
+                pixels_start,
+                dim_x,
+                dim_y,
+                tile_width,
+                tile_height,
+                stride,
+                ..
+            } = layout;
+
+            // The output pixels this subblock covers.
+            let start_x = i64::from(dim_x.start);
+            let start_y = i64::from(dim_y.start);
+            let size_x = i64::from(dim_x.size).max(1);
+            let size_y = i64::from(dim_y.size).max(1);
+            let first = |start: i64, origin: i64| -> i64 {
+                (start - origin).max(0).div_euclid(factor)
+                    + i64::from((start - origin).max(0) % factor != 0)
+            };
+            let first_col = first(start_x, origin_x);
+            let first_row = first(start_y, origin_y);
+            let end_col = ((start_x + size_x - origin_x + factor - 1).div_euclid(factor))
+                .min(to_i64(out_width));
+            let end_row = ((start_y + size_y - origin_y + factor - 1).div_euclid(factor))
+                .min(to_i64(out_height));
+            if first_col >= end_col || first_row >= end_row || tile_width == 0 || tile_height == 0 {
+                continue;
+            }
+
+            // A compressed subblock is decompressed into its own buffer; an
+            // uncompressed one is read straight out of the file. Either way the
+            // loop below sees `tile` starting at `tile_start`.
+            let decompressed;
+            let (tile, tile_start, tile_is_rgb) = if entry.compression == 0 {
+                (data, pixels_start, false)
+            } else {
+                decompressed = decompress_subblock(entry, data, &layout, pixel_type)?;
+                (
+                    decompressed.pixels.as_slice(),
+                    0usize,
+                    decompressed.rgb_order,
+                )
+            };
+
+            let stored_x = to_i64(tile_width);
+            let stored_y = to_i64(tile_height);
+            for out_y in first_row..end_row {
+                let plane_y = origin_y + out_y * factor;
+                let row = non_negative_usize(
+                    ((plane_y - start_y) * stored_y / size_y).clamp(0, stored_y - 1),
+                );
+                let source_row = add(tile_start, mul(row, stride)?)?;
+                let target_row = mul(mul(non_negative_usize(out_y), out_width)?, channels)?;
+                for out_x in first_col..end_col {
+                    let plane_x = origin_x + out_x * factor;
+                    let col = non_negative_usize(
+                        ((plane_x - start_x) * stored_x / size_x).clamp(0, stored_x - 1),
+                    );
+                    let source = add(source_row, mul(col, channels * bytes_per_channel)?)?;
+                    let target = add(target_row, non_negative_usize(out_x) * channels)?;
+                    for channel in 0..channels {
+                        let sample_offset = add(source, mul(channel, bytes_per_channel)?)?;
+                        let value = read_sample(tile, plane.pixel_type_id, sample_offset)?;
+                        // BGR(A) types are stored channel-reversed for the colour triple.
+                        let index = if pixel_type.bgr && !tile_is_rgb && channel < 3 {
+                            2 - channel
+                        } else {
+                            channel
+                        };
+                        if let Some(slot) = out.get_mut(target + index) {
+                            // Samples are held as f32 by design; f64 sources round.
+                            #[allow(clippy::cast_possible_truncation)]
+                            let sample = value as f32;
+                            *slot = sample;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    struct Tile {
+        entry: CziDirectoryEntry,
+        data: Vec<u8>,
+    }
+
+    fn xorshift(seed: &mut u32) -> u32 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        *seed
+    }
+
+    /// An uncompressed subblock segment with `stored` pixels covering the
+    /// logical rectangle `(x, y, size_x, size_y)`.
+    fn tile(type_id: i32, rect: (i32, i32, i32, i32), stored: (i32, i32), seed: &mut u32) -> Tile {
+        let info = pixel_type_info(type_id).unwrap();
+        let pixel_bytes = (info.channels * info.bytes_per_channel) as usize;
+        let n = stored.0 as usize * stored.1 as usize * pixel_bytes;
+        let mut pixels: Vec<u8> = (0..n).map(|_| xorshift(seed) as u8).collect();
+        if info.sample_format == 3 {
+            // Force a few non-finite floats into the stream.
+            let step = info.bytes_per_channel as usize;
+            for (k, chunk) in pixels.chunks_exact_mut(step).enumerate().step_by(37) {
+                let nan: &[u8] = if step == 4 {
+                    &f32::NAN.to_le_bytes()
+                } else {
+                    &f64::INFINITY.to_le_bytes()
+                };
+                if k % 2 == 0 {
+                    chunk.copy_from_slice(nan);
+                }
+            }
+        }
+        let dims = [
+            ("X", rect.0, rect.2, stored.0),
+            ("Y", rect.1, rect.3, stored.1),
+        ];
+        let entry_len = 32 + dims.len() * 20;
+        let mut data = vec![0u8; 32 + 256];
+        data[..14].copy_from_slice(b"ZISRAWSUBBLOCK");
+        // metadata size (0) at data_start; inline directory entry at +16.
+        let e = 32 + 16;
+        data[e + 28..e + 32].copy_from_slice(&(dims.len() as i32).to_le_bytes());
+        for (i, (name, start, size, st)) in dims.iter().enumerate() {
+            let d = e + 32 + i * 20;
+            data[d..d + name.len()].copy_from_slice(name.as_bytes());
+            data[d + 4..d + 8].copy_from_slice(&start.to_le_bytes());
+            data[d + 8..d + 12].copy_from_slice(&size.to_le_bytes());
+            data[d + 16..d + 20].copy_from_slice(&st.to_le_bytes());
+        }
+        assert!(16 + entry_len <= 256);
+        data.extend_from_slice(&pixels);
+        let entry = CziDirectoryEntry {
+            pixel_type: type_id,
+            file_position: 0,
+            compression: 0,
+            dimensions: dims
+                .iter()
+                .map(|(name, start, size, st)| {
+                    (
+                        (*name).to_string(),
+                        CziDimension {
+                            start: *start,
+                            size: *size,
+                            stored_size: *st,
+                        },
+                    )
+                })
+                .collect(),
+            byte_length: entry_len,
+        };
+        Tile { entry, data }
+    }
+
+    fn plane(type_id: i32, min: (i64, i64)) -> CziPlane {
+        CziPlane {
+            pixel_type: pixel_type_info(type_id).unwrap(),
+            pixel_type_id: type_id,
+            axis_order: Vec::new(),
+            axes: HashMap::new(),
+            requested: HashMap::new(),
+            full: Vec::new(),
+            levels: Vec::new(),
+            full_entry_count: 0,
+            min_x: min.0,
+            min_y: min.1,
+            width: 0,
+            height: 0,
+        }
+    }
+
+    fn check(type_id: i32, tiles: Vec<Tile>, region: &CziRegion, min: (i64, i64), what: &str) {
+        let all: Vec<CziDirectoryEntry> = tiles
+            .iter()
+            .map(|t| CziDirectoryEntry {
+                pixel_type: t.entry.pixel_type,
+                file_position: 0,
+                compression: 0,
+                dimensions: t.entry.dimensions.clone(),
+                byte_length: t.entry.byte_length,
+            })
+            .collect();
+        let refs: Vec<(usize, &[u8])> = tiles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.data.as_slice()))
+            .collect();
+        let p = plane(type_id, min);
+        let expected = compose_region_oracle(&all, &p, &refs, region).unwrap();
+        let got = compose_region(&all, &p, &refs, region).unwrap();
+        assert_eq!(got.len(), expected.len(), "{what}");
+        for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
+            assert!(
+                g.to_bits() == e.to_bits() || (g.is_nan() && e.is_nan()),
+                "{what} type {type_id} sample {i}: {g} vs {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn compose_region_matches_per_sample_oracle() {
+        let mut seed = 0x9e37_79b9;
+        // Gray8, Gray16, Gray32Float, Bgr24, Bgr48, Bgr96Float, Gray32, Gray64, Bgra32.
+        for type_id in [0, 1, 2, 3, 4, 8, 12, 13, 9] {
+            // Overlapping full-resolution mosaic tiles; later ones win.
+            let tiles = vec![
+                tile(type_id, (0, 0, 20, 12), (20, 12), &mut seed),
+                tile(type_id, (15, 5, 20, 12), (20, 12), &mut seed),
+                tile(type_id, (-4, 10, 9, 9), (9, 9), &mut seed),
+            ];
+            let full = CziRegion {
+                x: 0,
+                y: 0,
+                width: 35,
+                height: 22,
+                factor: 1,
+            };
+            check(type_id, tiles, &full, (0, 0), "mosaic");
+
+            let tiles = vec![
+                tile(type_id, (-4, -3, 20, 12), (20, 12), &mut seed),
+                tile(type_id, (13, 5, 20, 12), (20, 12), &mut seed),
+            ];
+            // A sub-region that clips tiles on every side, with a plane origin.
+            let sub = CziRegion {
+                x: 3,
+                y: 2,
+                width: 22,
+                height: 9,
+                factor: 1,
+            };
+            check(type_id, tiles, &sub, (-4, -3), "clipped region");
+
+            // Scaled tiles (stored != logical) and decimated output.
+            let tiles = vec![
+                tile(type_id, (0, 0, 24, 18), (12, 9), &mut seed),
+                tile(type_id, (10, 4, 12, 12), (12, 12), &mut seed),
+            ];
+            for factor in [1, 2, 3] {
+                let r = CziRegion {
+                    x: 0,
+                    y: 0,
+                    width: 24,
+                    height: 18,
+                    factor,
+                };
+                let tiles_again = vec![
+                    tile(type_id, (0, 0, 24, 18), (12, 9), &mut seed),
+                    tile(type_id, (10, 4, 12, 12), (12, 12), &mut seed),
+                ];
+                check(type_id, tiles_again, &r, (0, 0), "scaled/decimated");
+            }
+            drop(tiles);
+        }
+    }
+
+    #[test]
+    fn compose_region_uncompressed_all_rows_are_checked() {
+        // A truncated segment is an error from both paths, not a panic.
+        let mut seed = 7;
+        let mut t = tile(1, (0, 0, 8, 8), (8, 8), &mut seed);
+        t.data.truncate(t.data.len() - 10);
+        let all = vec![CziDirectoryEntry {
+            pixel_type: 1,
+            file_position: 0,
+            compression: 0,
+            dimensions: t.entry.dimensions.clone(),
+            byte_length: t.entry.byte_length,
+        }];
+        let r = CziRegion {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+            factor: 1,
+        };
+        let refs = [(0usize, t.data.as_slice())];
+        assert!(compose_region(&all, &plane(1, (0, 0)), &refs, &r).is_err());
     }
 }

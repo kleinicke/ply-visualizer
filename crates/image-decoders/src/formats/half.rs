@@ -15,7 +15,7 @@
 /// so no rounding is involved.
 #[inline]
 #[cfg_attr(
-    not(any(feature = "tiff", feature = "nd2", feature = "lif")),
+    not(any(feature = "tiff", feature = "nd2", feature = "lif", feature = "npy")),
     allow(dead_code)
 )]
 pub(crate) fn f16_to_f32(bits: u16) -> f32 {

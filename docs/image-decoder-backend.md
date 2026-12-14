@@ -1,10 +1,10 @@
 # Vendored image decoder backend
 
 `crates/image-decoders` is copied from the neighboring `tiff-visualizer`
-repository at commit `16ce17c0287c66d342492cf59867621fbf10a84f` (v1.11.3). The
-optional JPEG XR dependency in `crates/jpegxr` is unchanged since `ed3c7ed`; its
-license and in-memory decoding patches are documented in
-`crates/jpegxr/VENDORING.md`.
+repository at commit `1178c8cdb23d486cbc3cbbf966881d5d380f849b` (`dev-2026-12`,
+December 2026; previously `16ce17c`, v1.11.3). The optional JPEG XR dependency
+in `crates/jpegxr` is unchanged since `ed3c7ed`; its license and in-memory
+decoding patches are documented in `crates/jpegxr/VENDORING.md`.
 
 The crate owns format parsing, decompression, predictors, decoded samples,
 demosaicing, and decoder statistics. JavaScript bindings and 3D-specific depth
@@ -16,18 +16,19 @@ image viewer's lazy heavy-codec retry path. JPEG XR remains disabled.
 
 Local patches to preserve when updating:
 
-- `decode_png_samples_fast` retains original 8/16-bit PNG sample values for
-  calibrated depth inputs; `decode_png16_fast` retains its display conversion.
 - The TIFF-only feature combination enables the JSON metadata module needed by
-  GeoTIFF metadata. The upstream all-format build hides this dependency.
+  GeoTIFF metadata (`feature = "tiff"` in the `json_value` gate of
+  `formats/mod.rs`). The upstream all-format build hides this dependency.
 - Format-specific examples declare their required features, and public API tests
-  enable only the formats present in the selected build.
-- `formats/pfm.rs` is taken whole from upstream `774d271`: it bounds the
-  declared size before allocating (a corrupt header trapped the module) and
-  reads headers written on one or two lines.
-- The png 0.18 and ruzstd 0.9 updates follow upstream `fd85659` and `56bcd6b`:
-  png's `Reader` needs `BufRead + Seek` (PNG-compressed TIFF blocks read through
-  a `Cursor`) and an overflowing frame size is a decode error.
+  enable only the formats present in the selected build; `tests/public_api.rs`
+  also checks that `decode_png_samples_fast` keeps stored 8/16-bit values.
+
+The earlier local patches (8-bit `decode_png_samples_fast`, the bounded PFM
+reader and the png 0.18/ruzstd 0.9 port) are upstream now. The December 2026
+update decodes the depth benchmark set about 21% faster (LZW -39%, float
+predictor -42%, raw float -33%) and fixes RGB float TIFFs with the floating
+point predictor, which the old copy decoded wrongly; every other fixture of the
+image viewer decodes to identical samples.
 
 `npm run lint:rust:image` and `npm run lint:rust:image:wasm` run Clippy with
 warnings treated as errors on the shared decoder and 3D image adapter, using the
