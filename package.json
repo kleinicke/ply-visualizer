@@ -472,12 +472,12 @@
                   "type": "string"
                 },
                 "value_scale": {
-                  "default": 1.0,
+                  "default": 1,
                   "title": "Value Scale",
                   "type": "number"
                 },
                 "value_offset": {
-                  "default": 0.0,
+                  "default": 0,
                   "title": "Value Offset",
                   "type": "number"
                 },
@@ -494,7 +494,7 @@
                   "title": "Baseline"
                 },
                 "disparity_offset": {
-                  "default": 0.0,
+                  "default": 0,
                   "title": "Disparity Offset",
                   "type": "number"
                 },
@@ -819,7 +819,7 @@
               "title": "Vectors"
             },
             "vector_scale": {
-              "default": 1.0,
+              "default": 1,
               "title": "Vector Scale",
               "type": "number"
             }
@@ -1023,7 +1023,7 @@
               "title": "Vectors"
             },
             "vector_scale": {
-              "default": 1.0,
+              "default": 1,
               "title": "Vector Scale",
               "type": "number"
             }
@@ -2908,16 +2908,16 @@
     "@typescript-eslint/parser": "^8.75.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/test-web": "^0.0.81",
-    "@vscode/vsce": "^3.9.2",
+    "@vscode/vsce": "^4.1.1",
     "c8": "^12.0.0",
     "copy-webpack-plugin": "^14.0.0",
     "css-loader": "^7",
     "eslint": "^10.17.0",
-    "glob": "^13.0.7",
+    "glob": "^15.0.3",
     "husky": "^9.1.7",
     "lightningcss": "^1.33.0",
     "lint-staged": "^17.7.0",
-    "markdown-it": "^14.3.3",
+    "markdown-it": "^15.0.3",
     "mini-css-extract-plugin": "^2.10.2",
     "mocha": "^11.8.0",
     "prettier": "^3.10.3",
