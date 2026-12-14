@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { loadWebGlue } from './pointcloudWebGlue';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
+import { decodeNrrd, type NrrdWasm } from '../../engine/src/parsers/volumeDecode';
 import {
   marshalLidarScan,
   parseLidarWasm,
@@ -485,7 +486,15 @@ export interface StonexStationColourJob extends StonexStationJob {
   kind: 'stonexStation';
 }
 
+/** A whole NRRD volume, with its detached payload when the header names one. */
+export interface NrrdJob {
+  kind: 'nrrd';
+  bytes: Uint8Array;
+  detached: Uint8Array;
+}
+
 type Job =
+  | NrrdJob
   | TextRangeJob
   | LasRangeJob
   | E57ScanJob
@@ -553,6 +562,10 @@ async function run(
       // is written so the host can publish it.
       const result = await runStonexStationJob(wasm as unknown as StonexWasm, job, progress);
       return { result, transfer: [] };
+    }
+    case 'nrrd': {
+      const result = decodeNrrd(wasm as unknown as NrrdWasm, job.bytes, job.detached);
+      return { result, transfer: [result.samples.buffer as ArrayBuffer] };
     }
     case 'lasColors': {
       const converted = wasm.las_colors_to_bytes(job.colors16, job.maxColor, job.aboveByte);
