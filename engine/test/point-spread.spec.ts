@@ -4,7 +4,11 @@ import { test, expect } from '@playwright/test';
 // hold several points at exactly the same position with different colours:
 // the merged image must keep LessEqual's "later point wins a tie" as well as
 // the nearest depth.
-function denseCube(): Buffer {
+//
+// With `strays`, about one point in 200 sits far outside the cube instead, which
+// stretches the cloud's bounds over the screen: only its dense part can then
+// be drawn spread, and the strays are drawn around it.
+function denseCube(strays = false): Buffer {
   const count = 1 << 20;
   const cells = 48;
   const header = Buffer.from(
@@ -20,9 +24,12 @@ function denseCube(): Buffer {
   };
   for (let index = 0; index < count; index++) {
     const offset = index * 15;
-    body.writeFloatLE(Math.floor(random() * cells) / cells - 0.5, offset);
-    body.writeFloatLE(Math.floor(random() * cells) / cells - 0.5, offset + 4);
-    body.writeFloatLE(Math.floor(random() * cells) / cells - 0.5, offset + 8);
+    const stray = strays && random() < 0.005;
+    const coordinate = () =>
+      stray ? (random() - 0.5) * 12 : Math.floor(random() * cells) / cells - 0.5;
+    body.writeFloatLE(coordinate(), offset);
+    body.writeFloatLE(coordinate(), offset + 4);
+    body.writeFloatLE(coordinate(), offset + 8);
     body.writeUInt8(index & 255, offset + 12);
     body.writeUInt8((index >> 8) & 255, offset + 13);
     body.writeUInt8((index >> 16) * 16, offset + 14);
@@ -30,81 +37,99 @@ function denseCube(): Buffer {
   return Buffer.concat([header, body]);
 }
 
-test('a dense distant cloud drawn spread over tiles matches the ordinary draw exactly', async ({
-  page,
-}) => {
-  test.setTimeout(120_000);
-  await page.goto('/');
-  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
-  await page.locator('#hiddenFileInput').setInputFiles({
-    name: 'dense-cube.ply',
-    mimeType: 'application/octet-stream',
-    buffer: denseCube(),
-  });
-  await expect
-    .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length), {
-      timeout: 60_000,
-    })
-    .toBe(1);
+for (const strays of [false, true]) {
+  test(`a dense distant cloud ${strays ? 'with stray points ' : ''}drawn spread over tiles matches the ordinary draw exactly`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+    await page.locator('#hiddenFileInput').setInputFiles({
+      name: 'dense-cube.ply',
+      mimeType: 'application/octet-stream',
+      buffer: denseCube(strays),
+    });
+    await expect
+      .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length), {
+        timeout: 60_000,
+      })
+      .toBe(1);
 
-  const frame = (angle: number, distance: number, spread: boolean, edl: 'off' | 'all') =>
-    page.evaluate(
-      ({ angle, distance, spread, edl }) => {
-        const v = (window as any).visualizer;
-        v.stopRenderLoop();
-        v.edlMode = edl;
-        v.edlEnabled = edl !== 'off';
-        v.adaptivePointRenderer.spread.enabled = spread;
-        v.meshes[0].rotation.set(0.3, angle, 0.1);
-        v.camera.position.set(0, 0, distance);
-        v.camera.up.set(0, 1, 0);
-        v.camera.lookAt(0, 0, 0);
-        v.camera.updateMatrixWorld();
-        v.performRender();
-        const gl = v.renderer.getContext();
-        const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
-        gl.readPixels(
-          0,
-          0,
-          gl.drawingBufferWidth,
-          gl.drawingBufferHeight,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          pixels
-        );
-        let hash = 0;
-        let covered = 0;
-        for (let i = 0; i < pixels.length; i += 4) {
-          hash = (hash * 31 + pixels[i]) | 0;
-          hash = (hash * 31 + pixels[i + 1]) | 0;
-          hash = (hash * 31 + pixels[i + 2]) | 0;
-        }
-        const background = pixels.slice(0, 3).join();
-        for (let i = 0; i < pixels.length; i += 4) {
-          if (pixels.slice(i, i + 3).join() !== background) {
-            covered++;
+    const frame = (angle: number, distance: number, spread: boolean, edl: 'off' | 'all') =>
+      page.evaluate(
+        ({ angle, distance, spread, edl }) => {
+          const v = (window as any).visualizer;
+          v.stopRenderLoop();
+          v.edlMode = edl;
+          v.edlEnabled = edl !== 'off';
+          v.adaptivePointRenderer.spread.enabled = spread;
+          v.meshes[0].rotation.set(0.3, angle, 0.1);
+          v.camera.position.set(0, 0, distance);
+          v.camera.up.set(0, 1, 0);
+          v.camera.lookAt(0, 0, 0);
+          v.camera.updateMatrixWorld();
+          v.performRender();
+          const gl = v.renderer.getContext();
+          const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+          gl.readPixels(
+            0,
+            0,
+            gl.drawingBufferWidth,
+            gl.drawingBufferHeight,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            pixels
+          );
+          let hash = 0;
+          let covered = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            hash = (hash * 31 + pixels[i]) | 0;
+            hash = (hash * 31 + pixels[i + 1]) | 0;
+            hash = (hash * 31 + pixels[i + 2]) | 0;
           }
-        }
-        return { hash, covered, chunks: v.adaptivePointRenderer.spread.lastChunks };
-      },
-      { angle, distance, spread, edl }
-    );
+          const background = pixels.slice(0, 3).join();
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels.slice(i, i + 3).join() !== background) {
+              covered++;
+            }
+          }
+          return {
+            hash,
+            covered,
+            chunks: v.adaptivePointRenderer.spread.lastChunks,
+            split: v.adaptivePointRenderer.spread.lastSplit,
+          };
+        },
+        { angle, distance, spread, edl }
+      );
 
-  let spreadFrames = 0;
-  for (const edl of ['off', 'all'] as const) {
-    for (const [angle, distance] of [
-      [0, 4],
-      [0.7, 7],
-      [2.1, 12],
-    ]) {
-      const plain = await frame(angle, distance, false, edl);
-      const spread = await frame(angle, distance, true, edl);
-      expect(plain.chunks).toBe(0);
-      expect(plain.covered).toBeGreaterThan(1500);
-      expect(spread.hash, `edl ${edl}, angle ${angle}, distance ${distance}`).toBe(plain.hash);
-      spreadFrames += spread.chunks > 1 ? 1 : 0;
+    // A first spread frame starts working out the cloud's dense part; give that
+    // background work time to finish before comparing.
+    await frame(0, 12, true, 'off');
+    await page.waitForTimeout(500);
+
+    let spreadFrames = 0;
+    let splitFrames = 0;
+    for (const edl of ['off', 'all'] as const) {
+      for (const [angle, distance] of [
+        [0, 4],
+        [0.7, 7],
+        [2.1, 12],
+      ]) {
+        const plain = await frame(angle, distance, false, edl);
+        const spread = await frame(angle, distance, true, edl);
+        expect(plain.chunks).toBe(0);
+        expect(plain.covered).toBeGreaterThan(1500);
+        expect(spread.hash, `edl ${edl}, angle ${angle}, distance ${distance}`).toBe(plain.hash);
+        spreadFrames += spread.chunks > 1 ? 1 : 0;
+        splitFrames += spread.split ? 1 : 0;
+      }
     }
-  }
-  // The spread path must actually have run, or this compares nothing.
-  expect(spreadFrames).toBeGreaterThan(0);
-});
+    // The spread path must actually have run, or this compares nothing.
+    expect(spreadFrames).toBeGreaterThan(0);
+    // With strays the whole cloud never fits, so every spread frame is a split one.
+    if (strays) {
+      expect(splitFrames).toBe(spreadFrames);
+    }
+  });
+}

@@ -61,7 +61,14 @@
 
   <body>
     <!-- Keep the picker rendered: iOS may ignore programmatic clicks on display:none inputs. -->
-    <input type="file" id="hiddenFileInput" class="browser-file-input" multiple />
+    <input
+      type="file"
+      id="hiddenFileInput"
+      class="browser-file-input"
+      multiple
+      tabindex="-1"
+      aria-label="Add files"
+    />
 
     <!-- LoadingOverlay Svelte component mounts its own #loading root here -->
     <div id="loading-mount"></div>
@@ -72,12 +79,12 @@
     <div id="welcome-message-mount"></div>
 
     <!-- Main UI Panel -->
-    <div id="main-ui-panel" class="main-ui-panel">
+    <div id="main-ui-panel" class="main-ui-panel" role="complementary" aria-label="Viewer panel">
       <!-- TabNav Svelte component mounts its own .tab-navigation root here -->
       <div id="tab-nav-mount"></div>
 
       <!-- Tab Content -->
-      <div class="tab-content">
+      <div class="tab-content" tabindex="0" role="group" aria-label="Panel content">
         <!-- Files Tab -->
         <div id="files-tab" class="tab-panel active">
           <div class="panel-section">
@@ -169,7 +176,7 @@
                   >Shift + <br />
                   Double-click</span
                 >
-                <span class="shortcut-desc">Measure distance to rotation center</span>
+                <span class="shortcut-desc">Add a measurement point (the first measures from the rotation center)</span>
               </div>
               <div
                 class="shortcut-item"
@@ -210,7 +217,7 @@
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">Shift + Click</span>
-                <span class="shortcut-desc">Solo point cloud</span>
+                <span class="shortcut-desc">On a visibility checkbox: show only that object; again to restore</span>
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">Mouse wheel</span>
@@ -288,6 +295,14 @@
                 <span class="shortcut-key">H</span>
                 <span class="shortcut-desc">Show this list</span>
               </div>
+              <div class="shortcut-item">
+                <span class="shortcut-key">Esc</span>
+                <span class="shortcut-desc">Close a dialog, a message or the Tools menu</span>
+              </div>
+              <div class="shortcut-item">
+                <span class="shortcut-key">← / →</span>
+                <span class="shortcut-desc">On a panel tab: switch tabs</span>
+              </div>
             </div>
           </div>
         </div>
@@ -299,7 +314,7 @@
         <div id="sequence-controls-mount"></div>
       </div>
     </div>
-    <div id="viewer-container">
+    <div id="viewer-container" role="main" aria-label="3D view">
       <canvas id="three-canvas"></canvas>
       <!-- Navigation buttons at bottom right -->
       <div class="bottom-right-nav">

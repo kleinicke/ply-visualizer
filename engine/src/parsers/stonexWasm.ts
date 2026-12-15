@@ -84,6 +84,8 @@ export interface StonexWasm {
     bounds?(): Float64Array;
     free?(): void;
   };
+  /** Row and column sines and cosines of a decode (see stonexCompact.ts). */
+  stonex_scan_trig?(columnAzimuths: Float64Array, rows: number): Float64Array;
   stonex_decode_scan_known_layout(
     record: Uint8Array,
     columns: number,

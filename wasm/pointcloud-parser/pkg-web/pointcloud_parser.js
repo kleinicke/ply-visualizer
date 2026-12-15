@@ -4426,6 +4426,30 @@ export function stonex_decode_scan_known_layout(record, columns, rows, column_of
     }
     return StonexScanPoints.__wrap(ret[0]);
 }
+
+/**
+ * The trigonometry `decode_points` uses for a scan, so another thread can
+ * rebuild its positions from raw ranges with the same bits: each row's
+ * elevation sine and cosine, then each column's azimuth sine and cosine, as
+ * `[row_sin.., row_cos.., azimuth_sin.., azimuth_cos..]`.
+ *
+ * Positions are 12 bytes a point and a range, row and pulse width only 8, so
+ * a host sends the latter and the viewer multiplies them out; the products
+ * are IEEE operations, identical on both sides, but `sin` and `cos` are not
+ * guaranteed to be - hence the tables come from here.
+ * @param {Float64Array | number[]} column_azimuths
+ * @param {number} rows
+ * @returns {Float64Array}
+ */
+export function stonex_scan_trig(column_azimuths, rows) {
+    const val2 = +rows;
+    const ptr0 = passArrayF64ToWasm0(column_azimuths, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.stonex_scan_trig(ptr0, len0, val2);
+    var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v3;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

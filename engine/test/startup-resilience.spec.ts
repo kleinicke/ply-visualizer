@@ -11,7 +11,13 @@ test('reports renderer startup failure without a WebGL context', async ({ page }
     } as typeof original;
   });
   await page.goto('/');
-  await expect(page.locator('#error-message')).toContainText('Failed to initialize 3D Visualizer');
+  // A computer without a usable graphics card is the usual cause: say so and
+  // name the way out, and keep three's own message for bug reports.
+  const message = page.locator('#error-message');
+  await expect(message).toContainText('needs WebGL');
+  await expect(message).toContainText('no usable graphics card');
+  await expect(message).toContainText('--enable-unsafe-swiftshader');
+  await expect(message).toContainText('Error creating WebGL context');
   await expect(page.locator('#error')).toBeVisible();
 });
 

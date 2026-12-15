@@ -193,6 +193,12 @@ export function objMaterialGroups(obj: ObjMesh): ObjMaterialGroup[] {
       }
     }
   }
+  if (order.length === 1) {
+    // One material: every list is just 0..n-1, which the viewer only reads to
+    // split a multi-material file. Built on first read instead of up front, as
+    // a 4M-face OBJ's face list alone held 16 MB for the life of the file.
+    return [wholeMaterialGroup(order[0], buckets.get(order[0])!)];
+  }
   const groups = new Map<string, ObjMaterialGroup>();
   for (const name of order) {
     const sizes = buckets.get(name)!;
@@ -221,6 +227,29 @@ export function objMaterialGroups(obj: ObjMesh): ObjMaterialGroup[] {
     }
   }
   return order.map(name => groups.get(name)!);
+}
+
+function wholeMaterialGroup(
+  material: string,
+  sizes: { faces: number; lines: number; points: number }
+): ObjMaterialGroup {
+  const group = { material } as ObjMaterialGroup;
+  for (const kind of ['faces', 'lines', 'points'] as const) {
+    let list: Uint32Array | undefined;
+    Object.defineProperty(group, kind, {
+      enumerable: true,
+      get() {
+        if (!list) {
+          list = new Uint32Array(sizes[kind]);
+          for (let i = 0; i < list.length; i++) {
+            list[i] = i;
+          }
+        }
+        return list;
+      },
+    });
+  }
+  return group;
 }
 
 /**

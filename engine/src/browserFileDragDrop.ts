@@ -452,7 +452,17 @@ export async function handleDropEvent(
 
   let files = Array.from(event.dataTransfer?.files || []);
   if (!isVSCode) {
+    const dropped = files.length;
     files = await expandDroppedFolders(event.dataTransfer, files);
+    if (dropped > 0 && files.length === 0) {
+      // Only folders were dropped and none held anything that opens here.
+      // Depth images are left out of folder drops: each needs its own camera.
+      host.showError(
+        'The dropped folder holds no point clouds, meshes or scene models. Depth images open when dropped as files.',
+        'notice'
+      );
+      return;
+    }
   }
   if (files.length > 0) {
     await handleDroppedFiles(host, files);
@@ -462,6 +472,8 @@ export async function handleDropEvent(
   if (isVSCode) {
     const filePaths = extractDroppedFilePaths(event.dataTransfer, isWebExtension);
     if (filePaths.length > 0) {
+      // One drop is one batch: forget the last load's messages, keep this one's together.
+      host.clearError();
       host.showImmediateLoading({ fileName: `${filePaths.length} dropped file(s)` });
       filePaths.forEach((filePath, index) => {
         // Each path finishes independently in the extension host, so each one
@@ -778,12 +790,16 @@ export async function handleBrowserFiles(
       return;
     }
     const modelFiles = files.filter(file => isSceneModel(file.name));
+    // Buffers and textures a model actually read. Other .bin, image or .mtl
+    // files in the same selection (a KITTI scan, a depth PNG) still open.
+    const consumed = new Set<File>();
     for (const file of modelFiles) {
       try {
         const model = await loadSceneModel({
           bytes: await readFileBytes(file),
           fileName: file.name,
           files,
+          consumed,
           readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
         });
         await host.displayFiles([model]);
@@ -795,7 +811,9 @@ export async function handleBrowserFiles(
       }
     }
     if (modelFiles.length) {
-      files = files.filter(file => !isSceneModel(file.name) && !isModelCompanion(file.name));
+      files = files.filter(
+        file => !isSceneModel(file.name) && !(isModelCompanion(file.name) && consumed.has(file))
+      );
       if (!files.length) {
         return;
       }

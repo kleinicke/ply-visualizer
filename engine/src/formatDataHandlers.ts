@@ -5,6 +5,7 @@ import {
 import type { FileEntryRegistry } from './state/fileEntries';
 import { decodeFileMessage, readFileDataMessage } from './formats/fileMessage';
 import * as THREE from 'three';
+import { pcdCutShortNotice } from './utils/loadMessages';
 import { SpatialData, SpatialVertex } from './interfaces';
 import type { GltfMesh, ObjMesh, OffMesh, StlMesh } from './parsers/pointcloudWasm';
 import {
@@ -69,6 +70,14 @@ export async function handlePcdData(host: FormatDataHandlersHost, message: any):
       shortPath: message.shortPath,
       fileSizeInBytes: message.fileSizeInBytes,
     };
+    const cutShort = pcdCutShortNotice(
+      message.fileName,
+      pcdData.declaredPointCount,
+      pcdData.sourcePointCount ?? pcdData.vertexCount
+    );
+    if (cutShort) {
+      spatialData.loadNotice = cutShort;
+    }
     (spatialData as any).useTypedArrays = true;
     (spatialData as any).positionsArray = pcdData.positionsArray;
     (spatialData as any).colorsArray = pcdData.colorsArray;

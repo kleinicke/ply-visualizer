@@ -1164,6 +1164,19 @@ export function stonex_decode_scan(record: Uint8Array | number[]): StonexScanPoi
  */
 export function stonex_decode_scan_known_layout(record: Uint8Array | number[], columns: number, rows: number, column_offset: number, column_stride: number, valid_points: number): StonexScanPoints;
 
+/**
+ * The trigonometry `decode_points` uses for a scan, so another thread can
+ * rebuild its positions from raw ranges with the same bits: each row's
+ * elevation sine and cosine, then each column's azimuth sine and cosine, as
+ * `[row_sin.., row_cos.., azimuth_sin.., azimuth_cos..]`.
+ *
+ * Positions are 12 bytes a point and a range, row and pulse width only 8, so
+ * a host sends the latter and the viewer multiplies them out; the products
+ * are IEEE operations, identical on both sides, but `sin` and `cos` are not
+ * guaranteed to be - hence the tables come from here.
+ */
+export function stonex_scan_trig(column_azimuths: Float64Array | number[], rows: number): Float64Array;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -1415,6 +1428,7 @@ export interface InitOutput {
     readonly stonex_decode_frame: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly stonex_decode_scan: (a: number, b: number) => [number, number, number];
     readonly stonex_decode_scan_known_layout: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly stonex_scan_trig: (a: number, b: number, c: number) => [number, number];
     readonly stonexcolourresult_candidate_total: (a: number) => number;
     readonly stonexcolourresult_coloured_points: (a: number) => number;
     readonly stonexcolourresult_pixels_in_frame: (a: number) => number;

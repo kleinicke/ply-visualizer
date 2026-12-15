@@ -289,8 +289,9 @@ Playwright's Chromium).
 
 ```bash
 cd engine && npm run build && npm run bench:no-gpu
-VSCODE_ARGS="--enable-unsafe-swiftshader" STEPS=open,orbit FILES=a.ply,b.ply \
-  node scripts/benchmark-vscode.mjs
+F="$(node engine/scripts/no-gpu-benchmark.mjs --fixtures | tail -1)"
+VSCODE_ARGS="--enable-unsafe-swiftshader" STEPS=open,orbit \
+  FILES=$F/cloud-200k.ply,$F/cloud-2m.ply node scripts/benchmark-vscode.mjs
 ```
 
 `bench:no-gpu` forces software rendering, so it measures the same configuration
@@ -307,5 +308,8 @@ Read these numbers differently from GPU ones:
   script wait for the pixels with a one-pixel `readPixels`.
 - Frame time follows the vertex count, about 150 ns per point on four cores.
   Half the render resolution bought only 15 to 30 percent.
+- Speedups must still draw every point, in every frame: thinning a cloud while
+  the camera moves was tried (2M points: 308 to 52 ms a frame) and removed,
+  because the cloud visibly changes while it turns.
 - Software rendering uses every core, and in VS Code it also composites the
   whole workbench. Check `uptime` and run one benchmark at a time.

@@ -58,3 +58,30 @@ for (const format of ['gltf', 'glb'] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test('files the model does not read still open beside it', async ({ page }) => {
+  // A selection with a glTF used to drop every .bin and image file as a
+  // model companion, so a KITTI scan or a depth PNG picked with it vanished
+  // without a word. Only the buffer the glTF names is consumed.
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page
+    .locator('#hiddenFileInput')
+    .setInputFiles([
+      path.join(fixture, 'Box.gltf'),
+      path.join(fixture, 'Box.bin'),
+      path.join(__dirname, 'fixtures/kitti/mini.bin'),
+    ]);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).visualizer.spatialFiles
+          .map((data: any) => `${data.fileName}:${data.vertexCount}`)
+          .sort()
+      )
+    )
+    .toEqual(['Box.gltf:24', 'mini.bin:100']);
+  expect(errors).toEqual([]);
+});
