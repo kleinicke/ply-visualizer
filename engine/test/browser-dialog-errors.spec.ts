@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import path from 'path';
 
 /**
  * Validation errors are shown in the viewer, not with alert(): a VS Code
@@ -97,4 +98,24 @@ test('a matrix with a non-number is refused, and pasted NumPy output is accepted
   const moved = await apply(numpy);
   // Row-major input; the array is the column-major matrix, translation x at 12.
   expect(moved[12]).toBe(5);
+});
+
+test('the depth dialog refuses a zero or negative fy instead of failing later', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+  await page
+    .locator('#hiddenFileInput')
+    .setInputFiles(path.resolve('../testfiles/png/test_depth_16bit_mm.png'));
+  await expect(page.locator('#depth-fx')).toBeVisible();
+  for (const fy of ['0', '-525']) {
+    await page.locator('#depth-fy').fill(fy);
+    await page.locator('#depth-ok').click();
+    await expect(page.locator('#depth-validation-error')).toHaveText('Invalid focal length Y (fy)');
+    await expect(page.locator('#depth-fx')).toBeVisible();
+  }
+  await page.locator('#depth-fy').fill('');
+  await page.locator('#depth-ok').click();
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 15000 });
 });
