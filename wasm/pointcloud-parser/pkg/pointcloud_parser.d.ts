@@ -198,6 +198,24 @@ export class NpyColorRgba {
 }
 
 /**
+ * Columns of an `(N, 4)` or `(N, 6)` point array beyond x, y and z.
+ */
+export class NpyPointColumns {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * RGB bytes per point; empty for four columns.
+     */
+    take_colors(): Uint8Array;
+    /**
+     * Intensity per point; empty for six columns.
+     */
+    take_intensity(): Float32Array;
+    take_positions(): Float32Array;
+}
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 export class NrrdVolume {
@@ -996,6 +1014,15 @@ export function npy_inspect(data: Uint8Array | number[]): string;
  * or `structured` reads it that way instead.
  */
 export function npy_layout(header: Uint8Array | number[], total_len: number): string;
+
+/**
+ * Split the rows of a C-ordered `(N, columns)` array the way stacked point
+ * arrays are written (`np.hstack` of points with intensity or colours, as
+ * KITTI-style scans and Open3D exports have it): four columns are x, y, z,
+ * intensity; six are x, y, z, r, g, b. Colours within 0..1 everywhere are
+ * the unit convention and scale to bytes; otherwise they are 0..255 values.
+ */
+export function npy_point_columns(values: Float32Array | number[], columns: number): NpyPointColumns;
 
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for

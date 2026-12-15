@@ -928,6 +928,59 @@ if (Symbol.dispose) NpyColorRgba.prototype[Symbol.dispose] = NpyColorRgba.protot
 exports.NpyColorRgba = NpyColorRgba;
 
 /**
+ * Columns of an `(N, 4)` or `(N, 6)` point array beyond x, y and z.
+ */
+class NpyPointColumns {
+    static __wrap(ptr) {
+        const obj = Object.create(NpyPointColumns.prototype);
+        obj.__wbg_ptr = ptr;
+        NpyPointColumnsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NpyPointColumnsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_npypointcolumns_free(ptr, 0);
+    }
+    /**
+     * RGB bytes per point; empty for four columns.
+     * @returns {Uint8Array}
+     */
+    take_colors() {
+        const ret = wasm.npypointcolumns_take_colors(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Intensity per point; empty for six columns.
+     * @returns {Float32Array}
+     */
+    take_intensity() {
+        const ret = wasm.npypointcolumns_take_intensity(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_positions() {
+        const ret = wasm.npypointcolumns_take_positions(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) NpyPointColumns.prototype[Symbol.dispose] = NpyPointColumns.prototype.free;
+exports.NpyPointColumns = NpyPointColumns;
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 class NrrdVolume {
@@ -3906,6 +3959,28 @@ function npy_layout(header, total_len) {
 exports.npy_layout = npy_layout;
 
 /**
+ * Split the rows of a C-ordered `(N, columns)` array the way stacked point
+ * arrays are written (`np.hstack` of points with intensity or colours, as
+ * KITTI-style scans and Open3D exports have it): four columns are x, y, z,
+ * intensity; six are x, y, z, r, g, b. Colours within 0..1 everywhere are
+ * the unit convention and scale to bytes; otherwise they are 0..255 values.
+ * @param {Float32Array | number[]} values
+ * @param {number} columns
+ * @returns {NpyPointColumns}
+ */
+function npy_point_columns(values, columns) {
+    const val2 = +columns;
+    const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.npy_point_columns(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return NpyPointColumns.__wrap(ret[0]);
+}
+exports.npy_point_columns = npy_point_columns;
+
+/**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
  * a plain `.npy`, and an empty name takes the archive's first array.
  * @param {Uint8Array | number[]} data
@@ -5248,6 +5323,9 @@ const NpyArrayResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const NpyColorRgbaFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_npycolorrgba_free(ptr, 1));
+const NpyPointColumnsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_npypointcolumns_free(ptr, 1));
 const NrrdVolumeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_nrrdvolume_free(ptr, 1));
