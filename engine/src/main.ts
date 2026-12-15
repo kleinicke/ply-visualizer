@@ -77,6 +77,7 @@ import * as renderStats from './renderStats';
 import * as pointCloudRenderer from './visualization/PointCloudRenderer';
 import { boundsAreOutlierDominated, robustPointBounds } from './visualization/robustBounds';
 import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
+import { emptyFileNotice } from './visualization/emptyFileNotice';
 import * as containerPerf from './utils/containerPerf';
 import * as meshBuilder from './visualization/MeshBuilder';
 import * as stonexCameras from './visualization/stonexCameras';
@@ -2967,6 +2968,10 @@ export class PointCloudVisualizer {
     this.autoFitCameraOnFirstLoad();
     this.showLoading(false);
     this.clearError();
+    const emptyNotice = emptyFileNotice(dataArray);
+    if (emptyNotice) {
+      this.showError(emptyNotice);
+    }
     const absStart = (window as any).absoluteStartTime || performance.now();
     this.lastAbsoluteMs = performance.now() - absStart;
   }

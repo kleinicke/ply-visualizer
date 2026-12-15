@@ -105,6 +105,12 @@ body {
   color: var(--vscode-errorForeground);
 }
 
+/* Messages list formats and reasons on their own lines. */
+#error-message {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .error-header {
   display: flex;
   justify-content: space-between;
