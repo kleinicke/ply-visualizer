@@ -360,6 +360,18 @@ fn encode_color(v: f64, is_splat: bool, unit_colors: bool) -> u8 {
     }
 }
 
+/// A colour channel declared `char`/`int8`: writers that pick it mean the
+/// byte, not a signed value (`char red` holding 200 is stored as -56), as
+/// MeshLab reads it. Every other type is taken as it is.
+#[inline(always)]
+fn colour_channel(v: f64, ty: ScalarType) -> f64 {
+    if ty == ScalarType::I8 && v < 0.0 {
+        v + 256.0
+    } else {
+        v
+    }
+}
+
 /// A wide integer colour channel read as a fraction of its type's full scale.
 #[inline(always)]
 fn full_scale_color(v: f64, ty: ScalarType) -> u8 {
@@ -713,6 +725,7 @@ impl VertexSink {
                         Target::Green => 1,
                         _ => 2,
                     };
+                    let v = colour_channel(v, self.plan.types[i]);
                     rgb[channel] = encode_color(v, self.plan.is_splat, self.plan.unit_colors);
                     if self.plan.wide_color_max.is_some() {
                         full_rgb[channel] = full_scale_color(v, self.plan.types[i]);
@@ -1949,6 +1962,7 @@ fn read_vertices_generic(
                         Target::Green => 1,
                         _ => 2,
                     };
+                    let v = colour_channel(v, field.ty);
                     sink.colors[i3 + channel] = encode_color(v, is_splat, unit_colors);
                     if wide_colors {
                         sink.full_scale_colors[i3 + channel] = full_scale_color(v, field.ty);
@@ -2104,6 +2118,23 @@ mod tests {
         // before `pos`, which passed the bounds test.
         assert_eq!(list_end(10, usize::MAX / 2, 4, 100), None);
         assert_eq!(list_end(usize::MAX - 2, 1, 4, 100), None);
+    }
+
+    #[test]
+    fn char_colour_channels_read_as_bytes() {
+        // `char red` holding 200 is stored as -56; read as a signed value it
+        // clamped to black.
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty char red\nproperty char green\nproperty char blue\nend_header\n1 2 3 -56 -1 100\n";
+        assert_eq!(parse_ply_inner(ascii).unwrap().colors, vec![200, 255, 100]);
+        let mut binary = b"ply\nformat binary_big_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty int8 red\nproperty int8 green\nproperty int8 blue\nend_header\n".to_vec();
+        for v in [1f32, 2.0, 3.0] {
+            binary.extend(v.to_be_bytes());
+        }
+        binary.extend([200u8, 255, 100]);
+        assert_eq!(
+            parse_ply_inner(&binary).unwrap().colors,
+            vec![200, 255, 100]
+        );
     }
 
     #[test]
