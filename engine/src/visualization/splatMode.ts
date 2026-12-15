@@ -605,6 +605,11 @@ export async function handleSplatContainerUri(
       throw new Error('no file source provided');
     }
     const data = await host.splatMode.loadContainer(message.fileName, bytes);
+    if (!message.data && message.fileUri) {
+      // Fetched once already: splat mode fetches it again if it is rebuilt,
+      // as a 3DGS PLY does, instead of the page holding the file.
+      data.splatSource = { url: message.fileUri };
+    }
     data.shortPath = message.shortPath;
     data.fileSizeInBytes = message.fileSizeInBytes ?? bytes.byteLength;
     if (message.messageType === 'addFiles') {
