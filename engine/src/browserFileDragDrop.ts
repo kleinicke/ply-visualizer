@@ -32,6 +32,8 @@ import { isCameraProfileData } from './cameraProfile';
 import { filmState } from './state/film.svelte';
 import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
+import { emptyFileMessage } from './utils/loadMessages';
+import { depthImageProblem } from './depth/depthSignature';
 import { uiState } from './state/ui.svelte';
 import type { FilmManager } from './film/FilmManager';
 
@@ -64,7 +66,8 @@ export interface BrowserFileDragDropHost {
   showImmediateLoading(message: any): void;
   /** Ends the loading state if nothing displayed ended it (all cancelled or failed). */
   endImmediateLoading(): void;
-  showError(message: string): void;
+  showError(message: string, kind?: 'error' | 'notice'): void;
+  clearError(): void;
   removeFileByIndex(fileIndex: number): void;
   deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
@@ -756,6 +759,9 @@ export async function handleBrowserFiles(
     files = files.filter(file => file.size > 0);
   }
   console.log(`🌐 Loading ${files.length} files in browser...`);
+  // A new load the user asked for: what the last one reported has been seen.
+  // From here on every failure of this batch stays listed until closed.
+  host.clearError();
   host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
 
   try {
@@ -912,6 +918,13 @@ export async function handleBrowserFiles(
     // Handle depth files using the unified flow
     for (const depthFile of depthFiles) {
       console.log(`🖼️ Depth image detected: ${depthFile.name}`);
+      // Before the camera form: a file that cannot be this format is not
+      // worth anyone's intrinsics.
+      const problem = depthImageProblem(depthFile.name, depthFile.data);
+      if (problem) {
+        host.showError(problem);
+        continue;
+      }
       try {
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
@@ -1045,12 +1058,7 @@ export async function handleBrowserFiles(
     // displaying is what normally ends the loading row or spinner.
     host.endImmediateLoading();
     if (emptyNames.length) {
-      // After the batch: a file that did load clears earlier errors.
-      const other = uiState.isErrorVisible ? `${uiState.errorMessage}\n\n` : '';
-      host.showError(
-        `${other}${emptyNames.join(', ')} ${emptyNames.length === 1 ? 'is' : 'are'} empty (0 bytes). ` +
-          'Check that the file was saved or copied completely.'
-      );
+      host.showError(emptyFileMessage(emptyNames));
     }
   }
 }
