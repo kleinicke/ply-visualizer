@@ -3,7 +3,7 @@ import type { ViewerLifetime } from './utils/viewerLifetime';
 import GlobalAlignMenu from './components/GlobalAlignMenu.svelte';
 
 /**
- * The align control that sits beside "+ Add Point Cloud".
+ * The align control that sits beside "+ Add File".
  *
  * Aligning was only reachable from inside an expanded file's own panel, which
  * hid the one operation that is about the whole scene rather than one file. The

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import path from 'path';
 
 /**
- * The Tools control beside "+ Add Point Cloud", including its Align workspace.
+ * The Tools control beside "+ Add File", including its Align workspace.
  *
  * Aligning used to be reachable only from inside one file's expanded panel,
  * which hid the operation that is about the whole scene. What is easy to get

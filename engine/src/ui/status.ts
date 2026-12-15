@@ -127,7 +127,7 @@ export interface WelcomeMessageHost {
 }
 
 export function updateWelcomeMessageVisibility(host: WelcomeMessageHost): void {
-  // The welcome message is a website-only hint ("click + Add Point Cloud"). In
+  // The welcome message is a website-only hint ("click + Add File"). In
   // IDE integrations, files are opened from the editor, so it's just noise
   // flashing behind the loading spinner — never show it there.
   if (isIdeHost) {

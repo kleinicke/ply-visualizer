@@ -341,7 +341,7 @@ export function setupBrowserFileHandlers(host: BrowserFileDragDropHost): void {
     });
   }
 
-  // Add drag & drop support to the Add Point Cloud button
+  // Add drag & drop support to the "+ Add File" button
   if (addFileButton) {
     host.lifetime.listen(addFileButton, 'dragover', event => {
       handleDragOver(event);

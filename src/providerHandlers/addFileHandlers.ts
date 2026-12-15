@@ -220,7 +220,7 @@ export async function handleAddFile(
 
       'Pose Data': [...SUPPORTED_EXTENSIONS.poseData],
     },
-    title: 'Select point cloud files to add',
+    title: 'Select files to add',
     defaultUri: defaultUri,
   });
 
@@ -299,7 +299,7 @@ export async function handleAddFile(
               depthData.byteOffset,
               depthData.byteOffset + depthData.byteLength
             ),
-            isAddFile: true, // Flag to indicate this is from "Add Point Cloud"
+            isAddFile: true, // Flag to indicate this is from "+ Add File"
           });
 
           console.log(`🎯 Depth Add File: ${fileName} sent for processing`);

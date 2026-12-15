@@ -230,7 +230,7 @@
       },
       {
         "command": "plyViewer.openMultipleFiles",
-        "title": "Open Multiple Point Cloud Files",
+        "title": "Open Multiple Files",
         "category": "3D Visualizer"
       },
       {

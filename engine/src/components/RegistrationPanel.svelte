@@ -114,7 +114,7 @@
     {#if shown}
       <!-- Deliberately just the one-pair workspace. Aligning everything, undoing
            it, colouring the archive and its scope all belong to the whole scene
-           and live in Tools → Align beside "+ Add Point Cloud"; duplicating
+           and live in Tools → Align beside "+ Add File"; duplicating
            them here is how two copies of one control end up disagreeing. -->
       <div class="pair-panel" class:pair-panel-embedded={embedded}>
         <!-- Embedded, the Align workspace is already the window and its own selector

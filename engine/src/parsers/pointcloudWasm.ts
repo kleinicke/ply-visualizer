@@ -1024,7 +1024,7 @@ export async function streamBinaryPlyOrCollect(
 
 /**
  * Parse a PLY already held in memory (bytes posted by the extension host, as
- * for "+ Add Point Cloud"). A binary point cloud goes through the same chunked
+ * for "+ Add File"). A binary point cloud goes through the same chunked
  * decoder as a streamed fetch, so the file is never copied into wasm memory
  * whole next to its own decoded arrays; anything else is parsed in one call.
  */

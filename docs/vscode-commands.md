@@ -8,7 +8,7 @@ the selected file and installed extension version.
 | ------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------ |
 | Load Remote URL                      | Download and open a direct file URL; see [remote files](remote-files.md). | `plyViewer.openRemoteUrl`            |
 | Open with 3D Visualizer              | Open a selected local file in the custom viewer.                          | `plyViewer.openFile`                 |
-| Open Multiple Point Cloud Files      | Load several local files together for inspection.                         | `plyViewer.openMultipleFiles`        |
+| Open Multiple Files                  | Load several local files together for inspection.                         | `plyViewer.openMultipleFiles`        |
 | Open COLMAP Reconstruction           | Choose a COLMAP reconstruction through its dedicated loader.              | `plyViewer.openColmapReconstruction` |
 | Open DICOM Folder as Volume          | Choose a DICOM series directory and load it as a volume.                  | `plyViewer.openDicomFolder`          |
 | Play Point Cloud Sequence (Wildcard) | Choose files using a wildcard and play them as a sequence.                | `plyViewer.playPointCloudSequence`   |

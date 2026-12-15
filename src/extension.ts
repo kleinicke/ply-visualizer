@@ -315,7 +315,7 @@ async function handleOpenMultipleFiles(provider: PointCloudEditorProvider): Prom
         'TIFF Files': ['tif', 'tiff'],
         'All Files': ['*'],
       },
-      title: 'Select Point Cloud Files to Open Together',
+      title: 'Select Files to Open Together',
     });
 
     if (!files || files.length === 0) {

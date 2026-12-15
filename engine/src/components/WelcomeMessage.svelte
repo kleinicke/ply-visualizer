@@ -38,7 +38,7 @@
         type="button"
         id="welcome-add-cloud"
         class="clickable-text welcome-link-button"
-        onclick={onAddCloud}>+ Add Point Cloud</button
+        onclick={onAddCloud}>+ Add File</button
       >
       button to select a file you want to visualize, or drop files anywhere on this page.
     </p>

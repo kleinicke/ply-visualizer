@@ -167,10 +167,10 @@ and tests rebuilt WASM as well.
 ## Conventions and gotchas
 
 - Aligning is a scene-wide operation, so its entry point is **Tools → Align
-  point clouds** beside "+ Add Point Cloud" (`GlobalAlignMenu.svelte`). Tools
-  appears once an object is loaded; Align becomes available once two clouds with
-  point data are loaded. The per-file panel (`RegistrationPanel.svelte`) keeps
-  the things that are genuinely about one file: manual pair picking, single-pair
+  point clouds** beside "+ Add File" (`GlobalAlignMenu.svelte`). Tools appears
+  once an object is loaded; Align becomes available once two clouds with point
+  data are loaded. The per-file panel (`RegistrationPanel.svelte`) keeps the
+  things that are genuinely about one file: manual pair picking, single-pair
   ICP, capture-place scope, projection diagnostics. Both fire the archive
   colouring pipeline through the shared `stationPipelineTrigger.ts` — never
   re-implement the scope rules in a component. The split is by scope, not by

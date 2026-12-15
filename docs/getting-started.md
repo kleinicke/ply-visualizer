@@ -16,7 +16,7 @@
    opens it, use **Open With…** and select the 3D Visualizer, or use the file's
    **Open with 3D Visualizer** context-menu command.
 2. Use the **Files** panel to see loaded objects and their available display
-   modes. Use **+ Add Point Cloud** to add another file to the view.
+   modes. Use **+ Add File** to add another file to the view.
 3. Rotate and zoom with the mouse or trackpad. The **Controls** tab describes
    the selected control scheme. Double-click a visible point to move the
    rotation center there.

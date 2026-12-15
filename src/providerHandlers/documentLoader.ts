@@ -274,7 +274,7 @@ export async function sendStreamedTextCloud(
   variant: string,
   tag: string,
   loadStartTime: number,
-  /** Added beside what is loaded ("+ Add Point Cloud") instead of replacing it. */
+  /** Added beside what is loaded ("+ Add File") instead of replacing it. */
   isAddFile = false
 ): Promise<boolean> {
   const streamId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
