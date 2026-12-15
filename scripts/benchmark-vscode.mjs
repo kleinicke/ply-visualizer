@@ -13,6 +13,7 @@
  *   ITER=4 node scripts/benchmark-vscode.mjs
  *   STEPS=open,orbit node scripts/benchmark-vscode.mjs         # + frame time while turning
  *   STEPS=open,zoom node scripts/benchmark-vscode.mjs          # + frame time while zooming
+ *   STEPS=open,close node scripts/benchmark-vscode.mjs         # + MB the extension host keeps after closing
  *
  * Without a GPU (cloud machine, VM, remote desktop) Electron draws WebGL with a
  * software rasterizer. To measure that on any machine:
@@ -218,7 +219,9 @@ async function main() {
     console.log(
       id.slice(0, 29).padEnd(30) +
         pad((bytes / 1048576).toFixed(1), 8) +
-        steps.map(step => pad(perStep[step].median.toFixed(0) + 'ms', 14)).join('')
+        steps
+          .map(step => pad(perStep[step].median.toFixed(0) + (step === 'close' ? 'MB' : 'ms'), 14))
+          .join('')
     );
   }
 
@@ -246,6 +249,7 @@ function stepValue(run, step) {
   if (step === 'orbit' || step === 'zoom') {
     return Number(measurement?.line.match(/median ([0-9.]+)ms/)?.[1] ?? 0);
   }
+  // `close`: MB of heap and array buffers the extension host kept.
   return measurement?.totalMs ?? 0;
 }
 

@@ -157,6 +157,23 @@ async function settle(logRoot, previousCount, deadline) {
   return lines;
 }
 
+/**
+ * The extension host's memory after a full collection, in MB. Waits first so
+ * the closed editor's disposal and any pending transfers finish.
+ */
+async function hostMemory() {
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  const v8 = require('v8');
+  const vm = require('vm');
+  v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc');
+  gc();
+  gc();
+  const usage = process.memoryUsage();
+  const mb = bytes => bytes / 1048576;
+  return { heap: mb(usage.heapUsed), arrayBuffers: mb(usage.arrayBuffers), rss: mb(usage.rss) };
+}
+
 async function run() {
   const inputs = JSON.parse(process.env.PLY_PERF_FILES || '[]');
   const logRoot = process.env.PLY_PERF_LOG_ROOT;
@@ -176,11 +193,33 @@ async function run() {
   await extension.activate();
 
   const results = [];
+  const baseline = await hostMemory();
   for (const input of inputs) {
     const measurements = [];
     for (const step of steps) {
       const before = scrape(logRoot).length;
       const startedAt = Date.now();
+      if (step === 'close') {
+        // What the extension host still holds once the editor is gone:
+        // anything above the baseline is retained per file.
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        const memory = await hostMemory();
+        const line =
+          `PERF[benchmark/close] host heap ${memory.heap.toFixed(1)} MB · ` +
+          `array buffers ${memory.arrayBuffers.toFixed(1)} MB · rss ${memory.rss.toFixed(1)} MB ` +
+          `(before the first open: heap ${baseline.heap.toFixed(1)} · array buffers ` +
+          `${baseline.arrayBuffers.toFixed(1)} · rss ${baseline.rss.toFixed(1)})`;
+        console.log(line);
+        measurements.push({
+          step,
+          totalMs: memory.heap + memory.arrayBuffers - baseline.heap - baseline.arrayBuffers,
+          wallMs: Date.now() - startedAt,
+          line,
+          tag: 'benchmark/close',
+          lines: [line],
+        });
+        continue;
+      }
       if (step === 'open') {
         await vscode.commands.executeCommand(
           'vscode.openWith',
