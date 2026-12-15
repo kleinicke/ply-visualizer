@@ -48,6 +48,8 @@ const STEP_COMPLETION = {
   reapplyDepth: tag => tag.startsWith('depth/reapply') || tag.startsWith('benchmark/skipped'),
   orbit: tag => tag.startsWith('benchmark/orbit') || tag.startsWith('benchmark/skipped'),
   zoom: tag => tag.startsWith('benchmark/zoom') || tag.startsWith('benchmark/skipped'),
+  pick: tag => tag.startsWith('benchmark/pick') || tag.startsWith('benchmark/skipped'),
+  measure: tag => tag.startsWith('benchmark/measure') || tag.startsWith('benchmark/skipped'),
   registerAndRecolorAll: tag =>
     tag.startsWith('x3a/auto-match+recolour-all') || tag.startsWith('benchmark/skipped'),
 };
