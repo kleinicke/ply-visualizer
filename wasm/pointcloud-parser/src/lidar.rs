@@ -606,9 +606,9 @@ impl LasPoints {
             if extended {
                 self.return_number.push(returns & 15);
                 self.number_of_returns.push(returns >> 4);
-                // Class 12 is the legacy overlap code; the reader reports it as
-                // "unclassified" plus the overlap bit these formats have.
-                class = if record[16] == 12 { 1 } else { record[16] };
+                // The stored class, as laspy and PDAL report it: these formats
+                // keep overlap in a flag bit, so class 12 is just class 12.
+                class = record[16];
                 user = record[17];
                 angle = f32::from(i16::from_le_bytes([record[18], record[19]]))
                     * EXTENDED_SCAN_ANGLE_STEP;
@@ -616,13 +616,10 @@ impl LasPoints {
             } else {
                 self.return_number.push(returns & 7);
                 self.number_of_returns.push((returns >> 3) & 7);
-                // Formats 0-5 store overlap points as class 12. The reader
-                // tests four bits for that, so 28 reads as overlap too; kept.
-                class = if record[15] & 0b1111 == 12 {
-                    12
-                } else {
-                    record[15] & 0b1_1111
-                };
+                // The five class bits, as stored. (The `las` crate reads any
+                // value whose low four bits are 12, such as 28, as overlap and
+                // would report it as 12.)
+                class = record[15] & 0b1_1111;
                 angle = f32::from(i8::from_le_bytes([record[16]]));
                 user = record[17];
                 source = le_u16(record, 18);
@@ -2861,10 +2858,13 @@ mod range_tests {
                 colors16.extend_from_slice(&[color.red, color.green, color.blue]);
             }
             columns[1].push(f32::from(point.intensity));
-            let class = if legacy && point.is_overlap {
+            // The crate reads the legacy overlap code as "unclassified" plus an
+            // overlap flag, and leaves 28 (which it also calls overlap) as 28.
+            let class = u8::from(point.classification);
+            let class = if legacy && point.is_overlap && class == 1 {
                 12
             } else {
-                u8::from(point.classification)
+                class
             };
             columns[2].push(f32::from(class));
             columns[3].push(f32::from(point.return_number));
@@ -2883,6 +2883,23 @@ mod range_tests {
         })
         .unwrap();
         finish_bounds(&mut min, &mut max);
+        if !legacy {
+            // The crate turns a stored class 12 into class 1 plus the overlap
+            // flag, losing the class; these formats keep it beside that flag.
+            let mut reader = LasReader::new(Cursor::new(data.to_vec())).unwrap();
+            columns[2].clear();
+            visit_las_blocks(&mut reader, u64::MAX, 1000, |block| {
+                let len = block.record_len();
+                columns[2].extend(
+                    block
+                        .raw_bytes()
+                        .chunks_exact(len)
+                        .map(|r| f32::from(r[16])),
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
         (
             columns,
             colors16,
@@ -2952,6 +2969,31 @@ mod range_tests {
             want_colors.iter().filter(|v| **v > 255).count(),
             "{label}"
         );
+    }
+
+    /// Classes are reported as stored, as laspy and PDAL do: 28 in the legacy
+    /// formats is not the overlap code, and 12 in formats 6-10 is a class.
+    #[test]
+    fn stored_classes_are_reported_unchanged() {
+        for (format, at, stored) in [(1u8, 15, [28u8, 12, 31, 0]), (6, 16, [12, 28, 255, 1])] {
+            let mut data = fixture_with_extra_bytes(format, false, 4, 0);
+            let raw = las::raw::Header::read_from(data.as_slice()).unwrap();
+            let start = usize::try_from(raw.offset_to_point_data).unwrap();
+            let len = usize::from(raw.point_data_record_length);
+            for (index, class) in stored.iter().enumerate() {
+                let byte = &mut data[start + index * len + at];
+                // Keep the legacy synthetic/key-point/withheld bits as written.
+                *byte = if format < 6 {
+                    (*byte & 0b1110_0000) | class
+                } else {
+                    *class
+                };
+            }
+            let collection = parse_las(data, "classes.las").unwrap();
+            let scan = collection.scans[0].as_ref().unwrap();
+            let want: Vec<f32> = stored.iter().map(|c| f32::from(*c)).collect();
+            assert_eq!(scan.classification, want, "format {format}");
+        }
     }
 
     #[test]
