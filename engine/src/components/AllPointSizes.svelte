@@ -1,5 +1,6 @@
 <script lang="ts">
   import { filesState } from '../state/files.svelte';
+  import { DEFAULT_POINT_SIZE } from '../visualization/PointCloudRenderer';
 
   let { host }: { host: any } = $props();
 
@@ -71,6 +72,27 @@
   }
 
   /**
+   * Double-click puts every cloud back on the size it opened with: its own
+   * recommended size, or the default. Those can differ between clouds, so
+   * there is no single default value for this slider to jump to.
+   */
+  function resetAll(event: MouseEvent) {
+    event.preventDefault();
+    for (let index = 0; index < (host.spatialFiles ?? []).length; index++) {
+      const data = host.spatialFiles[index];
+      if (!data) {
+        continue;
+      }
+      const recommended = data.metadata?.recommendedPointSize;
+      host.updatePointSize(
+        index,
+        typeof recommended === 'number' && recommended > 0 ? recommended : DEFAULT_POINT_SIZE,
+      );
+    }
+    host.requestRender();
+  }
+
+  /**
    * Clicking a dimmed control adopts the first cloud's size for everything,
    * which is what makes it meaningful again - and it is an explicit action
    * rather than a silent flattening of sizes someone chose per file.
@@ -107,8 +129,9 @@
         style="width: 100%;"
         oninput={onSliderInput}
         onpointerdown={engage}
+        ondblclick={resetAll}
         title={active
-          ? 'Sets every loaded cloud'
+          ? 'Sets every loaded cloud. Double-click to reset each to its default'
           : 'The clouds are at different sizes - click to put them all on one'}
       />
       <input
