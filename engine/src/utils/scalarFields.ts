@@ -127,17 +127,37 @@ export function compactScalarFields(
     return fields;
   }
   for (const [name, values] of Object.entries(fields)) {
-    if (!(values instanceof Float32Array) || INTENSITY_ALIASES.has(name.toLowerCase())) {
-      continue;
+    const narrow = compactScalarType(name, [values]);
+    if (narrow) {
+      fields[name] = new narrow(values as Float32Array);
     }
-    let min = Infinity;
-    let max = -Infinity;
-    let whole = true;
+  }
+  return fields;
+}
+
+type CompactScalarType = Uint8ArrayConstructor | Uint16ArrayConstructor | Int16ArrayConstructor;
+
+/**
+ * The type `compactScalarFields` stores a field as when `parts`, joined, are
+ * its values; null to keep it Float32. Taking the parts lets a decoder that
+ * joins ranges (`mergeE57Parts`) write the narrow array directly and match
+ * the one-piece decode.
+ */
+export function compactScalarType(name: string, parts: ScalarArray[]): CompactScalarType | null {
+  if (INTENSITY_ALIASES.has(name.toLowerCase())) {
+    return null;
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  let length = 0;
+  for (const values of parts) {
+    if (!(values instanceof Float32Array)) {
+      return null;
+    }
     for (let i = 0; i < values.length; i++) {
       const value = values[i];
       if (!Number.isInteger(value)) {
-        whole = false;
-        break;
+        return null;
       }
       if (value < min) {
         min = value;
@@ -146,19 +166,22 @@ export function compactScalarFields(
         max = value;
       }
     }
-    if (!whole || values.length === 0) {
-      continue;
-    }
-    // In range, so the typed-array conversion copies every value exactly.
-    if (min >= 0 && max <= 255) {
-      fields[name] = new Uint8Array(values);
-    } else if (min >= 0 && max <= 65535) {
-      fields[name] = new Uint16Array(values);
-    } else if (min >= -32768 && max <= 32767) {
-      fields[name] = new Int16Array(values);
-    }
+    length += values.length;
   }
-  return fields;
+  if (length === 0) {
+    return null;
+  }
+  // In range, so the typed-array conversion copies every value exactly.
+  if (min >= 0 && max <= 255) {
+    return Uint8Array;
+  }
+  if (min >= 0 && max <= 65535) {
+    return Uint16Array;
+  }
+  if (min >= -32768 && max <= 32767) {
+    return Int16Array;
+  }
+  return null;
 }
 
 /**

@@ -4,6 +4,7 @@
  * file) and `textRangeWorker.ts` (one E57 scan). No loader and no DOM.
  */
 import { E57EmbeddedImage, ScalarArray, SpatialData } from '../interfaces';
+import { compactScalarFields, compactScalarType } from '../utils/scalarFields';
 import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
 
 function takeField(scan: any, method: string): Float32Array | null {
@@ -143,10 +144,11 @@ export function lidarTransferables(scans: SpatialData[]): Transferable[] {
  * is copied (the parts are the merge's own, transferred from the workers), so
  * a large scan does not hold every part and the joined arrays at once.
  */
-function concatArrays<T extends ScalarArray>(parts: T[]): T {
-  const out = new (parts[0].constructor as new (length: number) => T)(
-    parts.reduce((sum, part) => sum + part.length, 0)
-  );
+function concatArrays<T extends ScalarArray>(
+  parts: T[],
+  arrayType = parts[0].constructor as new (length: number) => T
+): T {
+  const out = new arrayType(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
   for (const part of parts) {
     out.set(part as never, offset);
@@ -186,6 +188,8 @@ export function e57PartCount(fileLength: number, workers: number): number {
  */
 export function mergeE57Parts(parts: SpatialData[]): SpatialData {
   if (parts.length === 1) {
+    // A whole scan was narrowed on its worker; this only covers a lone part.
+    compactScalarFields(parts[0].scalarFields);
     return parts[0];
   }
   const [first] = parts;
@@ -203,7 +207,10 @@ export function mergeE57Parts(parts: SpatialData[]): SpatialData {
   const positions = concatArrays(parts.map(part => part.positionsArray as Float32Array));
   const scalarFields: Record<string, ScalarArray> = {};
   for (const name of Object.keys(first.scalarFields ?? {})) {
-    scalarFields[name] = concatArrays(parts.map(part => part.scalarFields![name]));
+    const values = parts.map(part => part.scalarFields![name]);
+    // Narrowed as the one-worker decode narrows the whole scan's field.
+    const narrow = compactScalarType(name, values) as (new (length: number) => ScalarArray) | null;
+    scalarFields[name] = concatArrays(values, narrow ?? undefined);
   }
   const invalid = parts.reduce(
     (sum, part) => sum + Number(part.metadata?.invalidCartesianRecords ?? 0),

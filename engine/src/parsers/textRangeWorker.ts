@@ -27,6 +27,7 @@ import {
 } from './plyRecords';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
+import { compactScalarFields } from '../utils/scalarFields';
 import {
   runStonexColourScanJob,
   runStonexDecodeScanJob,
@@ -508,9 +509,13 @@ async function e57Scan(message: E57ScanRequest): Promise<void> {
     const decoded = raw.take_scan();
     errors = JSON.parse(raw.errors_json) as string[];
     // The name `parse_e57` gives a scan; the job carries the file's for an unnamed one.
-    scan = decoded
-      ? marshalScan(decoded, (JSON.parse(message.job) as { fileName: string }).fileName)
-      : null;
+    const job = JSON.parse(message.job) as { fileName: string; part?: unknown };
+    scan = decoded ? marshalScan(decoded, job.fileName) : null;
+    // A whole scan is narrowed here, off the page, as the one-worker decode
+    // narrows it; a part's type depends on every part (`mergeE57Parts`).
+    if (scan && !job.part) {
+      compactScalarFields(scan.scalarFields);
+    }
   } finally {
     raw.free();
   }
