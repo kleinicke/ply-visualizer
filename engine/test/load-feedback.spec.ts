@@ -248,3 +248,89 @@ test("in VS Code, asking for another file or starting a sequence clears the last
   await host({ type: 'sequence:init', files: [], wildcard: '*.ply' });
   await expect(page.locator('#error')).toBeHidden();
 });
+
+const pcdHeader = (points: number, data: string) =>
+  `# .PCD v0.7\nVERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n` +
+  `WIDTH ${points}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS ${points}\nDATA ${data}\n`;
+
+function binaryPcd(declared: number, held: number): Buffer {
+  const body = Buffer.alloc(held * 12);
+  for (let i = 0; i < held * 3; i++) {
+    body.writeFloatLE(i * 0.1, i * 4);
+  }
+  return Buffer.concat([Buffer.from(pcdHeader(declared, 'binary')), body]);
+}
+
+test('a binary PCD that ends early shows its points and says how many are missing', async ({
+  page,
+}) => {
+  await open(page, 'cut.pcd', binaryPcd(100, 40));
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(error(page)).toContainText(
+    'cut.pcd is cut short: its header declares 100 points, but the file holds 40'
+  );
+  await expect(page.locator('#error-title')).toHaveText('Notice');
+});
+
+test('an ASCII PCD that ends early says so, and NaN rows are not counted as missing', async ({
+  page,
+}) => {
+  await open(page, 'cut-ascii.pcd', pcdHeader(6, 'ascii') + '0 0 0\n1 1 1\nnan 2 2\n3 3 3\n');
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(error(page)).toContainText('declares 6 points, but the file holds 4');
+});
+
+test('a complete PCD shows no notice, with or without NaN rows', async ({ page }) => {
+  await open(page, 'whole.pcd', binaryPcd(40, 40));
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(page.locator('#error')).toBeHidden();
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'whole-ascii.pcd',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(pcdHeader(4, 'ascii') + '0 0 0\n1 1 1\nnan 2 2\n3 3 3\n'),
+  });
+  await expect(page.locator('#file-list .file-item')).toHaveCount(2);
+  await expect(page.locator('#error')).toBeHidden();
+});
+
+test('a cut-short PCD decoded by the VS Code extension host shows the same notice', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as any).acquireVsCodeApi = () => ({
+      postMessage() {},
+      getState: () => ({}),
+      setState() {},
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+  await page.evaluate(() =>
+    window.postMessage(
+      {
+        type: 'pcdData',
+        fileName: 'host.pcd',
+        data: {
+          vertexCount: 2,
+          format: 'binary',
+          useTypedArrays: true,
+          positionsArray: new Float32Array([0, 0, 0, 1, 1, 1]),
+          hasColors: false,
+          hasNormals: false,
+          hasIntensity: false,
+          comments: [],
+          fields: ['x', 'y', 'z'],
+          width: 10,
+          height: 1,
+          declaredPointCount: 10,
+          sourcePointCount: 2,
+        },
+      },
+      '*'
+    )
+  );
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(error(page)).toContainText(
+    'host.pcd is cut short: its header declares 10 points, but the file holds 2'
+  );
+});
