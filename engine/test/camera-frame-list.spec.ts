@@ -217,5 +217,38 @@ test.describe('Per-camera image visibility', () => {
 
     await page.locator('[id^="camera-show-images-"]').check();
     await expect.poll(async () => (await centrePixel())?.rgba[3], { timeout: 10_000 }).toBe(255);
+
+    // Every byte matches the previous page path: a full decode on the page,
+    // then a halving drawImage into the preview canvas.
+    const comparison = await page.evaluate(async () => {
+      let canvas: HTMLCanvasElement | null = null;
+      let image: any = null;
+      (window as any).visualizer.scene.traverse((object: any) => {
+        if (object.name === 'cameraImagePlane') {
+          canvas = object.material.map.image;
+        }
+        if (object.userData?.e57Images?.length) {
+          image = object.userData.e57Images[0];
+        }
+      });
+      const target = canvas as unknown as HTMLCanvasElement;
+      const actual = target.getContext('2d')!.getImageData(0, 0, target.width, target.height).data;
+      const bitmap = await createImageBitmap(new Blob([image.data], { type: image.mimeType }));
+      const width = Math.max(1, Math.round(bitmap.width * 0.5));
+      const height = Math.max(1, Math.round(bitmap.height * 0.5));
+      const reference = document.createElement('canvas');
+      reference.width = width;
+      reference.height = height;
+      const context = reference.getContext('2d', { willReadFrequently: !!image.mask })!;
+      context.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+      const expected = context.getImageData(0, 0, width, height).data;
+      let differing = 0;
+      for (let i = 0; i < expected.length; i++) {
+        differing += actual[i] === expected[i] ? 0 : 1;
+      }
+      return { size: [width, height], hasMask: !!image.mask, differing };
+    });
+    expect(comparison).toEqual({ size: [4488, 2244], hasMask: false, differing: 0 });
   });
 });
