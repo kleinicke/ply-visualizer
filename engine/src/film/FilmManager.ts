@@ -23,6 +23,8 @@ export interface FilmHost {
   vscode: { postMessage(message: any): void };
   requestRender(): void;
   showStatus(message: string): void;
+  /** Source coordinates of the scene origin when georeferenced clouds were moved near it. */
+  measurementSceneOrigin?(): readonly number[] | null;
 }
 
 interface SavedCameraPose {
@@ -449,7 +451,19 @@ export class FilmManager {
   // ------------------------------------------------------------- persistence
 
   buildProjectJson(): string {
-    return JSON.stringify({ version: 1, type: 'camera-path', keyframes: this.keyframes }, null, 2);
+    // Keyframes are in scene coordinates; over georeferenced data the scene
+    // origin places them back in source coordinates.
+    const sceneOrigin = this.host.measurementSceneOrigin?.() ?? null;
+    return JSON.stringify(
+      {
+        version: 1,
+        type: 'camera-path',
+        ...(sceneOrigin ? { sceneOrigin: [...sceneOrigin] } : {}),
+        keyframes: this.keyframes,
+      },
+      null,
+      2
+    );
   }
 
   saveProject(): void {
@@ -487,6 +501,23 @@ export class FilmManager {
     if (!keyframes) {
       this.host.showStatus('Camera path file has no valid keyframes');
       return false;
+    }
+    // A path saved over another scene origin is moved into this scene's.
+    const fileOrigin = (parsed as { sceneOrigin?: unknown })?.sceneOrigin;
+    const currentOrigin = this.host.measurementSceneOrigin?.() ?? null;
+    if (
+      Array.isArray(fileOrigin) &&
+      fileOrigin.length === 3 &&
+      fileOrigin.every(value => typeof value === 'number' && Number.isFinite(value))
+    ) {
+      const shift = fileOrigin.map((value: number, axis) => value - (currentOrigin?.[axis] ?? 0));
+      for (const key of keyframes) {
+        for (const point of [key.position, key.target]) {
+          point[0] += shift[0];
+          point[1] += shift[1];
+          point[2] += shift[2];
+        }
+      }
     }
     this.stop();
     this.keyframes = keyframes;
