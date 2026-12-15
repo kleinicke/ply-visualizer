@@ -16,6 +16,7 @@
  */
 
 import { takeConsumable } from '../utils/consumableBytes';
+import { RobustSampler, type RobustExtents } from '../visualization/robustSample';
 import {
   allocatePlyOutputs,
   blobPieceReader,
@@ -861,6 +862,11 @@ export interface PlyParseResult {
    * tracked it; see `decoderBox` before trusting it as `Math.min`'s result.
    */
   positionBox?: Float32Array;
+  /**
+   * `robustPointExtents(positionsArray)`, where the decoder sampled the
+   * points as it wrote them (`RobustSampler`); undefined where it did not.
+   */
+  robustExtents?: RobustExtents | null;
 }
 
 /**
@@ -1137,7 +1143,8 @@ function plyStreamResult(
   stream: RawPlyStream,
   out: PlyOutputs,
   count: number,
-  positionBox: Float32Array
+  positionBox: Float32Array,
+  robust?: RobustSampler
 ): PlyParseResult {
   const header = JSON.parse(stream.metadata_json) as {
     format: PlyParseResult['format'];
@@ -1168,6 +1175,7 @@ function plyStreamResult(
     version: header.version,
     comments: header.comments,
     positionBox,
+    ...(robust ? { robustExtents: robust.extents() } : {}),
   };
 }
 
@@ -1420,6 +1428,7 @@ export async function parsePlyFromRanges(
         throw new Error('PLY header read differently by the decoder');
       }
       const out = allocatePlyOutputs(first, count);
+      const robust = new RobustSampler(count);
       const ranges = recordRanges(count, parts);
       const responses = early ?? fetchRecords(dataStart, stride, count);
       const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
@@ -1439,7 +1448,8 @@ export async function parsePlyFromRanges(
               firstRecord,
               records,
               new Uint8Array(0),
-              reader
+              reader,
+              (at, n) => robust.take(out.positions, at, n)
             );
           } catch (error) {
             stop.abort();
@@ -1463,7 +1473,7 @@ export async function parsePlyFromRanges(
         const kept = dropNonFiniteVertices(out, count);
         return plyStreamResult(first, kept.out, kept.count, kept.box);
       }
-      return plyStreamResult(first, out, count, mergedBox(streams));
+      return plyStreamResult(first, out, count, mergedBox(streams), robust);
     } finally {
       for (const stream of opened) {
         stream.free?.();
@@ -1505,6 +1515,7 @@ export async function parsePlyFromPushedRecords(
     }
     const count = stream.vertex_count;
     const out = allocatePlyOutputs(stream, count);
+    const robust = new RobustSampler(count);
     const decoded = await decodeRecordsInto(
       wasm.memory,
       stream,
@@ -1512,7 +1523,8 @@ export async function parsePlyFromPushedRecords(
       0,
       count,
       head.subarray(headerEnd),
-      reader
+      reader,
+      (at, n) => robust.take(out.positions, at, n)
     );
     if (decoded !== count) {
       throw truncatedError(count, decoded);
@@ -1521,7 +1533,7 @@ export async function parsePlyFromPushedRecords(
       const kept = dropNonFiniteVertices(out, count);
       return plyStreamResult(stream, kept.out, kept.count, kept.box);
     }
-    return plyStreamResult(stream, out, count, mergedBox([stream]));
+    return plyStreamResult(stream, out, count, mergedBox([stream]), robust);
   } finally {
     stream.free?.();
   }
@@ -1580,6 +1592,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
     }
     const ranges = recordRanges(count, Math.max(1, parts));
     const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
+    const robust = new RobustSampler(count);
     // Settled, not raced: no range may still be writing into a stream after
     // this function frees it.
     const settled = await Promise.allSettled(
@@ -1594,7 +1607,8 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
           firstRecord,
           records,
           new Uint8Array(0),
-          reader
+          reader,
+          (at, n) => robust.take(out.positions, at, n)
         );
       })
     );
@@ -1612,7 +1626,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
       const kept = dropNonFiniteVertices(out, count);
       return plyStreamResult(first, kept.out, kept.count, kept.box);
     }
-    return plyStreamResult(first, out, count, mergedBox(streams));
+    return plyStreamResult(first, out, count, mergedBox(streams), robust);
   } finally {
     for (const reader of readers) {
       void reader.cancel().catch(() => undefined);
@@ -1646,6 +1660,7 @@ async function streamPlyVertices(
     );
   }
   const out = allocatePlyOutputs(stream, count);
+  const robust = new RobustSampler(count);
   const decoded = await decodeRecordsInto(
     wasm.memory!,
     stream,
@@ -1653,7 +1668,8 @@ async function streamPlyVertices(
     0,
     count,
     prefix.subarray(stream.data_start),
-    reader
+    reader,
+    (at, n) => robust.take(out.positions, at, n)
   );
   // Whatever follows the vertices (an element the viewer ignores) is not
   // needed; stop the transfer rather than read it.
@@ -1665,7 +1681,7 @@ async function streamPlyVertices(
     const kept = dropNonFiniteVertices(out, count);
     return plyStreamResult(stream, kept.out, kept.count, kept.box);
   }
-  return plyStreamResult(stream, out, count, stream.bbox());
+  return plyStreamResult(stream, out, count, stream.bbox(), robust);
 }
 
 /**

@@ -79,7 +79,11 @@ import * as sequencePlayback from './sequencePlayback';
 import * as pose from './pose';
 import * as renderStats from './renderStats';
 import * as pointCloudRenderer from './visualization/PointCloudRenderer';
-import { boundsAreOutlierDominated, robustPointBounds } from './visualization/robustBounds';
+import {
+  boundsAreOutlierDominated,
+  robustPointBounds,
+  robustPointExtents,
+} from './visualization/robustBounds';
 import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
 import { emptyFileNotice } from './visualization/emptyFileNotice';
 import { loadingErrorMessage } from './utils/loadMessages';
@@ -4810,6 +4814,7 @@ export class PointCloudVisualizer {
   chunk: binaryDataHandlers.pushPlyBytes,
   end: binaryDataHandlers.endPlyPush,
   take: binaryDataHandlers.takePlyPrefetch,
+  robustPointExtents,
 };
 // Test hook: a spec compares the worker-split text parse with the one-thread
 // parse on the same bytes, which needs the split switched off and on.

@@ -8,6 +8,7 @@ import {
   robustPointExtents,
   robustSampleStride,
 } from '../../../engine/src/visualization/robustBounds';
+import { RobustSampler } from '../../../engine/src/visualization/robustSample';
 import { packUnitNormals } from '../../../engine/src/utils/normals';
 
 /** Deterministic, so a failure reproduces. */
@@ -95,6 +96,29 @@ suite('robustPointExtents', () => {
     assert.strictEqual(robustPointBounds(positions), null);
     forgetRobustExtents(positions);
     assert.deepStrictEqual(robustPointBounds(positions), box);
+  });
+
+  test('a decoder sampling its runs as it writes them gets the same extents', () => {
+    const next = random(11);
+    for (const count of [30, 99, 100, 12345, 120000, 260003]) {
+      const positions = new Float32Array(3 * count).map(() => next() * 40 - 20);
+      if (count > 2) {
+        positions[3] = -5e5;
+      }
+      const sampler = new RobustSampler(count);
+      // Runs of uneven sizes, taken out of order like parallel ranges.
+      const runs: Array<[number, number]> = [];
+      for (let at = 0; at < count;) {
+        const n = Math.min(count - at, 1 + Math.floor(next() * 40000));
+        runs.push([at, n]);
+        at += n;
+      }
+      runs.reverse();
+      for (const [at, n] of runs) {
+        sampler.take(positions, at, n);
+      }
+      assert.deepStrictEqual(sampler.extents(), robustPointExtents(positions), `${count}`);
+    }
   });
 });
 
