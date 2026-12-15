@@ -23,8 +23,8 @@ import {
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
 import { PlyParser } from './parsers/plyParser';
-import { parsePcdFromBlob } from './parsers/pointcloudWasm';
-import { pcdSpatialData } from './formats/builtinFormats';
+import { parsePcdFromBlob, parseTextRowsFromBlob } from './parsers/pointcloudWasm';
+import { pcdSpatialData, textCloudSpatialData } from './formats/builtinFormats';
 import {
   buildSparseCloud,
   collectColmapModelFiles,
@@ -768,24 +768,33 @@ async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 /**
- * From this size a binary PLY or PCD point cloud is decoded straight from the
- * file. Smaller ones are read whole: the gain is too small to notice.
+ * From this size a binary PLY or PCD point cloud, or an XYZ or PTS text cloud,
+ * is decoded straight from the file. Smaller ones are read whole: the gain is too small to notice.
  */
 const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;
+const STREAMED_CLOUD_FILE = /\.(ply|pcd|xyz|xyzn|xyzrgb|pts)$/i;
 
 /**
- * A binary PLY or PCD point cloud decoded from its file without the page
- * reading it whole (`PlyParser.parseFile`, `parsePcdFromBlob`); null for one
- * the decoders take only as bytes.
+ * A point cloud decoded from its file without the page reading it whole
+ * (`PlyParser.parseFile`, `parsePcdFromBlob`, `parseTextRowsFromBlob`); null
+ * for one the decoders take only as bytes.
  */
 async function decodeCloudFile(file: File): Promise<SpatialData | null> {
   const log = (message: string) => console.log(`⏱️ ${message}`);
   if (/\.ply$/i.test(file.name)) {
     return new PlyParser().parseFile(file, log);
   }
-  const parsed = await parsePcdFromBlob(file);
+  if (/\.pcd$/i.test(file.name)) {
+    const parsed = await parsePcdFromBlob(file);
+    return parsed
+      ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+      : null;
+  }
+  const variant = file.name.split('.').pop()!.toLowerCase();
+  log(`🔍 ${variant === 'pts' ? 'PTS' : 'XYZ'}: parsing ${variant} in Rust, read from the file...`);
+  const parsed = await parseTextRowsFromBlob(file, variant);
   return parsed
-    ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+    ? (textCloudSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
     : null;
 }
 
@@ -853,12 +862,12 @@ export async function handleBrowserFiles(
     if (unreadLidarFiles.length) {
       files = files.filter(file => !unreadLidarFiles.includes(file));
     }
-    // Large binary PLY and PCD point clouds are decoded straight from the
-    // file for the same reason; any other PLY or PCD is read below.
+    // Large PLY, PCD, XYZ and PTS point clouds are decoded straight from the
+    // file for the same reason, where their decoders can; the rest are read below.
     const streamedClouds: SpatialData[] = [];
     for (const file of files.filter(
       file =>
-        /\.(ply|pcd)$/i.test(file.name) &&
+        STREAMED_CLOUD_FILE.test(file.name) &&
         file.size >= STREAMED_CLOUD_BYTES &&
         !holdsFileBytes(file)
     )) {

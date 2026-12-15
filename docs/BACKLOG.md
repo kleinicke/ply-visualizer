@@ -2364,7 +2364,12 @@ Time to geometry and peak memory, same machine: PLY 40M 1.63 s to 1.04 s and
 1.96 GB to 1.52 GB, 10M 435 ms to 345 ms; PCD 40M 2.3 s to 1.25 s and 2.3 GB to
 1.5 GB, 10M 576 ms to 512 ms. Arrays hash identically. ASCII files, meshes and
 `binary_compressed` PCD take the old path. The VS Code webview already fetches
-PLY in ranges and is unchanged.
+PLY in ranges and is unchanged. XYZ (and its variants) and PTS text clouds take
+the same route through the row workers (`parseTextRowsFromBlob`): 16 MB line
+slices, taken in turn, each read by its worker in pieces while it parses. 10M
+points: XYZ 1.4 s to 1.1 s and 880 MB to 510 MB peak, PTS 1.7 s to 1.2 s and 1.0
+GB to 0.6 GB. A pool that read a large file is now released as soon as it falls
+idle, as one handed a large file already was, instead of 15 s later.
 
 Georeferenced map tiles are a possible follow-up, not part of initial LAS/LAZ
 support. Correct CRS preservation and large-coordinate rendering come first.

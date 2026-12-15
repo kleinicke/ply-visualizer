@@ -1,5 +1,10 @@
 import { ScalarArray, SpatialData, SpatialVertex } from './interfaces';
-import { allocateScalarArray, scalarArrayFromBuffer, scalarArrayType } from './utils/scalarFields';
+import {
+  allocateScalarArray,
+  fillScalarBits,
+  scalarArrayFromBuffer,
+  scalarArrayType,
+} from './utils/scalarFields';
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder } from './visualization/positionBounds';
 import { uiState } from './state/ui.svelte';
@@ -176,6 +181,14 @@ export function handleLargeFileChunk(host: LargeFileChunkingHost, message: any):
         scalarArrayFromBuffer(buffer as ArrayBuffer, scalarArrayType(field)) as never,
         startIndex
       );
+    }
+    // Fields that hold one value over the chunk arrive as its bits; the
+    // fields start zeroed, so a zero needs no write.
+    for (const [name, bits] of Object.entries(message.scalarFieldConstants || {})) {
+      const field = fileState.scalarFields?.[name];
+      if (field && typeof bits === 'number' && bits !== 0) {
+        fillScalarBits(field, startIndex, startIndex + message.vertexCount, bits);
+      }
     }
   } else {
     for (let i = 0; i < chunkVertices.length; i++) {

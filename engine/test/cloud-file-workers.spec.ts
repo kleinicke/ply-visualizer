@@ -8,7 +8,8 @@ import { expect, test } from '@playwright/test';
  * (`parsePlyBytes`): every array, the box, the dropped non-finite vertices.
  * PLY files the vertex stream does not take (ASCII, meshes) come back null so
  * the caller reads them whole. A `DATA binary` PCD takes the same route
- * (`parsePcdFromBlob`, `decodePcdFileOnWorkers`) and must equal `parsePcdWasm`.
+ * (`parsePcdFromBlob`, `decodePcdFileOnWorkers`) and must equal `parsePcdWasm`;
+ * so do XYZ and PTS text clouds (`parseTextRowsFromBlob`, `parseRowSlices`).
  */
 
 test.beforeEach(async ({ page }) => {
@@ -212,4 +213,72 @@ test('a binary PCD decoded from the file on the workers equals the in-memory dec
   expect(result.fromFile).toEqual(result.expected);
   expect(result.withoutWorkers).toBeNull();
   expect(result.ascii).toBeNull();
+});
+
+test('XYZ and PTS text clouds parsed from the file on the workers equal the in-memory parse', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    let seed = 99;
+    const random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32) * 2 - 1;
+    // Above the 32 MB the pool takes: float colours (scaled by 255), CRLF
+    // line ends, a NaN row and no newline at the end.
+    const n = 1_100_000;
+    const xyz: string[] = new Array(n);
+    const pts: string[] = new Array(n + 1);
+    pts[0] = String(n);
+    for (let i = 0; i < n; i++) {
+      const p = `${(random() * 900).toFixed(4)} ${(random() * 900).toFixed(4)} ${(random() * 90).toFixed(4)}`;
+      xyz[i] =
+        i === 777
+          ? 'nan 1 2 0.5 0.5 0.5'
+          : `${p} ${Math.abs(random()).toFixed(4)} 0.25 ${Math.abs(random()).toFixed(3)}`;
+      pts[i + 1] = `${p} ${Math.round(random() * 2000)} ${i % 256} ${(i >> 8) % 256} 7`;
+    }
+    const files = {
+      xyzrgb: new TextEncoder().encode(xyz.join('\r\n')),
+      pts: new TextEncoder().encode(pts.join('\n') + '\n'),
+    };
+    const hash = async (array: ArrayBufferView | null | undefined) => {
+      if (!array) {
+        return null;
+      }
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new Uint8Array(array.buffer, array.byteOffset, array.byteLength) as BufferSource
+      );
+      return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16)).join('');
+    };
+    const summary = async (r: any) => ({
+      vertexCount: r.vertexCount,
+      positions: await hash(r.positionsArray),
+      colors: await hash(r.colorsArray),
+      normals: await hash(r.normalsArray),
+      intensity: await hash(r.intensityArray),
+      bbox: Array.from(r.bbox as Float32Array),
+      flags: [r.hasColors, r.hasNormals, r.hasIntensity],
+    });
+    const out: Record<string, unknown> = {};
+    for (const [format, bytes] of Object.entries(files)) {
+      const expected = await summary(
+        format === 'pts'
+          ? await hooks.parsePtsWasm(bytes.slice())
+          : await hooks.parseXyzWasm(bytes.slice(), format)
+      );
+      const fromFile = await summary(
+        await hooks.parseTextRowsFromBlob(new File([bytes], `cloud.${format}`), format)
+      );
+      out[format] = { expected, fromFile, size: bytes.length };
+    }
+    return out;
+  });
+
+  for (const format of ['xyzrgb', 'pts']) {
+    const { expected, fromFile, size } = result[format] as any;
+    expect(size).toBeGreaterThan(32 * 1024 * 1024);
+    expect(expected.vertexCount).toBeGreaterThan(1_000_000);
+    expect(fromFile).toEqual(expected);
+  }
 });
