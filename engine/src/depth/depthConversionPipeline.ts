@@ -280,7 +280,7 @@ export async function processDepthWithDefaults(
       : fileName.toLowerCase().match(/\.np[yz]$/)
         ? 'NPY'
         : 'TIF';
-  const scaleInfo = isPng ? `, scale factor ${defaultSettings.pngScaleFactor}` : '';
+  const scaleInfo = isPng ? `, ${defaultSettings.pngScaleFactor} stored steps per metre` : '';
   const fyInfo = defaultSettings.fy ? ` / fy=${defaultSettings.fy}` : '';
   host.showStatus(
     `Converting ${fileTypeLabel} depth image: ${defaultSettings.cameraModel} camera, fx=${defaultSettings.fx}${fyInfo}px, ${defaultSettings.depthType} depth${scaleInfo}...`
@@ -402,7 +402,7 @@ export async function processDepthWithParams(
       `fx: ${cameraParams.fx}px${cameraParams.fy ? `, fy: ${cameraParams.fy}px` : ''}`,
       ...(cameraParams.baseline ? [`Baseline: ${cameraParams.baseline}mm`] : []),
       ...(cameraParams.pngScaleFactor
-        ? [`Scale factor: scale=${cameraParams.pngScaleFactor}`]
+        ? [`PNG stored steps per metre: scale=${cameraParams.pngScaleFactor}`]
         : []),
     ],
   };

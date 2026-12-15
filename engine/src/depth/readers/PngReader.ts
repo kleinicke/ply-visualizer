@@ -2,7 +2,12 @@ import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata } from '../ty
 import { decodePngDepthWasm } from './tiffWasm';
 
 export interface PngDepthConfig {
-  pngScaleFactor: number; // Depth/disparity is divided to get applied value in meters/disparities (1000 for mm, 256 for disparity, 1 for meters)
+  /**
+   * Stored steps per metre (or per disparity pixel): the decoder divides each
+   * stored value by it, once. 1000 = millimetres, 256 = KITTI-style disparity,
+   * 1 = metres.
+   */
+  pngScaleFactor: number;
   invalidValue?: number; // Value representing invalid pixels (default: 0)
   rgb24ConversionMode?: 'shift' | 'multiply' | 'red' | 'green' | 'blue';
   rgb24ScaleFactor?: number;
@@ -96,11 +101,19 @@ export class PngReader implements DepthReader {
     throw new Error('IHDR chunk not found');
   }
 
+  /**
+   * The decoder has already divided every stored value by `pngScaleFactor`
+   * (stored steps per metre), so the samples are metres and `scale` is 1. It
+   * once reported `pngScaleFactor` here as well; depth normalisation then
+   * multiplied by it again, the two cancelled, and a 16-bit millimetre PNG came
+   * out 1000x too large. Disparity PNGs were unaffected (normalisation does not
+   * scale disparity), and still are.
+   */
   private createMetadata(): DepthMetadata {
     return {
-      kind: 'depth', // Always treat as depth values after scaling
-      unit: 'meter', // We convert to meters using pngScaleFactor
-      scale: this.config.pngScaleFactor,
+      kind: 'depth',
+      unit: 'meter',
+      scale: 1,
       requiresConfiguration: true, // PNG depth images often need configuration
       invalidValue: this.config.invalidValue,
     };

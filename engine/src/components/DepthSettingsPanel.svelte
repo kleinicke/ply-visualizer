@@ -1,6 +1,11 @@
 <script lang="ts">
   import { isPngDerivedFile } from '../depth/commentSettings';
   import {
+    PNG_SCALE_LABEL,
+    PNG_SCALE_LABEL_DISPARITY,
+    describePngScale,
+  } from '../depth/pngScale';
+  import {
     CAMERA_MODEL_COEFFICIENT_GROUPS,
     normalizeToOfferedCameraModel,
   } from '../depth/cameraModels';
@@ -461,7 +466,7 @@
     </div>
     {#if isPngDerivedFile(data)}
       <div class="depth-group" style="margin-bottom: 8px;">
-        <label for={`png-scale-factor-${fileIndex}`} style="display: block; font-size: 10px; font-weight: bold; margin-bottom: 2px;">Scale Factor ⭐:</label>
+        <label for={`png-scale-factor-${fileIndex}`} style="display: block; font-size: 10px; font-weight: bold; margin-bottom: 2px;">{isDisparity ? PNG_SCALE_LABEL_DISPARITY : PNG_SCALE_LABEL} ⭐:</label>
         <input
           type="number"
           id={`png-scale-factor-${fileIndex}`}
@@ -469,12 +474,15 @@
           min="0.1"
           step="0.1"
           style="width: 100%; padding: 2px; font-size: 11px;"
-          placeholder="1000 for mm, 256 for disparity"
+          placeholder="1000 = millimetres, 256 = disparity / 256, 1 = metres"
+          title={isDisparity
+            ? 'Each stored value is divided by this to give disparity in pixels (256 for KITTI-style disparity PNGs)'
+            : 'Each stored value is divided by this to give metres: 1000 when the PNG stores millimetres, 1 when it stores metres'}
           oninput={onFieldInput}
           onwheel={blurOnWheel}
         />
-        <div style="font-size: 9px; color: var(--vscode-descriptionForeground); margin-top: 1px;">
-          The depth/disparity is divided to get the applied value in meters/disparities
+        <div class="png-scale-resolution" style="font-size: 9px; color: var(--vscode-descriptionForeground); margin-top: 1px;">
+          {describePngScale(Number(form.pngScaleFactor), isDisparity)}
         </div>
       </div>
     {/if}

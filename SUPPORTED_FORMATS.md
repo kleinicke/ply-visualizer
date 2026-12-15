@@ -207,8 +207,12 @@ interpretation selected in the UI.
 
 - **Modes**: 8-bit/16-bit depth-style PNGs and RGB24-packed depth workflows.
   16-bit files are decoded at full precision by the WASM decoder.
-- **Scale**: PNG scale factor converts raw values to meters or disparity units
-  depending on the selected depth type.
+- **Scale**: the **PNG stored steps per metre** setting divides every stored
+  value once: metres = stored value / setting. The default 1000 reads a stored
+  step as 1 mm (a 16-bit PNG then reaches 65.5 m); use 1 for values stored in
+  metres. With the disparity depth type it is steps per disparity pixel (256 for
+  KITTI-style disparity PNGs). The panel shows the resulting resolution as you
+  type.
 - **RGB24 extraction**: shift, multiply, red, green and blue channel extraction
   modes are available for packed-depth images.
 
