@@ -376,7 +376,7 @@ pub(crate) fn decode_palette(
     let cmap = {
         let mut d = Decoder::new(Cursor::new(data))
             .map_err(|e| DecodeError::new(format!("Palette: decoder init: {}", e)))?
-            .with_limits(tiff::decoder::Limits::unlimited());
+            .with_limits(super::decoder_limits());
         for _ in 0..page_index {
             d.next_image()
                 .map_err(|e| DecodeError::new(format!("Palette: page select: {}", e)))?;
@@ -400,7 +400,7 @@ pub(crate) fn decode_palette(
     // default limits reject a large image outright.
     let mut d = Decoder::new(Cursor::new(patched.as_slice()))
         .map_err(|e| DecodeError::new(format!("Palette: patched decoder init: {}", e)))?
-        .with_limits(tiff::decoder::Limits::unlimited());
+        .with_limits(super::decoder_limits());
     for _ in 0..page_index {
         d.next_image()
             .map_err(|e| DecodeError::new(format!("Palette: patched page select: {}", e)))?;

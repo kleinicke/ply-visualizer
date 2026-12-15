@@ -33,6 +33,15 @@ Local patches to preserve when updating:
 - `tiff_gdal_nodata` reads the first page's GDAL_NODATA sentinel from the
   headers; the depth reader drops those pixels. The image viewer reads the same
   tag from its tag list in TypeScript.
+- Damaged-header guards backported from upstream `0121821` and `8cf5e53`
+  (December 2026): an EXR part whose decoded channels exceed 2^17 times the file
+  size is refused before the `exr` reader allocates it (here checked over every
+  non-deep part, since this copy reads the first valid layer); TIFF directories
+  with value counts beyond the file length are refused (`tiff/ifd_guard.rs`);
+  the `tiff` crate limits are capped at wasm32's largest allocation
+  (`decoder_limits`), and a page whose buffer cannot exist fails before any fast
+  path allocates it. A fresh copy from upstream at or after `8cf5e53` already
+  contains these.
 - `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
   this build never enables JPEG XL.
 
