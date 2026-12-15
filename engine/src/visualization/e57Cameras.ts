@@ -9,6 +9,7 @@ import {
   withoutExifOrientation,
 } from '../depth/readers/tiffWasm';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
+import { createImageBitmapOffThread } from '../utils/imageBitmapDecoder';
 import { filesState } from '../state/files.svelte';
 import { FileEntryRegistry } from '../state/fileEntries';
 import { registerCameraEntry } from '../state/fileEntryState';
@@ -299,29 +300,61 @@ function createProjectionGeometry(
   return { surface, frustum: new THREE.BufferGeometry().setFromPoints(linePoints) };
 }
 
-async function decodeHalfResolutionTexture(image: E57EmbeddedImage): Promise<{
+interface E57Preview {
   texture: THREE.CanvasTexture;
   canvas: HTMLCanvasElement;
-}> {
+  /** Copies the decoded image into `canvas`; call before reading or drawing it. */
+  fill(): void;
+}
+
+/**
+ * The half-resolution preview of an embedded image.
+ *
+ * A 40-megapixel panorama used to stall the page for 120-220 ms about half a
+ * second after the scan appeared - one frozen frame for anyone already turning
+ * the camera - because the canvas scaled it on the main thread when it next
+ * flushed. The image is now scaled while it decodes, in a worker
+ * (`createImageBitmapOffThread`); "low" is the canvas's own default filter,
+ * and in VS Code both produced byte-identical pixels. Copying the result into
+ * the canvas still costs ~20 ms on the page, so that waits until something
+ * needs the pixels: the first draw of the image plane, colouring, or a mask.
+ */
+async function decodeHalfResolutionTexture(image: E57EmbeddedImage): Promise<E57Preview> {
   const encoded = new Uint8Array(image.data.byteLength);
   encoded.set(image.data);
   // The pinhole model describes the stored pixels; ignore any Exif orientation.
   const upright = await withoutExifOrientation(encoded);
-  const bitmap = await createImageBitmap(
-    new Blob([upright as Uint8Array<ArrayBuffer>], { type: image.mimeType })
-  );
-  const width = Math.max(1, Math.round(bitmap.width * PREVIEW_SCALE));
-  const height = Math.max(1, Math.round(bitmap.height * PREVIEW_SCALE));
+  const blob = new Blob([upright as Uint8Array<ArrayBuffer>], { type: image.mimeType });
+  // The camera model's size is the scale reference everywhere else; without
+  // one, decode at full size first, as before.
+  const known = image.width > 0 && image.height > 0;
+  const bitmap = known
+    ? await createImageBitmapOffThread(blob, {
+        resizeWidth: Math.max(1, Math.round(image.width * PREVIEW_SCALE)),
+        resizeHeight: Math.max(1, Math.round(image.height * PREVIEW_SCALE)),
+        resizeQuality: 'low',
+      })
+    : await createImageBitmap(blob);
+  const width = known ? bitmap.width : Math.max(1, Math.round(bitmap.width * PREVIEW_SCALE));
+  const height = known ? bitmap.height : Math.max(1, Math.round(bitmap.height * PREVIEW_SCALE));
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d', { willReadFrequently: !!image.mask });
   if (!context) {
+    bitmap.close();
     throw new Error('Could not create E57 preview canvas');
   }
-  context.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
+  let decoded: ImageBitmap | null = bitmap;
+  const fill = () => {
+    if (decoded) {
+      context.drawImage(decoded, 0, 0, width, height);
+      decoded.close();
+      decoded = null;
+    }
+  };
   if (image.mask) {
+    fill();
     const encodedMask = new Uint8Array(image.mask.byteLength);
     encodedMask.set(image.mask);
     const maskBitmap = await createImageBitmap(
@@ -344,7 +377,7 @@ async function decodeHalfResolutionTexture(image: E57EmbeddedImage): Promise<{
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  return { texture, canvas };
+  return { texture, canvas, fill };
 }
 
 function viewerToImageTransform(
@@ -388,7 +421,7 @@ function viewerToImageTransform(
 async function colorPointCloudFromImages(
   host: E57CameraHost,
   data: SpatialData,
-  decoded: Array<{ image: E57EmbeddedImage; canvas: HTMLCanvasElement }>,
+  decoded: Array<{ image: E57EmbeddedImage; preview: E57Preview }>,
   correction: E57ImageCorrection
 ): Promise<void> {
   if (data.hasColors || !data.positionsArray || !decoded.length) {
@@ -399,7 +432,9 @@ async function colorPointCloudFromImages(
   const bestWeights = new Float32Array(count);
   const positions = data.positionsArray.subarray(0, count * 3);
   let coloredCount = 0;
-  for (const { image, canvas } of decoded) {
+  for (const { image, preview } of decoded) {
+    const { canvas } = preview;
+    preview.fill();
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) {
       continue;
@@ -461,7 +496,7 @@ async function populateImages(
     profile.userData.imageProjectionAvailable = false;
     return;
   }
-  const decodedForColor: Array<{ image: E57EmbeddedImage; canvas: HTMLCanvasElement }> = [];
+  const decodedForColor: Array<{ image: E57EmbeddedImage; preview: E57Preview }> = [];
   for (const [index, image] of images.entries()) {
     try {
       const frame = new THREE.Group();
@@ -474,7 +509,7 @@ async function populateImages(
         y: pose.position.y,
         z: pose.position.z,
       };
-      const { texture, canvas } = await decodeHalfResolutionTexture(image);
+      const preview = await decodeHalfResolutionTexture(image);
       frame.userData.view = imageView(image, correction);
       frame.userData.frameDetails = imageDetails(image, correction);
       frame.add(createE57CameraBody(image, correction));
@@ -482,11 +517,11 @@ async function populateImages(
       frame.add(
         new THREE.LineSegments(geometry.frustum, new THREE.LineBasicMaterial({ color: 0x42a5f5 }))
       );
-      decodedForColor.push({ image, canvas });
+      decodedForColor.push({ image, preview });
       const surface = new THREE.Mesh(
         geometry.surface,
         new THREE.MeshBasicMaterial({
-          map: texture,
+          map: preview.texture,
           // An enclosing panorama cannot be drawn double-sided: when viewed
           // from outside, its near hemisphere represents the direction from
           // the scanner towards the viewer while the cloud behind the scanner
@@ -501,6 +536,9 @@ async function populateImages(
         })
       );
       surface.name = IMAGE_PLANE_NAME;
+      // Runs before three uploads the texture, so the first upload sees the
+      // finished canvas.
+      surface.onBeforeRender = preview.fill;
       // Images decode asynchronously, so "Show images" may already have been
       // switched on before this frame existed. Adopt the profile's current
       // setting instead of always starting hidden.
