@@ -59,40 +59,69 @@ export interface PoseHost {
   fileEntries: FileEntryRegistry;
 }
 
+/**
+ * Joins each joint to its `k` nearest neighbours, for formats that list no
+ * skeleton. Ties go to the lower joint index.
+ *
+ * Each joint keeps only its best `k` candidates rather than sorting every
+ * distance: the sort made a 3,000-point list take 1.8 s and 20,000 points
+ * minutes, which a JSON point list read as a pose could hit.
+ */
 export function autoConnectKnn(
   joints: Array<{ x: number; y: number; z: number }>,
   k: number
 ): Array<[number, number]> {
+  const n = joints.length;
+  const set = new Set<number>();
   const edges: Array<[number, number]> = [];
-  for (let i = 0; i < joints.length; i++) {
-    const distances: Array<{ j: number; d: number }> = [];
-    for (let j = 0; j < joints.length; j++) {
+  const bestD = new Float64Array(Math.max(k, 0));
+  const bestJ = new Int32Array(Math.max(k, 0));
+  for (let i = 0; i < n; i++) {
+    let found = 0;
+    const { x, y, z } = joints[i];
+    for (let j = 0; j < n; j++) {
       if (i === j) {
         continue;
       }
-      const dx = joints[i].x - joints[j].x;
-      const dy = joints[i].y - joints[j].y;
-      const dz = joints[i].z - joints[j].z;
-      distances.push({ j, d: dx * dx + dy * dy + dz * dz });
+      const dx = x - joints[j].x;
+      const dy = y - joints[j].y;
+      const dz = z - joints[j].z;
+      const d = dx * dx + dy * dy + dz * dz;
+      // Insert after any equal distance, so the earlier joint stays ahead,
+      // as the stable sort this replaces kept it.
+      let at = found;
+      while (at > 0 && d < bestD[at - 1]) {
+        at--;
+      }
+      if (at >= k) {
+        continue;
+      }
+      for (let m = Math.min(found, k - 1); m > at; m--) {
+        bestD[m] = bestD[m - 1];
+        bestJ[m] = bestJ[m - 1];
+      }
+      bestD[at] = d;
+      bestJ[at] = j;
+      found = Math.min(found + 1, k);
     }
-    distances.sort((a, b) => a.d - b.d);
-    for (let n = 0; n < Math.min(k, distances.length); n++) {
-      const j = distances[n].j;
-      const a = Math.min(i, j);
-      const b = Math.max(i, j);
-      edges.push([a, b]);
+    for (let m = 0; m < found; m++) {
+      const a = Math.min(i, bestJ[m]);
+      const b = Math.max(i, bestJ[m]);
+      const key = a * n + b;
+      if (!set.has(key)) {
+        set.add(key);
+        edges.push([a, b]);
+      }
     }
   }
-  const set = new Set<string>();
-  const dedup: Array<[number, number]> = [];
-  for (const [a, b] of edges) {
-    const key = `${a}-${b}`;
-    if (!set.has(key)) {
-      set.add(key);
-      dedup.push([a, b]);
-    }
-  }
-  return dedup;
+  return edges;
+}
+
+/** `[a, b]` index pairs; entries that are not pairs are left out. */
+function edgeList(list: unknown[]): Array<[number, number]> {
+  return list
+    .filter((e): e is any[] => Array.isArray(e) && e.length >= 2)
+    .map(e => [e[0] | 0, e[1] | 0] as [number, number]);
 }
 
 export function normalizePose(raw: any): NormalizedPose {
@@ -108,7 +137,7 @@ export function normalizePose(raw: any): NormalizedPose {
       const valid = hasX && hasY && hasZ && isFinite(x) && isFinite(y) && isFinite(z);
       return { x: valid ? x : 0, y: valid ? y : 0, z: valid ? z : 0, score: j.score, valid };
     });
-    const edges = raw.edges.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number]);
+    const edges = edgeList(raw.edges);
     return { joints, edges };
   }
 
@@ -135,9 +164,9 @@ export function normalizePose(raw: any): NormalizedPose {
     });
     let edges: Array<[number, number]> = [];
     if (raw.skeleton && Array.isArray(raw.skeleton.connections)) {
-      edges = raw.skeleton.connections.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number]);
+      edges = edgeList(raw.skeleton.connections);
     } else if (Array.isArray(raw.connections)) {
-      edges = raw.connections.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number]);
+      edges = edgeList(raw.connections);
     } else {
       edges = autoConnectKnn(joints, 2);
     }
@@ -148,7 +177,7 @@ export function normalizePose(raw: any): NormalizedPose {
   if (raw && raw.meta_info && Array.isArray(raw.instance_info)) {
     // Use skeleton_links when available
     const links: Array<[number, number]> = Array.isArray(raw.meta_info.skeleton_links)
-      ? raw.meta_info.skeleton_links.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number])
+      ? edgeList(raw.meta_info.skeleton_links)
       : [];
 
     // If multiple instances, we only normalize the first here; caller will split if needed
@@ -231,7 +260,7 @@ export function normalizePose(raw: any): NormalizedPose {
       }
       let edges: Array<[number, number]> = [];
       if (Array.isArray((raw as any).connections)) {
-        edges = (raw as any).connections.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number]);
+        edges = edgeList((raw as any).connections);
       } else {
         edges = autoConnectKnn(joints, 2);
       }
@@ -269,7 +298,7 @@ export function normalizePose(raw: any): NormalizedPose {
       });
     }
     const edges = Array.isArray((raw as any).connections)
-      ? (raw as any).connections.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number])
+      ? edgeList((raw as any).connections)
       : autoConnectKnn(joints, 2);
     return { joints, edges };
   }
@@ -290,7 +319,7 @@ export function normalizePose(raw: any): NormalizedPose {
       return { x: valid ? x : 0, y: valid ? y : 0, z: valid ? z : 0, valid };
     });
     const edges = Array.isArray(raw.connections)
-      ? raw.connections.map((e: any) => [e[0] | 0, e[1] | 0] as [number, number])
+      ? edgeList(raw.connections)
       : autoConnectKnn(joints, 2);
     return { joints, edges };
   }
