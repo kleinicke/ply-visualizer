@@ -78,6 +78,7 @@ import * as pointCloudRenderer from './visualization/PointCloudRenderer';
 import { boundsAreOutlierDominated, robustPointBounds } from './visualization/robustBounds';
 import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
 import { emptyFileNotice } from './visualization/emptyFileNotice';
+import { loadingErrorMessage } from './utils/loadMessages';
 import * as containerPerf from './utils/containerPerf';
 import * as meshBuilder from './visualization/MeshBuilder';
 import * as stonexCameras from './visualization/stonexCameras';
@@ -213,6 +214,7 @@ import {
   setParallelPcdParser,
   setParallelRowParser,
   setWholePcdDecoder,
+  setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
 import { markConsumable } from './utils/consumableBytes';
@@ -226,6 +228,7 @@ import {
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
   decodePcdOnWorker,
+  decodeTextTableOnWorker,
   parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
@@ -248,6 +251,7 @@ setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setWholePcdDecoder(decodePcdOnWorker);
+setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
@@ -2559,9 +2563,7 @@ export class PointCloudVisualizer {
           }
         },
         loadingError: async message => {
-          const fileType = message.fileType || 'point cloud';
-          const fileName = message.fileName ? ` (${message.fileName})` : '';
-          this.showError(`Failed to load ${fileType} file${fileName}: ${message.error}`);
+          this.showError(loadingErrorMessage(message));
         },
         stonexColorReady: async message => {
           stationPipelineFeature.applyLoadTimeColors(this, message.updates ?? []);
@@ -2967,10 +2969,17 @@ export class PointCloudVisualizer {
     // all earlier files' colours, quadratically for a container's scans.
     this.autoFitCameraOnFirstLoad();
     this.showLoading(false);
-    this.clearError();
+    // Earlier messages stay: a file that loaded says nothing about the one
+    // that failed before it (see ui/status.ts).
     const emptyNotice = emptyFileNotice(dataArray);
     if (emptyNotice) {
-      this.showError(emptyNotice);
+      this.showError(emptyNotice, 'notice');
+    }
+    for (const data of dataArray) {
+      if (data.loadNotice) {
+        this.showError(data.loadNotice, 'notice');
+        delete data.loadNotice;
+      }
     }
     const absStart = (window as any).absoluteStartTime || performance.now();
     this.lastAbsoluteMs = performance.now() - absStart;
@@ -3458,14 +3467,15 @@ export class PointCloudVisualizer {
     filesState.statsLoadingFileName = fileName;
   }
 
-  showError(message: string): void {
+  showError(message: string, kind: 'error' | 'notice' = 'error'): void {
     if (this.lifetime.disposed) {
       return;
     }
-    uiStatus.showError(message);
+    uiStatus.showError(message, kind);
   }
 
-  private clearError(): void {
+  /** Forget the overlay's messages; the start of a load the user asked for. */
+  clearError(): void {
     uiStatus.clearError();
   }
 
@@ -4649,6 +4659,8 @@ export class PointCloudVisualizer {
   parsePcdAsciiSlices,
   decodePcdOnWorker,
   usePcdWhole: setWholePcdDecoder,
+  decodeTextTableOnWorker,
+  useTextTable: setTextTableDecoder,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,

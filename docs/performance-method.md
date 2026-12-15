@@ -255,6 +255,8 @@ has stopped being the bottleneck.
 | `STEPS=open,reapplyDepth …`                    | Re-applies a depth image's settings (the cost of every parameter change) |
 | `FILES=a,b ITER=n`                             | Choose the corpus and the sample count                                   |
 | `cd engine && npm run bench:backend -- <file>` | WebGL vs WebGPU on one file                                              |
+| `cd engine && npm run bench:no-gpu`            | Load and orbit frame times with software rendering forced                |
+| `STEPS=open,orbit …`                           | Adds the frame time while the camera turns (`PERF[benchmark/orbit]`)     |
 | `npm run test:node`                            | Parser/logic tests headless, in seconds                                  |
 | `cd engine && npm test`                        | Playwright engine suite                                                  |
 
@@ -276,3 +278,34 @@ trustworthy.
 one cloud, and `recolorAll` needs an archive with photographs and a camera
 profile; on anything else those steps log `PERF[benchmark/skipped]` and the
 harness reports them as a miss rather than a zero it might pass off as fast.
+
+## Machines without a GPU
+
+Cloud machines, many VMs and remote desktops have no graphics card. Chromium
+then either has **no WebGL at all** (VS Code 1.150 on Linux logs "WebGL2
+blocklisted", and the viewer cannot start) or draws WebGL with SwiftShader, a
+CPU rasterizer (`--enable-unsafe-swiftshader`, older Chromium builds,
+Playwright's Chromium).
+
+```bash
+cd engine && npm run build && npm run bench:no-gpu
+VSCODE_ARGS="--enable-unsafe-swiftshader" STEPS=open,orbit FILES=a.ply,b.ply \
+  node scripts/benchmark-vscode.mjs
+```
+
+`bench:no-gpu` forces software rendering, so it measures the same configuration
+on a workstation with a GPU. It generates a fixed corpus (coloured clouds of
+200k, 2M and 8M points, meshes of 500k and 2M triangles) and reports first
+pixel, full load, the frame time while the camera turns, and the frames drawn in
+two idle seconds. `VSCODE_EXECUTABLE=<path>` makes the VS Code benchmark use an
+installed build; on Linux without a display run it under `xvfb-run -a`.
+
+Read these numbers differently from GPU ones:
+
+- A load's `total` ends when JavaScript has submitted the first frame. A
+  software rasterizer is still drawing it then. The orbit step and the web
+  script wait for the pixels with a one-pixel `readPixels`.
+- Frame time follows the vertex count, about 150 ns per point on four cores.
+  Half the render resolution bought only 15 to 30 percent.
+- Software rendering uses every core, and in VS Code it also composites the
+  whole workbench. Check `uptime` and run one benchmark at a time.

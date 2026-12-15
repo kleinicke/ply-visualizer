@@ -102,3 +102,39 @@ test('a removed import is not kept alive by the import queue', async ({ page }) 
     })
     .toBe(true);
 });
+
+test('a large import reads on a worker and matches the rows', async ({ page }) => {
+  // Past the 8 MiB worker threshold.
+  const rows = 600_000;
+  const lines = ['X,Y,Z'];
+  for (let i = 0; i < rows; i++) {
+    lines.push(`${i * 0.25},${(i % 977) - 400.5},${i % 13}`);
+  }
+  const text = lines.join('\n');
+  expect(text.length).toBeGreaterThan(8 * 1024 * 1024);
+  await open(page, 'large.csv', text);
+  await page.evaluate(() => {
+    const hooks = (window as any).__plyTextRows;
+    (window as any).workerReads = [];
+    hooks.useTextTable(async (data: Uint8Array, options: string) => {
+      const part = await hooks.decodeTextTableOnWorker(data, options);
+      (window as any).workerReads.push(part?.vertexCount ?? null);
+      return part;
+    });
+  });
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 30000 });
+  const sample = await page.evaluate(() => {
+    const data = (window as any).visualizer.spatialFiles[0];
+    const p: Float32Array = data.positionsArray;
+    const row = (i: number) => Array.from(p.subarray(i * 3, i * 3 + 3));
+    return { count: data.vertexCount, first: row(0), middle: row(12345), last: row(599_999) };
+  });
+  expect(await page.evaluate(() => (window as any).workerReads)).toEqual([rows]);
+  expect(sample).toEqual({
+    count: rows,
+    first: [0, -400.5, 0],
+    middle: [12345 * 0.25, (12345 % 977) - 400.5, 12345 % 13],
+    last: [599_999 * 0.25, (599_999 % 977) - 400.5, 599_999 % 13],
+  });
+});

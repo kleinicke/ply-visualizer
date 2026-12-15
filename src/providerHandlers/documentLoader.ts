@@ -1,5 +1,6 @@
 import { sendToWebview } from './webviewTransport';
 import { decodesInViewer } from '../../engine/src/fileHandler';
+import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
 import { isSceneModel } from '../../engine/src/models/modelFormats';
 import { sendSceneModel } from './sceneModels';
 import * as vscode from 'vscode';
@@ -293,6 +294,35 @@ export async function sendStreamedTextCloud(
   return true;
 }
 
+/**
+ * A 0-byte file is a failed copy or download. Each decoder answers it in its
+ * own words ("missing PLY magic", a range error), so it is reported here,
+ * before any of them runs, with the wording the standalone page uses.
+ */
+export async function reportEmptyFile(
+  webviewPanel: vscode.WebviewPanel,
+  uri: vscode.Uri
+): Promise<boolean> {
+  let size: number;
+  try {
+    size = (await vscode.workspace.fs.stat(uri)).size;
+  } catch {
+    // Unreadable files fail in the loader with their own reason.
+    return false;
+  }
+  if (size > 0) {
+    return false;
+  }
+  const fileName = path.basename(uri.fsPath);
+  sendToWebview(webviewPanel, {
+    type: 'loadingError',
+    fileName,
+    empty: true,
+    error: emptyFileMessage([fileName]),
+  });
+  return true;
+}
+
 /** Read a depth image and post its bytes for conversion in the webview. */
 export async function sendDepthImage(
   host: DocumentLoaderHost,
@@ -352,6 +382,9 @@ export async function loadDocumentContent(
   } = flags;
 
   try {
+    if (await reportEmptyFile(webviewPanel, documentUri)) {
+      return;
+    }
     if (decodesInViewer(documentUri.path)) {
       const data = await readFileFast(documentUri);
       await sendToWebview(webviewPanel, {
