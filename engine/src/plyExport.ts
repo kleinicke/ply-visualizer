@@ -198,6 +198,10 @@ export function generatePlyFileContent(
   return content;
 }
 
+function linearToSrgb(value: number): number {
+  return value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055;
+}
+
 /** The file's own 8-bit sRGB colours, one triple per exported vertex, if it has them. */
 function originalSrgbBytes(data: SpatialData, vertexCount: number): Uint8Array | null {
   if (!data.hasColors) {
@@ -332,8 +336,10 @@ function sceneModelPlyContent(root: THREE.Object3D, spatialData: SpatialData): s
       point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
       let line = `${float32Text(point.x)} ${float32Text(point.y)} ${float32Text(point.z)}`;
       if (hasColors) {
-        // getX/Y/Z return normalized integer colours in 0..1.
-        const channel = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+        // getX/Y/Z return normalized integer colours in 0..1. glTF vertex
+        // colours are linear and PLY colours sRGB, so they are encoded.
+        const channel = (value: number) =>
+          Math.round(linearToSrgb(Math.min(1, Math.max(0, value))) * 255);
         line += ` ${channel(colors.getX(i))} ${channel(colors.getY(i))} ${channel(colors.getZ(i))}`;
       }
       if (hasNormals) {
