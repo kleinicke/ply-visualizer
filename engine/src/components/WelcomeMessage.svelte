@@ -29,12 +29,13 @@
     <p>Load a point cloud file, mesh or depth image and convert it to a point cloud on the fly.</p>
     <p class="highlight">
       Just click the
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <strong id="welcome-add-cloud" class="clickable-text" onclick={onAddCloud}
-        >+ Add Point Cloud</strong
+      <button
+        type="button"
+        id="welcome-add-cloud"
+        class="clickable-text welcome-link-button"
+        onclick={onAddCloud}>+ Add Point Cloud</button
       >
-      button to select a file you want to visualize.
+      button to select a file you want to visualize, or drop files anywhere on this page.
     </p>
     <p class="privacy-note">
       <strong>Your files stay on your computer.</strong>
