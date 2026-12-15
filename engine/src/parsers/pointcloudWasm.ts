@@ -285,7 +285,11 @@ export interface RowsOutput {
   bbox: Float32Array;
 }
 
-export type ParallelRowParser = (data: Uint8Array, plan: RowPlan) => Promise<RowsOutput | null>;
+/** Parses rows elsewhere, from the bytes or from the user's file; null to parse here. */
+export type ParallelRowParser = (
+  data: Uint8Array | Blob,
+  plan: RowPlan
+) => Promise<RowsOutput | null>;
 
 let parallelRowParser: ParallelRowParser | null = null;
 
@@ -431,7 +435,39 @@ async function parseRowsInParallel(
   if (!plan || plan.start !== 0 || plan.expected !== 0) {
     return null;
   }
-  const rows = await parallelRowParser(data, plan);
+  return rowsResult(await parallelRowParser(data, plan));
+}
+
+/**
+ * A large header-less text cloud (XYZ and its variants, PTS) on the user's
+ * disk, parsed on the page's workers straight from the file, so the page
+ * never holds it: the layout and colour decisions come from its first 64 KiB,
+ * as they do for the bytes. Null - and the caller reads the bytes - when the
+ * rows cannot be planned from there or no worker path takes the file.
+ * Produces exactly what `parseXyzWasm` / `parsePtsWasm` give for its bytes.
+ */
+export async function parseTextRowsFromBlob(
+  blob: Blob,
+  format: string
+): Promise<WasmPointCloudResult | null> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.row_stream || !wasm.plan_rows || !parallelRowParser) {
+    return null;
+  }
+  // One byte past the sample, so the colour scan knows its last line may be
+  // cut, as it does reading the whole file.
+  const head = new Uint8Array(
+    await blob.slice(0, Math.min(blob.size, 64 * 1024 + 1)).arrayBuffer()
+  );
+  const colorMode = format === 'pts' ? '' : detectXyzColorMode(head, format);
+  const plan = planRows(wasm, head, format, colorMode);
+  if (!plan || plan.start !== 0 || plan.expected !== 0) {
+    return null;
+  }
+  return rowsResult(await parallelRowParser(blob, plan));
+}
+
+function rowsResult(rows: RowsOutput | null): WasmPointCloudResult | null {
   if (!rows) {
     return null;
   }

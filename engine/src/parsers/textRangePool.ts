@@ -270,11 +270,46 @@ function averageRowBytes(data: Uint8Array, start: number): number {
   return lines > 0 ? (last - start) / lines : 32;
 }
 
+/** Bytes per slice when the workers read a file themselves (`parseRowSlices`). */
+const FILE_SLICE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * First line start at or after `at` in `file`, as `lineStartFrom` finds it in
+ * memory, reading a window around `at` (widened until it holds a newline).
+ */
+async function fileLineStartFrom(file: Blob, at: number, start: number): Promise<number> {
+  if (at <= start) {
+    return start;
+  }
+  for (let window = 64 * 1024; ; window *= 4) {
+    if (at >= file.size) {
+      return file.size;
+    }
+    const bytes = new Uint8Array(await file.slice(at - 1, at - 1 + window).arrayBuffer());
+    const newline = bytes.indexOf(10);
+    if (newline >= 0) {
+      return at - 1 + newline + 1;
+    }
+    if (at - 1 + window >= file.size) {
+      return file.size;
+    }
+  }
+}
+
+/**
+ * The rows of a header-less text cloud parsed on the page's workers, in line
+ * slices, joined in file order. Given the bytes, one slice per worker, each a
+ * copy. Given the user's file, more slices than workers, which the workers
+ * take in turn and read from the file themselves, so the page never holds it.
+ */
 export const parseRowSlices: ParallelRowParser = async (
-  data: Uint8Array,
+  source: Uint8Array | Blob,
   plan: RowPlan
 ): Promise<RowsOutput | null> => {
-  const dataBytes = data.length - plan.start;
+  const file = source instanceof Uint8Array ? null : source;
+  const data = file ? null : (source as Uint8Array);
+  const length = file ? file.size : data!.length;
+  const dataBytes = length - plan.start;
   if (dataBytes < MIN_PARALLEL_BYTES) {
     return null;
   }
@@ -284,30 +319,63 @@ export const parseRowSlices: ParallelRowParser = async (
     return null;
   }
   try {
-    const count = Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
+    const count = file
+      ? Math.max(workers.length * 2, Math.ceil(dataBytes / FILE_SLICE_BYTES))
+      : Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
     const step = Math.ceil(dataBytes / count);
-    const rowBytes = averageRowBytes(data, plan.start);
+    const rowBytes = averageRowBytes(
+      data ?? new Uint8Array(await file!.slice(plan.start, plan.start + 64 * 1024).arrayBuffer()),
+      data ? plan.start : 0
+    );
     const cuts: number[] = [plan.start];
     for (let index = 1; index < count; index++) {
-      cuts.push(lineStartFrom(data, plan.start + index * step, plan.start));
+      const at = plan.start + index * step;
+      cuts.push(
+        file ? await fileLineStartFrom(file, at, plan.start) : lineStartFrom(data!, at, plan.start)
+      );
     }
-    cuts.push(data.length);
-    const replies = await Promise.all(
-      Array.from({ length: count }, (_, index) => {
+    cuts.push(length);
+    const request = (index: number) => {
+      const start = cuts[index];
+      const end = Math.max(start, cuts[index + 1]);
+      return {
+        type: 'parse' as const,
+        id: nextId++,
         // Copied: without shared memory a worker needs its own buffer, and
         // the slice's buffer is then transferred rather than cloned again.
-        const bytes = data.slice(cuts[index], Math.max(cuts[index], cuts[index + 1]));
-        return run(workers[index], {
-          type: 'parse',
-          id: nextId++,
-          bytes,
-          layout: plan.layout,
-          color: plan.color,
-          skipNonFinite: plan.skipNonFinite,
-          rowsHint: Math.ceil((bytes.length / Math.max(1, rowBytes)) * 1.1),
-        });
-      })
-    ).finally(releaseWhenIdle);
+        ...(file ? { file, start, end } : { bytes: data!.slice(start, end) }),
+        layout: plan.layout,
+        color: plan.color,
+        skipNonFinite: plan.skipNonFinite,
+        rowsHint: Math.ceil(((end - start) / Math.max(1, rowBytes)) * 1.1),
+      };
+    };
+    let replies: TextRangeReply[];
+    if (file) {
+      replies = new Array(count);
+      let next = 0;
+      await Promise.all(
+        workers.map(async worker => {
+          while (next < count) {
+            const index = next++;
+            replies[index] = await run(worker, request(index));
+            if (!replies[index].ok) {
+              next = count;
+            }
+          }
+        })
+      ).finally(releaseWhenIdle);
+      replies = replies.filter(Boolean);
+      // The workers read these bytes themselves; count them towards the
+      // pool's release as bytes handed over are.
+      bytesSinceStart += dataBytes;
+      // Counted only now, so the pool goes now rather than in 15 s.
+      releaseWhenIdle();
+    } else {
+      replies = await Promise.all(
+        Array.from({ length: count }, (_, index) => run(workers[index], request(index)))
+      ).finally(releaseWhenIdle);
+    }
     const failed = replies.find(reply => !reply.ok);
     if (failed) {
       throw new Error(failed.error ?? 'row slice failed');
@@ -452,6 +520,8 @@ export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, 
     // The workers read these bytes themselves; count them towards the pool's
     // release as bytes handed over are.
     bytesSinceStart += file.size;
+    // Counted only now, so the pool goes now rather than in 15 s.
+    releaseWhenIdle();
     console.log(
       `⏱️ PERF[ply/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${count.toLocaleString('en-US')} pts · read by the workers)`
     );
@@ -588,6 +658,8 @@ export const decodePcdFileOnWorkers: PcdFileDecoder = async (file, head, plan, r
   // The workers read these bytes themselves; count them towards the pool's
   // release as bytes handed over are.
   bytesSinceStart += file.size;
+  // Counted only now, so the pool goes now rather than in 15 s.
+  releaseWhenIdle();
   console.log(
     `⏱️ PERF[pcd/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${rows.toLocaleString('en-US')} rows · read by the workers)`
   );
@@ -914,6 +986,8 @@ export async function decodeLasOnWorkers(
       // The workers read these bytes themselves; count them towards the
       // pool's release as bytes handed over are.
       bytesSinceStart += fileLen;
+      // Counted only now, so the pool goes now rather than in 15 s.
+      releaseWhenIdle();
     }
     const cloud = assembly.finish();
     const { positions, vertexCount, scalarFields } = cloud;
@@ -1092,6 +1166,8 @@ export async function decodeE57OnWorkers(
     if (file) {
       // The workers read these bytes themselves; count them as handed over.
       bytesSinceStart += fileLen;
+      // Counted only now, so the pool goes now rather than in 15 s.
+      releaseWhenIdle();
     }
     const decodedAt = performance.now();
     // Jobs are in scan order and, within a scan, in record order.

@@ -23,8 +23,8 @@ import {
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
 import { PlyParser } from './parsers/plyParser';
-import { parsePcdFromBlob } from './parsers/pointcloudWasm';
-import { pcdSpatialData } from './formats/builtinFormats';
+import { parsePcdFromBlob, parseTextRowsFromBlob } from './parsers/pointcloudWasm';
+import { pcdSpatialData, textCloudSpatialData } from './formats/builtinFormats';
 import {
   buildSparseCloud,
   collectColmapModelFiles,
@@ -768,24 +768,41 @@ async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 /**
- * From this size a binary PLY or PCD point cloud is decoded straight from the
- * file. Smaller ones are read whole: the gain is too small to notice.
+ * Large files whose type the name alone decides and that need no companion
+ * file: read one at a time, just before each decode, so a drop of several
+ * holds one file's bytes at a time rather than all of them at once.
  */
-const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;
+const READ_WHEN_DECODED = /\.(stl|off|pcd|xyz|xyzn|xyzrgb|pts)$/i;
+const READ_WHEN_DECODED_MIN_BYTES = 16 * 1024 * 1024;
 
 /**
- * A binary PLY or PCD point cloud decoded from its file without the page
- * reading it whole (`PlyParser.parseFile`, `parsePcdFromBlob`); null for one
- * the decoders take only as bytes.
+ * From this size a binary PLY or PCD point cloud, or an XYZ or PTS text cloud,
+ * is decoded straight from the file. Smaller ones are read whole: the gain is too small to notice.
+ */
+const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;
+const STREAMED_CLOUD_FILE = /\.(ply|pcd|xyz|xyzn|xyzrgb|pts)$/i;
+
+/**
+ * A point cloud decoded from its file without the page reading it whole
+ * (`PlyParser.parseFile`, `parsePcdFromBlob`, `parseTextRowsFromBlob`); null
+ * for one the decoders take only as bytes.
  */
 async function decodeCloudFile(file: File): Promise<SpatialData | null> {
   const log = (message: string) => console.log(`⏱️ ${message}`);
   if (/\.ply$/i.test(file.name)) {
     return new PlyParser().parseFile(file, log);
   }
-  const parsed = await parsePcdFromBlob(file);
+  if (/\.pcd$/i.test(file.name)) {
+    const parsed = await parsePcdFromBlob(file);
+    return parsed
+      ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+      : null;
+  }
+  const variant = file.name.split('.').pop()!.toLowerCase();
+  log(`🔍 ${variant === 'pts' ? 'PTS' : 'XYZ'}: parsing ${variant} in Rust, read from the file...`);
+  const parsed = await parseTextRowsFromBlob(file, variant);
   return parsed
-    ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+    ? (textCloudSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
     : null;
 }
 
@@ -853,12 +870,12 @@ export async function handleBrowserFiles(
     if (unreadLidarFiles.length) {
       files = files.filter(file => !unreadLidarFiles.includes(file));
     }
-    // Large binary PLY and PCD point clouds are decoded straight from the
-    // file for the same reason; any other PLY or PCD is read below.
+    // Large PLY, PCD, XYZ and PTS point clouds are decoded straight from the
+    // file for the same reason, where their decoders can; the rest are read below.
     const streamedClouds: SpatialData[] = [];
     for (const file of files.filter(
       file =>
-        /\.(ply|pcd)$/i.test(file.name) &&
+        STREAMED_CLOUD_FILE.test(file.name) &&
         file.size >= STREAMED_CLOUD_BYTES &&
         !holdsFileBytes(file)
     )) {
@@ -888,16 +905,30 @@ export async function handleBrowserFiles(
         diskFiles.set(file.name, diskFiles.has(file.name) ? null : file);
       }
     }
+    const readWhenDecoded = files.filter(
+      file =>
+        READ_WHEN_DECODED.test(file.name) &&
+        file.size >= READ_WHEN_DECODED_MIN_BYTES &&
+        !holdsFileBytes(file)
+    );
+    // In the order picked, for the conventional decodes below.
+    const pickedOrder = new Map(files.map((file, index) => [file, index]));
     // Convert File objects to data format expected by shared function
     const fileData = await Promise.all(
-      files.map(async file => ({
-        name: file.name,
-        data: await readFileBytes(file),
-      }))
+      files
+        .filter(file => !readWhenDecoded.includes(file))
+        .map(async file => ({
+          name: file.name,
+          data: await readFileBytes(file),
+          file,
+        }))
     );
 
     // Sizes for the Info tab, read now: decode workers may take the bytes.
-    const sourceSizes = new Map(fileData.map(file => [file.name, file.data.byteLength]));
+    const sourceSizes = new Map([
+      ...fileData.map(file => [file.name, file.data.byteLength] as const),
+      ...readWhenDecoded.map(file => [file.name, file.size] as const),
+    ]);
 
     // Separate depth files and JSON files for special handling
     const depthFiles: typeof fileData = [];
@@ -988,32 +1019,58 @@ export async function handleBrowserFiles(
     }
 
     // Process conventional files using shared functionality
-    if (conventionalFiles.length > 0) {
-      // These bytes were read for this load alone, and a decoded mesh or
-      // cloud owns its own buffers: let a decode worker take them instead of
-      // a copy.
-      for (const file of conventionalFiles) {
-        if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
-          markConsumable(file.data);
-        }
+    const processOptions = {
+      timingCallback: (message: string) => {
+        console.log(`⏱️ ${message}`);
+      },
+      progressCallback: (current: number, total: number, fileName: string) => {
+        console.log(`📁 Processing ${fileName} (${current}/${total})`);
+      },
+      errorCallback: (error: FileError) => {
+        console.error(`❌ Error processing ${error.fileName}:`, error.error);
+        host.showError(error.error);
+      },
+    };
+    // These bytes were read for this load alone, and a decoded mesh or
+    // cloud owns its own buffers: let a decode worker take them instead of
+    // a copy.
+    const consumable = (file: { name: string; data: Uint8Array }) => {
+      if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
+        markConsumable(file.data);
       }
-      const parseResults = await processFiles(conventionalFiles, {
-        timingCallback: (message: string) => {
-          console.log(`⏱️ ${message}`);
-        },
-        progressCallback: (current: number, total: number, fileName: string) => {
-          console.log(`📁 Processing ${fileName} (${current}/${total})`);
-        },
-        errorCallback: (error: FileError) => {
-          console.error(`❌ Error processing ${error.fileName}:`, error.error);
-          host.showError(error.error);
-        },
-      });
-
-      // Convert parse results to SpatialData format
-      parseResults.forEach(result => {
-        spatialDataArray.push(result.data as SpatialData);
-      });
+      return file;
+    };
+    if (readWhenDecoded.length === 0) {
+      if (conventionalFiles.length > 0) {
+        conventionalFiles.forEach(consumable);
+        const parseResults = await processFiles(conventionalFiles, processOptions);
+        // Convert parse results to SpatialData format
+        parseResults.forEach(result => {
+          spatialDataArray.push(result.data as SpatialData);
+        });
+      }
+    } else {
+      // One file at a time, in the order picked: a file read only now is
+      // let go once decoded, before the next is read.
+      const queue = [
+        ...conventionalFiles.map(entry => ({ file: entry.file, entry })),
+        ...readWhenDecoded.map(file => ({ file, entry: undefined })),
+      ].sort((a, b) => (pickedOrder.get(a.file) ?? 0) - (pickedOrder.get(b.file) ?? 0));
+      for (const item of queue) {
+        let entry = item.entry;
+        if (!entry) {
+          try {
+            entry = { name: item.file.name, data: await readFileBytes(item.file), file: item.file };
+          } catch (error) {
+            host.showError(`Failed to load ${item.file.name}: ${errorText(error)}`);
+            continue;
+          }
+        }
+        const parseResults = await processFiles([consumable(entry)], processOptions);
+        parseResults.forEach(result => {
+          spatialDataArray.push(result.data as SpatialData);
+        });
+      }
     }
 
     // Handle depth files using the unified flow
