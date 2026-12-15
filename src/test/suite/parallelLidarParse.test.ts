@@ -54,6 +54,52 @@ suite('Parallel LAS decode', function () {
     assert.deepStrictEqual(expected.gpsTime, [0, 1]);
   });
 
+  test('a first GPS time beyond the small plan window still matches the whole file', async () => {
+    // LAS 1.2, point format 1, 60,000 records of 28 bytes: the first 45,000
+    // (1.2 MB) have no finite GPS time, so the plan's first, one-megabyte
+    // window finds none and the plan is made again from the full one.
+    const n = 60_000;
+    const headerSize = 227;
+    const recordLength = 28;
+    const bytes = new Uint8Array(headerSize + n * recordLength);
+    const view = new DataView(bytes.buffer);
+    bytes.set([76, 65, 83, 70], 0); // LASF
+    view.setUint8(24, 1);
+    view.setUint8(25, 2);
+    view.setUint16(94, headerSize, true);
+    view.setUint32(96, headerSize, true);
+    view.setUint8(104, 1);
+    view.setUint16(105, recordLength, true);
+    view.setUint32(107, n, true);
+    view.setUint32(111, n, true);
+    const offset = [312000, 5810000, 20];
+    [0.01, 0.01, 0.01, ...offset].forEach((v, i) => view.setFloat64(131 + i * 8, v, true));
+    for (let i = 0; i < n; i++) {
+      const o = headerSize + i * recordLength;
+      view.setInt32(o, (i % 300) * 25, true);
+      view.setInt32(o + 4, Math.floor(i / 300) * 25, true);
+      view.setInt32(o + 8, i % 977, true);
+      view.setUint16(o + 12, i % 4096, true);
+      view.setUint8(o + 14, 0x09);
+      view.setFloat64(o + 20, i < 45_000 ? Number.NaN : 400000 + i * 0.002, true);
+    }
+    [75, 0, 50, 0, 10, 0].forEach((v, i) => view.setFloat64(179 + i * 8, offset[i >> 1] + v, true));
+
+    const wasm = (await loadRegistrationWasm()) as any;
+    const scan = wasm.parse_las(bytes, 'late-gps.las').take_scan(0);
+    const expected = {
+      positions: scan.take_positions() as Float32Array,
+      gpsTime: scan.take_gps_time() as Float32Array,
+      metadata: JSON.parse(scan.metadata_json),
+    };
+    const parsed = await parallelParseLas(bytes, 'late-gps.las', { workers: 2, minPoints: 0 });
+    assert.ok(parsed, 'the parallel decoder accepted the file');
+    assert.strictEqual(parsed.metadata.gpsTimeOffset, 400000 + 45_000 * 0.002);
+    assert.deepStrictEqual(parsed.positionsArray, expected.positions);
+    assert.deepStrictEqual(Float32Array.from(parsed.scalarFields.gpsTime), expected.gpsTime);
+    assert.deepStrictEqual(parsed.metadata, expected.metadata);
+  });
+
   test('a chunked LAZ joins from many ranges exactly as the whole file decodes', async () => {
     // Three compressed chunks, 16-bit colours, GPS times: 120,000 points.
     const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar/chunks.laz');
