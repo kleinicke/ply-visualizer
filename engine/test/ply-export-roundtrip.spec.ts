@@ -125,13 +125,11 @@ test.describe('PLY export round trip', () => {
         root.matrix.copy(saved);
         root.matrixAutoUpdate = autoUpdate;
         root.matrixWorldNeedsUpdate = true;
-        return { typescript, rust, calls, sceneModel: !!data.sceneModel };
+        return { typescript, rust, calls };
       });
       expect(paths.rust, 'the Rust PLY writer loads').not.toBeNull();
       expect(paths.rust === paths.typescript, 'Rust and TypeScript PLY text match').toBe(true);
-      // Scene models merge their child meshes in TypeScript; every other
-      // file's vertex lines come from Rust.
-      expect(paths.calls > 0, 'the Rust writer printed the vertices').toBe(!paths.sceneModel);
+      expect(paths.calls > 0, 'the Rust writer printed the vertices').toBe(true);
 
       const [header, body = ''] = ply.split('end_header\n');
       const vertexCount = Number(/^element vertex (\d+)$/m.exec(header)?.[1]);
@@ -298,9 +296,12 @@ test('glTF vertex colours are saved as sRGB', async ({ page }) => {
     mimeType: 'model/gltf+json',
     buffer: Buffer.from(JSON.stringify(gltf)),
   });
-  const body: string = await page.evaluate(() => {
+  const body: string = await page.evaluate(async () => {
     const viewer = (window as any).visualizer;
-    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0).split('end_header\n')[1];
+    const writer = await viewer.plyTextWriter();
+    return viewer
+      .generatePlyFileContent(viewer.spatialFiles[0], 0, writer)
+      .split('end_header\n')[1];
   });
   const colours = body
     .split('\n')
