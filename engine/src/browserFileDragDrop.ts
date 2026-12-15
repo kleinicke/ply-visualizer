@@ -778,12 +778,16 @@ export async function handleBrowserFiles(
       return;
     }
     const modelFiles = files.filter(file => isSceneModel(file.name));
+    // Buffers and textures a model actually read. Other .bin, image or .mtl
+    // files in the same selection (a KITTI scan, a depth PNG) still open.
+    const consumed = new Set<File>();
     for (const file of modelFiles) {
       try {
         const model = await loadSceneModel({
           bytes: await readFileBytes(file),
           fileName: file.name,
           files,
+          consumed,
           readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
         });
         await host.displayFiles([model]);
@@ -795,7 +799,9 @@ export async function handleBrowserFiles(
       }
     }
     if (modelFiles.length) {
-      files = files.filter(file => !isSceneModel(file.name) && !isModelCompanion(file.name));
+      files = files.filter(
+        file => !isSceneModel(file.name) && !(isModelCompanion(file.name) && consumed.has(file))
+      );
       if (!files.length) {
         return;
       }
