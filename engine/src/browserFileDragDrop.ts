@@ -827,6 +827,14 @@ export async function handleBrowserFiles(
     if (unreadLidarFiles.length) {
       files = files.filter(file => !unreadLidarFiles.includes(file));
     }
+    // Files read from the user's disk, by name, so splat mode can read one
+    // again on demand instead of holding its bytes (see `splatSource`).
+    const diskFiles = new Map<string, File | null>();
+    for (const file of files) {
+      if (!holdsFileBytes(file)) {
+        diskFiles.set(file.name, diskFiles.has(file.name) ? null : file);
+      }
+    }
     // Convert File objects to data format expected by shared function
     const fileData = await Promise.all(
       files.map(async file => ({
@@ -1062,6 +1070,13 @@ export async function handleBrowserFiles(
           spatialDataArray.filter(other => other.fileName === data.fileName).length === 1
         ) {
           data.fileSizeInBytes = size;
+        }
+        // A 3DGS PLY or a splat container kept its whole file for splat mode;
+        // the file on disk serves as well and costs no memory (a 1M-splat
+        // container held 30 MB, a 1M-splat PLY about 250 MB).
+        const file = data.fileName ? diskFiles.get(data.fileName) : undefined;
+        if (file && data.splatSource?.bytes) {
+          data.splatSource = { blob: file };
         }
       }
       await host.displayFiles(spatialDataArray);

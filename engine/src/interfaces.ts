@@ -80,9 +80,10 @@ export interface SpatialData {
   /**
    * Where splat mode can re-read the full original PLY (Spark needs header +
    * all SH/scale/rot properties, which point-cloud parsing drops). A webview
-   * URI in VS Code; retained bytes on the standalone page.
+   * URI in VS Code; on the standalone page the picked or dropped file itself
+   * (read again from disk on demand), else retained bytes.
    */
-  splatSource?: { url?: string; bytes?: Uint8Array };
+  splatSource?: { url?: string; bytes?: Uint8Array; blob?: Blob };
   fileName?: string;
   shortPath?: string; // parent/grandparent/filename for tooltip display
   fileIndex?: number;

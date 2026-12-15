@@ -302,8 +302,16 @@ export class EDLPass extends Pass {
     _readBuffer: THREE.WebGLRenderTarget
     /*, deltaTime?: number, maskActive?: boolean */
   ): void {
-    // Scope the convention to EDL's existing draws. Picking, WebGPU visibility,
-    // and subsequent direct renders must see the original camera projection.
+    this.asScene(renderer, () => this.renderEDL(renderer, writeBuffer));
+  }
+
+  /**
+   * Run `draw` under the depth convention EDL draws the scene with. Programs
+   * are keyed on it, so a precompile for `sceneRenderTarget` must run here too.
+   * Scoped to EDL's draws: picking, WebGPU visibility and later direct renders
+   * must see the original camera projection.
+   */
+  asScene(renderer: THREE.WebGLRenderer, draw: () => void): void {
     const reverse = renderer.extensions.has('EXT_clip_control');
     const camera = this.camera as THREE.PerspectiveCamera & { _reversedDepth: boolean };
     const previousCameraDepth = camera.reversedDepth;
@@ -317,7 +325,7 @@ export class EDLPass extends Pass {
         camera._reversedDepth = reverse;
         camera.updateProjectionMatrix();
       }
-      this.renderEDL(renderer, writeBuffer);
+      draw();
     } finally {
       if (camera.reversedDepth !== previousCameraDepth) {
         camera._reversedDepth = previousCameraDepth;

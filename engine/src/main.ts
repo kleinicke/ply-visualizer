@@ -1560,11 +1560,7 @@ export class PointCloudVisualizer {
   private precompileWhenIdle(): void {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
-        axesFeature.precompileAxes(
-          this.webglRenderer,
-          this,
-          this.edlPass?.sceneRenderTarget ?? null
-        );
+        axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
       }
     };
     if (typeof requestIdleCallback === 'function') {
