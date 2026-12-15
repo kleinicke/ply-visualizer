@@ -952,12 +952,12 @@ fn decode_e57_scan<T: std::io::Read + std::io::Seek>(
         for point in points {
             let record = match point {
                 Ok(point) => point,
+                // The crate's iterator does not advance past a failed read:
+                // it returns the same error again on every call, so going on
+                // spun forever on a damaged packet header.
                 Err(error) => {
-                    invalid += 1;
-                    if errors.len() < 20 {
-                        errors.push(format!("scan {} record error: {error}", scan_index + 1));
-                    }
-                    continue;
+                    errors.push(format!("scan {} record error: {error}", scan_index + 1));
+                    break;
                 }
             };
             let e57::CartesianCoordinate::Valid {
@@ -1868,6 +1868,33 @@ mod tests {
                 assert!(assert_split_e57_decode_matches_whole(&fixture, parts));
             }
         }
+    }
+
+    /// A damaged packet header with valid page checksums: the crate's point
+    /// iterator repeats its error forever, so the scan stops at the first one.
+    #[test]
+    fn damaged_e57_packet_headers_do_not_spin() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../engine/test/fixtures/lidar/multi-scan.e57"
+        );
+        let mut bytes = std::fs::read(path).expect("fixture");
+        // Packet length and bytestream count of the second scan's data packet.
+        assert_eq!(bytes[166..170], [0x33, 0x00, 0x07, 0x00]);
+        bytes[166..170].copy_from_slice(&[0x20, 0x28, 0x3a, 0x23]);
+        for page in bytes.chunks_mut(1024) {
+            let (data, checksum) = page.split_at_mut(1020);
+            checksum.copy_from_slice(&crc32c::crc32c(data).to_be_bytes());
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = parse_e57(&bytes, "damaged.e57").map(|_| ());
+            send.send(result.is_ok()).ok();
+        });
+        let decoded = receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("parse_e57 returned");
+        assert!(decoded);
     }
 
     #[test]
