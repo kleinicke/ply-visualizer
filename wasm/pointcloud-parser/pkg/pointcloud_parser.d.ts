@@ -261,6 +261,51 @@ export class ObjStream {
 }
 
 /**
+ * The ranges of a text OFF joined, in file order, into the [`parse_off`]
+ * mesh. Made by [`off_merge`].
+ */
+export class OffMerge {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next range's buffers, as [`OffPart`] gave them.
+     *
+     * # Errors
+     * When `comments_json` is not a JSON list of strings.
+     */
+    add_part(positions: Float32Array | number[], normals: Float32Array | number[], color_tokens: Float64Array | number[], indices: Uint32Array | number[], triangle_colors: Float64Array | number[], flags: number, comments_json: string): void;
+    /**
+     * The joined mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     */
+    finish(): MeshResult;
+}
+
+/**
+ * One range of a text OFF ([`off_parse_range`]), for [`OffMerge`]. Vertex
+ * and face colours are kept as written, since their scale is decided over
+ * the whole file.
+ */
+export class OffPart {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_color_tokens(): Float64Array;
+    take_indices(): Uint32Array;
+    take_normals(): Float32Array;
+    take_positions(): Float32Array;
+    take_triangle_colors(): Float64Array;
+    /**
+     * Comments the range read (only rows near the header keep them), as JSON.
+     */
+    readonly comments_json: string;
+    readonly flags: number;
+}
+
+/**
  * A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
  * of the whole file in WebAssembly memory. Made by [`off_stream`].
  */
@@ -906,10 +951,42 @@ export function npy_layout(header: Uint8Array | number[], total_len: number): st
 export function npy_read(data: Uint8Array | number[], name: string): NpyArrayResult;
 
 /**
+ * The rows (lines with data, not only whitespace or a comment) in `range`,
+ * which starts at a line start and ends at one or at the end of the file.
+ */
+export function off_count_rows(range: Uint8Array | number[]): number;
+
+/**
+ * A join for the text OFF of `total_len` bytes whose header is `head`.
+ *
+ * # Errors
+ * When `head` is not a complete OFF header.
+ */
+export function off_merge(head: Uint8Array | number[], total_len: number): OffMerge;
+
+/**
+ * Rows `[first_row, first_row + rows)` of a text OFF's body, parsed on
+ * their own: `head` is the file before its first row and `range` holds
+ * exactly those rows (blank and comment lines included).
+ *
+ * # Errors
+ * When a row is malformed, as [`parse_off`] would at that line.
+ */
+export function off_parse_range(head: Uint8Array | number[], range: Uint8Array | number[], first_row: number, rows: number): OffPart;
+
+/**
  * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
  * or None for Geomview's binary form, which [`parse_off`] reads whole.
  */
 export function off_stream(head: Uint8Array | number[], total_len: number): OffStream | undefined;
+
+/**
+ * Where the rows of a text OFF start: the byte after the line that completes
+ * its header (keyword and counts), when `head` - the file's first bytes -
+ * holds that line. -1 for a binary OFF, a malformed header or a header that
+ * does not end inside `head`.
+ */
+export function off_text_plan(head: Uint8Array | number[]): number;
 
 /**
  * Parse an ASCII PLY: read the header to learn the vertex count + property

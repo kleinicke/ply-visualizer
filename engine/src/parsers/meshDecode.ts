@@ -182,6 +182,11 @@ export interface MeshWasm {
   stl_part_stream?(head: Uint8Array, facets: number): RawStlStream;
   stl_merge?(head: Uint8Array, facets: number, vertices: number): RawStlMerge;
   parse_off(data: Uint8Array): RawMeshResult;
+  /** A text OFF in row ranges (see `parseOffRange`). Absent from older builds. */
+  off_text_plan?(head: Uint8Array): number;
+  off_count_rows?(range: Uint8Array): number;
+  off_parse_range?(head: Uint8Array, range: Uint8Array, firstRow: number, rows: number): RawOffPart;
+  off_merge?(head: Uint8Array, totalLength: number): RawOffMerge;
   parse_obj(data: Uint8Array): RawObjResult;
   parse_gltf(data: Uint8Array): RawMeshResult;
 }
@@ -237,11 +242,15 @@ function decodeMeshUnwrapped<K extends MeshKind>(
   if (kind === 'stl') {
     return stlMesh(mesh, metadata) as DecodedMesh<K>;
   }
+  return offMesh(mesh, metadata) as DecodedMesh<K>;
+}
+
+function offMesh(mesh: WasmMesh, metadata: Record<string, unknown>): OffMesh {
   return {
     ...mesh,
-    offVariant: metadata.variant,
+    offVariant: metadata.variant as string,
     comments: (metadata.comments as string[]) ?? [],
-  } as DecodedMesh<K>;
+  };
 }
 
 function stlMesh(mesh: WasmMesh, metadata: Record<string, unknown>): StlMesh {
@@ -447,6 +456,129 @@ export function openStlMerge(
     finish: () => stlMeshOf(merge.finish()),
     free: () => merge.free?.(),
   };
+}
+
+/* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
+/** `OffPart`: one row range of a text OFF, parsed on its own. */
+export interface RawOffPart {
+  flags: number;
+  comments_json: string;
+  take_positions(): Float32Array;
+  take_normals(): Float32Array;
+  take_color_tokens(): Float64Array;
+  take_indices(): Uint32Array;
+  take_triangle_colors(): Float64Array;
+  free?(): void;
+}
+
+/** `OffMerge`: the row ranges of a text OFF joined in file order. */
+export interface RawOffMerge {
+  add_part(
+    positions: Float32Array,
+    normals: Float32Array,
+    colorTokens: Float64Array,
+    indices: Uint32Array,
+    triangleColors: Float64Array,
+    flags: number,
+    commentsJson: string
+  ): void;
+  finish(): RawMeshResult;
+  free?(): void;
+}
+/* eslint-enable @typescript-eslint/naming-convention */
+
+/**
+ * One row range of a text OFF (`off_parse_range` in mesh.rs). Colours are the
+ * tokens as written: their scale is decided over the whole file at the join.
+ */
+export interface OffPart {
+  positions: Float32Array;
+  normals: Float32Array;
+  colorTokens: Float64Array;
+  indices: Uint32Array;
+  triangleColors: Float64Array;
+  flags: number;
+  commentsJson: string;
+}
+
+/** The rows of a text OFF range that starts and ends at line starts. */
+export function countOffRows(wasm: MeshWasm, range: Uint8Array): number {
+  return wasm.off_count_rows!(range);
+}
+
+/**
+ * Rows `[firstRow, firstRow + rows)` of a text OFF parsed on their own.
+ * `head` is the file before its first row (`off_text_plan`), `range` exactly
+ * those rows' lines. Throws with the parser's message on a malformed row.
+ */
+export function parseOffRange(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  range: Uint8Array,
+  firstRow: number,
+  rows: number
+): OffPart {
+  let raw: RawOffPart;
+  try {
+    raw = wasm.off_parse_range!(head, range, firstRow, rows);
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  const part = {
+    positions: raw.take_positions(),
+    normals: raw.take_normals(),
+    colorTokens: raw.take_color_tokens(),
+    indices: raw.take_indices(),
+    triangleColors: raw.take_triangle_colors(),
+    flags: raw.flags,
+    commentsJson: raw.comments_json,
+  };
+  raw.free?.();
+  return part;
+}
+
+/**
+ * The row ranges of a text OFF, in file order, joined into exactly the mesh
+ * `parse_off` makes of the whole file. `head` is the file before its first
+ * row and `totalLength` the file's size.
+ */
+export function mergeOffParts(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  totalLength: number,
+  parts: OffPart[]
+): OffMesh {
+  let merge: RawOffMerge;
+  try {
+    merge = wasm.off_merge!(head, totalLength);
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  try {
+    for (const part of parts) {
+      merge.add_part(
+        part.positions,
+        part.normals,
+        part.colorTokens,
+        part.indices,
+        part.triangleColors,
+        part.flags,
+        part.commentsJson
+      );
+    }
+  } catch (error) {
+    merge.free?.();
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  let raw: RawMeshResult;
+  try {
+    // `finish` consumes the merge.
+    raw = merge.finish();
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  const { metadata, ...mesh } = marshalMesh(raw);
+  return offMesh(mesh, metadata);
 }
 
 /** `streamBinaryStl` for OBJ: the same result as `parse_obj`, a piece at a time. */

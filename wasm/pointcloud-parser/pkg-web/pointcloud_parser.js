@@ -1187,6 +1187,181 @@ export class ObjStream {
 if (Symbol.dispose) ObjStream.prototype[Symbol.dispose] = ObjStream.prototype.free;
 
 /**
+ * The ranges of a text OFF joined, in file order, into the [`parse_off`]
+ * mesh. Made by [`off_merge`].
+ */
+export class OffMerge {
+    static __wrap(ptr) {
+        const obj = Object.create(OffMerge.prototype);
+        obj.__wbg_ptr = ptr;
+        OffMergeFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OffMergeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_offmerge_free(ptr, 0);
+    }
+    /**
+     * The next range's buffers, as [`OffPart`] gave them.
+     *
+     * # Errors
+     * When `comments_json` is not a JSON list of strings.
+     * @param {Float32Array | number[]} positions
+     * @param {Float32Array | number[]} normals
+     * @param {Float64Array | number[]} color_tokens
+     * @param {Uint32Array | number[]} indices
+     * @param {Float64Array | number[]} triangle_colors
+     * @param {number} flags
+     * @param {string} comments_json
+     */
+    add_part(positions, normals, color_tokens, indices, triangle_colors, flags, comments_json) {
+        const val7 = +flags;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArrayF64ToWasm0(color_tokens, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArrayF64ToWasm0(triangle_colors, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+            ptr5 = passStringToWasm0(comments_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len5 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 8, 8); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.offmerge_add_part(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val7, ptr5, len5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * The joined mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     * @returns {MeshResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.offmerge_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return MeshResult.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) OffMerge.prototype[Symbol.dispose] = OffMerge.prototype.free;
+
+/**
+ * One range of a text OFF ([`off_parse_range`]), for [`OffMerge`]. Vertex
+ * and face colours are kept as written, since their scale is decided over
+ * the whole file.
+ */
+export class OffPart {
+    static __wrap(ptr) {
+        const obj = Object.create(OffPart.prototype);
+        obj.__wbg_ptr = ptr;
+        OffPartFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OffPartFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_offpart_free(ptr, 0);
+    }
+    /**
+     * Comments the range read (only rows near the header keep them), as JSON.
+     * @returns {string}
+     */
+    get comments_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.offpart_comments_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get flags() {
+        const ret = wasm.offpart_flags(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    take_color_tokens() {
+        const ret = wasm.offpart_take_color_tokens(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    take_indices() {
+        const ret = wasm.offpart_take_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_normals() {
+        const ret = wasm.offpart_take_normals(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_positions() {
+        const ret = wasm.offpart_take_positions(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    take_triangle_colors() {
+        const ret = wasm.offpart_take_triangle_colors(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+}
+if (Symbol.dispose) OffPart.prototype[Symbol.dispose] = OffPart.prototype.free;
+
+/**
  * A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
  * of the whole file in WebAssembly memory. Made by [`off_stream`].
  */
@@ -3560,6 +3735,73 @@ export function npy_read(data, name) {
 }
 
 /**
+ * The rows (lines with data, not only whitespace or a comment) in `range`,
+ * which starts at a line start and ends at one or at the end of the file.
+ * @param {Uint8Array | number[]} range
+ * @returns {number}
+ */
+export function off_count_rows(range) {
+    const ptr0 = passArray8ToWasm0(range, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_count_rows(ptr0, len0);
+    return ret >>> 0;
+}
+
+/**
+ * A join for the text OFF of `total_len` bytes whose header is `head`.
+ *
+ * # Errors
+ * When `head` is not a complete OFF header.
+ * @param {Uint8Array | number[]} head
+ * @param {number} total_len
+ * @returns {OffMerge}
+ */
+export function off_merge(head, total_len) {
+    const val2 = +total_len;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_merge(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return OffMerge.__wrap(ret[0]);
+}
+
+/**
+ * Rows `[first_row, first_row + rows)` of a text OFF's body, parsed on
+ * their own: `head` is the file before its first row and `range` holds
+ * exactly those rows (blank and comment lines included).
+ *
+ * # Errors
+ * When a row is malformed, as [`parse_off`] would at that line.
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} range
+ * @param {number} first_row
+ * @param {number} rows
+ * @returns {OffPart}
+ */
+export function off_parse_range(head, range, first_row, rows) {
+    const val3 = +first_row;
+    const val4 = +rows;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(range, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.off_parse_range(ptr0, len0, ptr1, len1, val3, val4);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return OffPart.__wrap(ret[0]);
+}
+
+/**
  * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
  * or None for Geomview's binary form, which [`parse_off`] reads whole.
  * @param {Uint8Array | number[]} head
@@ -3572,6 +3814,21 @@ export function off_stream(head, total_len) {
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.off_stream(ptr0, len0, val2);
     return ret === 0 ? undefined : OffStream.__wrap(ret);
+}
+
+/**
+ * Where the rows of a text OFF start: the byte after the line that completes
+ * its header (keyword and counts), when `head` - the file's first bytes -
+ * holds that line. -1 for a binary OFF, a malformed header or a header that
+ * does not end inside `head`.
+ * @param {Uint8Array | number[]} head
+ * @returns {number}
+ */
+export function off_text_plan(head) {
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_text_plan(ptr0, len0);
+    return ret;
 }
 
 /**
@@ -4718,6 +4975,12 @@ const ObjResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const ObjStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_objstream_free(ptr, 1));
+const OffMergeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_offmerge_free(ptr, 1));
+const OffPartFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_offpart_free(ptr, 1));
 const OffStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_offstream_free(ptr, 1));

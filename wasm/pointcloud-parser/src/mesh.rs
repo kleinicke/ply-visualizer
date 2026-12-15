@@ -1145,6 +1145,17 @@ enum OffPhase {
     Body,
 }
 
+/// A text OFF line split into its data and its `#` comment (if any), both
+/// trimmed. A line whose data is empty is not a row.
+#[inline]
+fn off_line_parts(line: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let line = line.trim_ascii();
+    match line.iter().position(|&b| b == b'#') {
+        Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
+        None => (line, None),
+    }
+}
+
 /// A text OFF, a data line at a time, so the whole file and a list of its
 /// lines never need to sit in WebAssembly memory together with the mesh.
 struct OffText {
@@ -1202,14 +1213,7 @@ impl OffText {
     /// line (Geomview allows them anywhere); those before the counts are kept
     /// for the metadata panel.
     fn line(&mut self, line: &[u8]) -> Result<(), String> {
-        let line = line.trim_ascii();
-        if line.is_empty() {
-            return Ok(());
-        }
-        let (content, comment) = match line.iter().position(|&b| b == b'#') {
-            Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
-            None => (line, None),
-        };
+        let (content, comment) = off_line_parts(line);
         if let Some(comment) = comment.filter(|_| self.seen < 2) {
             self.comments
                 .push(String::from_utf8_lossy(comment).trim().to_string());
@@ -1681,6 +1685,293 @@ impl OffStream {
         let last = std::mem::take(&mut self.partial);
         self.text.line(&last)?;
         self.text.finish()
+    }
+}
+
+// A large text OFF on several threads.
+//
+// Every row after the counts is independent once its row number is known:
+// rows below the vertex count are vertices, the next ones faces. So the file
+// is cut at line starts, each range's rows are counted ([`off_count_rows`]),
+// and with those counts every range is parsed on its own
+// ([`off_parse_range`]) - the same `OffText` row code, started at its first
+// row - and the ranges are joined in file order ([`OffMerge`]). Face indices
+// are already global and colours are decided only once everything is seen,
+// so the join is a concatenation followed by the sequential parser's own
+// `finish`. The result is the [`parse_off`] mesh, buffer for buffer.
+//
+// A range that fails is not reported: the caller decodes the whole file
+// sequentially instead, which gives the error with its line number.
+
+/// Where the rows of a text OFF start: the byte after the line that completes
+/// its header (keyword and counts), when `head` - the file's first bytes -
+/// holds that line. -1 for a binary OFF, a malformed header or a header that
+/// does not end inside `head`.
+#[wasm_bindgen]
+#[must_use]
+pub fn off_text_plan(head: &[u8]) -> f64 {
+    if off_binary_header(head).is_some() {
+        return -1.0;
+    }
+    let mut text = OffText::new(0);
+    let mut at = 0usize;
+    while let Some(end) = head[at..].iter().position(|&b| b == b'\n') {
+        if text.line(&head[at..at + end]).is_err() {
+            return -1.0;
+        }
+        at += end + 1;
+        if matches!(text.phase, OffPhase::Body) {
+            return at as f64;
+        }
+    }
+    -1.0
+}
+
+/// The rows (lines with data, not only whitespace or a comment) in `range`,
+/// which starts at a line start and ends at one or at the end of the file.
+#[wasm_bindgen]
+#[must_use]
+pub fn off_count_rows(range: &[u8]) -> u32 {
+    range
+        .split(|&b| b == b'\n')
+        .filter(|line| !off_line_parts(line).0.is_empty())
+        .count() as u32
+}
+
+impl OffText {
+    /// A parser past the header `head` (the file's bytes before the first
+    /// row, from [`off_text_plan`]), positioned at body row `first_row`.
+    /// Buffers are sized for `rows` rows from there.
+    fn at_row(head: &[u8], first_row: usize, rows: usize) -> Result<OffText, String> {
+        let mut text = OffText::new(0);
+        for line in head.split(|&b| b == b'\n') {
+            text.line(line)?;
+        }
+        let Some(header) = text.header.as_ref() else {
+            return Err("OFF range: the header is incomplete".into());
+        };
+        let (vertices, faces) = (header.vertex_count, header.face_count);
+        let vertex_rows = vertices.saturating_sub(first_row).min(rows);
+        let face_rows = (first_row + rows)
+            .min(vertices + faces)
+            .saturating_sub(first_row.max(vertices));
+        let mesh = &mut text.mesh;
+        mesh.positions = Vec::with_capacity(vertex_rows * 3);
+        if mesh.has_normals {
+            mesh.normals = Vec::with_capacity(vertex_rows * 3);
+        }
+        if mesh.has_colors {
+            text.color_tokens.reserve_exact(vertex_rows * 3);
+        }
+        // At least one triangle per face; polygons grow it.
+        mesh.indices = Vec::with_capacity(face_rows * 3);
+        text.seen += first_row;
+        text.vertices_read = first_row.min(vertices);
+        text.faces_read = first_row - text.vertices_read;
+        Ok(text)
+    }
+}
+
+/// Rows `[first_row, first_row + rows)` of a text OFF's body, parsed on
+/// their own: `head` is the file before its first row and `range` holds
+/// exactly those rows (blank and comment lines included).
+///
+/// # Errors
+/// When a row is malformed, as [`parse_off`] would at that line.
+#[wasm_bindgen]
+pub fn off_parse_range(
+    head: &[u8],
+    range: &[u8],
+    first_row: u32,
+    rows: u32,
+) -> Result<OffPart, JsValue> {
+    off_parse_range_native(head, range, first_row as usize, rows as usize)
+        .map_err(|message| JsValue::from_str(&message))
+}
+
+fn off_parse_range_native(
+    head: &[u8],
+    range: &[u8],
+    first_row: usize,
+    rows: usize,
+) -> Result<OffPart, String> {
+    let mut text = OffText::at_row(head, first_row, rows)?;
+    // Only a range starting at the first rows can add to the header's comments.
+    let head_comments = text.comments.len();
+    for line in range.split(|&b| b == b'\n') {
+        text.line(line)?;
+    }
+    let mut flags = 0u8;
+    if text.fractional_colors {
+        flags |= OFF_FRACTIONAL_COLORS;
+    }
+    if text.every_face_colored {
+        flags |= OFF_EVERY_FACE_COLORED;
+    }
+    if text.fractional_face_colors {
+        flags |= OFF_FRACTIONAL_FACE_COLORS;
+    }
+    Ok(OffPart {
+        positions: text.mesh.positions,
+        normals: text.mesh.normals,
+        color_tokens: text.color_tokens,
+        indices: text.mesh.indices,
+        triangle_colors: text.triangle_colors.into_iter().flatten().collect(),
+        flags,
+        comments: text.comments.split_off(head_comments),
+    })
+}
+
+const OFF_FRACTIONAL_COLORS: u8 = 1;
+const OFF_EVERY_FACE_COLORED: u8 = 2;
+const OFF_FRACTIONAL_FACE_COLORS: u8 = 4;
+
+/// One range of a text OFF ([`off_parse_range`]), for [`OffMerge`]. Vertex
+/// and face colours are kept as written, since their scale is decided over
+/// the whole file.
+#[wasm_bindgen]
+pub struct OffPart {
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    color_tokens: Vec<f64>,
+    indices: Vec<u32>,
+    triangle_colors: Vec<f64>,
+    flags: u8,
+    comments: Vec<String>,
+}
+
+#[wasm_bindgen]
+impl OffPart {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn flags(&self) -> u8 {
+        self.flags
+    }
+    /// Comments the range read (only rows near the header keep them), as JSON.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn comments_json(&self) -> String {
+        serde_json::to_string(&self.comments).unwrap_or_else(|_| "[]".into())
+    }
+    pub fn take_positions(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.positions)
+    }
+    pub fn take_normals(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.normals)
+    }
+    pub fn take_color_tokens(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.color_tokens)
+    }
+    pub fn take_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.indices)
+    }
+    pub fn take_triangle_colors(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.triangle_colors)
+    }
+}
+
+/// The ranges of a text OFF joined, in file order, into the [`parse_off`]
+/// mesh. Made by [`off_merge`].
+#[wasm_bindgen]
+pub struct OffMerge {
+    text: OffText,
+}
+
+/// A join for the text OFF of `total_len` bytes whose header is `head`.
+///
+/// # Errors
+/// When `head` is not a complete OFF header.
+#[wasm_bindgen]
+pub fn off_merge(head: &[u8], total_len: f64) -> Result<OffMerge, JsValue> {
+    let mut text = OffText::new(if total_len.is_finite() && total_len > 0.0 {
+        total_len.min(usize::MAX as f64) as usize
+    } else {
+        0
+    });
+    for line in head.split(|&b| b == b'\n') {
+        text.line(line)
+            .map_err(|message| JsValue::from_str(&message))?;
+    }
+    if text.header.is_none() {
+        return Err(JsValue::from_str("OFF merge: the header is incomplete"));
+    }
+    Ok(OffMerge { text })
+}
+
+#[wasm_bindgen]
+impl OffMerge {
+    /// The next range's buffers, as [`OffPart`] gave them.
+    ///
+    /// # Errors
+    /// When `comments_json` is not a JSON list of strings.
+    #[allow(clippy::too_many_arguments)] // One flat call per range across the wasm boundary.
+    pub fn add_part(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        color_tokens: &[f64],
+        indices: &[u32],
+        triangle_colors: &[f64],
+        flags: u8,
+        comments_json: &str,
+    ) -> Result<(), JsValue> {
+        let comments: Vec<String> = serde_json::from_str(comments_json)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        self.add_native(
+            positions,
+            normals,
+            color_tokens,
+            indices,
+            triangle_colors,
+            flags,
+            comments,
+        );
+        Ok(())
+    }
+
+    /// The joined mesh.
+    ///
+    /// # Errors
+    /// As [`parse_off`].
+    pub fn finish(self) -> Result<MeshResult, JsValue> {
+        self.text
+            .finish()
+            .map_err(|message| JsValue::from_str(&message))
+    }
+}
+
+impl OffMerge {
+    #[allow(clippy::too_many_arguments)] // Mirrors `add_part`.
+    fn add_native(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        color_tokens: &[f64],
+        indices: &[u32],
+        triangle_colors: &[f64],
+        flags: u8,
+        comments: Vec<String>,
+    ) {
+        let text = &mut self.text;
+        text.mesh.positions.extend_from_slice(positions);
+        text.mesh.normals.extend_from_slice(normals);
+        text.color_tokens.extend_from_slice(color_tokens);
+        text.mesh.indices.extend_from_slice(indices);
+        text.comments.extend(comments);
+        text.fractional_colors |= flags & OFF_FRACTIONAL_COLORS != 0;
+        // The sequential parser stops collecting face colours at the first
+        // face without them, and then drops them all.
+        text.every_face_colored &= flags & OFF_EVERY_FACE_COLORED != 0;
+        if text.every_face_colored {
+            text.fractional_face_colors |= flags & OFF_FRACTIONAL_FACE_COLORS != 0;
+            text.triangle_colors.extend(
+                triangle_colors
+                    .chunks_exact(3)
+                    .map(|rgb| [rgb[0], rgb[1], rgb[2]]),
+            );
+        } else {
+            text.triangle_colors = Vec::new();
+        }
     }
 }
 
@@ -2371,6 +2662,137 @@ mod tests {
         }
         assert!(off_stream(b"OFF BINARY\n", 100.0).is_none());
         assert!(off_stream(b"OFF\n", 0.0).unwrap().finish_native().is_err());
+    }
+
+    /// A text OFF through the range API, cut into `parts` ranges at line
+    /// starts, as the extension's worker pool runs it. None when the plan
+    /// leaves the file to the sequential parser.
+    fn off_in_ranges(text: &[u8], parts: usize) -> Option<Result<MeshResult, String>> {
+        let start = off_text_plan(text);
+        if start < 0.0 {
+            return None;
+        }
+        let start = start as usize;
+        let line_start = |at: usize| {
+            if at <= start {
+                return start;
+            }
+            text[at - 1..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(text.len(), |newline| at + newline)
+        };
+        let cuts: Vec<usize> = (0..=parts)
+            .map(|k| line_start(start + (text.len() - start) * k / parts))
+            .collect();
+        let head = &text[..start];
+        let mut merge = off_merge(head, text.len() as f64).ok()?;
+        let mut first_row = 0usize;
+        for pair in cuts.windows(2) {
+            let range = &text[pair[0]..pair[1]];
+            let rows = off_count_rows(range) as usize;
+            let mut part = match off_parse_range_native(head, range, first_row, rows) {
+                Ok(part) => part,
+                Err(message) => return Some(Err(message)),
+            };
+            first_row += rows;
+            let comments = std::mem::take(&mut part.comments);
+            merge.add_native(
+                &part.take_positions(),
+                &part.take_normals(),
+                &part.take_color_tokens(),
+                &part.take_indices(),
+                &part.take_triangle_colors(),
+                part.flags(),
+                comments,
+            );
+        }
+        Some(merge.text.finish())
+    }
+
+    #[test]
+    fn a_text_off_parsed_in_ranges_matches_the_whole_file_parse() {
+        use std::fmt::Write;
+        // Grid with quads, comments and blank lines in the body, CRLF rows,
+        // vertex and face colours, and rows past the declared counts.
+        let mut grid = String::from("# grid\nOFF\n# made for the split test\n");
+        let side = 40usize;
+        let faces = (side - 1) * (side - 1);
+        writeln!(grid, "{} {faces} 0", side * side).unwrap();
+        for y in 0..side {
+            for x in 0..side {
+                writeln!(grid, "{x} {y} {}.25", (x * y) % 7).unwrap();
+                if (x + y) % 17 == 0 {
+                    grid += "\n   # an aside\r\n";
+                }
+            }
+        }
+        for y in 0..side - 1 {
+            for x in 0..side - 1 {
+                let a = y * side + x;
+                if (x + y) % 5 == 0 {
+                    write!(grid, "4 {a} {} {} {}\r\n", a + 1, a + side + 1, a + side).unwrap();
+                } else {
+                    writeln!(grid, "3 {a} {} {} # tri", a + 1, a + side + 1).unwrap();
+                }
+            }
+        }
+        grid += "3 0 1 2\nnot a row\n";
+        let face_coloured = {
+            let mut text = String::from("OFF\n");
+            writeln!(text, "{} {} 0", side, side - 2).unwrap();
+            for v in 0..side {
+                writeln!(text, "{v} {} 0", v % 3).unwrap();
+            }
+            for f in 0..side - 2 {
+                writeln!(text, "3 {f} {} {} {}.5 0 {}", f + 1, f + 2, f % 2, f % 255).unwrap();
+            }
+            text
+        };
+        let vertex_coloured = {
+            let mut text = String::from("COFF 30 10 0 # counts on the keyword line\n");
+            for v in 0..30 {
+                writeln!(text, "{v} 0 {} 0.{v} 0.5 1 1", v % 4).unwrap();
+            }
+            for f in 0..10 {
+                writeln!(text, "3 {f} {} {}", f + 1, f + 2).unwrap();
+            }
+            text
+        };
+        let partly_face_coloured = face_coloured.replacen("3 5 6 7 1.5 0 5", "3 5 6 7", 1);
+        let short = "OFF\n10 4 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+        let bad_index = grid.replacen("3 1 2 42 # tri", "3 1 2 99999", 1);
+        assert_ne!(bad_index, grid);
+        let files: Vec<Vec<u8>> = vec![
+            grid.into_bytes(),
+            face_coloured.into_bytes(),
+            vertex_coloured.into_bytes(),
+            partly_face_coloured.into_bytes(),
+            short.as_bytes().to_vec(),
+            bad_index.into_bytes(),
+            b"OFF\n0 0 0\n".to_vec(),
+            b"# written by hand\r\nCNOFF\r\n# counts follow\r\n4 2 0 # trailing\r\n0 0 0 0 0 1 255 0 0\r\n1 0 0 0 0 1 0 255 0 # corner\r\n\r\n1 1 0 0 0 1 0 0 255\r\n0 1 0\r\n4 0 1 2 3 # quad\r\n3 0 2 3".to_vec(),
+            b"4OFF\n3 1 0\n0 0 0 2\n2 0 0 2\n0 2 0 0\n3 0 1 2\n".to_vec(),
+        ];
+        let outcomes: Vec<bool> = files.iter().map(|f| parse_off_native(f).is_ok()).collect();
+        assert_eq!(
+            outcomes,
+            [true, true, true, true, true, false, true, true, true]
+        );
+        for text in &files {
+            let whole = parse_off_native(text).map(off_summary);
+            for parts in [1, 2, 3, 5, 8, 13] {
+                let split = off_in_ranges(text, parts).expect("a text OFF is planned");
+                match (&whole, split.map(off_summary)) {
+                    (Ok(expected), Ok(actual)) => assert_eq!(&actual, expected, "{parts} parts"),
+                    (Err(_), Err(_)) => {}
+                    (expected, actual) => panic!("{parts} parts: {expected:?} vs {actual:?}"),
+                }
+            }
+        }
+        assert!(off_text_plan(b"OFF BINARY\n").is_sign_negative());
+        assert!(off_text_plan(b"OFF\n3 1").is_sign_negative());
+        assert!(off_text_plan(b"PLY\n3 1 0\n").is_sign_negative());
     }
 
     #[test]

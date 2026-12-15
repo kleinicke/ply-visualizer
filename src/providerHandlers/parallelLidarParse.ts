@@ -21,6 +21,7 @@ import type {
 } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { parallelParseStl } from './parallelStlParse';
+import { parallelParseOff } from './parallelOffParse';
 import { compactScalarFields } from '../../engine/src/utils/scalarFields';
 import { e57PartCount, releaseBuffer } from '../../engine/src/parsers/lidarMarshal';
 import {
@@ -449,6 +450,12 @@ export async function decodeInWorker<T>(
       const welded = await parallelParseStl(bytes);
       if (welded) {
         return welded as T;
+      }
+    }
+    if (format === 'off') {
+      const split = await parallelParseOff(bytes);
+      if (split) {
+        return split as T;
       }
     }
     const [result] = await runParseJobs<T>([

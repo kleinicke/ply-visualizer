@@ -29,9 +29,13 @@ import {
   toPointCloudPayload,
 } from '../../engine/src/parsers/pointcloudWasm';
 import {
+  countOffRows,
+  mergeOffParts,
   mergeStlParts,
+  parseOffRange,
   weldStlPart,
   type MeshWasm,
+  type OffPart,
   type StlPart,
 } from '../../engine/src/parsers/meshDecode';
 import {
@@ -63,6 +67,8 @@ import {
  *   `e57Plan`/`e57`: the plan and one scan of an E57 (parallelLidarParse.ts).
  * - `stlPart`/`stlMerge`: one facet range of a binary STL welded on its own,
  *   and the ranges joined into the whole file's mesh (parallelStlParse.ts).
+ * - `offCount`/`offRange`/`offMerge`: the rows of a text OFF counted and
+ *   parsed in byte ranges, and the ranges joined (parallelOffParse.ts).
  * - `stonexColour`: one group of X3A scans coloured from their photographs,
  *   `stonexDecode`: one X3A scan record decoded from shared memory, and
  *   `stonexStation`: an archive coloured from every station, reporting each
@@ -483,6 +489,37 @@ export interface StlMergeJob {
   parts: StlPart[];
 }
 
+/** Rows in bytes `[start, end)` of the text OFF in the shared `bytes`. */
+export interface OffCountJob {
+  kind: 'offCount';
+  bytes: Uint8Array;
+  start: number;
+  end: number;
+}
+
+/**
+ * Body rows `[firstRow, firstRow + rows)` of the text OFF in the shared
+ * `bytes`, which are its bytes `[start, end)`; the header is `[0, headEnd)`.
+ */
+export interface OffRangeJob {
+  kind: 'offRange';
+  bytes: Uint8Array;
+  headEnd: number;
+  start: number;
+  end: number;
+  firstRow: number;
+  rows: number;
+}
+
+/** The parsed ranges of a text OFF, in file order, to join. */
+export interface OffMergeJob {
+  kind: 'offMerge';
+  /** The file before its first row. */
+  head: Uint8Array;
+  totalLength: number;
+  parts: OffPart[];
+}
+
 /** A whole NRRD volume, with its detached payload when the header names one. */
 export interface NrrdJob {
   kind: 'nrrd';
@@ -500,6 +537,9 @@ type Job =
   | PcdRangeJob
   | StlPartJob
   | StlMergeJob
+  | OffCountJob
+  | OffRangeJob
+  | OffMergeJob
   | StonexColourJob
   | StonexDecodeJob
   | StonexStationColourJob;
@@ -536,6 +576,33 @@ async function run(
     }
     case 'stlMerge': {
       const result = mergeStlParts(wasm as unknown as MeshWasm, job.head, job.facets, job.parts);
+      return { result, transfer: transferables(result) };
+    }
+    case 'offCount': {
+      // Wasm takes ordinary memory; the shared view is copied into it.
+      const rows = countOffRows(
+        wasm as unknown as MeshWasm,
+        job.bytes.subarray(job.start, job.end)
+      );
+      return { result: rows, transfer: [] };
+    }
+    case 'offRange': {
+      const result = parseOffRange(
+        wasm as unknown as MeshWasm,
+        job.bytes.subarray(0, job.headEnd),
+        job.bytes.subarray(job.start, job.end),
+        job.firstRow,
+        job.rows
+      );
+      return { result, transfer: transferables(result) };
+    }
+    case 'offMerge': {
+      const result = mergeOffParts(
+        wasm as unknown as MeshWasm,
+        job.head,
+        job.totalLength,
+        job.parts
+      );
       return { result, transfer: transferables(result) };
     }
     case 'stonexDecode': {
