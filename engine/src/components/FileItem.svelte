@@ -662,6 +662,7 @@
             type="text"
             id={`size-input-${index}`}
             class="size-input"
+            aria-label="Point size value"
             value={pointSize.toFixed(4)}
             style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
             onblur={onSizeInputCommit}
@@ -805,6 +806,7 @@
           type="text"
           id={`size-input-${index}`}
           class="size-input"
+          aria-label="Size value"
           value={pointSize.toFixed(3)}
           style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
           onblur={onSizeInputCommit}
@@ -1024,6 +1026,7 @@
           type="text"
           id={`size-input-${index}`}
           class="size-input"
+          aria-label="Size value"
           value={pointSize.toFixed(1)}
           style="font-size: 10px; width: 20px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
           onblur={onSizeInputCommit}
