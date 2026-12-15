@@ -7,6 +7,26 @@ type SparkModule = typeof import('@sparkjsdev/spark');
 type SplatMesh = import('@sparkjsdev/spark').SplatMesh;
 type SparkRenderer = import('@sparkjsdev/spark').SparkRenderer;
 
+/**
+ * A SplatMesh decoded from a whole file. Spark keeps its constructor options
+ * alive for the mesh's life (a per-frame closure holds them), and with them
+ * the file bytes it no longer reads once decoded; they are let go here.
+ */
+async function decodedSplatMesh(
+  spark: SparkModule,
+  bytes: Uint8Array,
+  fileName: string
+): Promise<SplatMesh> {
+  const options: { fileBytes?: Uint8Array; fileName: string } = { fileBytes: bytes, fileName };
+  const mesh = new spark.SplatMesh(options);
+  try {
+    await mesh.initialized;
+  } finally {
+    delete options.fileBytes;
+  }
+  return mesh;
+}
+
 interface MaxSplatSizeData {
   originalScales: Float32Array;
   maxScale: Float32Array;
@@ -98,7 +118,12 @@ export class SplatModeManager {
   canEnable(data: SpatialData | undefined): boolean {
     return (
       !!data?.isGaussianSplat &&
-      !!(data.splatSource?.bytes || data.splatSource?.url || this.pendingMeshes.has(data))
+      !!(
+        data.splatSource?.bytes ||
+        data.splatSource?.blob ||
+        data.splatSource?.url ||
+        this.pendingMeshes.has(data)
+      )
     );
   }
 
@@ -269,8 +294,7 @@ export class SplatModeManager {
     const t0 = performance.now();
     const spark = await this.loadSpark();
     const sparkMs = performance.now() - t0;
-    const mesh = new spark.SplatMesh({ fileBytes: bytes, fileName });
-    await mesh.initialized;
+    const mesh = await decodedSplatMesh(spark, bytes, fileName);
     const decodeDone = performance.now();
 
     // Size the arrays via a counting pass — numSplats isn't part of the
@@ -368,7 +392,11 @@ export class SplatModeManager {
         // URL to Spark: our own fetch is the proven path in the webview, and
         // failures surface here instead of leaving a silently empty mesh.
         let bytes = data.splatSource?.bytes;
-        if (!bytes && data.splatSource?.url) {
+        if (!bytes && data.splatSource?.blob) {
+          this.host.showStatus('Loading splat source…');
+          bytes = new Uint8Array(await data.splatSource.blob.arrayBuffer());
+          fetchMs = performance.now() - t0;
+        } else if (!bytes && data.splatSource?.url) {
           this.host.showStatus('Loading splat source…');
           const response = await fetch(data.splatSource.url);
           if (!response.ok) {
@@ -388,13 +416,9 @@ export class SplatModeManager {
         const sparkStart = performance.now();
         const spark = await this.loadSpark();
         sparkMs = performance.now() - sparkStart;
-        mesh = new spark.SplatMesh({
-          fileBytes: bytes,
-          fileName: data.fileName ?? 'splats.ply',
-        });
-        // Wait for decode + GPU upload; a failure rejects here and lands in
+        // Waits for decode + GPU upload; a failure rejects here and lands in
         // the catch below with the points still visible.
-        await mesh.initialized;
+        mesh = await decodedSplatMesh(spark, bytes, data.fileName ?? 'splats.ply');
         decodeMs = performance.now() - sparkStart - sparkMs;
         builtFresh = true;
       }
@@ -581,6 +605,11 @@ export async function handleSplatContainerUri(
       throw new Error('no file source provided');
     }
     const data = await host.splatMode.loadContainer(message.fileName, bytes);
+    if (!message.data && message.fileUri) {
+      // Fetched once already: splat mode fetches it again if it is rebuilt,
+      // as a 3DGS PLY does, instead of the page holding the file.
+      data.splatSource = { url: message.fileUri };
+    }
     data.shortPath = message.shortPath;
     data.fileSizeInBytes = message.fileSizeInBytes ?? bytes.byteLength;
     if (message.messageType === 'addFiles') {

@@ -136,7 +136,9 @@ export type { LasRangePart };
 export interface E57PlanRequest {
   type: 'e57Plan';
   id: number;
-  bytes: Uint8Array;
+  /** The file's bytes, or the file itself for this worker to read. */
+  bytes?: Uint8Array;
+  file?: Blob;
   /** Workers to plan for: a scan larger than its share is split into parts. */
   workers: number;
 }
@@ -150,7 +152,11 @@ export interface E57ScanRequest {
   id: number;
   head: Uint8Array;
   xml: Uint8Array;
-  body: Uint8Array;
+  /** The section's bytes, or the file to read `[bodyStart, bodyEnd)` from. */
+  body?: Uint8Array;
+  file?: Blob;
+  bodyStart?: number;
+  bodyEnd?: number;
   job: string;
   origin: [number, number, number];
 }
@@ -284,14 +290,25 @@ function postPart(id: number, r: wasm.PointCloudResult): void {
   workerScope.postMessage({ id, ok: true, part } satisfies TextRangeReply, transfer);
 }
 
-function e57Plan(message: E57PlanRequest): void {
-  const plan = wasm.e57_scan_plan(message.bytes, message.workers);
+/** The request's bytes, or `[start, end)` of its file read here. */
+async function requestBytes(
+  bytes: Uint8Array | undefined,
+  file: Blob | undefined,
+  start?: number,
+  end?: number
+): Promise<Uint8Array> {
+  return bytes ?? new Uint8Array(await file!.slice(start, end).arrayBuffer());
+}
+
+async function e57Plan(message: E57PlanRequest): Promise<void> {
+  const bytes = await requestBytes(message.bytes, message.file);
+  const plan = wasm.e57_scan_plan(bytes, message.workers);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: E57EmbeddedImage[] = [];
   if (parsed.imageCount > 0) {
     const origin = parsed.origin ?? [0, 0, 0];
     const collection = wasm.e57_images_only(
-      message.bytes,
+      bytes,
       origin[0],
       origin[1],
       origin[2],
@@ -303,6 +320,8 @@ function e57Plan(message: E57PlanRequest): void {
       collection.free();
     }
   }
+  // The whole file, in wasm memory now and read nowhere else.
+  releaseBytes(bytes);
   const transfer = new Set<ArrayBuffer>();
   for (const image of images) {
     transfer.add(image.data.buffer as ArrayBuffer);
@@ -315,14 +334,11 @@ function e57Plan(message: E57PlanRequest): void {
   ]);
 }
 
-function e57Scan(message: E57ScanRequest): void {
-  const raw = wasm.parse_e57_scan(
-    message.head,
-    message.xml,
-    message.body,
-    message.job,
-    ...message.origin
-  );
+async function e57Scan(message: E57ScanRequest): Promise<void> {
+  const body = await requestBytes(message.body, message.file, message.bodyStart, message.bodyEnd);
+  const raw = wasm.parse_e57_scan(message.head, message.xml, body, message.job, ...message.origin);
+  // Copied into wasm memory: free this copy before the arrays come out.
+  releaseBytes(body);
   let scan: SpatialData | null;
   let errors: string[];
   try {
@@ -426,11 +442,11 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       return;
     }
     if (message.type === 'e57Plan') {
-      e57Plan(message);
+      await e57Plan(message);
       return;
     }
     if (message.type === 'e57Scan') {
-      e57Scan(message);
+      await e57Scan(message);
       return;
     }
     if (message.type === 'lasRange') {
