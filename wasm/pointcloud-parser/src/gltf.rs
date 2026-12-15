@@ -16,7 +16,7 @@
 //! - `COLOR_0` as RGB or RGBA in any allowed component type, converted from
 //!   glTF's linear values to the sRGB bytes the viewer stores.
 //!
-//! Buffers in external files and compressed primitives (Draco, meshopt) are
+//! Buffers in external files, Draco primitives and meshopt buffer views are
 //! not reachable from here; they are skipped and named in the metadata, and a
 //! file with nothing else fails with a message saying so.
 
@@ -301,7 +301,18 @@ impl Document<'_> {
             .buffers
             .get(buffer_index)
             .and_then(Option::as_ref)
-            .ok_or_else(|| format!("buffer {buffer_index} is not available"))?;
+            .ok_or_else(|| {
+                // A meshopt view points at a placeholder buffer; its real
+                // bytes are compressed elsewhere.
+                if view
+                    .pointer("/extensions/EXT_meshopt_compression")
+                    .is_some()
+                {
+                    "EXT_meshopt_compression bufferView".to_string()
+                } else {
+                    format!("buffer {buffer_index} is not available")
+                }
+            })?;
         let offset = view.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
         let length = view.get("byteLength").and_then(Value::as_u64).unwrap_or(0) as usize;
         let end = offset
@@ -375,6 +386,10 @@ impl Document<'_> {
             .ok_or_else(|| format!("accessor {index} is too large"))?;
         // Bound the allocation by the data that could back it: a view, or a
         // sparse block, must hold at least one byte per component.
+        // A view that cannot be read says why before any size check does.
+        if let Some(view) = accessor.get("bufferView").and_then(Value::as_u64) {
+            self.view(view)?;
+        }
         let backing: usize = self.buffers.iter().flatten().map(|b| b.len()).sum();
         if accessor.get("bufferView").is_some() && total > backing {
             return Err(format!(
@@ -924,6 +939,21 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("KHR_draco_mesh_compression"), "{error}");
+
+        // gltfpack: compressed bytes in the GLB chunk, views over a fallback
+        // buffer that holds nothing.
+        let meshopt = serde_json::json!({
+            "extensionsUsed": ["EXT_meshopt_compression"],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": 8}, {"byteLength": 36,
+                "extensions": {"EXT_meshopt_compression": {"fallback": true}}}],
+            "bufferViews": [{"buffer": 1, "byteLength": 36, "extensions":
+                {"EXT_meshopt_compression": {"buffer": 0, "byteLength": 8, "byteStride": 12,
+                    "mode": "ATTRIBUTES", "count": 3}}}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}]
+        });
+        let error = parse_gltf_native(&glb(&meshopt, &[0; 8])).err().unwrap();
+        assert!(error.contains("EXT_meshopt_compression"), "{error}");
     }
 
     #[test]
