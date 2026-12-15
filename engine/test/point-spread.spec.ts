@@ -37,11 +37,19 @@ function denseCube(strays = false): Buffer {
   return Buffer.concat([header, body]);
 }
 
-for (const strays of [false, true]) {
-  test(`a dense distant cloud ${strays ? 'with stray points ' : ''}drawn spread over tiles matches the ordinary draw exactly`, async ({
+// The canvas size decides whether the dense part fits one binade box (940x760)
+// or crosses a power of two, so that only a rectangle cut out of it is spread
+// (1280x720, measured for this cloud and these poses).
+for (const { strays, cut } of [
+  { strays: false, cut: false },
+  { strays: true, cut: false },
+  { strays: true, cut: true },
+]) {
+  test(`a dense distant cloud ${strays ? 'with stray points ' : ''}${cut ? 'across a power of two ' : ''}drawn spread over tiles matches the ordinary draw exactly`, async ({
     page,
   }) => {
     test.setTimeout(120_000);
+    await page.setViewportSize(cut ? { width: 1280, height: 720 } : { width: 940, height: 760 });
     await page.goto('/');
     await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
     await page.locator('#hiddenFileInput').setInputFiles({
@@ -98,6 +106,7 @@ for (const strays of [false, true]) {
             covered,
             chunks: v.adaptivePointRenderer.spread.lastChunks,
             split: v.adaptivePointRenderer.spread.lastSplit,
+            cut: v.adaptivePointRenderer.spread.lastCut,
           };
         },
         { angle, distance, spread, edl }
@@ -110,6 +119,7 @@ for (const strays of [false, true]) {
 
     let spreadFrames = 0;
     let splitFrames = 0;
+    let cutFrames = 0;
     for (const edl of ['off', 'all'] as const) {
       for (const [angle, distance] of [
         [0, 4],
@@ -123,6 +133,7 @@ for (const strays of [false, true]) {
         expect(spread.hash, `edl ${edl}, angle ${angle}, distance ${distance}`).toBe(plain.hash);
         spreadFrames += spread.chunks > 1 ? 1 : 0;
         splitFrames += spread.split ? 1 : 0;
+        cutFrames += spread.cut ? 1 : 0;
       }
     }
     // The spread path must actually have run, or this compares nothing.
@@ -131,5 +142,6 @@ for (const strays of [false, true]) {
     if (strays) {
       expect(splitFrames).toBe(spreadFrames);
     }
+    expect(cutFrames > 0).toBe(cut);
   });
 }

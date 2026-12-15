@@ -2322,6 +2322,13 @@ effect:
    small ranges per worker keep every worker busy to the end.
 5. The range reader is buffered: the LAZ decoder asks for one byte at a time.
 
+A split file is no longer held to the 1 GiB wasm limit as a whole: that limit
+guards one instance's memory, and ranges are decoded one per instance and joined
+in JavaScript. It used to refuse any LAS/LAZ above about 20M points; a 40M-point
+file now opens in 2.9 s (LAS) and 8.0 s (LAZ) on the same page, at 2.4 GB peak.
+Each range is still checked against the wasm limit, and the joined cloud against
+8 GiB (`validate_joined_size`).
+
 LAZ is now bound by the `laz` crate's arithmetic decoder (about 2.7M points a
 second natively on that machine, 25% slower in wasm), so it scales with workers.
 A faster decoder would mean patching that crate to read from a slice instead of

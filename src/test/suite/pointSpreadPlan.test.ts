@@ -92,6 +92,17 @@ suite('Point spread planning', () => {
     }
   });
 
+  test('a cut keeping too little of the footprint falls back to the uncut plan', () => {
+    // Straddles 1024 almost in the middle: either side keeps about half.
+    const x = { lo: 900, hi: 1150, size: 2000 };
+    const y = { lo: 540, hi: 660, size: 1200 };
+    assert.strictEqual(planRectangle(x, y, 3, 16)?.cut, true);
+    const kept = planRectangle(x, y, 3, 16, 0.6);
+    assert.ok(kept);
+    assert.strictEqual(kept.cut, false);
+    assert.deepStrictEqual([kept.x, kept.y], [x, y]);
+  });
+
   test('nothing is planned when no axis has room', () => {
     assert.strictEqual(
       planRectangle({ lo: 0, hi: 2559, size: 2560 }, { lo: 0, hi: 1439, size: 1440 }, 3, 16),
