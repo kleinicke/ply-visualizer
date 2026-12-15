@@ -679,6 +679,20 @@ Remaining ideas, roughly by expected value:
    a plain "parse in Rust" pays a full extra copy of the file for a parse phase
    that is already bandwidth-bound.
 
+4. **X3A hand-over is bytes-bound, not order-bound.** OHP_FRONT (690 MB, 42M
+   points) moves ~630 MB of geometry (12 B positions + 4 B f32 intensity per
+   point) and ~210 MB of colour (3 B raw RGB + 2 B frame id) over
+   `Webview.postMessage`, at 200-450 MB/s. The colour used to follow the whole
+   pass by ~0.8 s, so a prototype (Dec 2026) sent each scan's colour as soon as
+   its jobs finished, while other scans still coloured. Colours were verified
+   final at that point, but interleaved A/B in real VS Code showed no gain
+   (rather a loss): the early colour only queues behind the geometry on the same
+   channel, and the closing update still waits for the pass. Not shipped; diff
+   kept outside the repo. The lever is fewer bytes: the intensity is a 14-bit
+   pulse width (`u16`, exact as `pulse / 16383` in the webview) and the frame id
+   fits a byte below 255 frames, together ~3 B/pt (~125 MB on OHP_FRONT) without
+   losing anything.
+
 Per the general bar: reliable wins ≥ ~50 ms are worth shipping.
 
 ### Depth-image loading speedups from tiff-visualizer after v1.10.0

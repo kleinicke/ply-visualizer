@@ -591,6 +591,13 @@ async function run(
   }
 }
 
+/** The pool retires a worker whose memory a job grew large (parsePool.ts). */
+function wasmBytes(): number | undefined {
+  const memory = (globalThis as { plySharedPointcloudWasm?: { memory?: WebAssembly.Memory } })
+    .plySharedPointcloudWasm?.memory;
+  return memory?.buffer.byteLength;
+}
+
 parentPort!.on('message', async ({ id, job }: { id: number; job: Job }) => {
   try {
     const wasm = (await loadRegistrationWasm()) as unknown as RowWasm | null;
@@ -600,11 +607,14 @@ parentPort!.on('message', async ({ id, job }: { id: number; job: Job }) => {
     const { result, transfer } = await run(wasm, job, progress =>
       parentPort!.postMessage({ id, progress })
     );
-    // The pool retires a worker whose memory a job grew large (parsePool.ts).
-    const memory = (globalThis as { plySharedPointcloudWasm?: { memory?: WebAssembly.Memory } })
-      .plySharedPointcloudWasm?.memory;
-    parentPort!.postMessage({ id, result, wasmBytes: memory?.buffer.byteLength }, transfer);
+    parentPort!.postMessage({ id, result, wasmBytes: wasmBytes() }, transfer);
   } catch (error) {
-    parentPort!.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+    // A corrupt file can grow the heap before it fails; report the size on
+    // failures too so the pool retires that worker as well.
+    parentPort!.postMessage({
+      id,
+      error: error instanceof Error ? error.message : String(error),
+      wasmBytes: wasmBytes(),
+    });
   }
 });

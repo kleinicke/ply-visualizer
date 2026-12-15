@@ -68,6 +68,8 @@ export class DepthWorkerClient {
   private lifetime = new AbortController();
   /** Decoded images a parked worker handed back, oldest first. */
   private parked = new Map<string, DecodedDepthImage>();
+  /** Sources of removed files: what the worker parks for them is dropped. */
+  private forgotten = new Set<number>();
   /** Requests accepted and not yet settled, queued ones included. */
   private active = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -81,6 +83,26 @@ export class DepthWorkerClient {
     clearTimeout(this.idleTimer);
     this.parked.clear();
     this.resetWorker();
+  }
+
+  /**
+   * A removed file's decoded images are no use any more. Parked ones go now,
+   * and an idle worker parks at once, dropping its copies and its memory.
+   */
+  forget(depthData: ArrayBuffer | DepthBytes): void {
+    const sourceId = this.sourceIds.get(depthData);
+    if (sourceId === undefined) {
+      return;
+    }
+    this.sourceIds.delete(depthData);
+    this.forgotten.add(sourceId);
+    for (const key of [...this.parked.keys()]) {
+      if (key.startsWith(`${sourceId}:`)) {
+        this.parked.delete(key);
+      }
+    }
+    // An idle worker would hold the file and its decode until it parks.
+    this.scheduleParking(0);
   }
 
   private resetWorker(): void {
@@ -133,7 +155,12 @@ export class DepthWorkerClient {
       combined.throwIfAborted();
       return this.process(depthData, fileName, cameraParams, colorImageData, combined);
     });
-    this.tail = job.catch(() => {});
+    // Settled with nothing: a tail resolved with the result pinned the last
+    // conversion's arrays, even after its file was removed.
+    this.tail = job.then(
+      () => undefined,
+      () => undefined
+    );
     void job
       .catch(() => {})
       .finally(() => {
@@ -143,14 +170,14 @@ export class DepthWorkerClient {
     return job;
   }
 
-  private scheduleParking(): void {
+  private scheduleParking(delay = IDLE_PARK_MS): void {
     clearTimeout(this.idleTimer);
     if (this.active > 0 || !this.worker || this.lifetime.signal.aborted) {
       return;
     }
     this.idleTimer = setTimeout(() => {
       this.parking = this.park().finally(() => (this.parking = null));
-    }, IDLE_PARK_MS);
+    }, delay);
   }
 
   /** Take the worker's decoded images, then end it to free its wasm memory. */
@@ -177,6 +204,9 @@ export class DepthWorkerClient {
     // A viewer disposed meanwhile keeps nothing.
     if (reply && !this.lifetime.signal.aborted) {
       for (const { cacheKey, decoded } of reply.parked) {
+        if (this.forgotten.has(Number(cacheKey.slice(0, cacheKey.indexOf(':'))))) {
+          continue;
+        }
         this.parked.delete(cacheKey);
         this.parked.set(cacheKey, decoded);
       }
