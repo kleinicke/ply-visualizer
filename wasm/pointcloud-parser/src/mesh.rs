@@ -463,7 +463,24 @@ fn looks_like_ascii_stl_of(head: &[u8], total_len: usize) -> bool {
             .is_some_and(|rest| {
                 rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
             });
-    solid && head_text.contains("facet normal") && !is_binary_stl_of(head, total_len)
+    if !solid || is_binary_stl_of(head, total_len) {
+        return false;
+    }
+    // Any whitespace may separate `facet` and `normal`. A solid name longer
+    // than the head hides the first facet; text throughout still says ASCII.
+    let facet = head_text
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| pair == ["facet", "normal"]);
+    facet || (head.len() >= 1024 && is_text(&head[..1024]))
+}
+
+/// Whether every byte is printable ASCII or ordinary whitespace.
+fn is_text(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
 }
 
 /// Parse an STL file, binary or ASCII.
@@ -876,8 +893,18 @@ fn tokens(line: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|token| !token.is_empty())
 }
 
-fn starts_with_ignore_case(line: &[u8], prefix: &[u8]) -> bool {
-    line.len() >= prefix.len() && line[..prefix.len()].eq_ignore_ascii_case(prefix)
+/// Whether `line` opens with these words, in any case and spacing.
+fn keywords(line: &[u8], words: &[&[u8]]) -> bool {
+    let mut it = tokens(line);
+    words.iter().all(|word| {
+        it.next()
+            .is_some_and(|token| token.eq_ignore_ascii_case(word))
+    })
+}
+
+/// A `facet normal` line, whatever whitespace separates the two words.
+fn is_facet_line(line: &[u8]) -> bool {
+    keywords(line, &[b"facet", b"normal"])
 }
 
 fn contains_ignore_case(line: &[u8], needle: &[u8]) -> bool {
@@ -909,7 +936,7 @@ fn ascii_facet(lines: &[&[u8]]) -> Option<([f32; 3], [[f64; 3]; 3])> {
         return None;
     }
     let n = keyword_triple(lines[0], &[b"facet", b"normal"])?;
-    if !contains_ignore_case(lines[1], b"outer loop") {
+    if !keywords(lines[1], &[b"outer", b"loop"]) {
         return None;
     }
     let a = keyword_triple(lines[2], &[b"vertex"])?;
@@ -926,8 +953,8 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
     let mut cursor = 0usize;
     let mut header = String::new();
     if let Some(first) = lines.first() {
-        if starts_with_ignore_case(first, b"solid ") {
-            header = String::from_utf8_lossy(&first[6..]).trim().to_string();
+        if keywords(first, &[b"solid"]) {
+            header = String::from_utf8_lossy(&first[5..]).trim().to_string();
             cursor = 1;
         }
     }
@@ -935,7 +962,7 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
     let mut count = 0usize;
     while cursor < lines.len() {
         let line = lines[cursor];
-        if starts_with_ignore_case(line, b"facet normal") {
+        if is_facet_line(line) {
             if let Some((normal, corners)) = ascii_facet(&lines[cursor..]) {
                 for corner in &corners {
                     let key = Key64([
@@ -2535,6 +2562,26 @@ mod tests {
         let mut mesh = parse_stl(text.as_bytes());
         assert_eq!(mesh.triangle_count(), 2);
         assert_eq!(mesh.take_positions()[9..12], [0.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn ascii_stl_accepts_any_whitespace_between_keywords() {
+        let text = b"solid\tpart\n\tfacet\tnormal 0 0 1\n\t\touter   loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n";
+        let mut mesh = parse_stl(text);
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.take_positions()[3..6], [1.0, 0.0, 0.0]);
+        assert!(mesh.metadata_json().contains("\"part\""));
+    }
+
+    #[test]
+    fn ascii_stl_with_a_name_longer_than_the_detection_head() {
+        let text = format!(
+            "solid {}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n",
+            "n".repeat(1100)
+        );
+        let mut mesh = parse_stl(text.as_bytes());
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.take_positions()[6..9], [0.0, 1.0, 0.0]);
     }
 
     #[test]
