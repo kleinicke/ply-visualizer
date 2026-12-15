@@ -1103,6 +1103,27 @@ export function pick_points_screen_space(positions: Float32Array | number[], fir
  */
 export function plan_rows(head: Uint8Array | number[], format: string, color_mode: string): string;
 
+/**
+ * `3 a b c` face lines for consecutive index triples; a trailing partial
+ * triple is left out, as the header counts only whole ones.
+ */
+export function ply_ascii_triangle_lines(indices: Uint32Array | number[]): Uint8Array;
+
+/**
+ * One block of `x y z [r g b] [nx ny nz] [fields...]` lines.
+ *
+ * * `matrix` is the object's column-major `matrixWorld`, `origin` the source
+ *   origin added after it; `wide` prints coordinates as doubles.
+ * * One colour slice is non-empty: 8-bit levels are written as they are,
+ *   16-bit and float ones are scaled to 0..255 and rounded as `Math.round`.
+ * * One normal slice is non-empty when normals are written; snorm16 normals
+ *   are divided by 32767 first. `normal_matrix` is three.js' column-major
+ *   normal matrix; each normal keeps its length.
+ * * `fields` holds `field_count` scalar fields one after another, each one
+ *   value per vertex of this block.
+ */
+export function ply_ascii_vertex_lines(positions: Float32Array | number[], matrix: Float64Array | number[], origin: Float64Array | number[], wide: boolean, colors_u8: Uint8Array | number[], colors_u16: Uint16Array | number[], colors_f32: Float32Array | number[], normals_i16: Int16Array | number[], normals_f32: Float32Array | number[], normal_matrix: Float64Array | number[], fields: Float64Array | number[], field_count: number): Uint8Array;
+
 export function point_distances(source: Float32Array | number[], target: Float32Array | number[], radius: number, paired: boolean): Float32Array;
 
 /**
@@ -1362,6 +1383,8 @@ export interface InitOutput {
     readonly pcd_binary_plan: (a: number, b: number) => [number, number];
     readonly pick_points_screen_space: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: any) => void;
     readonly plan_rows: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly ply_ascii_triangle_lines: (a: number, b: number) => [number, number];
+    readonly ply_ascii_vertex_lines: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number) => [number, number, number, number];
     readonly plyresult_bbox: (a: number) => [number, number];
     readonly plyresult_face_count: (a: number) => number;
     readonly plyresult_has_colors: (a: number) => number;
