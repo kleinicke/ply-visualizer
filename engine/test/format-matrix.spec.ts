@@ -50,8 +50,16 @@ const CASES: Case[] = [
   { file: 'engine/test/fixtures/lidar/multi-scan.e57' },
   // Meshes.
   { file: 'testfiles/open3d/sample_mesh.ply' },
-  { file: 'testfiles/open3d/sample_mesh.obj', note: 'vertex colours' },
-  { file: 'testfiles/obj/minimal_objects.obj', note: 'material groups, lines, points' },
+  {
+    file: 'testfiles/open3d/sample_mesh.obj',
+    note: 'vertex colours, unused same-name MTL',
+    companions: ['testfiles/open3d/sample_mesh.mtl'],
+  },
+  {
+    file: 'testfiles/obj/minimal_objects.obj',
+    note: 'material groups from its MTL, lines, points',
+    companions: ['testfiles/obj/minimal_objects.mtl'],
+  },
   { file: 'testfiles/obj/airboat.obj' },
   { file: 'testfiles/open3d/sample_mesh.stl' },
   { file: 'testfiles/open3d/sample_mesh.off' },

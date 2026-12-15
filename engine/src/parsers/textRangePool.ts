@@ -37,7 +37,7 @@ import type {
   WholePcdDecoder,
   RowsOutput,
 } from './pointcloudWasm';
-import type { DecodedMesh, MeshKind } from './meshDecode';
+import { planStlParts, type DecodedMesh, type MeshKind, type StlMesh } from './meshDecode';
 import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
 import { associateE57Images, e57PartCount, mergeE57Parts } from './lidarMarshal';
@@ -82,6 +82,8 @@ let pool: Promise<Worker[] | null> | undefined;
 let nextId = 1;
 const pending = new Map<number, (reply: TextRangeReply) => void>();
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
+/** `decodeMeshWhileDownloading` calls under way: they hold the pool between requests. */
+let downloadsDecoding = 0;
 
 function fail(error: string): void {
   for (const [id, resolve] of pending) {
@@ -142,17 +144,17 @@ export function textRowPoolRunning(): boolean {
 
 function releaseWhenIdle(): void {
   clearTimeout(idleTimer);
-  if (pending.size > 0) {
+  if (pending.size > 0 || downloadsDecoding > 0) {
     return;
   }
   const delay = bytesSinceStart >= LARGE_WORK_BYTES ? 0 : IDLE_RELEASE_MS;
   idleTimer = setTimeout(async () => {
     const current = pool;
-    if (pending.size > 0 || !current) {
+    if (pending.size > 0 || downloadsDecoding > 0 || !current) {
       return;
     }
     const workers = await current;
-    if (!workers || pool !== current || pending.size > 0) {
+    if (!workers || pool !== current || pending.size > 0 || downloadsDecoding > 0) {
       return;
     }
     pool = undefined;
@@ -829,6 +831,12 @@ export const decodeMeshOnWorker: MeshDecoder = async <K extends MeshKind>(
   if (!workers || workers.length === 0) {
     return null;
   }
+  if (kind === 'stl') {
+    const welded = await weldStlOnWorkers(workers, data);
+    if (welded) {
+      return welded as DecodedMesh<K>;
+    }
+  }
   const worker = workers[nextMeshWorker++ % workers.length];
   // Moved when the owner is done with the bytes (`markConsumable`), else
   // copied, so the caller's bytes stay usable whatever happens here.
@@ -851,6 +859,268 @@ export const decodeMeshOnWorker: MeshDecoder = async <K extends MeshKind>(
   }
   return reply.mesh as DecodedMesh<K>;
 };
+
+/** Below this (about 30 ms of welding) a split gains little over one worker (as the extension host). */
+const MIN_PARALLEL_STL_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Weld a large binary STL on all the pool's workers, as the extension host
+ * does (`parallelStlParse.ts`): each welds one facet range from its own copy
+ * of those bytes, and one joins the ranges in file order (`mergeStlParts`),
+ * which gives exactly `parse_stl`'s mesh. Null (ASCII, small, too few
+ * workers or any failure) to decode the whole file on one worker. Bytes
+ * their owner is done with (`markConsumable`) are let go once the ranges are
+ * copied out, so the page does not hold the file while it is welded; a
+ * failure then throws, as nothing is left to decode.
+ */
+async function weldStlOnWorkers(workers: Worker[], data: Uint8Array): Promise<StlMesh | null> {
+  if (data.length < MIN_PARALLEL_STL_BYTES || workers.length < 2) {
+    return null;
+  }
+  const plan = planStlParts(data, workers.length);
+  if (!plan) {
+    return null;
+  }
+  const head = data.slice(0, 84);
+  const ranges = plan.ranges.map(({ first, count }) =>
+    data.slice(84 + first * 50, 84 + (first + count) * 50)
+  );
+  const moved = takeConsumable(data);
+  if (moved) {
+    // Every byte the weld reads is in `head` and `ranges` now.
+    (data.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
+  }
+  try {
+    const replies = await Promise.all(
+      plan.ranges.map(({ count }, index) =>
+        run(workers[index], {
+          type: 'stlPart',
+          id: nextId++,
+          head: head.slice(),
+          bytes: ranges[index],
+          count,
+        })
+      )
+    );
+    ranges.length = 0;
+    const failed = replies.find(reply => !reply.ok || !reply.stlPart);
+    if (failed) {
+      throw new Error(failed.error ?? 'STL range failed');
+    }
+    const parts = replies.map(reply => reply.stlPart!);
+    const merged = await run(
+      workers[0],
+      { type: 'stlMerge', id: nextId++, head: head.slice(), facets: plan.facets, parts },
+      parts.flatMap(part =>
+        [part.positions, part.normals, part.colors, part.indices].map(array => array.buffer)
+      )
+    );
+    if (!merged.ok || !merged.mesh) {
+      throw new Error(merged.error ?? 'STL merge failed');
+    }
+    return merged.mesh as StlMesh;
+  } catch (error) {
+    if (moved) {
+      throw new Error(`STL decode failed: ${error instanceof Error ? error.message : error}`);
+    }
+    console.warn('[pointcloud-wasm] parallel STL weld failed, decoding on one worker:', error);
+    return null;
+  } finally {
+    releaseWhenIdle();
+  }
+}
+
+/** A mesh decoded on the pool while its file downloads (`decodeMeshWhileDownloading`). */
+export interface MeshDownload {
+  /** Bytes `[0, received)` of the file are in place. */
+  advance(received: number): void;
+  /**
+   * Every byte is in place. Resolves to the mesh, or to null for anything the
+   * ordinary decode should handle (its errors included); never rejects.
+   */
+  finish(): Promise<DecodedMesh<'stl' | 'obj'> | null>;
+  /** The download failed: let the decode go. */
+  abort(): void;
+}
+
+/** Pieces of a downloading OBJ posted at a time: fewer messages, a little more lag. */
+const DOWNLOAD_PIECE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Decode a large OBJ or binary STL on the page's workers while it downloads
+ * into `whole` (a JetBrains viewer's file, `hosts/jetbrainsSource.ts`), so
+ * the decode overlaps the transfer, as the extension host's decode overlaps
+ * the webview's start. An OBJ is pushed in pieces through `ObjStream` on one
+ * worker; a binary STL's facet ranges (`planStlParts`) are welded as each
+ * arrives and joined as `weldStlOnWorkers` joins them. Either gives exactly
+ * the ordinary decode's mesh. Null for a small file.
+ */
+export function decodeMeshWhileDownloading(
+  kind: 'stl' | 'obj',
+  whole: Uint8Array
+): MeshDownload | null {
+  if (whole.length < MIN_PARALLEL_STL_BYTES || typeof Worker === 'undefined') {
+    return null;
+  }
+  pool ??= startPool();
+  const started = pool;
+  clearTimeout(idleTimer);
+  downloadsDecoding++;
+  let received = 0;
+  let aborted = false;
+  let complete = false;
+  // Called on every advance once the workers are known.
+  let pump: (() => void) | undefined;
+  let done: () => void;
+  const allArrived = new Promise<void>(resolve => (done = resolve));
+  const result = (async (): Promise<DecodedMesh<'stl' | 'obj'> | null> => {
+    const workers = await started;
+    if (!workers || workers.length === 0 || aborted) {
+      return null;
+    }
+    return kind === 'obj' ? objWhileDownloading(workers) : stlWhileDownloading(workers);
+  })()
+    .catch(error => {
+      if (!aborted) {
+        console.warn(
+          '[pointcloud-wasm] decode while downloading failed; decoding the file:',
+          error
+        );
+      }
+      return null;
+    })
+    .finally(() => {
+      downloadsDecoding--;
+      releaseWhenIdle();
+    });
+
+  async function objWhileDownloading(workers: Worker[]) {
+    const worker = workers[nextMeshWorker++ % workers.length];
+    const id = nextId++;
+    const reply = run(worker, { type: 'meshPiecesOpen', id, totalLength: whole.length });
+    let sent = 0;
+    pump = () => {
+      while (
+        aborted ? false : received - sent >= DOWNLOAD_PIECE_BYTES || (complete && received > sent)
+      ) {
+        const end = complete ? received : sent + DOWNLOAD_PIECE_BYTES;
+        const bytes = whole.slice(sent, end);
+        sent = end;
+        // Counted as `run` counts what it hands over (see `LARGE_WORK_BYTES`).
+        bytesSinceStart += bytes.byteLength;
+        worker.postMessage({ type: 'meshPieces', id, bytes } satisfies PoolRequest, [bytes.buffer]);
+      }
+      if (aborted || complete) {
+        worker.postMessage({
+          type: 'meshPieces',
+          id,
+          end: true,
+          abort: aborted,
+        } satisfies PoolRequest);
+        pump = undefined;
+      }
+    };
+    pump();
+    await allArrived;
+    const arrivedAt = performance.now();
+    const answer = await reply;
+    if (!answer.ok || !answer.mesh) {
+      throw new Error(answer.error ?? 'OBJ decode failed');
+    }
+    console.log(
+      `⏱️ PERF[obj/worker] decode ${(performance.now() - arrivedAt).toFixed(0)}ms after the last byte  (pushed while downloading)`
+    );
+    return answer.mesh as DecodedMesh<'obj'>;
+  }
+
+  async function stlWhileDownloading(workers: Worker[]) {
+    // The plan needs the head (and, to rule ASCII out, its first 1024 bytes).
+    while (received < Math.min(1024, whole.length) && !aborted && !complete) {
+      await new Promise<void>(resolve => (pump = resolve));
+    }
+    pump = undefined;
+    if (aborted || workers.length < 2) {
+      return null;
+    }
+    // Text that is not an STL is reported by the ordinary decode.
+    const plan = planStlParts(whole, workers.length);
+    if (!plan) {
+      return null;
+    }
+    const head = whole.slice(0, 84);
+    const replies: Promise<TextRangeReply>[] = [];
+    let next = 0;
+    const dispatch = () => {
+      while (!aborted && next < plan.ranges.length) {
+        const { first, count } = plan.ranges[next];
+        const end = 84 + (first + count) * 50;
+        if (received < end) {
+          return;
+        }
+        replies.push(
+          run(workers[next], {
+            type: 'stlPart',
+            id: nextId++,
+            head: head.slice(),
+            bytes: whole.slice(84 + first * 50, end),
+            count,
+          })
+        );
+        next++;
+      }
+    };
+    pump = dispatch;
+    dispatch();
+    await allArrived;
+    pump = undefined;
+    if (aborted || next < plan.ranges.length) {
+      // Aborted, or the file ended before its planned facets (cannot happen
+      // with a known length, but then the ordinary decode decides).
+      await Promise.all(replies);
+      return null;
+    }
+    const arrivedAt = performance.now();
+    const answers = await Promise.all(replies);
+    const weldedAt = performance.now();
+    const failed = answers.find(answer => !answer.ok || !answer.stlPart);
+    if (failed) {
+      throw new Error(failed.error ?? 'STL range failed');
+    }
+    const parts = answers.map(answer => answer.stlPart!);
+    const merged = await run(
+      workers[0],
+      { type: 'stlMerge', id: nextId++, head, facets: plan.facets, parts },
+      parts.flatMap(part =>
+        [part.positions, part.normals, part.colors, part.indices].map(array => array.buffer)
+      )
+    );
+    if (!merged.ok || !merged.mesh) {
+      throw new Error(merged.error ?? 'STL merge failed');
+    }
+    console.log(
+      `⏱️ PERF[stl/workers] weld ${(weldedAt - arrivedAt).toFixed(0)}ms after the last byte · merge ${(performance.now() - weldedAt).toFixed(0)}ms  (${plan.ranges.length} ranges welded while downloading · ${plan.facets.toLocaleString('en-US')} facets)`
+    );
+    return merged.mesh as DecodedMesh<'stl'>;
+  }
+
+  return {
+    advance(bytes) {
+      received = bytes;
+      pump?.();
+    },
+    finish() {
+      complete = true;
+      done();
+      pump?.();
+      return result;
+    },
+    abort() {
+      aborted = true;
+      done();
+      pump?.();
+    },
+  };
+}
 
 /** Below this, the one-worker decoder finishes before a split would help (as the extension host). */
 const MIN_PARALLEL_LAS_POINTS = 500_000;
