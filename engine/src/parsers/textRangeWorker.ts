@@ -71,6 +71,15 @@ export interface PcdRangePart {
   scalarFields: Record<string, Float32Array>;
 }
 
+/** A whole imported text table, read as `parseTextTableWasm` reads it. */
+export interface TextTableRequest {
+  type: 'textTable';
+  id: number;
+  bytes: Uint8Array;
+  /** The import options, as JSON. */
+  options: string;
+}
+
 /** A whole STL, OFF or OBJ, decoded as `decodeMesh` does on the page. */
 export interface MeshRequest {
   type: 'mesh';
@@ -176,6 +185,7 @@ export type PoolRequest =
   | E57ScanRequest
   | TextRangeRequest
   | PcdRangeRequest
+  | TextTableRequest
   | MeshRequest
   | LasEndsRequest
   | LasPlanRequest
@@ -217,6 +227,26 @@ function parsePcdRange(message: PcdRangeRequest): void {
     : message.ascii
       ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
       : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+  postPart(message.id, r);
+}
+
+function parseTextTable(message: TextTableRequest): void {
+  const stream = new wasm.TextTableStream(message.options);
+  try {
+    for (let at = 0; at < message.bytes.length; at += CHUNK_BYTES) {
+      stream.push(message.bytes.subarray(at, at + CHUNK_BYTES));
+    }
+  } catch (error) {
+    stream.free();
+    throw error;
+  }
+  releaseBytes(message.bytes);
+  // `finish` takes the stream, whether it returns or throws.
+  postPart(message.id, stream.finish());
+}
+
+/** A decoded cloud, marshalled as `marshalWasmPointCloud` does, moved to the page. */
+function postPart(id: number, r: wasm.PointCloudResult): void {
   let part: PcdRangePart;
   try {
     const sourceIndices = r.take_source_indices();
@@ -251,7 +281,7 @@ function parsePcdRange(message: PcdRangeRequest): void {
   ]
     .filter((array): array is Float32Array | Uint8Array | Uint32Array => !!array)
     .map(array => array.buffer);
-  workerScope.postMessage({ id: message.id, ok: true, part } satisfies TextRangeReply, transfer);
+  workerScope.postMessage({ id, ok: true, part } satisfies TextRangeReply, transfer);
 }
 
 function e57Plan(message: E57PlanRequest): void {
@@ -345,6 +375,10 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     await ready;
     if (message.type === 'pcdRange') {
       parsePcdRange(message);
+      return;
+    }
+    if (message.type === 'textTable') {
+      parseTextTable(message);
       return;
     }
     if (message.type === 'lasEnds') {

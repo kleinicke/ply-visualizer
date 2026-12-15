@@ -31,6 +31,10 @@ import { SPLAT_CONTAINER_REGEX } from './visualization/splatMode';
 import { isCameraProfileData } from './cameraProfile';
 import { filmState } from './state/film.svelte';
 import { fetchCompressedExample } from './utils/fetchCompressedExample';
+import { errorText } from './utils/errorText';
+import { emptyFileMessage } from './utils/loadMessages';
+import { depthImageProblem } from './depth/depthSignature';
+import { uiState } from './state/ui.svelte';
 import type { FilmManager } from './film/FilmManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -62,7 +66,8 @@ export interface BrowserFileDragDropHost {
   showImmediateLoading(message: any): void;
   /** Ends the loading state if nothing displayed ended it (all cancelled or failed). */
   endImmediateLoading(): void;
-  showError(message: string): void;
+  showError(message: string, kind?: 'error' | 'notice'): void;
+  clearError(): void;
   removeFileByIndex(fileIndex: number): void;
   deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
@@ -755,19 +760,39 @@ export async function handleBrowserFiles(
   /** Reads a model's buffers and textures from the host, for hosts that open one file at a time. */
   readResource?: (relative: string) => Promise<ModelResource>
 ): Promise<void> {
+  // A 0-byte file is a failed copy or download, never a scene. Decoders
+  // answer it with their own wording ("missing PLY magic", a DataView range
+  // error) or with an empty file row, so name the real problem once here.
+  const emptyNames = files.filter(file => file.size === 0).map(file => file.name);
+  if (emptyNames.length) {
+    files = files.filter(file => file.size > 0);
+  }
   console.log(`🌐 Loading ${files.length} files in browser...`);
+  // A new load the user asked for: what the last one reported has been seen.
+  // From here on every failure of this batch stays listed until closed.
+  host.clearError();
   host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
 
   try {
+    if (!files.length) {
+      return;
+    }
     const modelFiles = files.filter(file => isSceneModel(file.name));
     for (const file of modelFiles) {
-      const model = await loadSceneModel({
-        bytes: await readFileBytes(file),
-        fileName: file.name,
-        files,
-        readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
-      });
-      await host.displayFiles([model]);
+      try {
+        const model = await loadSceneModel({
+          bytes: await readFileBytes(file),
+          fileName: file.name,
+          files,
+          readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
+        });
+        await host.displayFiles([model]);
+      } catch (error) {
+        // Name the file: a batch can hold several, and loader errors such as
+        // "Offset is outside the bounds of the DataView" say nothing alone.
+        console.error(`❌ Error loading ${file.name}:`, error);
+        host.showError(`Failed to load ${file.name}: ${errorText(error)}`);
+      }
     }
     if (modelFiles.length) {
       files = files.filter(file => !isSceneModel(file.name) && !isModelCompanion(file.name));
@@ -791,6 +816,9 @@ export async function handleBrowserFiles(
         data: await readFileBytes(file),
       }))
     );
+
+    // Sizes for the Info tab, read now: decode workers may take the bytes.
+    const sourceSizes = new Map(fileData.map(file => [file.name, file.data.byteLength]));
 
     // Separate depth files and JSON files for special handling
     const depthFiles: typeof fileData = [];
@@ -912,6 +940,13 @@ export async function handleBrowserFiles(
     // Handle depth files using the unified flow
     for (const depthFile of depthFiles) {
       console.log(`🖼️ Depth image detected: ${depthFile.name}`);
+      // Before the camera form: a file that cannot be this format is not
+      // worth anyone's intrinsics.
+      const problem = depthImageProblem(depthFile.name, depthFile.data);
+      if (problem) {
+        host.showError(problem);
+        continue;
+      }
       try {
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
@@ -963,7 +998,7 @@ export async function handleBrowserFiles(
         });
       } catch (error) {
         console.error(`❌ Error processing depth image ${depthFile.name}:`, error);
-        host.showError(`Failed to process depth image ${depthFile.name}: ${error}`);
+        host.showError(`Failed to process depth image ${depthFile.name}: ${errorText(error)}`);
       }
     }
 
@@ -994,11 +1029,23 @@ export async function handleBrowserFiles(
         }
       } catch (error) {
         console.error(`❌ Error parsing JSON file ${file.name}:`, error);
-        host.showError(`Failed to parse JSON file ${file.name}: ${error}`);
+        host.showError(`Failed to parse JSON file ${file.name}: ${errorText(error)}`);
       }
     }
 
     if (spatialDataArray.length > 0) {
+      // A container's scans share one source file; attribute its size only
+      // when a single entry came from it, so totals never count it twice.
+      for (const data of spatialDataArray) {
+        const size = data.fileName ? sourceSizes.get(data.fileName) : undefined;
+        if (
+          size &&
+          !data.fileSizeInBytes &&
+          spatialDataArray.filter(other => other.fileName === data.fileName).length === 1
+        ) {
+          data.fileSizeInBytes = size;
+        }
+      }
       await host.displayFiles(spatialDataArray);
 
       // Attach the source to each newly added depth-derived file.
@@ -1032,5 +1079,8 @@ export async function handleBrowserFiles(
     // A cancelled camera dialog (or a batch that failed) displays nothing, and
     // displaying is what normally ends the loading row or spinner.
     host.endImmediateLoading();
+    if (emptyNames.length) {
+      host.showError(emptyFileMessage(emptyNames));
+    }
   }
 }

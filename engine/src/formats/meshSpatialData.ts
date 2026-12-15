@@ -78,7 +78,15 @@ export function stlSpatialData(stl: StlMesh, facts: FileFacts): SpatialData {
         triangleCount: stl.triangleCount,
         hasColors: stl.sourceHasColors,
       },
-    }
+    },
+    stl.declaredTriangleCount && stl.declaredTriangleCount > stl.triangleCount
+      ? {
+          loadNotice:
+            `${facts.fileName} is cut short: its header declares ` +
+            `${stl.declaredTriangleCount.toLocaleString('en-US')} triangles, but the file holds ` +
+            `${stl.triangleCount.toLocaleString('en-US')}. Showing the triangles that are present.`,
+        }
+      : {}
   );
 }
 
