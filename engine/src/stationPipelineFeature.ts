@@ -38,6 +38,8 @@ import {
   applyStonexColorCorrectionToPoints,
   computeStonexFrameMultipliers,
   DEFAULT_STONEX_COLOR_CORRECTION,
+  STONEX_NARROW_NO_FRAME,
+  STONEX_NO_FRAME,
   type StonexColorCalibration,
 } from './visualization/stonexColorCorrection';
 
@@ -501,7 +503,18 @@ export function applyLoadTimeColors(
         if (!(metadata.stonexFrameIndices instanceof Uint16Array)) {
           metadata.stonexFrameIndices = new Uint16Array(points);
         }
-        (metadata.stonexFrameIndices as Uint16Array).set(update.frameIndices, update.pointOffset!);
+        const target = metadata.stonexFrameIndices as Uint16Array;
+        if (update.frameIndices instanceof Uint8Array) {
+          // Below 255 frames the host sends one byte each, 255 meaning none.
+          const narrow = update.frameIndices;
+          const offset = update.pointOffset!;
+          for (let index = 0; index < narrow.length; index++) {
+            const frame = narrow[index];
+            target[offset + index] = frame === STONEX_NARROW_NO_FRAME ? STONEX_NO_FRAME : frame;
+          }
+        } else {
+          target.set(update.frameIndices, update.pointOffset!);
+        }
       }
       if (!update.final) {
         continue;
