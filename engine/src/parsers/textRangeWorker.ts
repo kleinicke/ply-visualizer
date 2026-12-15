@@ -7,7 +7,16 @@
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
-import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
+import {
+  decodeMesh,
+  meshBuffers,
+  mergeStlParts,
+  openObjPieces,
+  weldStlRange,
+  type MeshKind,
+  type MeshWasm,
+  type StlPart,
+} from './meshDecode';
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
 import {
   allocatePlyOutputs,
@@ -100,6 +109,46 @@ export interface MeshRequest {
   id: number;
   kind: MeshKind;
   bytes: Uint8Array;
+}
+
+/**
+ * An OBJ decoded from pieces while it downloads: answered once, under this
+ * id, after the `meshPieces` message with `end` (or at the first error).
+ */
+export interface MeshPiecesOpenRequest {
+  type: 'meshPiecesOpen';
+  id: number;
+  totalLength: number;
+}
+
+/** The next piece of a `meshPiecesOpen` stream, or its end. Not answered itself. */
+export interface MeshPiecesRequest {
+  type: 'meshPieces';
+  id: number;
+  bytes?: Uint8Array;
+  end?: boolean;
+  /** Give the stream up (the download failed); answered with an error. */
+  abort?: boolean;
+}
+
+/** One facet range of a binary STL, welded on its own (`weldStlRange`). */
+export interface StlPartRequest {
+  type: 'stlPart';
+  id: number;
+  /** The file's first 84 bytes. */
+  head: Uint8Array;
+  /** Exactly `count` facet records. */
+  bytes: Uint8Array;
+  count: number;
+}
+
+/** The welded ranges of a binary STL, in file order, joined (`mergeStlParts`). */
+export interface StlMergeRequest {
+  type: 'stlMerge';
+  id: number;
+  head: Uint8Array;
+  facets: number;
+  parts: StlPart[];
 }
 
 /**
@@ -207,6 +256,10 @@ export type PoolRequest =
   | PcdRangeRequest
   | TextTableRequest
   | MeshRequest
+  | MeshPiecesOpenRequest
+  | MeshPiecesRequest
+  | StlPartRequest
+  | StlMergeRequest
   | LasEndsRequest
   | LasPlanRequest
   | LasRangeRequest
@@ -253,6 +306,7 @@ export interface TextRangeReply {
   skippedRows?: number;
   part?: PcdRangePart;
   mesh?: unknown;
+  stlPart?: StlPart;
   plan?: string;
   las?: LasRangePart;
   /** `[headEnd, tailStart]` of a LAS/LAZ file (`LasEndsRequest`). */
@@ -545,6 +599,39 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       await lasRange(message);
       return;
     }
+    if (message.type === 'meshPiecesOpen' || message.type === 'meshPieces') {
+      meshPieces(message);
+      return;
+    }
+    if (message.type === 'stlPart') {
+      const stlPart = weldStlRange(
+        wasm as unknown as MeshWasm,
+        message.head,
+        message.bytes,
+        message.count
+      );
+      releaseBytes(message.bytes);
+      workerScope.postMessage(
+        { id: message.id, ok: true, stlPart } satisfies TextRangeReply,
+        [stlPart.positions, stlPart.normals, stlPart.colors, stlPart.indices].map(
+          array => array.buffer
+        )
+      );
+      return;
+    }
+    if (message.type === 'stlMerge') {
+      const mesh = mergeStlParts(
+        wasm as unknown as MeshWasm,
+        message.head,
+        message.facets,
+        message.parts
+      );
+      workerScope.postMessage(
+        { id: message.id, ok: true, mesh } satisfies TextRangeReply,
+        meshBuffers(mesh)
+      );
+      return;
+    }
     if (message.type === 'mesh') {
       const mesh = decodeMesh(wasm as unknown as MeshWasm, message.kind, message.bytes);
       releaseBytes(message.bytes);
@@ -611,6 +698,53 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     } satisfies TextRangeReply);
   }
 };
+
+/** Open `meshPiecesOpen` streams by request id. */
+const pieceStreams = new Map<number, NonNullable<ReturnType<typeof openObjPieces>>>();
+
+function meshPieces(message: MeshPiecesOpenRequest | MeshPiecesRequest): void {
+  const fail = (error: unknown) => {
+    pieceStreams.get(message.id)?.free();
+    pieceStreams.delete(message.id);
+    workerScope.postMessage({
+      id: message.id,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    } satisfies TextRangeReply);
+  };
+  if (message.type === 'meshPiecesOpen') {
+    const stream = openObjPieces(wasm as unknown as MeshWasm, message.totalLength);
+    if (stream) {
+      pieceStreams.set(message.id, stream);
+    } else {
+      fail('OBJ stream unavailable');
+    }
+    return;
+  }
+  const stream = pieceStreams.get(message.id);
+  if (!stream) {
+    return; // already failed and answered
+  }
+  try {
+    if (message.abort) {
+      throw new Error('download aborted');
+    }
+    if (message.bytes) {
+      stream.push(message.bytes);
+      releaseBytes(message.bytes);
+    }
+    if (message.end) {
+      pieceStreams.delete(message.id);
+      const mesh = stream.finish();
+      workerScope.postMessage(
+        { id: message.id, ok: true, mesh } satisfies TextRangeReply,
+        meshBuffers(mesh)
+      );
+    }
+  } catch (error) {
+    fail(error);
+  }
+}
 
 /** Free a request's bytes now if they own their whole buffer. */
 function releaseBytes(bytes: Uint8Array): void {

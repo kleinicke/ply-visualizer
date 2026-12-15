@@ -1,5 +1,5 @@
 import { inspectStl } from '../../engine/src/parsers/stlContent';
-import type { StlMesh, StlPart } from '../../engine/src/parsers/meshDecode';
+import { planStlParts, type StlMesh, type StlPart } from '../../engine/src/parsers/meshDecode';
 import type { StlMergeJob, StlPartJob } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { sharedBytes } from './parallelLidarParse';
@@ -29,31 +29,18 @@ export async function parallelParseStl(
   if (bytes.byteLength < Math.max(84, options.minBytes ?? MIN_PARALLEL_BYTES)) {
     return null;
   }
-  // The crate reads a file whose first 1024 bytes mention `facet normal` as
-  // ASCII when its size does not fit the binary count; leave all of those to
-  // the sequential decoder rather than repeat that test here. (Non-ASCII
-  // bytes cannot spell it, in either the crate's lossy UTF-8 or latin1.)
-  const head = bytes.subarray(0, Math.min(bytes.byteLength, 1024));
-  if (/facet normal/i.test(Buffer.from(head).toString('latin1'))) {
+  const plan = planStlParts(bytes, options.workers ?? defaultParallelism());
+  if (!plan) {
     return null;
   }
   // Throws, as the sequential path does, for text that is not an STL.
   const content = inspectStl(bytes);
-  const declared = new DataView(bytes.buffer, bytes.byteOffset, 84).getUint32(80, true);
-  const facets = Math.min(declared, Math.floor((bytes.byteLength - 84) / 50));
-  const parts = Math.min(options.workers ?? defaultParallelism(), facets);
-  if (parts < 2) {
-    return null;
-  }
+  const { facets } = plan;
   const shared = sharedBytes(bytes);
   const welded = await runParseJobs<StlPart>(
-    Array.from({ length: parts }, (_, part) => {
-      const first = Math.floor((facets * part) / parts);
-      const end = Math.floor((facets * (part + 1)) / parts);
-      return {
-        message: { kind: 'stlPart', bytes: shared, first, count: end - first } satisfies StlPartJob,
-      };
-    })
+    plan.ranges.map(({ first, count }) => ({
+      message: { kind: 'stlPart', bytes: shared, first, count } satisfies StlPartJob,
+    }))
   );
   const [mesh] = await runParseJobs<StlMesh>([
     {
