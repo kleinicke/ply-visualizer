@@ -40,6 +40,7 @@ import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
 import { mountMeasurementQuickActions } from './measurementQuickActionsMount';
 import { mountSmallViewAffordance } from './smallViewAffordanceMount';
+import { installKeyboardFocusRing } from './ui/keyboardFocusRing';
 import { mountFileActivityIndicator } from './fileActivityIndicatorMount';
 import { SmallViewAffordance } from './smallViewAffordance';
 import { ScreenAnchorController, type SafeViewRect } from './screenAnchor';
@@ -2174,6 +2175,7 @@ export class PointCloudVisualizer {
     mountFilmPanel(this.lifetime, this);
     mountMeasurementQuickActions(this.lifetime, this);
     mountSmallViewAffordance(this.lifetime, this);
+    installKeyboardFocusRing(this.lifetime);
 
     this.lifetime.listen(document, 'dblclick', e => {
       const slider = e.target;

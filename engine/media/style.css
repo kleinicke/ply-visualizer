@@ -367,6 +367,15 @@ button:focus-visible {
   box-shadow: none;
 }
 
+/* Keyboard users still need to see where they are: once Tab has moved focus
+   (ui/keyboardFocusRing.ts), the focused button gets a ring until the next
+   pointer press. The browser's own :focus-visible alone is not enough, as it
+   also lights up a clicked button when a shortcut key is pressed. */
+.keyboard-focus button:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
 .control-buttons {
   display: flex;
   flex-direction: column;
@@ -964,7 +973,7 @@ button:focus-visible {
   border-bottom-style: solid;
 }
 
-/* The welcome text's "+ Add Point Cloud" is a real button, so it can be
+/* The welcome text's "+ Add File" is a real button, so it can be
    reached and pressed from the keyboard, but reads as part of the sentence. */
 .welcome-link-button {
   background: none;
