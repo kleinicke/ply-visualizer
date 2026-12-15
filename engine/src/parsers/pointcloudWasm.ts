@@ -345,6 +345,19 @@ export function setWholePcdDecoder(decoder: WholePcdDecoder | null): void {
   wholePcdDecoder = decoder;
 }
 
+/** Decodes an imported text table elsewhere, or null to decode it here. */
+export type TextTableDecoder = (
+  data: Uint8Array,
+  options: string
+) => Promise<WasmPointCloudResult | null>;
+
+let textTableDecoder: TextTableDecoder | null = null;
+
+/** Let the page read imported text tables on a worker (`textRangePool.ts`). */
+export function setTextTableDecoder(decoder: TextTableDecoder | null): void {
+  textTableDecoder = decoder;
+}
+
 /** The layout `pcd_ascii_plan` reports for a `DATA ascii` PCD. */
 export interface PcdAsciiPlan {
   dataStart: number;
@@ -2022,6 +2035,12 @@ export async function parseTextTableWasm(
     throw new Error('point-cloud wasm unavailable');
   }
   const json = JSON.stringify(options);
+  // A released worker's memory goes with it; this module's stays at its
+  // high-water mark for the session.
+  const onWorker = await textTableDecoder?.(data, json);
+  if (onWorker) {
+    return onWorker;
+  }
   if (!wasm.TextTableStream) {
     return marshalWasmPointCloud(wasm.parse_text_table(data, json));
   }

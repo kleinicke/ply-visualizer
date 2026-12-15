@@ -224,9 +224,175 @@ pub fn decode_netpbm_rgba(bytes: &[u8]) -> Result<ColorRgba, JsValue> {
     netpbm_to_rgba(bytes).map_err(|e| JsValue::from_str(&e))
 }
 
+/// Where IFD0 of a TIFF-structured Exif blob keeps a SHORT Orientation
+/// (tag 0x0112) other than 1: the offset of its value and the byte order.
+fn exif_turn(tiff: &[u8]) -> Option<(usize, bool)> {
+    let little = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        let b = tiff.get(at..at + 2)?;
+        Some(if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        })
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        let b = tiff.get(at..at + 4)?;
+        let b = [b[0], b[1], b[2], b[3]];
+        Some(if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    };
+    if u16_at(2)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(4)? as usize;
+    let count = u16_at(ifd)? as usize;
+    for entry in (0..count).map(|i| ifd + 2 + i * 12) {
+        if u16_at(entry)? == 0x0112 {
+            // SHORT, one value, stored in the entry itself.
+            let value = entry + 8;
+            return (u16_at(entry + 2)? == 3 && u32_at(entry + 4)? == 1 && u16_at(value)? > 1)
+                .then_some((value, little));
+        }
+    }
+    None
+}
+
+/// A copy of a JPEG or PNG colour image whose Exif orientation no longer
+/// turns it, or an empty vector when nothing would turn it.
+///
+/// A colour image pairs with a depth map pixel for pixel, and camera models
+/// (COLMAP, E57) describe the stored pixels, but the browser applies Exif
+/// orientation to JPEG and PNG on every decode path, `createImageBitmap`
+/// with `imageOrientation: 'none'` included. A JPEG keeps its Exif with the
+/// orientation set to 1; a PNG loses its `eXIf` chunk, whose CRC covers the
+/// value.
+#[wasm_bindgen]
+pub fn without_exif_orientation(bytes: &[u8]) -> Vec<u8> {
+    upright_copy(bytes).unwrap_or_default()
+}
+
+fn upright_copy(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2;
+        while at + 4 <= bytes.len() && bytes[at] == 0xFF {
+            let marker = bytes[at + 1];
+            if marker == 0xDA || marker == 0xD9 {
+                break;
+            }
+            if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                at += 2;
+                continue;
+            }
+            let length = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+            let payload = at + 4;
+            let end = at + 2 + length;
+            if length < 2 || end > bytes.len() {
+                break;
+            }
+            if marker == 0xE1 && bytes[payload..end].starts_with(b"Exif\0\0") {
+                let tiff = payload + 6;
+                let (value, little) = exif_turn(&bytes[tiff..end])?;
+                let mut copy = bytes.to_vec();
+                let one = if little {
+                    1u16.to_le_bytes()
+                } else {
+                    1u16.to_be_bytes()
+                };
+                copy[tiff + value..tiff + value + 2].copy_from_slice(&one);
+                return Some(copy);
+            }
+            at = end;
+        }
+        return None;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut at = 8;
+        while at + 12 <= bytes.len() {
+            let length =
+                u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                    as usize;
+            let end = at.checked_add(12)?.checked_add(length)?;
+            if end > bytes.len() {
+                break;
+            }
+            let kind = &bytes[at + 4..at + 8];
+            if kind == b"eXIf" {
+                exif_turn(&bytes[at + 8..at + 8 + length])?;
+                let mut copy = bytes[..at].to_vec();
+                copy.extend_from_slice(&bytes[end..]);
+                return Some(copy);
+            }
+            if kind == b"IEND" {
+                break;
+            }
+            at = end;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exif(orientation: u16) -> Vec<u8> {
+        let mut tiff = b"MM\0*\0\0\0\x08\0\x01".to_vec();
+        tiff.extend_from_slice(&[0x01, 0x12, 0, 3, 0, 0, 0, 1]);
+        tiff.extend_from_slice(&orientation.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        tiff
+    }
+
+    #[test]
+    fn a_turned_jpeg_keeps_its_exif_with_orientation_one() {
+        let payload = [b"Exif\0\0".as_slice(), &exif(6)].concat();
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&payload);
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 2, 0xFF, 0xD9]);
+        let upright = without_exif_orientation(&jpeg);
+        assert_eq!(upright.len(), jpeg.len());
+        let expected = [
+            &jpeg[..6],
+            b"Exif\0\0".as_slice(),
+            &exif(1),
+            &jpeg[6 + payload.len()..],
+        ]
+        .concat();
+        assert_eq!(upright, expected);
+        assert!(without_exif_orientation(&upright).is_empty());
+    }
+
+    #[test]
+    fn a_turned_png_loses_its_exif_chunk() {
+        let chunk = |kind: &[u8], data: &[u8]| {
+            [
+                &(data.len() as u32).to_be_bytes(),
+                kind,
+                data,
+                &[0, 0, 0, 0],
+            ]
+            .concat()
+        };
+        let head = [b"\x89PNG\r\n\x1a\n".as_slice(), &chunk(b"IHDR", &[0; 13])].concat();
+        let tail = [chunk(b"IDAT", &[1, 2]), chunk(b"IEND", &[])].concat();
+        let png = [head.clone(), chunk(b"eXIf", &exif(8)), tail.clone()].concat();
+        assert_eq!(
+            without_exif_orientation(&png),
+            [head.clone(), tail.clone()].concat()
+        );
+        let upright = [head, chunk(b"eXIf", &exif(1)), tail].concat();
+        assert!(without_exif_orientation(&upright).is_empty());
+        assert!(without_exif_orientation(b"P6\n1 1\n255\n\0\0\0").is_empty());
+    }
 
     #[test]
     fn binary_ppm_becomes_rgba() {

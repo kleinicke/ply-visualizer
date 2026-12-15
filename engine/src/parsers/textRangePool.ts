@@ -24,6 +24,7 @@ import type {
   ParallelPcdParser,
   ParallelRowParser,
   RowPlan,
+  TextTableDecoder,
   WholePcdDecoder,
   RowsOutput,
 } from './pointcloudWasm';
@@ -458,6 +459,31 @@ export const decodePcdOnWorker: WholePcdDecoder = async data => {
     );
   }
   return null;
+};
+
+/**
+ * Read an imported text table on a pool worker, so its decode memory goes
+ * when the pool is released. A copy is sent: the import dialog keeps the file
+ * to retry with other settings. Null (small file, no pool, any failure) to
+ * read it in the page, which then reports the error the settings give.
+ */
+export const decodeTextTableOnWorker: TextTableDecoder = async (data, options) => {
+  if (data.length < MIN_WORKER_MESH_BYTES) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length === 0) {
+    return null;
+  }
+  const worker = workers[nextMeshWorker++ % workers.length];
+  const reply = await run(worker, {
+    type: 'textTable',
+    id: nextId++,
+    bytes: data.slice(),
+    options,
+  }).finally(releaseWhenIdle);
+  return reply.ok && reply.part ? (reply.part as PcdRangePart) : null;
 };
 
 /**

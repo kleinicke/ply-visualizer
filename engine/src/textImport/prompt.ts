@@ -47,7 +47,12 @@ export function importTextFile(data: Uint8Array, fileName: string): Promise<Spat
         });
       })
   );
-  queue = request.catch((): void => {});
+  // Settled with nothing: chaining on `request` itself kept the last
+  // imported table alive after its file was removed.
+  queue = request.then(
+    (): void => {},
+    (): void => {}
+  );
   return request;
 }
 

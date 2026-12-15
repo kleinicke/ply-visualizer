@@ -77,6 +77,7 @@ import * as renderStats from './renderStats';
 import * as pointCloudRenderer from './visualization/PointCloudRenderer';
 import { boundsAreOutlierDominated, robustPointBounds } from './visualization/robustBounds';
 import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
+import { emptyFileNotice } from './visualization/emptyFileNotice';
 import * as containerPerf from './utils/containerPerf';
 import * as meshBuilder from './visualization/MeshBuilder';
 import * as stonexCameras from './visualization/stonexCameras';
@@ -212,6 +213,7 @@ import {
   setParallelPcdParser,
   setParallelRowParser,
   setWholePcdDecoder,
+  setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
 import { markConsumable } from './utils/consumableBytes';
@@ -225,6 +227,7 @@ import {
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
   decodePcdOnWorker,
+  decodeTextTableOnWorker,
   parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
@@ -247,6 +250,7 @@ setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setWholePcdDecoder(decodePcdOnWorker);
+setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
@@ -2514,11 +2518,7 @@ export class PointCloudVisualizer {
   }
 
   private showKeyboardShortcuts(): void {
-    uiStatus.showKeyboardShortcuts(() => this.createShortcutsUI());
-  }
-
-  private createShortcutsUI(): void {
-    uiStatus.createShortcutsUI(() => this.updateControlStatus());
+    uiStatus.showKeyboardShortcuts();
   }
 
   private disposeMessageHandler: () => void = () => {};
@@ -2971,6 +2971,10 @@ export class PointCloudVisualizer {
     this.autoFitCameraOnFirstLoad();
     this.showLoading(false);
     this.clearError();
+    const emptyNotice = emptyFileNotice(dataArray);
+    if (emptyNotice) {
+      this.showError(emptyNotice);
+    }
     const absStart = (window as any).absoluteStartTime || performance.now();
     this.lastAbsoluteMs = performance.now() - absStart;
   }
@@ -3672,6 +3676,9 @@ export class PointCloudVisualizer {
           this.volumeSources.delete(sessionId);
         }
         disposeFileResources(entry, object, data);
+        if (data.depthSource) {
+          this.depthWorkerClient.forget(data.depthSource.originalData);
+        }
       } else {
         disposeObjects([entry.pose?.object, entry.pose?.labelsGroup, entry.camera?.object]);
       }
@@ -4645,6 +4652,8 @@ export class PointCloudVisualizer {
   parsePcdAsciiSlices,
   decodePcdOnWorker,
   usePcdWhole: setWholePcdDecoder,
+  decodeTextTableOnWorker,
+  useTextTable: setTextTableDecoder,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,

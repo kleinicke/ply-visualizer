@@ -25,11 +25,29 @@
 </script>
 
 <div id="sequence-controls" class="sequence-controls" class:hidden={!uiState.sequenceMode}>
-  <button id="seq-play-pause" class="control-button" onclick={onPlayPause}>
+  <button
+    id="seq-play-pause"
+    class="control-button"
+    title={uiState.isSequencePlaying ? 'Pause' : 'Play'}
+    aria-label={uiState.isSequencePlaying ? 'Pause sequence' : 'Play sequence'}
+    onclick={onPlayPause}
+  >
     {uiState.isSequencePlaying ? '⏸' : '▶'}
   </button>
-  <button id="seq-prev" class="control-button" onclick={onPrev}>◀</button>
-  <button id="seq-next" class="control-button" onclick={onNext}>▶</button>
+  <button
+    id="seq-prev"
+    class="control-button"
+    title="Previous frame"
+    aria-label="Previous frame"
+    onclick={onPrev}>◀</button
+  >
+  <button
+    id="seq-next"
+    class="control-button"
+    title="Next frame"
+    aria-label="Next frame"
+    onclick={onNext}>▶</button
+  >
   <input
     id="seq-slider"
     type="range"
@@ -37,6 +55,7 @@
     max={Math.max(0, uiState.sequenceTotal - 1)}
     value={uiState.sequenceIndex}
     class="seq-slider"
+    aria-label="Sequence frame"
     oninput={handleSliderInput}
     ondblclick={resetSlider}
     title="Double-click to reset to the first frame"
