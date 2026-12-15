@@ -2514,11 +2514,7 @@ export class PointCloudVisualizer {
   }
 
   private showKeyboardShortcuts(): void {
-    uiStatus.showKeyboardShortcuts(() => this.createShortcutsUI());
-  }
-
-  private createShortcutsUI(): void {
-    uiStatus.createShortcutsUI(() => this.updateControlStatus());
+    uiStatus.showKeyboardShortcuts();
   }
 
   private disposeMessageHandler: () => void = () => {};
