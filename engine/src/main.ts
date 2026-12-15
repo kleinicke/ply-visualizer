@@ -248,6 +248,7 @@ import {
 import { parseLidarFile, setParallelLidarDecoder } from './parsers/lidarParser';
 import { parseNrrdWasm, setVolumeDecoder } from './visualization/volumeWasm';
 import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
+import { prefersReducedData } from './utils/reducedData';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
@@ -280,7 +281,7 @@ setStonexWorkers({
 // starts its own early compile for a binary PLY (`webviewHtml.ts`).
 if (isJetBrainsHost || isWebExtension) {
   startPointcloudWasmEarly();
-} else if (!isVSCode && typeof window !== 'undefined') {
+} else if (!isVSCode && typeof window !== 'undefined' && !prefersReducedData()) {
   if (typeof requestIdleCallback === 'function') {
     requestIdleCallback(startPointcloudWasmEarly, { timeout: 3000 });
   } else {
