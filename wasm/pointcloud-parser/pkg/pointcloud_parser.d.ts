@@ -69,6 +69,10 @@ export class LasRangeResult {
      * range alone settles that the file's colours are 16-bit.
      */
     take_colors_low(): Uint8Array;
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     */
+    take_extra_field(index: number): Float32Array;
     take_gps_time(): Float32Array;
     take_intensity(): Uint16Array;
     take_number_of_returns(): Uint8Array;
@@ -78,6 +82,10 @@ export class LasRangeResult {
     take_scan_angle(): Float32Array;
     take_user_data(): Uint8Array;
     readonly color_channels_above_byte: number;
+    /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     */
+    readonly extra_field_names_json: string;
     readonly max_color: number;
 }
 
@@ -105,6 +113,10 @@ export class LidarScanResult {
     take_classification(): Float32Array;
     take_colors(): Uint8Array;
     take_column_index(): Float32Array;
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     */
+    take_extra_field(index: number): Float32Array;
     take_gps_time(): Float32Array;
     take_intensity(): Float32Array;
     take_number_of_returns(): Float32Array;
@@ -114,6 +126,10 @@ export class LidarScanResult {
     take_row_index(): Float32Array;
     take_scan_angle(): Float32Array;
     take_user_data(): Float32Array;
+    /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     */
+    readonly extra_field_names_json: string;
     readonly has_colors: boolean;
     readonly metadata_json: string;
     readonly name: string;
