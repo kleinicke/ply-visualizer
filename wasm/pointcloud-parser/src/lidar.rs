@@ -251,7 +251,32 @@ impl LidarCollectionResult {
 }
 
 const MAX_DECODED_BUFFER_BYTES: u64 = 1024 * 1024 * 1024;
+/// The most a LAS/LAZ cloud split into ranges may need once joined. The 1 GiB
+/// wasm limit above guards one instance's memory, which a ranged decode never
+/// holds whole: each worker decodes one range and the cloud is assembled in
+/// JavaScript arrays. Without this the wasm limit capped split files at about
+/// twenty million points.
+const MAX_JOINED_CLOUD_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Bytes a point takes in the joined cloud: positions, colours and every
+/// attribute at the width the viewer stores it (`LasAssembly`), rounded up.
+const LAS_JOINED_BYTES_PER_POINT: u64 = 34;
 const MAX_EMBEDDED_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// A split LAS/LAZ file's joined size against [`MAX_JOINED_CLOUD_BYTES`].
+fn validate_joined_size(point_count: u64) -> Result<(), String> {
+    let joined = point_count
+        .checked_mul(LAS_JOINED_BYTES_PER_POINT)
+        .ok_or("decoded point-cloud size overflow")?;
+    if joined > MAX_JOINED_CLOUD_BYTES {
+        #[allow(clippy::cast_precision_loss)]
+        return Err(format!(
+            "point cloud needs about {:.1} GiB once decoded; the limit is 8 GiB",
+            joined as f64 / 1024.0 / 1024.0 / 1024.0
+        ));
+    }
+    Ok(())
+}
 
 fn validate_decoded_size(point_count: u64, bytes_per_point: u64) -> Result<usize, String> {
     let estimated = point_count
@@ -1431,6 +1456,12 @@ mod tests {
         assert!(error.contains("overflow"));
         let error = validate_decoded_size(30_000_000, 49).unwrap_err();
         assert!(error.contains("safety limit"));
+        // A file split into ranges is held whole only in JavaScript arrays:
+        // 30 and 200 million points are fine there, a billion is not.
+        assert!(validate_joined_size(30_000_000).is_ok());
+        assert!(validate_joined_size(200_000_000).is_ok());
+        assert!(validate_joined_size(1_000_000_000).unwrap_err().contains("8 GiB"));
+        assert!(validate_joined_size(u64::MAX).unwrap_err().contains("overflow"));
     }
 
     #[test]
@@ -2465,7 +2496,7 @@ fn las_range_plan_inner<B: LasBytes + ?Sized>(data: &B, parts: u32) -> Result<St
     let layout = las_layout(data)?;
     let (header, gps_offset) = las_header_and_gps_offset(data, &layout)?;
     let point_count = header.number_of_points();
-    validate_decoded_size(point_count, las_bytes_per_point(&header))?;
+    validate_joined_size(point_count)?;
     let origin = las_origin(&header);
     let plan = LasRangePlan {
         point_count,
@@ -2592,7 +2623,8 @@ fn parse_las_range_inner(
     let mut reader = LasReader::new(std::io::BufReader::with_capacity(64 * 1024, source))
         .map_err(|e| e.to_string())?;
     let header = reader.header().clone();
-    let count = usize::try_from(job.count).map_err(|e| e.to_string())?;
+    // Each range is decoded into this instance's memory on its own.
+    let count = validate_decoded_size(job.count, las_bytes_per_point(&header))?;
     let mut points = LasPoints::new(
         &header,
         las_origin(&header),
