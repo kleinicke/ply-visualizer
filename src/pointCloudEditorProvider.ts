@@ -122,6 +122,13 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     return true;
   }
 
+  /** One line per window: when the host reached `activate` and how long it took. */
+  public logActivation(startedAt: number): void {
+    this.logPerf(
+      `⏱️ PERF[ext/activate] activate ${(performance.now() - startedAt).toFixed(1)}ms (host start → activate ${startedAt.toFixed(0)}ms)`
+    );
+  }
+
   /** Append a timestamped line to the "3D Visualizer" Output channel. */
   private logPerf(line: string): void {
     // The webview emits the single authoritative end-to-end timing line per load
@@ -474,7 +481,8 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       webviewPanel.webview,
       fileType?.extension === 'ply'
         ? binaryPlyPrefetchUri(document.uri, webviewPanel.webview)
-        : undefined
+        : undefined,
+      webviewPanel.visible
     );
     // The page's first script keeps every message until the viewer listens
     // (engine/src/hosts/viewerInbox.ts), so posting need not wait for its
@@ -482,6 +490,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     // webview while the bundle and the renderer start.
     readyGate.markReady();
     htmlAssignedAt = Date.now();
+    // The page starts its viewer only once it hears that it is shown; later
+    // changes come from onDidChangeViewState above.
+    void sendToWebview(webviewPanel, { type: 'viewVisibility', visible: webviewPanel.visible });
 
     if (document.uri.scheme === 'viz3d-agent') {
       initialLoad.markReady();
@@ -527,7 +538,10 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     setImmediate(() => {
       void (async () => {
         try {
-          await loadDocumentContent(this.documentLoaderHost, document.uri, webviewPanel, {
+          // This editor's own start: several editors opened at once load
+          // side by side, and each PERF line must count from its own open.
+          const host = { ...this.documentLoaderHost, getCurrentLoadStartedAt: () => loadStartedAt };
+          await loadDocumentContent(host, document.uri, webviewPanel, {
             depthFileUri,
             fileType,
             isDepthFile,
@@ -757,14 +771,22 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
   private getHtmlForWebview(
     webview: vscode.Webview,
-    plyPrefetchUri?: { uri: string; size: number; header?: string }
+    plyPrefetchUri?: { uri: string; size: number; header?: string },
+    visible = true
   ): string {
     // Read the shared index.html file (single source of truth)
     const htmlPath = vscode.Uri.joinPath(this.context.extensionUri, 'engine', 'index.html');
     const htmlPathOnDisk = htmlPath.fsPath;
     let html = fs.readFileSync(htmlPathOnDisk, 'utf8');
 
-    return renderWebviewHtml(html, webview, this.context.extensionUri, plyPrefetchUri);
+    return renderWebviewHtml(
+      html,
+      webview,
+      this.context.extensionUri,
+      plyPrefetchUri,
+      false,
+      visible ? 'shown' : 'hidden'
+    );
   }
 
   /**

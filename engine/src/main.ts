@@ -5,6 +5,7 @@ import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
 import { ViewerLifetime } from './utils/viewerLifetime';
 import { listenForViewerMessages } from './hosts/viewerRouter';
+import { whenShown } from './hosts/viewerInbox';
 import { readViewerMessage, type EntryRequest, type MessageOf } from './hosts/viewerProtocol';
 import {
   addPointStreamPart,
@@ -289,11 +290,16 @@ if (isJetBrainsHost || isWebExtension) {
 }
 
 // As early as the bundle allows: a binary PLY the extension named in the page
-// starts streaming into the parser while the viewer below initialises.
-binaryDataHandlers.startPlyPrefetch(
-  (window as any).__PLY_PREFETCH__,
-  (window as any).__PLY_PREFETCH_SIZE__,
-  (window as any).__PLY_PREFETCH_HEADER__
+// starts streaming into the parser while the viewer below initialises. In an
+// editor that was hidden when its page was assigned it waits until shown (see
+// whenShown); one visible then starts at once, as the page's messages - and so
+// its visibility - arrive only after the load event.
+void ((window as any).__PLY_PREFETCH_NOW__ ? Promise.resolve() : whenShown()).then(() =>
+  binaryDataHandlers.startPlyPrefetch(
+    (window as any).__PLY_PREFETCH__,
+    (window as any).__PLY_PREFETCH_SIZE__,
+    (window as any).__PLY_PREFETCH_HEADER__
+  )
 );
 // The JetBrains host's file: a binary PLY decodes while it downloads.
 claimJetBrainsSource();
@@ -4827,6 +4833,9 @@ export class PointCloudVisualizer {
 let visualizer: PointCloudVisualizer | null = null;
 
 async function initializeVisualizer() {
+  // A hidden editor's page waits here, before any renderer, worker or decode
+  // exists, until the user shows it (hosts/viewerInbox.ts).
+  await whenShown();
   // Initialize themes first - only for browser version
   // VSCode handles theming natively via CSS variables
   if (!isVSCode) {

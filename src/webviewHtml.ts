@@ -6,7 +6,16 @@ export function renderWebviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   plyPrefetchUri?: { uri: string; size: number; header?: string },
-  webHost = false
+  webHost = false,
+  /**
+   * The host posts `viewVisibility` right after assigning this page and on
+   * every change, so a page opened behind another editor can wait until it
+   * is shown before starting its viewer (engine/src/hosts/viewerInbox.ts).
+   * `'shown'`: the editor is visible as the page is assigned, so a binary PLY
+   * prefetch starts at once instead of after the page's load event; the
+   * viewer itself still waits for the host's word.
+   */
+  startWhenShown: false | 'shown' | 'hidden' = false
 ): string {
   // Get URIs for VSCode webview resources
   const scriptPathOnDisk = vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'main.js');
@@ -114,9 +123,14 @@ export function renderWebviewHtml(
         ? `window.__PLY_PREFETCH_HEADER__ = ${scriptString(plyPrefetchUri.header)};\n      `
         : '')
     : '';
+  const gate = startWhenShown
+    ? `window.__PLY_START_WHEN_SHOWN__ = true;\n      ${
+        startWhenShown === 'shown' ? 'window.__PLY_PREFETCH_NOW__ = true;\n      ' : ''
+      }`
+    : '';
   html = html.replace(
     /window\.__TIFF_WASM_URL__ = '/,
-    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${prefetch}window.__TIFF_WASM_URL__ = '`
+    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${gate}${prefetch}window.__TIFF_WASM_URL__ = '`
   );
   html = html.replace(/src="bundle\.js"/, `nonce="${nonce}" src="${scriptUri}"`);
 
