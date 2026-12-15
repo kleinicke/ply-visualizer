@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FileEntryRegistry } from './state/fileEntries';
 import { CHUNK_POINTS, chunkBoxes } from './visualization/chunkBounds';
+import { raycastTriangleMesh } from './utils/triangleRaycast';
 import { PICK_KERNEL_MIN_POINTS, PICK_KERNEL_SLICE, pickPointsKernel } from './utils/pickKernel';
 
 /**
@@ -614,7 +615,7 @@ export class SelectionManager {
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(mouse, this.context.camera);
 
-    const intersects = raycaster.intersectObjects(triangleMeshes, true);
+    const intersects = this.intersectTriangleMeshes(raycaster, triangleMeshes);
 
     const visibleIntersection = intersects.find(
       intersection => !this.isClipped(intersection.point)
@@ -633,6 +634,44 @@ export class SelectionManager {
     }
 
     return null;
+  }
+
+  /**
+   * `raycaster.intersectObjects(meshes, true)`, except that a large plain
+   * mesh contributes only its nearest unclipped hit, found by
+   * `raycastTriangleMesh` without testing every triangle. That is the one
+   * entry of its hits `selectTriangleMesh` can choose (the first unclipped
+   * one, lowest triangle on ties), so the choice is unchanged. Children and
+   * every other object are raycast by three, in three's traversal order.
+   */
+  private intersectTriangleMeshes(
+    raycaster: THREE.Raycaster,
+    meshes: THREE.Object3D[]
+  ): THREE.Intersection[] {
+    const intersects: THREE.Intersection[] = [];
+    const planes = this.context.clippingPlanes ?? [];
+    const visit = (object: THREE.Object3D): void => {
+      let propagate = true;
+      if (object.layers.test(raycaster.layers)) {
+        const hit =
+          object instanceof THREE.Mesh ? raycastTriangleMesh(object, raycaster, planes) : undefined;
+        if (hit === undefined) {
+          propagate = (object.raycast(raycaster, intersects) as unknown) !== false;
+        } else if (hit) {
+          intersects.push({ distance: hit.distance, point: hit.point, object });
+        }
+      }
+      if (propagate) {
+        for (const child of object.children) {
+          visit(child);
+        }
+      }
+    };
+    for (const mesh of meshes) {
+      visit(mesh);
+    }
+    // Raycaster's own ordering: ascending distance, stable.
+    return intersects.sort((a, b) => a.distance - b.distance);
   }
 
   /**
