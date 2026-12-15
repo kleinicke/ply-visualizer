@@ -347,6 +347,26 @@ export function setPlyFileDecoder(decoder: PlyFileDecoder | null): void {
   plyFileDecoder = decoder;
 }
 
+/**
+ * Decodes a `DATA binary` PCD's `rows` records from the user's file on other
+ * threads, adding each range to `assembly` in row order; false (nothing
+ * added) to read the file whole instead.
+ */
+export type PcdFileDecoder = (
+  file: Blob,
+  head: Uint8Array,
+  plan: PcdBinaryPlan,
+  rows: number,
+  assembly: PcdAssembly
+) => Promise<boolean>;
+
+let pcdFileDecoder: PcdFileDecoder | null = null;
+
+/** Let the page decode large binary PCD files on its workers (`textRangePool.ts`). */
+export function setPcdFileDecoder(decoder: PcdFileDecoder | null): void {
+  pcdFileDecoder = decoder;
+}
+
 /** Decodes an imported text table elsewhere, or null to decode it here. */
 export type TextTableDecoder = (
   data: Uint8Array,
@@ -1639,6 +1659,39 @@ export async function parsePcdWasm(
   return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
 }
 
+/**
+ * A `DATA binary` PCD on the user's disk decoded straight from the file by
+ * the page's workers (`setPcdFileDecoder`), each reading its own row ranges,
+ * so the page never holds the file. Null - and the caller reads the bytes and
+ * calls `parsePcdWasm` - for the other encodings, or when no worker path
+ * takes the file. Produces exactly what `parsePcdWasm` gives for its bytes.
+ */
+export async function parsePcdFromBlob(
+  blob: Blob
+): Promise<(WasmPointCloudResult & { header: PcdHeaderInfo }) | null> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.pcd_binary_plan || !pcdFileDecoder) {
+    return null;
+  }
+  const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 65536)).arrayBuffer());
+  const planJson = wasm.pcd_binary_plan(head);
+  if (!planJson) {
+    return null;
+  }
+  const plan = JSON.parse(planJson) as PcdBinaryPlan;
+  // Whole records actually present, as `parse_pcd` clamps them.
+  const rows = Math.min(plan.rows, Math.floor((blob.size - plan.dataStart) / plan.stride));
+  if (rows <= 0) {
+    return null;
+  }
+  const assembly = new PcdAssembly(rows);
+  if (!(await pcdFileDecoder(blob, head.slice(0, plan.dataStart), plan, rows, assembly))) {
+    return null;
+  }
+  const result = assembly.finish();
+  return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
+}
+
 /** The `DATA binary` layout and the whole records present, or null. */
 function pcdBinaryRows(
   wasm: PointcloudWasm,
@@ -1762,16 +1815,39 @@ function assemblePcdParts(
   parts: Iterable<{ part: WasmPointCloudResult; count: number }>,
   rows: number
 ): WasmPointCloudResult {
-  let out: WasmPointCloudResult | null = null;
-  let kept = 0;
-  // Source rows before the current part.
-  let row = 0;
-  // Allocated only once a row is dropped; until then the map is the identity.
-  let indices: Uint32Array | null = null;
-  const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  const assembly = new PcdAssembly(rows);
   for (const { part, count } of parts) {
-    if (!out) {
-      out = {
+    assembly.add(part, count);
+  }
+  return assembly.finish();
+}
+
+/**
+ * `assemblePcdParts` one range at a time, for ranges that arrive over time:
+ * `add` them in row order, each as soon as it can be, then `finish`.
+ */
+export class PcdAssembly {
+  private out: WasmPointCloudResult | null = null;
+  private kept = 0;
+  /** Source rows before the next part. */
+  private row = 0;
+  /** Allocated only once a row is dropped; until then the map is the identity. */
+  private indices: Uint32Array | null = null;
+  private readonly bbox = new Float32Array([
+    Infinity,
+    Infinity,
+    Infinity,
+    -Infinity,
+    -Infinity,
+    -Infinity,
+  ]);
+
+  constructor(private readonly rows: number) {}
+
+  add(part: WasmPointCloudResult, count: number): void {
+    const rows = this.rows;
+    if (!this.out) {
+      this.out = {
         ...part,
         positionsArray: new Float32Array(rows * 3),
         colorsArray: part.colorsArray ? new Uint8Array(rows * 3) : null,
@@ -1782,6 +1858,8 @@ function assemblePcdParts(
         ),
       };
     }
+    const out = this.out;
+    const kept = this.kept;
     const n = part.vertexCount;
     out.positionsArray.set(part.positionsArray, kept * 3);
     if (out.colorsArray && part.colorsArray) {
@@ -1796,48 +1874,52 @@ function assemblePcdParts(
     for (const [name, values] of Object.entries(part.scalarFields ?? {})) {
       out.scalarFields![name]?.set(values, kept);
     }
-    if (n !== count && !indices) {
-      indices = new Uint32Array(rows);
+    if (n !== count && !this.indices) {
+      this.indices = new Uint32Array(rows);
       for (let i = 0; i < kept; i++) {
-        indices[i] = i;
+        this.indices[i] = i;
       }
     }
-    if (indices) {
+    if (this.indices) {
       if (part.sourcePointIndices) {
-        indices.set(part.sourcePointIndices, kept);
+        this.indices.set(part.sourcePointIndices, kept);
       } else if (part.sourceRowsIdentity) {
         // A range that kept every row says so instead of listing them.
         for (let i = 0; i < n; i++) {
-          indices[kept + i] = row + i;
+          this.indices[kept + i] = this.row + i;
         }
       }
     }
     if (n > 0) {
       for (let axis = 0; axis < 3; axis++) {
-        bbox[axis] = Math.min(bbox[axis], part.bbox[axis]);
-        bbox[axis + 3] = Math.max(bbox[axis + 3], part.bbox[axis + 3]);
+        this.bbox[axis] = Math.min(this.bbox[axis], part.bbox[axis]);
+        this.bbox[axis + 3] = Math.max(this.bbox[axis + 3], part.bbox[axis + 3]);
       }
     }
-    kept += n;
-    row += count;
+    this.kept += n;
+    this.row += count;
   }
-  const result = out!;
-  const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>
-    kept === rows ? a : (a.slice(0, kept * width) as T);
-  result.vertexCount = kept;
-  result.positionsArray = trim(result.positionsArray, 3);
-  result.colorsArray = result.colorsArray && trim(result.colorsArray, 3);
-  result.normalsArray = result.normalsArray && trim(result.normalsArray, 3);
-  result.intensityArray = result.intensityArray && trim(result.intensityArray, 1);
-  for (const name of Object.keys(result.scalarFields!)) {
-    result.scalarFields![name] = trim(result.scalarFields![name], 1);
+
+  finish(): WasmPointCloudResult {
+    const { rows, kept, indices } = this;
+    const result = this.out!;
+    const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>
+      kept === rows ? a : (a.slice(0, kept * width) as T);
+    result.vertexCount = kept;
+    result.positionsArray = trim(result.positionsArray, 3);
+    result.colorsArray = result.colorsArray && trim(result.colorsArray, 3);
+    result.normalsArray = result.normalsArray && trim(result.normalsArray, 3);
+    result.intensityArray = result.intensityArray && trim(result.intensityArray, 1);
+    for (const name of Object.keys(result.scalarFields!)) {
+      result.scalarFields![name] = trim(result.scalarFields![name], 1);
+    }
+    result.bbox = kept === 0 ? new Float32Array(6) : this.bbox;
+    result.sourcePointCount = rows;
+    // As parse_pcd: when every row was kept, say so instead of a map.
+    result.sourcePointIndices = indices && kept > 0 ? indices.slice(0, kept) : undefined;
+    result.sourceRowsIdentity = indices ? undefined : true;
+    return result;
   }
-  result.bbox = kept === 0 ? new Float32Array(6) : bbox;
-  result.sourcePointCount = rows;
-  // As parse_pcd: when every row was kept, say so instead of a map.
-  result.sourcePointIndices = indices && kept > 0 ? indices.slice(0, kept) : undefined;
-  result.sourceRowsIdentity = indices ? undefined : true;
-  return result;
 }
 
 /**

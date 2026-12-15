@@ -29,6 +29,7 @@ import type {
   MeshDecoder,
   ParallelPcdAsciiParser,
   ParallelPcdParser,
+  PcdFileDecoder,
   PlyFileDecoder,
   ParallelRowParser,
   RowPlan,
@@ -520,6 +521,94 @@ export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
     return null;
   }
 };
+
+/** Records per PCD worker job when the workers read the file themselves. */
+const PCD_ROWS_PER_JOB = 1_000_000;
+
+/**
+ * A `DATA binary` PCD decoded on the page's workers, each reading its own row
+ * ranges from the user's file, so neither the page nor a worker holds the
+ * file whole. Jobs are taken in turn by whichever worker is free; each range
+ * is added to `assembly` as soon as every range before it has been, and its
+ * buffers are released then. False (small file, no pool, any failure) to
+ * read the file whole.
+ */
+export const decodePcdFileOnWorkers: PcdFileDecoder = async (file, head, plan, rows, assembly) => {
+  if (rows < MIN_PARALLEL_PCD_ROWS) {
+    return false;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return false;
+  }
+  const startedAt = performance.now();
+  const jobs = Math.max(workers.length * 2, Math.ceil(rows / PCD_ROWS_PER_JOB));
+  const perJob = Math.ceil(rows / jobs);
+  const waiting = new Map<number, { part: PcdRangePart; count: number }>();
+  let added = 0;
+  let next = 0;
+  let failure: Error | null = null;
+  await Promise.all(
+    workers.map(async worker => {
+      while (next * perJob < rows && !failure) {
+        const index = next++;
+        const firstRow = index * perJob;
+        const count = Math.min(perJob, rows - firstRow);
+        const bodyStart = plan.dataStart + firstRow * plan.stride;
+        const reply = await run(worker, {
+          type: 'pcdRange',
+          id: nextId++,
+          head: head.slice(),
+          file,
+          bodyStart,
+          bodyEnd: bodyStart + count * plan.stride,
+          firstRow,
+        });
+        if (!reply.ok || !reply.part) {
+          failure ??= new Error(reply.error ?? 'PCD range failed');
+          return;
+        }
+        waiting.set(index, { part: reply.part, count });
+        // In row order: dropped rows move every later range's place.
+        for (let ready = waiting.get(added); ready; ready = waiting.get(added)) {
+          waiting.delete(added++);
+          assembly.add(ready.part, ready.count);
+          releaseParts(ready.part);
+        }
+      }
+    })
+  ).finally(releaseWhenIdle);
+  if (failure) {
+    // The caller drops the half-filled assembly and decodes the file's
+    // bytes on the page, which reports a damaged file in its own words.
+    console.warn('[pointcloud-wasm] parallel PCD decode failed, reading the file whole:', failure);
+    return false;
+  }
+  // The workers read these bytes themselves; count them towards the pool's
+  // release as bytes handed over are.
+  bytesSinceStart += file.size;
+  console.log(
+    `⏱️ PERF[pcd/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${rows.toLocaleString('en-US')} rows · read by the workers)`
+  );
+  return true;
+};
+
+/** A joined range's arrays, freed now rather than at the next collection. */
+function releaseParts(part: PcdRangePart): void {
+  for (const array of [
+    part.positionsArray,
+    part.colorsArray,
+    part.normalsArray,
+    part.intensityArray,
+    part.sourcePointIndices,
+    ...Object.values(part.scalarFields ?? {}),
+  ]) {
+    if (array) {
+      release(array as Float32Array);
+    }
+  }
+}
 
 /**
  * A whole PCD on one worker, as `parse_pcd` reads it: for the encodings with

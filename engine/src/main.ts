@@ -216,7 +216,9 @@ import {
   setParallelPcdParser,
   setParallelRowParser,
   setWholePcdDecoder,
+  setPcdFileDecoder,
   setPlyFileDecoder,
+  parsePcdFromBlob,
   setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
@@ -231,6 +233,7 @@ import {
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
   decodePcdOnWorker,
+  decodePcdFileOnWorkers,
   decodePlyFileOnWorkers,
   decodeTextTableOnWorker,
   parsePcdAsciiSlices,
@@ -255,6 +258,7 @@ setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setWholePcdDecoder(decodePcdOnWorker);
+setPcdFileDecoder(decodePcdFileOnWorkers);
 setPlyFileDecoder(decodePlyFileOnWorkers);
 setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
@@ -4660,6 +4664,9 @@ export class PointCloudVisualizer {
   parseRowSlices,
   use: setParallelRowParser,
   parsePcdWasm,
+  parsePcdFromBlob,
+  decodePcdFileOnWorkers,
+  usePcdFile: setPcdFileDecoder,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
   usePcdAscii: setParallelPcdAsciiParser,

@@ -52,7 +52,11 @@ export interface PcdRangeRequest {
   type: 'pcdRange';
   id: number;
   head: Uint8Array;
-  bytes: Uint8Array;
+  /** The range's bytes; or, given `file`, read here from `[bodyStart, bodyEnd)` of it. */
+  bytes?: Uint8Array;
+  file?: Blob;
+  bodyStart?: number;
+  bodyEnd?: number;
   firstRow: number;
   ascii?: boolean;
   /** The whole file in `bytes`, any encoding, as `parse_pcd` reads it. */
@@ -301,12 +305,18 @@ async function decodePlyRange(memory: WebAssembly.Memory, message: PlyRangeReque
   }
 }
 
-function parsePcdRange(message: PcdRangeRequest): void {
+async function parsePcdRange(message: PcdRangeRequest): Promise<void> {
+  const bytes = message.file
+    ? new Uint8Array(await message.file.slice(message.bodyStart, message.bodyEnd).arrayBuffer())
+    : message.bytes!;
   const r = message.whole
-    ? wasm.parse_pcd(message.bytes)
+    ? wasm.parse_pcd(bytes)
     : message.ascii
-      ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
-      : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+      ? wasm.parse_pcd_ascii_range(message.head, bytes)
+      : wasm.parse_pcd_binary_range(message.head, bytes, message.firstRow);
+  if (message.file) {
+    releaseBytes(bytes);
+  }
   postPart(message.id, r);
 }
 
@@ -468,7 +478,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       return;
     }
     if (message.type === 'pcdRange') {
-      parsePcdRange(message);
+      await parsePcdRange(message);
       return;
     }
     if (message.type === 'textTable') {
