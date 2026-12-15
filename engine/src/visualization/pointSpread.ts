@@ -59,11 +59,18 @@ const FOOTPRINT_MARGIN = 2;
 const DENSE_SHARE = 0.9;
 /**
  * A rectangle cut out of the dense part makes every vertex run twice, so it
- * needs denser pixels and enough slots to win that back (measured on an M1
+ * needs denser pixels to win that back (measured on an M1
  * Pro with 8M points).
  */
 const CUT_MIN_POINTS_PER_PIXEL = 48;
-const CUT_MIN_SLOTS = 4;
+/**
+ * Least share of the dense footprint a cut rectangle must keep: the rest
+ * still draws contended, on top of the second run (at half, a 1x view went
+ * from 13 to 26 ms; at 0.63 one went from 20 to 14 ms).
+ */
+const CUT_MIN_SHARE = 0.6;
+/** Fewer slots than this do not win back the draw around the rectangle. */
+const SPLIT_MIN_SLOTS = 4;
 /** Frames an unused atlas survives before its GPU memory is released. */
 const ATLAS_IDLE_FRAMES = 120;
 
@@ -166,14 +173,16 @@ export interface RectanglePlan {
  * or cut the extent to its longest piece inside one binade and shift that.
  * The plan with the most slots wins; a cut one only when it at least doubles
  * the slots of the best uncut plan, because it costs a second run over every
- * point.
+ * point. A cut must also keep at least `minCutShare` of the footprint's area.
  */
 export function planRectangle(
   x: SpreadAxis,
   y: SpreadAxis,
   margin: number,
-  maxSlots: number
+  maxSlots: number,
+  minCutShare = 0
 ): RectanglePlan | null {
+  const length = (axis: SpreadAxis) => axis.hi - axis.lo + 1;
   const grown = (axis: SpreadAxis) => ({
     lo: Math.max(0, axis.lo - margin),
     hi: Math.min(axis.size - 1, axis.hi + margin),
@@ -194,6 +203,9 @@ export function planRectangle(
         continue;
       }
       const isCut = !same(planX, x) || !same(planY, y);
+      if (isCut && length(planX) * length(planY) < length(x) * length(y) * minCutShare) {
+        continue;
+      }
       const plan = { x: planX, y: planY, slots, cut: isCut };
       const best = isCut ? cut : whole;
       if (!best || slots.length > best.slots.length) {
@@ -311,6 +323,12 @@ export class PointSpreadPass {
   lastChunks = 0;
   /** Whether the latest spread draw covered only the cloud's dense rectangle. */
   lastSplit = false;
+  /** Diagnostic: estimated points per pixel of the last spread rectangle. */
+  lastDensity = 0;
+  /** Diagnostic: the last split cut its rectangle out of the dense part. */
+  lastCut = false;
+  /** Restricts the plans considered, to compare them in benchmarks and tests. */
+  planMode: 'auto' | 'whole' | 'split' = 'auto';
   private frame = 0;
   private nested = false;
   private readonly sources = new Map<THREE.Points, SpreadSource>();
@@ -348,6 +366,7 @@ export class PointSpreadPass {
     this.frame++;
     this.lastChunks = 0;
     this.lastSplit = false;
+    this.lastCut = false;
     for (const [key, atlas] of this.atlases) {
       if (this.frame - atlas.lastUsed > ATLAS_IDLE_FRAMES) {
         atlas.target.dispose();
@@ -478,10 +497,17 @@ export class PointSpreadPass {
       return false;
     }
     const margin = Math.ceil(maxPixels / 2) + FOOTPRINT_MARGIN;
-    const whole = planWhole(source, camera, width, height, margin, points, maxSlots);
-    const core = whole && whole.slots.length >= maxSlots ? null : this.core(geometry, start, end);
+    const mode = this.planMode;
+    const whole =
+      mode === 'split' ? null : planWhole(source, camera, width, height, margin, points, maxSlots);
+    const core =
+      mode === 'whole' || (whole && whole.slots.length >= maxSlots)
+        ? null
+        : this.core(geometry, start, end);
     const split = core && planSplit(core, source, camera, width, height, margin, points, maxSlots);
-    const plan = split && (!whole || split.slots.length > whole.slots.length) ? split : whole;
+    // The split adds a draw around the rectangle, so it must spread much
+    // further than the whole cloud would to pay for it.
+    const plan = split && (!whole || split.slots.length >= whole.slots.length * 3) ? split : whole;
     if (!plan) {
       return false;
     }
@@ -584,6 +610,8 @@ export class PointSpreadPass {
     }
     this.lastChunks = slots.length;
     this.lastSplit = rest !== null;
+    this.lastDensity = plan.density;
+    this.lastCut = rest === 'all';
     return true;
   }
 
@@ -749,6 +777,8 @@ interface SpreadPlan {
    * the stray points with these indices, or every point.
    */
   rest: THREE.BufferAttribute | 'all' | null;
+  /** Points per pixel of the spread rectangle, estimated. */
+  density: number;
 }
 
 /** The whole cloud inside one binade box: a single spread draw replaces it. */
@@ -774,7 +804,7 @@ function planWhole(
     return null;
   }
   const slots = planSlots(x, y, maxSlots);
-  return slots ? { x, y, slots, rest: null } : null;
+  return slots ? { x, y, slots, rest: null, density: points / pixels } : null;
 }
 
 /**
@@ -798,22 +828,25 @@ function planSplit(
     return null;
   }
   const area = (x: SpreadAxis, y: SpreadAxis) => (x.hi - x.lo + 1) * (y.hi - y.lo + 1);
-  const plan = planRectangle(footprint[0], footprint[1], margin, maxSlots);
+  const plan = planRectangle(footprint[0], footprint[1], margin, maxSlots, CUT_MIN_SHARE);
   if (!plan) {
+    return null;
+  }
+  if (plan.slots.length < SPLIT_MIN_SLOTS) {
     return null;
   }
   const pixels = area(plan.x, plan.y);
   const inside = points * DENSE_SHARE * (pixels / area(footprint[0], footprint[1]));
   if (plan.cut) {
-    if (plan.slots.length < CUT_MIN_SLOTS || inside < pixels * CUT_MIN_POINTS_PER_PIXEL) {
+    if (inside < pixels * CUT_MIN_POINTS_PER_PIXEL) {
       return null;
     }
-    return { x: plan.x, y: plan.y, slots: plan.slots, rest: 'all' };
+    return { x: plan.x, y: plan.y, slots: plan.slots, rest: 'all', density: inside / pixels };
   }
   if (inside < pixels * MIN_POINTS_PER_PIXEL) {
     return null;
   }
-  return { x: plan.x, y: plan.y, slots: plan.slots, rest: core.outliers };
+  return { x: plan.x, y: plan.y, slots: plan.slots, rest: core.outliers, density: inside / pixels };
 }
 
 /**
