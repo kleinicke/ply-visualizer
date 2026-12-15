@@ -22,6 +22,13 @@
       class:active={uiState.activeTab === tab.id}
       data-tab={tab.id}
       aria-pressed={uiState.activeTab === tab.id}
+      aria-expanded={uiState.activeTab === tab.id}
+      aria-controls="{tab.id}-tab"
+      title={uiState.activeTab === tab.id
+        ? `Click again to collapse the ${tab.label} panel`
+        : uiState.activeTab === null
+          ? `Show the ${tab.label} panel`
+          : undefined}
       onclick={() => onTabClick(tab.id)}>{tab.label}</button
     >
   {/each}
