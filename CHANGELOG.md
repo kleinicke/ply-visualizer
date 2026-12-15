@@ -3,6 +3,8 @@
 ## [1.10.0]
 
 - Group all Explorer right-click entries in a **Visualizer** submenu, shared with the Scientific Image Visualizer
+- Keep large point clouds steerable on computers without a graphics card (cloud machines, VMs, remote desktops): while the camera moves the cloud is drawn thinned, and completely again as soon as it rests. A 2M-point cloud turns at about 20 frames per second instead of 3, an 8M-point cloud at 15 instead of 1. Computers with a graphics card are unaffected.
+- Explain what to do when the computer provides no WebGL (VS Code on a machine without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
 
 ## [1.9.0] - 2026-10-21
 

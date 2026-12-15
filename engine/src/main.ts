@@ -142,6 +142,7 @@ import { mountSvelteSmokeTest } from './svelteSmokeTestMount';
 import { mountErrorOverlay } from './errorOverlayMount';
 import { setupContextRecovery, type ContextResidency } from './visualization/contextRecovery';
 import { RenderLoopSleep } from './rendering/renderLoopSleep';
+import { describeStartupFailure } from './utils/startupFailure';
 import { mountLoadingOverlay } from './loadingOverlayMount';
 import { mountTabNav } from './tabNavMount';
 import { mountWelcomeMessage } from './welcomeMessageMount';
@@ -157,6 +158,8 @@ import { mountControlsTab } from './controlsTabMount';
 import { mountSceneGuides } from './sceneGuidesMount';
 import { updateSceneGuides } from './visualization/coordinateGrid';
 import { AdaptivePointRenderer } from './visualization/AdaptivePointRenderer';
+import { MotionDetail } from './visualization/motionDetail';
+import { isSoftwareRasterizer } from './rendering/graphicsRenderer';
 import { filesState, createEntryPresentation } from './state/files.svelte';
 import { GpuTimer, NULL_GPU_TIMER, createGpuTimer } from './rendering/gpuTimer';
 import type { ViewerRenderer } from './rendering/viewerRenderer';
@@ -425,6 +428,8 @@ export class PointCloudVisualizer {
 
   /** Default per-point square/round two-pass renderer. */
   readonly adaptivePointRenderer = new AdaptivePointRenderer(this);
+  /** Thinned clouds while the camera moves without a GPU (motionDetail.ts). */
+  readonly motionDetail = new MotionDetail(this);
   readonly smallViewAffordance = new SmallViewAffordance(this);
 
   // Camera tracking for screen-space scaling
@@ -826,9 +831,7 @@ export class PointCloudVisualizer {
     } catch (error) {
       releaseStartupListeners();
       pendingFiles.length = 0;
-      this.showError(
-        `Failed to initialize 3D Visualizer: ${error instanceof Error ? error.message : String(error)}`
-      );
+      this.showError(describeStartupFailure(error, isVSCode));
     }
   }
 
@@ -876,6 +879,12 @@ export class PointCloudVisualizer {
     this.renderer = selection.renderer;
     this.rendererBackend = selection.backend;
     this.webglRenderer = selection.webglRenderer;
+    // Automated browsers keep complete frames: CI machines have no GPU either,
+    // and specs read the canvas right after moving the camera.
+    this.motionDetail.enabled =
+      !!selection.webglRenderer &&
+      isSoftwareRasterizer(selection.webglRenderer.getContext()) &&
+      navigator.webdriver !== true;
     this.sectionPlanes.attachRenderer(this.renderer);
     if (selection.fallbackReason) {
       console.warn(`⚠️ Falling back to WebGL. ${selection.fallbackReason}`);
@@ -1267,6 +1276,7 @@ export class PointCloudVisualizer {
     this.stopRenderLoop();
     this.disposeAxesVisibility();
     this.adaptivePointRenderer.dispose();
+    this.motionDetail.dispose();
     this.smallViewAffordance.hide();
     rotationCenterFeature.removeRotationCenterFeedback(this);
     this.gpuTimer.dispose();
@@ -1469,6 +1479,10 @@ export class PointCloudVisualizer {
     const rotationChanged = !this.camera.quaternion.equals(this.lastCameraQuaternion);
     const rotationCenterChanged = !this.controls.target.equals(this.lastRotationCenter);
 
+    if (positionChanged || rotationChanged || rotationCenterChanged) {
+      this.motionDetail.noteCameraMoved(modelNow);
+    }
+
     // Only update camera matrix and UI when camera actually changes
     if (positionChanged || rotationChanged) {
       this.updateCameraMatrix();
@@ -1531,7 +1545,7 @@ export class PointCloudVisualizer {
 
       // Start GPU timing
       this.gpuTimer.begin();
-      this.performRender();
+      this.performRender(true);
       this.gpuTimer.end();
 
       // Update GPU timing results
@@ -1617,7 +1631,7 @@ export class PointCloudVisualizer {
    * Centralized render method — routes through EDL EffectComposer when enabled,
    * falls back to direct renderer.render() when disabled for zero overhead.
    */
-  performRender(): void {
+  performRender(fromRenderLoop = false): void {
     if (this.lifetime.disposed) {
       return;
     }
@@ -1673,7 +1687,15 @@ export class PointCloudVisualizer {
     // Dense distant clouds are drawn spread over the GPU's tiles, only in the
     // frame the user sees; picking and captures keep the ordinary draw.
     const spread = this.adaptivePointRenderer.spread;
-    spread.active = this.rendererBackend === 'webgl';
+    // Only loop frames while the camera moves are thinned; captures, resizes
+    // and recordings call this directly and always get the complete clouds.
+    const thinned =
+      fromRenderLoop &&
+      this.rendererBackend === 'webgl' &&
+      this.motionDetail.moving &&
+      !filmState.recording &&
+      this.motionDetail.beginFrame();
+    spread.active = this.rendererBackend === 'webgl' && !thinned;
     try {
       if (useEDL && this.effectComposer) {
         this.effectComposer.render();
@@ -1682,6 +1704,9 @@ export class PointCloudVisualizer {
       }
     } finally {
       spread.active = false;
+      if (thinned) {
+        this.motionDetail.endFrame();
+      }
     }
   }
 

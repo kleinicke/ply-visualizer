@@ -204,6 +204,17 @@ and tests rebuilt WASM as well.
   (or any `needsRender = true`) wake it; a 4 Hz watchdog only catches camera
   moves. Code that changes the scene in any other way must call
   `requestRender()` - a frame is no longer drawn just because the loop ticks.
+- Without a GPU, Chromium draws WebGL with a software rasterizer (SwiftShader)
+  at about 150 ns per point. On such a renderer `visualization/motionDetail.ts`
+  draws every k-th point while the camera moves (about 250k points per frame)
+  and the complete clouds in the first frame after it rests. Only frames from
+  the render loop are thinned: `performRender()` called directly (captures,
+  agent requests, resize) and recordings always draw everything. It stays off
+  for automated browsers (`navigator.webdriver`), because CI has no GPU either
+  and specs read the canvas right after moving the camera; a spec that wants it
+  sets `visualizer.motionDetail.enabled`. `engine/scripts/no-gpu-benchmark.mjs`
+  measures it. VS Code on a GPU-less Linux machine offers no WebGL at all unless
+  started with `--enable-unsafe-swiftshader`; `utils/startupFailure.ts` says so.
 - A viewer hidden for 10 s gives its WebGL context back and restores it when
   shown (`visualization/contextRecovery.ts`, `viewVisibility` message), except
   while loading, recording or showing splats. Work that must draw while hidden

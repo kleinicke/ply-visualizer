@@ -14,6 +14,7 @@
  * frames is reported beside it.
  */
 import * as THREE from 'three';
+import { describeGraphicsRenderer } from '../rendering/graphicsRenderer';
 import { perfLog } from './perfLog';
 
 interface OrbitBenchmarkHost {
@@ -35,14 +36,6 @@ function median(sorted: number[]): number {
     return 0;
   }
   return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
-}
-
-/** The WebGL renderer string, e.g. to tell SwiftShader from a real GPU. */
-export function describeGraphicsRenderer(
-  gl: WebGLRenderingContext | WebGL2RenderingContext
-): string {
-  const info = gl.getExtension('WEBGL_debug_renderer_info');
-  return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
 }
 
 export async function runOrbitBenchmark(host: OrbitBenchmarkHost): Promise<void> {
