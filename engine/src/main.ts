@@ -375,6 +375,7 @@ export class PointCloudVisualizer {
   backgroundBrightness: number = 13;
   effectComposer: EffectComposer | null = null;
   edlPass: EDLPass | null = null;
+  private readonly pendingSpreadPrewarms = new Set<THREE.Points>();
   rotationCenterManager: RotationCenterManager = new RotationCenterManager();
   private measurementManager: MeasurementManager | null = null;
   private selectionManager: SelectionManager | null = null;
@@ -1577,6 +1578,44 @@ export class PointCloudVisualizer {
       this.lifetime.add(() => cancelIdleCallback(id));
     } else {
       this.lifetime.defer(precompile);
+    }
+  }
+
+  /**
+   * Called for each new cloud: compile its point-spread programs in an idle
+   * moment, so the first zoom-out that spreads it does not compile them.
+   */
+  prewarmPointSpread(source: THREE.Points): void {
+    const pending = this.pendingSpreadPrewarms;
+    pending.add(source);
+    if (pending.size > 1) {
+      return;
+    }
+    // No cancel on disposal: the callback checks it, and a sequence adds a
+    // cloud per frame that would otherwise pile up cleanups in the lifetime.
+    const prewarm = () => {
+      const sources = [...pending];
+      pending.clear();
+      const renderer = this.webglRenderer;
+      if (this.lifetime.disposed || !renderer || this.contextLost) {
+        return;
+      }
+      for (const cloud of sources) {
+        if (this.adaptivePointRenderer.hasView(cloud)) {
+          this.adaptivePointRenderer.spread.prewarm(
+            renderer,
+            cloud,
+            this.scene,
+            this.camera,
+            this.edlPass ?? null
+          );
+        }
+      }
+    };
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(prewarm, { timeout: 2000 });
+    } else {
+      setTimeout(prewarm, 0);
     }
   }
 

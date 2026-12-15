@@ -98,7 +98,7 @@ export async function runOrbitBenchmark(host: OrbitBenchmarkHost): Promise<void>
   );
   perfLog(
     `⏱️ PERF[benchmark/orbit] frames ${frames.length} · median ${median(sortedFrames).toFixed(1)}ms · ` +
-      `p95 ${(p95 ?? 0).toFixed(1)}ms · interval ${median(sortedIntervals).toFixed(1)}ms | ` +
+      `p95 ${(p95 ?? 0).toFixed(1)}ms · max ${(sortedFrames.at(-1) ?? 0).toFixed(1)}ms · interval ${median(sortedIntervals).toFixed(1)}ms | ` +
       `total ${total.toFixed(1)}ms  (${points.toLocaleString('en-US')} pts · ${describeGraphicsRenderer(gl)})`
   );
 }
