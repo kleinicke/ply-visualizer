@@ -6,6 +6,7 @@ import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder } from './visualization/positionBounds';
 import {
   parsePlyBytes,
+  parsePlyFromPushedRecords,
   parsePlyFromRanges,
   parsePlyFromResponse,
   warmUpPlyParser,
@@ -108,7 +109,88 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
   }, 60_000);
 }
 
-function takePlyPrefetch(uri: string): Promise<PlyParseResult> | null {
+/**
+ * The vertex records of a binary PLY the extension posts in pieces
+ * (`plyBytesStart`, `plyBytesChunk`..., `plyBytesEnd`), queued for the
+ * decoder as they arrive. The decode is registered as the file's prefetch, so
+ * the URI message that follows picks it up - or, if it failed, fetches.
+ */
+interface PushedPly {
+  id: string;
+  queue: Uint8Array[];
+  ended: boolean;
+  cancelled: boolean;
+  wake: (() => void) | null;
+}
+let pushedPly: PushedPly | null = null;
+
+export function startPlyPush(message: {
+  id: string;
+  fileUri: string;
+  head: ArrayBuffer | Uint8Array;
+}): void {
+  const push: PushedPly = { id: message.id, queue: [], ended: false, cancelled: false, wake: null };
+  pushedPly = push;
+  const reader = {
+    async read() {
+      while (!push.queue.length && !push.ended && !push.cancelled) {
+        await new Promise<void>(resolve => (push.wake = resolve));
+      }
+      const value = push.cancelled ? undefined : push.queue.shift();
+      return value ? { done: false as const, value } : { done: true as const, value: undefined };
+    },
+    async cancel() {
+      push.cancelled = true;
+      push.queue.length = 0;
+      wakePush(push);
+    },
+  } as unknown as ReadableStreamDefaultReader<Uint8Array>;
+  void warmUpPlyParser().catch(() => undefined);
+  const parsed = parsePlyFromPushedRecords(bytesOf(message.head), reader).finally(() => {
+    // Nothing more is read: drop whatever is still queued or yet to come.
+    void reader.cancel();
+    if (pushedPly === push) {
+      pushedPly = null;
+    }
+  });
+  parsed.catch(() => undefined);
+  const entry = { uri: message.fileUri, parsed };
+  plyPrefetch = entry;
+  // As for a fetched prefetch: never hold a cloud nobody asks for.
+  setTimeout(() => {
+    if (plyPrefetch === entry) {
+      plyPrefetch = null;
+    }
+  }, 60_000);
+}
+
+function bytesOf(data: ArrayBuffer | Uint8Array): Uint8Array {
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+function wakePush(push: PushedPly): void {
+  const wake = push.wake;
+  push.wake = null;
+  wake?.();
+}
+
+export function pushPlyBytes(message: { id: string; data: ArrayBuffer | Uint8Array }): void {
+  const push = pushedPly;
+  if (push?.id === message.id && !push.cancelled) {
+    push.queue.push(bytesOf(message.data));
+    wakePush(push);
+  }
+}
+
+export function endPlyPush(message: { id: string }): void {
+  const push = pushedPly;
+  if (push?.id === message.id) {
+    push.ended = true;
+    wakePush(push);
+  }
+}
+
+export function takePlyPrefetch(uri: string): Promise<PlyParseResult> | null {
   if (plyPrefetch?.uri !== uri) {
     return null;
   }

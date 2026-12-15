@@ -1,4 +1,5 @@
 import { sendToWebview } from './webviewTransport';
+import { plyHeaderText, pushablePly, pushPlyRecords } from './plyPush';
 import { narrowStonexFrames } from '../../engine/src/visualization/stonexColorCorrection';
 import { decodesInViewer } from '../../engine/src/fileHandler';
 import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
@@ -1218,18 +1219,29 @@ export async function loadDocumentContent(
       // multi-hundred-ms structured-clone of the full vertex buffer. On a
       // fetch failure the webview asks the extension to resend over
       // postMessage (see the 'plyFetchFailed' handler, which re-reads).
+      const fileUri = webviewPanel.webview.asWebviewUri(documentUri).toString();
+      const fileSizeInBytes = fullBytes
+        ? fullBytes.byteLength
+        : (await vscode.workspace.fs.stat(documentUri)).size;
+      // The same 16 KB of header the page's prefetch decision reads
+      // (binaryPlyPrefetchUri), so exactly one of the two sends the records.
+      const pushed =
+        documentUri.scheme === 'file'
+          ? pushablePly(plyHeaderText(prefix.subarray(0, 16 * 1024)), fileSizeInBytes)
+          : null;
+      if (pushed) {
+        await pushPlyRecords(webviewPanel, documentUri.fsPath, fileUri, pushed);
+      }
       sendToWebview(webviewPanel, {
         type: 'ultimateRawBinaryUri',
         messageType: 'multiSpatialData',
         postedAt: Date.now(),
         loadStartedAt: host.getCurrentLoadStartedAt(),
-        fileUri: webviewPanel.webview.asWebviewUri(documentUri).toString(),
+        fileUri,
         docUri: documentUri.toString(),
         fileName: parsedData.fileName,
         shortPath: parsedData.shortPath,
-        fileSizeInBytes: fullBytes
-          ? fullBytes.byteLength
-          : (await vscode.workspace.fs.stat(documentUri)).size,
+        fileSizeInBytes,
         vertexCount: parsedData.vertexCount,
         faceCount: parsedData.faceCount,
         hasColors: parsedData.hasColors,

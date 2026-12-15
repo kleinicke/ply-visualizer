@@ -1,0 +1,95 @@
+import { expect, test } from '@playwright/test';
+
+/**
+ * In VS Code a large binary PLY's records are posted by the extension in
+ * pieces (src/providerHandlers/plyPush.ts) instead of fetched. The page queues
+ * them for the stream decoder (`startPlyPush`, `pushPlyBytes`, `endPlyPush`);
+ * the result must equal decoding the same bytes in memory, whatever the piece
+ * boundaries, and a short delivery must fail so the page fetches instead.
+ */
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyPushed);
+});
+
+test('pushed PLY records decode exactly as the in-memory bytes', async ({ page }) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async () => {
+    const pushed = (window as any).__plyPushed;
+    const { parsePlyBytes } = (window as any).__plyParsePly;
+    const n = 300_007;
+    const header =
+      'ply\nformat binary_little_endian 1.0\n' +
+      `element vertex ${n}\nproperty float x\nproperty float y\nproperty float z\n` +
+      'property uchar red\nproperty uchar green\nproperty uchar blue\n' +
+      'property float intensity\nproperty float curvature\nend_header\n';
+    const stride = 23;
+    const head = new TextEncoder().encode(header);
+    // Trailing bytes after the records are not part of the cloud.
+    const bytes = new Uint8Array(head.length + n * stride + 5);
+    bytes.set(head);
+    const view = new DataView(bytes.buffer);
+    let seed = 99;
+    const random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32) * 2 - 1;
+    for (let i = 0; i < n; i++) {
+      const o = head.length + i * stride;
+      for (let k = 0; k < 3; k++) {
+        view.setFloat32(o + k * 4, random() * 1000, true);
+      }
+      if (i % 50_021 === 3) {
+        view.setFloat32(o + 4, Number.NaN, true);
+      }
+      bytes[o + 12] = i & 255;
+      bytes[o + 13] = (i >> 8) & 255;
+      bytes[o + 14] = (i >> 16) & 255;
+      view.setFloat32(o + 15, random(), true);
+      view.setFloat32(o + 19, -0, true);
+    }
+    const hash = async (array: ArrayBufferView | null) => {
+      if (!array) {
+        return null;
+      }
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new Uint8Array(array.buffer, array.byteOffset, array.byteLength) as BufferSource
+      );
+      return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16)).join('');
+    };
+    const summary = async (r: any) => ({
+      vertexCount: r.vertexCount,
+      positions: await hash(r.positionsArray),
+      colors: await hash(r.colorsArray),
+      intensity: await hash(r.intensityArray),
+      scalars: await Promise.all(
+        Object.entries(r.scalarFields).map(async ([name, v]) => [name, await hash(v as any)])
+      ),
+      box: Array.from(r.positionBox as Float32Array),
+      flags: [r.hasColors, r.hasNormals, r.hasIntensity, r.format, r.comments],
+    });
+    const decodePushed = async (uri: string, piece: number, missing = 0) => {
+      const id = `${uri}-${piece}`;
+      pushed.start({ id, fileUri: uri, head: bytes.slice(0, head.length).buffer });
+      const end = head.length + n * stride - missing;
+      for (let at = head.length; at < end; at += piece) {
+        // Pieces arrive while the decoder is already waiting on the queue.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        pushed.chunk({ id, data: bytes.slice(at, Math.min(end, at + piece)).buffer });
+      }
+      pushed.end({ id });
+      return pushed.take(uri);
+    };
+    const expected = await summary(await parsePlyBytes(bytes.subarray(0, bytes.length - 5)));
+    const odd = await summary(await decodePushed('a.ply', 1_000_003));
+    const large = await summary(await decodePushed('b.ply', 16 * 1024 * 1024));
+    const short = await decodePushed('c.ply', 1_000_003, 10)
+      .then(() => 'no error')
+      .catch((error: Error) => error.message);
+    return { expected, odd, large, short, leftover: pushed.take('a.ply') };
+  });
+  expect(result.expected.vertexCount).toBe(300_007 - 6);
+  expect(result.odd).toEqual(result.expected);
+  expect(result.large).toEqual(result.expected);
+  expect(result.short).toMatch(/truncated/);
+  expect(result.leftover).toBeNull();
+});

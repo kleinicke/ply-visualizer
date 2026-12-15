@@ -2624,6 +2624,9 @@ export class PointCloudVisualizer {
             );
           }
         },
+        plyBytesStart: message => binaryDataHandlers.startPlyPush(message),
+        plyBytesChunk: message => binaryDataHandlers.pushPlyBytes(message),
+        plyBytesEnd: message => binaryDataHandlers.endPlyPush(message),
         ultimateRawBinaryUri: async message => {
           await this.handleUltimateRawBinaryUri(message);
         },
@@ -4650,6 +4653,14 @@ export class PointCloudVisualizer {
   parsePlyFromRanges,
   parsePlyFromResponse,
   parsePlyWasm,
+};
+// Test hook: a spec posts a binary PLY's records in pieces, as the extension
+// does (plyPush.ts), and compares the decode with the in-memory one.
+(window as any).__plyPushed = {
+  start: binaryDataHandlers.startPlyPush,
+  chunk: binaryDataHandlers.pushPlyBytes,
+  end: binaryDataHandlers.endPlyPush,
+  take: binaryDataHandlers.takePlyPrefetch,
 };
 // Test hook: a spec compares the worker-split text parse with the one-thread
 // parse on the same bytes, which needs the split switched off and on.

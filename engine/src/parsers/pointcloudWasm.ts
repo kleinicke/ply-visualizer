@@ -1419,6 +1419,61 @@ export async function parsePlyFromRanges(
 }
 
 /**
+ * A binary point cloud whose vertex records the host pushes to the page in
+ * large pieces (`reader`), after `head` - the file's bytes up to and
+ * including its header. In VS Code the extension host reads the file and
+ * posts it at several hundred MB/s, where the webview's own fetch of a local
+ * file runs at about 200 MB/s even split into ranges (341 MB: ~0.4 s of
+ * posting against ~1.5-2.2 s of fetching, the decode itself ~0.2 s).
+ *
+ * The records go through the same `PlyVertexStream` and `decodeRecordsInto`
+ * as `parsePlyFromRanges`, so the result is exactly what it would be.
+ * Rejects - and the caller fetches the file instead - for anything that is
+ * not a fixed-stride binary point cloud, or when fewer records arrive.
+ */
+export async function parsePlyFromPushedRecords(
+  head: Uint8Array,
+  reader: ReadableStreamDefaultReader<Uint8Array>
+): Promise<PlyParseResult> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.memory || !wasm.PlyVertexStream) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  const headerEnd = findHeaderEnd([head], head.byteLength);
+  const stream =
+    headerEnd >= 0 ? wasm.PlyVertexStream.open(head.subarray(0, headerEnd)) : undefined;
+  if (!stream) {
+    throw new Error('not a streamable binary point cloud');
+  }
+  try {
+    if (stream.data_start !== headerEnd) {
+      throw new Error('PLY vertex records do not follow the header');
+    }
+    const count = stream.vertex_count;
+    const out = allocatePlyOutputs(stream, count);
+    const decoded = await decodeRecordsInto(
+      wasm.memory,
+      stream,
+      out,
+      0,
+      count,
+      head.subarray(headerEnd),
+      reader
+    );
+    if (decoded !== count) {
+      throw truncatedError(count, decoded);
+    }
+    if (stream.first_non_finite > 0) {
+      const kept = dropNonFiniteVertices(out, count);
+      return plyStreamResult(stream, kept.out, kept.count, kept.box);
+    }
+    return plyStreamResult(stream, out, count, mergedBox([stream]));
+  } finally {
+    stream.free?.();
+  }
+}
+
+/**
  * A binary point cloud on the user's disk (a dropped or picked `File`),
  * decoded straight from the file in `parts` record ranges read at once, as
  * `parsePlyFromRanges` reads a served file. The page never holds the file:
