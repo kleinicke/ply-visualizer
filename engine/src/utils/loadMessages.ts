@@ -34,3 +34,23 @@ export function loadingErrorMessage(message: {
   }
   return loadFailureMessage(message.fileName, message.error || 'Unknown error', message.fileType);
 }
+
+/**
+ * A PCD that ends before the point count in its header is reached still
+ * shows the points it holds; this says so. `held` counts source records, not
+ * drawn points, so rows dropped for NaN coordinates are not reported as missing.
+ */
+export function pcdCutShortNotice(
+  fileName: string,
+  declared: number | undefined,
+  held: number | undefined
+): string | undefined {
+  if (!declared || held === undefined || held >= declared) {
+    return undefined;
+  }
+  const count = (value: number) => value.toLocaleString('en-US');
+  return (
+    `${fileName} is cut short: its header declares ${count(declared)} points, but the file ` +
+    `holds ${count(held)}. Showing the points that are present.`
+  );
+}

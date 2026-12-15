@@ -143,6 +143,7 @@ import { mountSvelteSmokeTest } from './svelteSmokeTestMount';
 import { mountErrorOverlay } from './errorOverlayMount';
 import { setupContextRecovery, type ContextResidency } from './visualization/contextRecovery';
 import { RenderLoopSleep } from './rendering/renderLoopSleep';
+import { describeStartupFailure } from './utils/startupFailure';
 import { mountLoadingOverlay } from './loadingOverlayMount';
 import { mountTabNav } from './tabNavMount';
 import { mountWelcomeMessage } from './welcomeMessageMount';
@@ -827,9 +828,7 @@ export class PointCloudVisualizer {
     } catch (error) {
       releaseStartupListeners();
       pendingFiles.length = 0;
-      this.showError(
-        `Failed to initialize 3D Visualizer: ${error instanceof Error ? error.message : String(error)}`
-      );
+      this.showError(describeStartupFailure(error, isVSCode));
     }
   }
 
@@ -1382,6 +1381,8 @@ export class PointCloudVisualizer {
 
   private triggerOpenFile(): void {
     if (isVSCode) {
+      // A load the user asked for starts a fresh message batch in every host.
+      this.clearError();
       this.vscode.postMessage({
         type: 'addFile',
       });
@@ -2657,6 +2658,8 @@ export class PointCloudVisualizer {
         },
         'sequence:init': async message => {
           try {
+            // A sequence the user started: the previous load's messages are done with.
+            this.clearError();
             this.initializeSequence(message.files as string[], message.wildcard as string);
           } catch (error) {
             console.error('Error starting sequence:', error);
@@ -3481,6 +3484,7 @@ export class PointCloudVisualizer {
 
   // File management methods
   private requestAddFile(): void {
+    this.clearError();
     this.vscode.postMessage({
       type: 'addFile',
     });

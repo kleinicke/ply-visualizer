@@ -1880,6 +1880,8 @@ export function toPcdPayload(
     ...toPointCloudPayload(result, header.format, header.comments),
     width: header.width,
     height: header.height,
+    // What the header promises; fewer source rows means the file was cut short.
+    declaredPointCount: header.width * header.height,
     fields: header.fields,
     size: header.size,
     type: header.type,

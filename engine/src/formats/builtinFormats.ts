@@ -1,4 +1,5 @@
 import { requestTextImport } from '../textImport/bridge';
+import { pcdCutShortNotice } from '../utils/loadMessages';
 import { PlyParser } from '../parsers/plyParser';
 import {
   describeLayout,
@@ -161,10 +162,19 @@ export function registerBuiltinFormats(
         `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
           `fields: ${parsed.header.fields.join(' ')})`
       );
-      return {
-        data: convertToUnifiedFormat(withDecoderBounds(toPcdPayload(parsed), parsed), fileName),
-        type: 'pcdData',
-      };
+      const unified = convertToUnifiedFormat(
+        withDecoderBounds(toPcdPayload(parsed), parsed),
+        fileName
+      );
+      const notice = pcdCutShortNotice(
+        fileName,
+        parsed.header.width * parsed.header.height,
+        parsed.sourcePointCount ?? parsed.vertexCount
+      );
+      if (notice) {
+        unified.loadNotice = notice;
+      }
+      return { data: unified, type: 'pcdData' };
     },
   });
 

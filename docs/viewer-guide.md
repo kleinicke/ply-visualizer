@@ -62,10 +62,28 @@ shows its bindings. Double-click geometry to put the rotation center on a
 specific feature, making close inspection easier. Use the camera controls for
 explicit camera position and rotation-center coordinates.
 
-Shift-double-click visible points to build measurement paths. Use the
-measurement controls to undo points, close a path, or clear measurements.
-Distances are in scene units. Do not interpret a distance as meters unless the
-source scale is known.
+Shift-double-click visible points to build measurement paths; the first point
+measures from the rotation center. **Tools → Measure points** turns picking on
+so that a plain double-click adds points instead. Use the measurement controls
+to undo points, close a path, or clear measurements. Distances are in scene
+units. Do not interpret a distance as meters unless the source scale is known.
+
+## Keyboard
+
+Press **H** in the viewer to open the Info tab at the complete shortcut list.
+Shortcuts are single letters and are ignored while you type in a field. Tab
+reaches every control; the arrow keys switch between the Files, Camera, Controls
+and Info tabs when one of them has focus. **Esc** closes a dialog, an error or
+notice, and the Tools menu, and returns focus to where it was.
+
+## When a file does not open
+
+The viewer names the file and the reason: an empty file, a file whose content
+does not match its extension, or a format it does not read. Depth images are
+checked before the camera-parameter dialog appears. When several files of one
+load fail, each message is listed; the list stays until you close it or start
+another load. A notice rather than an error means the file opened but has
+nothing to draw or was cut short.
 
 ## Depth and disparity
 
