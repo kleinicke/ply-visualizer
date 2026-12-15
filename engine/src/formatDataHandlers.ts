@@ -532,7 +532,15 @@ export function handleMtlData(host: FormatDataHandlersHost, message: any): void 
     } else if (mesh && ((mesh as any).isObjMesh || mesh.type === 'Mesh')) {
       // Update solid mesh color
       const meshMaterial = (mesh as any).material;
-      if (meshMaterial) {
+      // An OBJ that never says `usemtl` and carries its own vertex colours is
+      // drawn with those: three.js multiplies the material colour into them,
+      // so an unreferenced library (Open3D writes a grey one) only darkened it.
+      const keepsVertexColors =
+        !(objFile as any).objData?.currentMaterial &&
+        !!(mesh as any).geometry?.getAttribute?.('color');
+      if (keepsVertexColors) {
+        console.log('OBJ uses no material from the library; keeping its vertex colours');
+      } else if (meshMaterial) {
         meshMaterial.color.setHex(hexColor);
         console.log(`Updated solid mesh color to #${hexColor.toString(16).padStart(6, '0')}`);
       }
@@ -556,6 +564,8 @@ export function handleMtlData(host: FormatDataHandlersHost, message: any): void 
 
     // Update UI to show loaded MTL
     host.updateFileList();
+    // The render loop may be asleep: new material colours draw only on request.
+    host.requestRender();
 
     host.showStatus(
       `MTL material applied! Using material '${materialName}' from ${message.fileName}`
