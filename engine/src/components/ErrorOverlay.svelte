@@ -9,6 +9,14 @@
   );
   const allText = $derived(uiState.errorEntries.map(entry => entry.message).join('\n\n'));
 
+  // Escape closes the message, as it closes every dialog. A dialog on top
+  // handles its own Escape first (modalDialog stops the event).
+  function onKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && uiState.isErrorVisible && !event.defaultPrevented) {
+      clearError();
+    }
+  }
+
   async function copyError() {
     try {
       await navigator.clipboard.writeText(allText);
@@ -26,8 +34,11 @@
   }
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 <div
   id="error"
+  role="alert"
   class="error"
   class:notice={noticeOnly}
   class:hidden={!uiState.isErrorVisible}
@@ -48,7 +59,7 @@
       <button
         id="error-close"
         class="error-close-btn"
-        title="Close message"
+        title="Close message (Esc)"
         aria-label="Close message"
         onclick={clearError}
       >

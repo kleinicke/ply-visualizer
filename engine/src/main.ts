@@ -1381,6 +1381,8 @@ export class PointCloudVisualizer {
 
   private triggerOpenFile(): void {
     if (isVSCode) {
+      // A load the user asked for starts a fresh message batch in every host.
+      this.clearError();
       this.vscode.postMessage({
         type: 'addFile',
       });
@@ -2656,6 +2658,8 @@ export class PointCloudVisualizer {
         },
         'sequence:init': async message => {
           try {
+            // A sequence the user started: the previous load's messages are done with.
+            this.clearError();
             this.initializeSequence(message.files as string[], message.wildcard as string);
           } catch (error) {
             console.error('Error starting sequence:', error);
@@ -3480,6 +3484,7 @@ export class PointCloudVisualizer {
 
   // File management methods
   private requestAddFile(): void {
+    this.clearError();
     this.vscode.postMessage({
       type: 'addFile',
     });

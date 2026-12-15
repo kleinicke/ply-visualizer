@@ -212,3 +212,39 @@ test('the unsupported-format message keeps its list on separate lines', async ({
   const lines = (await error(page).innerText()).split('\n').map(line => line.trim());
   expect(lines.filter(line => line.startsWith('•')).length).toBeGreaterThanOrEqual(3);
 });
+
+test("in VS Code, asking for another file or starting a sequence clears the last load's messages", async ({
+  page,
+}) => {
+  // The extension host decodes there, so the webview has no browser load to
+  // reset the overlay; the user's request for the next load has to.
+  await page.addInitScript(() => {
+    (window as any).__posted = [];
+    (window as any).acquireVsCodeApi = () => ({
+      postMessage: (message: unknown) => (window as any).__posted.push(message),
+      getState: () => ({}),
+      setState() {},
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+  const host = (message: unknown) =>
+    page.evaluate(m => window.postMessage(m, '*'), message as Record<string, unknown>);
+  const entries = page.locator('#error:not(.hidden) .error-entry');
+
+  // Two failures of one batch accumulate.
+  await host({ type: 'loadingError', error: 'Failed to load a.ply: broken' });
+  await host({ type: 'loadingError', error: 'Failed to load b.ply: broken' });
+  await expect(entries).toHaveCount(2);
+
+  await page.locator('#add-file').click();
+  await expect(page.locator('#error')).toBeHidden();
+  expect(
+    await page.evaluate(() => (window as any).__posted.some((m: any) => m.type === 'addFile'))
+  ).toBe(true);
+
+  await host({ type: 'loadingError', error: 'Failed to load c.ply: broken' });
+  await expect(entries).toHaveCount(1);
+  await host({ type: 'sequence:init', files: [], wildcard: '*.ply' });
+  await expect(page.locator('#error')).toBeHidden();
+});

@@ -462,6 +462,8 @@ export async function handleDropEvent(
   if (isVSCode) {
     const filePaths = extractDroppedFilePaths(event.dataTransfer, isWebExtension);
     if (filePaths.length > 0) {
+      // One drop is one batch: forget the last load's messages, keep this one's together.
+      host.clearError();
       host.showImmediateLoading({ fileName: `${filePaths.length} dropped file(s)` });
       filePaths.forEach((filePath, index) => {
         // Each path finishes independently in the extension host, so each one
