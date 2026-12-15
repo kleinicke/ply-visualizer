@@ -5,7 +5,7 @@ import { SCENE_UP_Z } from '../cameraOrientation';
 import { unprojectCameraPixel } from '../depth/cameraModels';
 import {
   initTiffWasm,
-  projectCameraPointsWasmSync,
+  colourPointsFromImageWasmSync,
   withoutExifOrientation,
 } from '../depth/readers/tiffWasm';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
@@ -385,35 +385,6 @@ function viewerToImageTransform(
   ];
 }
 
-function sampleBilinear(
-  rgba: Uint8ClampedArray,
-  width: number,
-  height: number,
-  x: number,
-  y: number
-): number[] {
-  const x0 = Math.max(0, Math.min(width - 1, Math.floor(x)));
-  const y0 = Math.max(0, Math.min(height - 1, Math.floor(y)));
-  const x1 = Math.min(width - 1, x0 + 1);
-  const y1 = Math.min(height - 1, y0 + 1);
-  const tx = x - x0;
-  const ty = y - y0;
-  const weights = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
-  const offsets = [
-    (y0 * width + x0) * 4,
-    (y0 * width + x1) * 4,
-    (y1 * width + x0) * 4,
-    (y1 * width + x1) * 4,
-  ];
-  const result = [0, 0, 0, 0];
-  for (let sample = 0; sample < 4; sample++) {
-    for (let channel = 0; channel < 4; channel++) {
-      result[channel] += rgba[offsets[sample] + channel] * weights[sample];
-    }
-  }
-  return result;
-}
-
 async function colorPointCloudFromImages(
   host: E57CameraHost,
   data: SpatialData,
@@ -426,7 +397,7 @@ async function colorPointCloudFromImages(
   const count = data.vertexCount;
   const colors = new Uint8Array(count * 3).fill(255);
   const bestWeights = new Float32Array(count);
-  const chunkSize = 250_000;
+  const positions = data.positionsArray.subarray(0, count * 3);
   let coloredCount = 0;
   for (const { image, canvas } of decoded) {
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -434,75 +405,28 @@ async function colorPointCloudFromImages(
       continue;
     }
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-    const scaleX = canvas.width / image.width;
-    const scaleY = canvas.height / image.height;
     const transform = viewerToImageTransform(image, data.sourceOrigin ?? [0, 0, 0], correction);
-    for (let start = 0; start < count; start += chunkSize) {
-      const end = Math.min(count, start + chunkSize);
-      const indices = new Uint32Array(end - start);
-      for (let index = 0; index < indices.length; index++) {
-        indices[index] = start + index;
-      }
-      const projected = projectCameraPointsWasmSync({
-        cameraModel: image.cameraModel!,
-        fx: image.fx!,
-        fy: image.fy!,
-        cx: image.cx!,
-        cy: image.cy!,
-        coefficients: [],
-        positions: data.positionsArray,
-        indices,
-        transform,
-        maxNormalizedX: Number.POSITIVE_INFINITY,
-        maxNormalizedY: Number.POSITIVE_INFINITY,
-      });
-      if (!projected) {
-        throw new Error('Rust E57 batch projection is unavailable');
-      }
-      for (let local = 0; local < indices.length; local++) {
-        const x = projected[local * 2] * scaleX;
-        const y = projected[local * 2 + 1] * scaleY;
-        if (
-          !Number.isFinite(x) ||
-          !Number.isFinite(y) ||
-          x < 1 ||
-          y < 1 ||
-          x >= canvas.width - 2 ||
-          y >= canvas.height - 2
-        ) {
-          continue;
-        }
-        const sample = sampleBilinear(pixels, canvas.width, canvas.height, x, y);
-        if (sample[3] < 250) {
-          continue;
-        }
-        const edgeDistance =
-          image.representation === 'spherical'
-            ? Math.min(y, canvas.height - 1 - y)
-            : Math.min(x, y, canvas.width - 1 - x, canvas.height - 1 - y);
-        const edgeMargin = Math.min(canvas.width, canvas.height) * 0.08;
-        const edgeT = Math.max(0, Math.min(1, edgeDistance / edgeMargin));
-        const edgeWeight = edgeT * edgeT * (3 - 2 * edgeT);
-        const centerY = (y - canvas.height * 0.5) / (canvas.height * 0.5);
-        const centerX =
-          image.representation === 'spherical'
-            ? 0
-            : (x - canvas.width * 0.5) / (canvas.width * 0.5);
-        const weight = edgeWeight / (0.05 + centerX * centerX + centerY * centerY) ** 2;
-        const pointIndex = indices[local];
-        if (weight <= bestWeights[pointIndex]) {
-          continue;
-        }
-        if (bestWeights[pointIndex] === 0) {
-          coloredCount++;
-        }
-        bestWeights[pointIndex] = weight;
-        const offset = pointIndex * 3;
-        colors[offset] = Math.round(sample[0]);
-        colors[offset + 1] = Math.round(sample[1]);
-        colors[offset + 2] = Math.round(sample[2]);
-      }
+    const coloured = colourPointsFromImageWasmSync({
+      cameraModel: image.cameraModel!,
+      fx: image.fx!,
+      fy: image.fy!,
+      cx: image.cx!,
+      cy: image.cy!,
+      transform,
+      positions,
+      rgba: pixels,
+      width: canvas.width,
+      height: canvas.height,
+      scaleX: canvas.width / image.width,
+      scaleY: canvas.height / image.height,
+      spherical: image.representation === 'spherical',
+      colors,
+      best: bestWeights,
+    });
+    if (coloured === null) {
+      throw new Error('Rust E57 image colouring is unavailable');
     }
+    coloredCount += coloured;
   }
   if (!coloredCount) {
     return;
