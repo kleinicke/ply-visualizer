@@ -96,7 +96,18 @@ test('the round pass draws only chunks that can reach the disc size, with identi
       timeout: 10_000,
     })
     .toBeGreaterThan(0);
-  const trimmed = await frame();
+  // The point-spread pass also requests frames, so a request alone does not
+  // prove the bounds are complete: wait for a frame that uses them.
+  let trimmed = await frame();
+  await expect
+    .poll(
+      async () => {
+        trimmed = await frame();
+        return trimmed.roundCount;
+      },
+      { timeout: 10_000 }
+    )
+    .toBeLessThan(trimmed.total);
   expect(trimmed.round).toBe(true);
   expect(trimmed.roundCount).toBeLessThan(trimmed.total);
   expect(trimmed.square).toBe(true);
