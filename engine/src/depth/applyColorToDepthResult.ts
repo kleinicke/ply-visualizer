@@ -82,8 +82,8 @@ export function applyColorToDepthResult(
         u = Math.round(projected.value[0]);
         v = Math.round(projected.value[1]);
       } catch {
-        // The aligned advanced-model path always has pixelCoords. This fallback
-        // only keeps ideal models usable if WASM initialization is unavailable.
+        // Every Rust projection supplies pixelCoords, so this reprojection only
+        // serves results without them; the ideal formulas cover a missing kernel.
         if (cameraParams.cameraModel === 'fisheye-equidistant') {
           const radius = Math.hypot(xCV, yCV);
           const theta = Math.atan2(radius, zCV);

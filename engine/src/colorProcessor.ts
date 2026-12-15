@@ -4,13 +4,11 @@
  * Features:
  * - sRGB to linear color space conversion (gamma correction)
  * - Rebuilding color attributes for all meshes
- * - Mapping color images to depth-derived point clouds
  * - Managing color removal from depth point clouds
  */
 
 import * as THREE from 'three';
-import { cameraCoefficientsFromParameters, projectCameraRay } from './depth/cameraModels';
-import { SpatialData, CameraParams, DepthConversionResult } from './interfaces';
+import { SpatialData } from './interfaces';
 
 export class ColorProcessor {
   private srgbToLinearLUT: Float32Array | null = null;
@@ -115,143 +113,6 @@ export class ColorProcessor {
     }
 
     return false;
-  }
-
-  /**
-   * Apply color image data to depth conversion result
-   * Maps colors from ImageData to 3D point cloud using pixel coordinates or reprojection
-   */
-  applyColorToDepthResult(
-    result: DepthConversionResult,
-    imageData: ImageData,
-    cameraParams: CameraParams
-  ): void {
-    const colorData = imageData.data;
-    const width = imageData.width;
-    const height = imageData.height;
-
-    // Create color array for vertices - use Uint8Array for memory efficiency (1/4 of Float32Array)
-    // ImageData is always 8-bit per channel, so we keep it as Uint8Array
-    const colors = new Uint8Array(result.pointCount * 3);
-    let colorIndex = 0;
-
-    // Default gray value for out-of-bounds or invalid points
-    const defaultGray = 128;
-
-    // Use stored pixel coordinates instead of reprojecting 3D points
-    if (result.pixelCoords && result.pixelCoords.length === result.pointCount * 2) {
-      console.log('🎨 Using stored pixel coordinates for color mapping');
-
-      for (let i = 0; i < result.pointCount; i++) {
-        const pixelIndex = i * 2;
-        const u = Math.round(result.pixelCoords[pixelIndex]);
-        const v = Math.round(result.pixelCoords[pixelIndex + 1]);
-
-        // Check bounds and get color from original 2D pixel position
-        if (u >= 0 && u < width && v >= 0 && v < height) {
-          const colorPixelIndex = (v * width + u) * 4;
-          colors[colorIndex++] = colorData[colorPixelIndex]; // R
-          colors[colorIndex++] = colorData[colorPixelIndex + 1]; // G
-          colors[colorIndex++] = colorData[colorPixelIndex + 2]; // B
-        } else {
-          // Default gray for out-of-bounds (shouldn't happen with stored coords)
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-        }
-      }
-    } else {
-      // Fallback: use 3D-to-2D reprojection method
-      // Determine coordinate convention (default to 'opengl' as that's the standard for Three.js)
-      const convention = cameraParams.convention || 'opengl';
-      const isOpenGL = convention === 'opengl';
-
-      console.log(
-        `⚠️ Falling back to 3D-to-2D reprojection for color mapping (convention: ${convention})`
-      );
-
-      // Get camera intrinsics
-      const fx = cameraParams.fx;
-      const fy = cameraParams.fy || cameraParams.fx;
-      const cx = cameraParams.cx!;
-      const cy = cameraParams.cy!;
-
-      for (let i = 0; i < result.pointCount; i++) {
-        const vertexIndex = i * 3;
-        let x = result.vertices[vertexIndex];
-        let y = result.vertices[vertexIndex + 1];
-        let z = result.vertices[vertexIndex + 2];
-
-        // Skip invalid points (NaN, ±Infinity)
-        if (isNaN(x) || isNaN(y) || isNaN(z) || !isFinite(x) || !isFinite(y) || !isFinite(z)) {
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-          continue;
-        }
-
-        // Check for valid depth based on convention
-        // OpenGL: -Z is forward (valid Z < 0), OpenCV: +Z is forward (valid Z > 0)
-        const validDepth = isOpenGL ? z < 0 : z > 0;
-        if (!validDepth) {
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-          continue;
-        }
-
-        // Convert to OpenCV convention for reprojection if needed
-        // OpenGL → OpenCV: flip Y (up→down) and Z (backward→forward)
-        let xCV = x;
-        let yCV = isOpenGL ? -y : y;
-        let zCV = isOpenGL ? -z : z;
-
-        // Project 3D point to image coordinates
-        let u, v;
-        try {
-          const projected = projectCameraRay(
-            {
-              ...cameraParams,
-              fy,
-              cx,
-              cy,
-              coefficients: cameraCoefficientsFromParameters(cameraParams as any),
-            },
-            [xCV, yCV, zCV]
-          );
-          if (!projected.valid) {
-            throw new Error('ray is outside the camera model domain');
-          }
-          u = Math.round(projected.value[0]);
-          v = Math.round(projected.value[1]);
-        } catch {
-          if (cameraParams.cameraModel === 'fisheye-equidistant') {
-            const radius = Math.hypot(xCV, yCV);
-            const theta = Math.atan2(radius, zCV);
-            u = Math.round(cx + fx * theta * (radius ? xCV / radius : 0));
-            v = Math.round(cy + fy * theta * (radius ? yCV / radius : 0));
-          } else {
-            u = Math.round(fx * (xCV / zCV) + cx);
-            v = Math.round(fy * (yCV / zCV) + cy);
-          }
-        }
-
-        // Check bounds and get color
-        if (u >= 0 && u < width && v >= 0 && v < height) {
-          const pixelIndex = (v * width + u) * 4;
-          colors[colorIndex++] = colorData[pixelIndex]; // R
-          colors[colorIndex++] = colorData[pixelIndex + 1]; // G
-          colors[colorIndex++] = colorData[pixelIndex + 2]; // B
-        } else {
-          // Default gray for out-of-bounds
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-          colors[colorIndex++] = defaultGray;
-        }
-      }
-    }
-
-    result.colors = colors;
   }
 
   /**
