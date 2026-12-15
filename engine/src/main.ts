@@ -200,6 +200,7 @@ import {
   inspectNpyWasm,
   isNpyPointCloudShape,
   parsePlyBytes,
+  parsePlyFromBlob,
   parsePlyFromRanges,
   parsePlyFromResponse,
   parseObjWasm,
@@ -215,6 +216,10 @@ import {
   setParallelPcdParser,
   setParallelRowParser,
   setWholePcdDecoder,
+  setPcdFileDecoder,
+  setPlyFileDecoder,
+  parsePcdFromBlob,
+  parseTextRowsFromBlob,
   setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
@@ -229,6 +234,8 @@ import {
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
   decodePcdOnWorker,
+  decodePcdFileOnWorkers,
+  decodePlyFileOnWorkers,
   decodeTextTableOnWorker,
   parsePcdAsciiSlices,
   parsePcdRanges,
@@ -252,6 +259,8 @@ setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setWholePcdDecoder(decodePcdOnWorker);
+setPcdFileDecoder(decodePcdFileOnWorkers);
+setPlyFileDecoder(decodePlyFileOnWorkers);
 setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
@@ -4647,12 +4656,19 @@ export class PointCloudVisualizer {
 // parse on the same bytes, which needs the split switched off and on.
 (window as any).__plyTextRows = {
   parsePlyBytes,
+  parsePlyFromBlob,
+  decodePlyFileOnWorkers,
+  usePlyFile: setPlyFileDecoder,
   parsePlyWasm,
   parsePtsWasm,
   parseXyzWasm,
   parseRowSlices,
   use: setParallelRowParser,
   parsePcdWasm,
+  parsePcdFromBlob,
+  decodePcdFileOnWorkers,
+  usePcdFile: setPcdFileDecoder,
+  parseTextRowsFromBlob,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
   usePcdAscii: setParallelPcdAsciiParser,

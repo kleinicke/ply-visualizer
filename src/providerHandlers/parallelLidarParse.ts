@@ -21,6 +21,7 @@ import type {
 } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { compactScalarFields } from '../../engine/src/utils/scalarFields';
+import { e57PartCount, releaseBuffer } from '../../engine/src/parsers/lidarMarshal';
 import {
   LasAssembly,
   lasHeaderPointCount,
@@ -88,6 +89,7 @@ interface E57Job {
   records: number;
 }
 
+/** The parts joined; each part's buffer (transferred from its worker) is freed once copied. */
 function concatAny<T extends ScalarArray>(parts: T[]): T {
   const out = new (parts[0].constructor as new (length: number) => T)(
     parts.reduce((sum, part) => sum + part.length, 0)
@@ -96,6 +98,7 @@ function concatAny<T extends ScalarArray>(parts: T[]): T {
   for (const part of parts) {
     out.set(part as never, offset);
     offset += part.length;
+    releaseBuffer(part.buffer);
   }
   return out;
 }
@@ -291,7 +294,11 @@ export async function parallelParseE57(
     }
     const shared = sharedBytes(bytes);
     const workers = options.workers ?? defaultParallelism();
-    const planned = await planInWorker<E57PlanResult>('e57Plan', shared, workers);
+    const planned = await planInWorker<E57PlanResult>(
+      'e57Plan',
+      shared,
+      e57PartCount(bytes.byteLength, workers)
+    );
     const plan = JSON.parse(planned.plan) as E57Plan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
     // One job per scan, or per part of a scan the plan split.

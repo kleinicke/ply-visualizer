@@ -9,6 +9,12 @@ import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcl
 import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
 import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
+import {
+  allocatePlyOutputs,
+  blobPieceReader,
+  decodeRecordsInto,
+  type RawPlyStream,
+} from './plyRecords';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 import {
@@ -29,7 +35,11 @@ export interface TextRangeInit {
 export interface TextRangeRequest {
   type: 'parse';
   id: number;
-  bytes: Uint8Array;
+  /** The slice; or, given `file`, read here from `[start, end)` of it. */
+  bytes?: Uint8Array;
+  file?: Blob;
+  start?: number;
+  end?: number;
   layout: number[];
   color: number;
   rowsHint: number;
@@ -46,7 +56,11 @@ export interface PcdRangeRequest {
   type: 'pcdRange';
   id: number;
   head: Uint8Array;
-  bytes: Uint8Array;
+  /** The range's bytes; or, given `file`, read here from `[bodyStart, bodyEnd)` of it. */
+  bytes?: Uint8Array;
+  file?: Blob;
+  bodyStart?: number;
+  bodyEnd?: number;
   firstRow: number;
   ascii?: boolean;
   /** The whole file in `bytes`, any encoding, as `parse_pcd` reads it. */
@@ -136,7 +150,9 @@ export type { LasRangePart };
 export interface E57PlanRequest {
   type: 'e57Plan';
   id: number;
-  bytes: Uint8Array;
+  /** The file's bytes, or the file itself for this worker to read. */
+  bytes?: Uint8Array;
+  file?: Blob;
   /** Workers to plan for: a scan larger than its share is split into parts. */
   workers: number;
 }
@@ -150,7 +166,11 @@ export interface E57ScanRequest {
   id: number;
   head: Uint8Array;
   xml: Uint8Array;
-  body: Uint8Array;
+  /** The section's bytes, or the file to read `[bodyStart, bodyEnd)` from. */
+  body?: Uint8Array;
+  file?: Blob;
+  bodyStart?: number;
+  bodyEnd?: number;
   job: string;
   origin: [number, number, number];
 }
@@ -189,7 +209,36 @@ export type PoolRequest =
   | MeshRequest
   | LasEndsRequest
   | LasPlanRequest
-  | LasRangeRequest;
+  | LasRangeRequest
+  | PlyRangeRequest;
+
+/**
+ * Records `[firstRecord, firstRecord + records)` of a binary PLY point cloud,
+ * read here from the user's file and decoded through `PlyVertexStream`, as
+ * the page decodes them (`decodeRecordsInto`).
+ */
+export interface PlyRangeRequest {
+  type: 'plyRange';
+  id: number;
+  /** The header, through `end_header\n`. */
+  head: Uint8Array;
+  file: Blob;
+  firstRecord: number;
+  records: number;
+}
+
+/** A decoded PLY record range (`PlyRangeRequest`). */
+export interface PlyRangePart {
+  decoded: number;
+  positions: Float32Array;
+  colors: Uint8Array | null;
+  normals: Float32Array | null;
+  intensity: Float32Array | null;
+  scalars: Float32Array[];
+  bbox: Float32Array;
+  /** Whether a record had a non-finite position (`first_non_finite`). */
+  nonFinite: boolean;
+}
 
 export interface TextRangeReply {
   id: number;
@@ -213,20 +262,65 @@ export interface TextRangeReply {
   volume?: WasmNrrdVolume;
   stonexDecoded?: StonexDecodeScanResult;
   stonexColoured?: StonexColourScanResult;
+  ply?: PlyRangePart;
 }
 
 const workerScope: any = self;
 /** Bytes handed to the parser per call: keeps wasm memory to one chunk. */
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
-let ready: Promise<unknown> | null = null;
+let ready: Promise<{ memory: WebAssembly.Memory }> | null = null;
 
-function parsePcdRange(message: PcdRangeRequest): void {
+async function decodePlyRange(memory: WebAssembly.Memory, message: PlyRangeRequest) {
+  const stream = wasm.PlyVertexStream.open(message.head) as unknown as RawPlyStream | undefined;
+  if (!stream) {
+    throw new Error('PLY header is not a streamable binary point cloud');
+  }
+  const reader = blobPieceReader(
+    message.file.slice(
+      stream.data_start + message.firstRecord * stream.stride,
+      stream.data_start + (message.firstRecord + message.records) * stream.stride
+    )
+  );
+  try {
+    const out = allocatePlyOutputs(stream, message.records);
+    const decoded = await decodeRecordsInto(
+      memory,
+      stream,
+      out,
+      0,
+      message.records,
+      new Uint8Array(0),
+      reader
+    );
+    const ply: PlyRangePart = {
+      decoded,
+      ...out,
+      bbox: stream.bbox(),
+      nonFinite: stream.first_non_finite > 0,
+    };
+    const transfer = [ply.positions, ply.colors, ply.normals, ply.intensity, ...ply.scalars]
+      .filter((array): array is Float32Array | Uint8Array => !!array)
+      .map(array => array.buffer as ArrayBuffer);
+    workerScope.postMessage({ id: message.id, ok: true, ply } satisfies TextRangeReply, transfer);
+  } finally {
+    void reader.cancel();
+    stream.free?.();
+  }
+}
+
+async function parsePcdRange(message: PcdRangeRequest): Promise<void> {
+  const bytes = message.file
+    ? new Uint8Array(await message.file.slice(message.bodyStart, message.bodyEnd).arrayBuffer())
+    : message.bytes!;
   const r = message.whole
-    ? wasm.parse_pcd(message.bytes)
+    ? wasm.parse_pcd(bytes)
     : message.ascii
-      ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
-      : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+      ? wasm.parse_pcd_ascii_range(message.head, bytes)
+      : wasm.parse_pcd_binary_range(message.head, bytes, message.firstRow);
+  if (message.file) {
+    releaseBytes(bytes);
+  }
   postPart(message.id, r);
 }
 
@@ -284,14 +378,25 @@ function postPart(id: number, r: wasm.PointCloudResult): void {
   workerScope.postMessage({ id, ok: true, part } satisfies TextRangeReply, transfer);
 }
 
-function e57Plan(message: E57PlanRequest): void {
-  const plan = wasm.e57_scan_plan(message.bytes, message.workers);
+/** The request's bytes, or `[start, end)` of its file read here. */
+async function requestBytes(
+  bytes: Uint8Array | undefined,
+  file: Blob | undefined,
+  start?: number,
+  end?: number
+): Promise<Uint8Array> {
+  return bytes ?? new Uint8Array(await file!.slice(start, end).arrayBuffer());
+}
+
+async function e57Plan(message: E57PlanRequest): Promise<void> {
+  const bytes = await requestBytes(message.bytes, message.file);
+  const plan = wasm.e57_scan_plan(bytes, message.workers);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: E57EmbeddedImage[] = [];
   if (parsed.imageCount > 0) {
     const origin = parsed.origin ?? [0, 0, 0];
     const collection = wasm.e57_images_only(
-      message.bytes,
+      bytes,
       origin[0],
       origin[1],
       origin[2],
@@ -303,6 +408,8 @@ function e57Plan(message: E57PlanRequest): void {
       collection.free();
     }
   }
+  // The whole file, in wasm memory now and read nowhere else.
+  releaseBytes(bytes);
   const transfer = new Set<ArrayBuffer>();
   for (const image of images) {
     transfer.add(image.data.buffer as ArrayBuffer);
@@ -315,14 +422,11 @@ function e57Plan(message: E57PlanRequest): void {
   ]);
 }
 
-function e57Scan(message: E57ScanRequest): void {
-  const raw = wasm.parse_e57_scan(
-    message.head,
-    message.xml,
-    message.body,
-    message.job,
-    ...message.origin
-  );
+async function e57Scan(message: E57ScanRequest): Promise<void> {
+  const body = await requestBytes(message.body, message.file, message.bodyStart, message.bodyEnd);
+  const raw = wasm.parse_e57_scan(message.head, message.xml, body, message.job, ...message.origin);
+  // Copied into wasm memory: free this copy before the arrays come out.
+  releaseBytes(body);
   let scan: SpatialData | null;
   let errors: string[];
   try {
@@ -372,9 +476,13 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     if (!ready) {
       throw new Error('text range worker was not initialized');
     }
-    await ready;
+    const { memory } = await ready;
+    if (message.type === 'plyRange') {
+      await decodePlyRange(memory, message);
+      return;
+    }
     if (message.type === 'pcdRange') {
-      parsePcdRange(message);
+      await parsePcdRange(message);
       return;
     }
     if (message.type === 'textTable') {
@@ -426,11 +534,11 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       return;
     }
     if (message.type === 'e57Plan') {
-      e57Plan(message);
+      await e57Plan(message);
       return;
     }
     if (message.type === 'e57Scan') {
-      e57Scan(message);
+      await e57Scan(message);
       return;
     }
     if (message.type === 'lasRange') {
@@ -454,8 +562,19 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     );
     let result: wasm.PointCloudResult;
     try {
-      for (let at = 0; at < message.bytes.length; at += CHUNK_BYTES) {
-        stream.push(message.bytes.subarray(at, at + CHUNK_BYTES));
+      const push = (bytes: Uint8Array) => {
+        for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {
+          stream.push(bytes.subarray(at, at + CHUNK_BYTES));
+        }
+      };
+      if (message.file) {
+        // Read in pieces, the next while this one is parsed.
+        const reader = blobPieceReader(message.file.slice(message.start, message.end));
+        for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
+          push(piece.value);
+        }
+      } else {
+        push(message.bytes!);
       }
       result = stream.finish();
     } finally {
@@ -463,7 +582,9 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     }
     // The slice is in the result now; free it before the result is copied
     // out, rather than whenever this worker next collects.
-    releaseBytes(message.bytes);
+    if (message.bytes) {
+      releaseBytes(message.bytes);
+    }
     try {
       const reply: TextRangeReply = {
         id: message.id,

@@ -29,6 +29,8 @@ import type {
   MeshDecoder,
   ParallelPcdAsciiParser,
   ParallelPcdParser,
+  PcdFileDecoder,
+  PlyFileDecoder,
   ParallelRowParser,
   RowPlan,
   TextTableDecoder,
@@ -38,7 +40,7 @@ import type {
 import type { DecodedMesh, MeshKind } from './meshDecode';
 import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
-import { associateE57Images, mergeE57Parts } from './lidarMarshal';
+import { associateE57Images, e57PartCount, mergeE57Parts } from './lidarMarshal';
 import type { WasmNrrdVolume } from './volumeDecode';
 import type {
   StonexColourScanWork,
@@ -268,11 +270,46 @@ function averageRowBytes(data: Uint8Array, start: number): number {
   return lines > 0 ? (last - start) / lines : 32;
 }
 
+/** Bytes per slice when the workers read a file themselves (`parseRowSlices`). */
+const FILE_SLICE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * First line start at or after `at` in `file`, as `lineStartFrom` finds it in
+ * memory, reading a window around `at` (widened until it holds a newline).
+ */
+async function fileLineStartFrom(file: Blob, at: number, start: number): Promise<number> {
+  if (at <= start) {
+    return start;
+  }
+  for (let window = 64 * 1024; ; window *= 4) {
+    if (at >= file.size) {
+      return file.size;
+    }
+    const bytes = new Uint8Array(await file.slice(at - 1, at - 1 + window).arrayBuffer());
+    const newline = bytes.indexOf(10);
+    if (newline >= 0) {
+      return at - 1 + newline + 1;
+    }
+    if (at - 1 + window >= file.size) {
+      return file.size;
+    }
+  }
+}
+
+/**
+ * The rows of a header-less text cloud parsed on the page's workers, in line
+ * slices, joined in file order. Given the bytes, one slice per worker, each a
+ * copy. Given the user's file, more slices than workers, which the workers
+ * take in turn and read from the file themselves, so the page never holds it.
+ */
 export const parseRowSlices: ParallelRowParser = async (
-  data: Uint8Array,
+  source: Uint8Array | Blob,
   plan: RowPlan
 ): Promise<RowsOutput | null> => {
-  const dataBytes = data.length - plan.start;
+  const file = source instanceof Uint8Array ? null : source;
+  const data = file ? null : (source as Uint8Array);
+  const length = file ? file.size : data!.length;
+  const dataBytes = length - plan.start;
   if (dataBytes < MIN_PARALLEL_BYTES) {
     return null;
   }
@@ -282,30 +319,63 @@ export const parseRowSlices: ParallelRowParser = async (
     return null;
   }
   try {
-    const count = Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
+    const count = file
+      ? Math.max(workers.length * 2, Math.ceil(dataBytes / FILE_SLICE_BYTES))
+      : Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
     const step = Math.ceil(dataBytes / count);
-    const rowBytes = averageRowBytes(data, plan.start);
+    const rowBytes = averageRowBytes(
+      data ?? new Uint8Array(await file!.slice(plan.start, plan.start + 64 * 1024).arrayBuffer()),
+      data ? plan.start : 0
+    );
     const cuts: number[] = [plan.start];
     for (let index = 1; index < count; index++) {
-      cuts.push(lineStartFrom(data, plan.start + index * step, plan.start));
+      const at = plan.start + index * step;
+      cuts.push(
+        file ? await fileLineStartFrom(file, at, plan.start) : lineStartFrom(data!, at, plan.start)
+      );
     }
-    cuts.push(data.length);
-    const replies = await Promise.all(
-      Array.from({ length: count }, (_, index) => {
+    cuts.push(length);
+    const request = (index: number) => {
+      const start = cuts[index];
+      const end = Math.max(start, cuts[index + 1]);
+      return {
+        type: 'parse' as const,
+        id: nextId++,
         // Copied: without shared memory a worker needs its own buffer, and
         // the slice's buffer is then transferred rather than cloned again.
-        const bytes = data.slice(cuts[index], Math.max(cuts[index], cuts[index + 1]));
-        return run(workers[index], {
-          type: 'parse',
-          id: nextId++,
-          bytes,
-          layout: plan.layout,
-          color: plan.color,
-          skipNonFinite: plan.skipNonFinite,
-          rowsHint: Math.ceil((bytes.length / Math.max(1, rowBytes)) * 1.1),
-        });
-      })
-    ).finally(releaseWhenIdle);
+        ...(file ? { file, start, end } : { bytes: data!.slice(start, end) }),
+        layout: plan.layout,
+        color: plan.color,
+        skipNonFinite: plan.skipNonFinite,
+        rowsHint: Math.ceil(((end - start) / Math.max(1, rowBytes)) * 1.1),
+      };
+    };
+    let replies: TextRangeReply[];
+    if (file) {
+      replies = new Array(count);
+      let next = 0;
+      await Promise.all(
+        workers.map(async worker => {
+          while (next < count) {
+            const index = next++;
+            replies[index] = await run(worker, request(index));
+            if (!replies[index].ok) {
+              next = count;
+            }
+          }
+        })
+      ).finally(releaseWhenIdle);
+      replies = replies.filter(Boolean);
+      // The workers read these bytes themselves; count them towards the
+      // pool's release as bytes handed over are.
+      bytesSinceStart += dataBytes;
+      // Counted only now, so the pool goes now rather than in 15 s.
+      releaseWhenIdle();
+    } else {
+      replies = await Promise.all(
+        Array.from({ length: count }, (_, index) => run(workers[index], request(index)))
+      ).finally(releaseWhenIdle);
+    }
     const failed = replies.find(reply => !reply.ok);
     if (failed) {
       throw new Error(failed.error ?? 'row slice failed');
@@ -369,6 +439,102 @@ export const parseRowSlices: ParallelRowParser = async (
   }
 };
 
+/** Below this many vertices a binary PLY decodes on the page: the pool would cost more. */
+const MIN_PARALLEL_PLY_RECORDS = 2_000_000;
+/** Records per worker job: several jobs per worker, so they finish together. */
+const PLY_RECORDS_PER_JOB = 2_000_000;
+
+/**
+ * A binary PLY's vertex records decoded on the page's workers, each reading
+ * its own record ranges from the user's file (`PlyRangeRequest`), so neither
+ * the page nor any worker holds the file whole. Jobs are taken in turn by
+ * whichever worker is free and copied into `out` as they arrive, their
+ * buffers released at once. Null (small file, no pool, any failure) to decode
+ * on the page.
+ */
+export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, out) => {
+  if (count < MIN_PARALLEL_PLY_RECORDS) {
+    return null;
+  }
+  try {
+    pool ??= startPool();
+    const workers = await pool;
+    if (!workers || workers.length < 2) {
+      return null;
+    }
+    const startedAt = performance.now();
+    const jobs = Math.max(workers.length * 2, Math.ceil(count / PLY_RECORDS_PER_JOB));
+    const perJob = Math.ceil(count / jobs);
+    const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    let nonFinite = false;
+    let next = 0;
+    let failure: Error | null = null;
+    await Promise.all(
+      workers.map(async worker => {
+        while (next * perJob < count && !failure) {
+          const firstRecord = next++ * perJob;
+          const records = Math.min(perJob, count - firstRecord);
+          const reply = await run(worker, {
+            type: 'plyRange',
+            id: nextId++,
+            head: head.slice(),
+            file,
+            firstRecord,
+            records,
+          });
+          const part = reply.ply;
+          if (!reply.ok || !part || part.decoded !== records) {
+            failure ??= new Error(
+              reply.error ??
+                `PLY vertex data is truncated: header declares ${count} vertices, but only ${firstRecord + (part?.decoded ?? 0)} complete records are present`
+            );
+            return;
+          }
+          out.positions.set(part.positions, firstRecord * 3);
+          out.colors?.set(part.colors!, firstRecord * 3);
+          out.normals?.set(part.normals!, firstRecord * 3);
+          out.intensity?.set(part.intensity!, firstRecord);
+          out.scalars.forEach((array, index) => array.set(part.scalars[index], firstRecord));
+          for (const array of [
+            part.positions,
+            part.colors,
+            part.normals,
+            part.intensity,
+            ...part.scalars,
+          ]) {
+            if (array) {
+              release(array);
+            }
+          }
+          for (let axis = 0; axis < 3; axis++) {
+            box[axis] = Math.min(box[axis], part.bbox[axis]);
+            box[axis + 3] = Math.max(box[axis + 3], part.bbox[axis + 3]);
+          }
+          nonFinite ||= part.nonFinite;
+        }
+      })
+    ).finally(releaseWhenIdle);
+    if (failure) {
+      throw failure;
+    }
+    // The workers read these bytes themselves; count them towards the pool's
+    // release as bytes handed over are.
+    bytesSinceStart += file.size;
+    // Counted only now, so the pool goes now rather than in 15 s.
+    releaseWhenIdle();
+    console.log(
+      `⏱️ PERF[ply/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${count.toLocaleString('en-US')} pts · read by the workers)`
+    );
+    return { box, nonFinite };
+  } catch (error) {
+    if (/truncated/.test(String(error))) {
+      throw error;
+    }
+    console.warn('[pointcloud-wasm] parallel PLY decode failed, decoding on the page:', error);
+    return null;
+  }
+};
+
 /** Below this many records, one thread finishes before a pool would help (as the extension host). */
 const MIN_PARALLEL_PCD_ROWS = 1_000_000;
 
@@ -425,6 +591,96 @@ export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
     return null;
   }
 };
+
+/** Records per PCD worker job when the workers read the file themselves. */
+const PCD_ROWS_PER_JOB = 1_000_000;
+
+/**
+ * A `DATA binary` PCD decoded on the page's workers, each reading its own row
+ * ranges from the user's file, so neither the page nor a worker holds the
+ * file whole. Jobs are taken in turn by whichever worker is free; each range
+ * is added to `assembly` as soon as every range before it has been, and its
+ * buffers are released then. False (small file, no pool, any failure) to
+ * read the file whole.
+ */
+export const decodePcdFileOnWorkers: PcdFileDecoder = async (file, head, plan, rows, assembly) => {
+  if (rows < MIN_PARALLEL_PCD_ROWS) {
+    return false;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return false;
+  }
+  const startedAt = performance.now();
+  const jobs = Math.max(workers.length * 2, Math.ceil(rows / PCD_ROWS_PER_JOB));
+  const perJob = Math.ceil(rows / jobs);
+  const waiting = new Map<number, { part: PcdRangePart; count: number }>();
+  let added = 0;
+  let next = 0;
+  let failure: Error | null = null;
+  await Promise.all(
+    workers.map(async worker => {
+      while (next * perJob < rows && !failure) {
+        const index = next++;
+        const firstRow = index * perJob;
+        const count = Math.min(perJob, rows - firstRow);
+        const bodyStart = plan.dataStart + firstRow * plan.stride;
+        const reply = await run(worker, {
+          type: 'pcdRange',
+          id: nextId++,
+          head: head.slice(),
+          file,
+          bodyStart,
+          bodyEnd: bodyStart + count * plan.stride,
+          firstRow,
+        });
+        if (!reply.ok || !reply.part) {
+          failure ??= new Error(reply.error ?? 'PCD range failed');
+          return;
+        }
+        waiting.set(index, { part: reply.part, count });
+        // In row order: dropped rows move every later range's place.
+        for (let ready = waiting.get(added); ready; ready = waiting.get(added)) {
+          waiting.delete(added++);
+          assembly.add(ready.part, ready.count);
+          releaseParts(ready.part);
+        }
+      }
+    })
+  ).finally(releaseWhenIdle);
+  if (failure) {
+    // The caller drops the half-filled assembly and decodes the file's
+    // bytes on the page, which reports a damaged file in its own words.
+    console.warn('[pointcloud-wasm] parallel PCD decode failed, reading the file whole:', failure);
+    return false;
+  }
+  // The workers read these bytes themselves; count them towards the pool's
+  // release as bytes handed over are.
+  bytesSinceStart += file.size;
+  // Counted only now, so the pool goes now rather than in 15 s.
+  releaseWhenIdle();
+  console.log(
+    `⏱️ PERF[pcd/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${rows.toLocaleString('en-US')} rows · read by the workers)`
+  );
+  return true;
+};
+
+/** A joined range's arrays, freed now rather than at the next collection. */
+function releaseParts(part: PcdRangePart): void {
+  for (const array of [
+    part.positionsArray,
+    part.colorsArray,
+    part.normalsArray,
+    part.intensityArray,
+    part.sourcePointIndices,
+    ...Object.values(part.scalarFields ?? {}),
+  ]) {
+    if (array) {
+      release(array as Float32Array);
+    }
+  }
+}
 
 /**
  * A whole PCD on one worker, as `parse_pcd` reads it: for the encodings with
@@ -730,6 +986,8 @@ export async function decodeLasOnWorkers(
       // The workers read these bytes themselves; count them towards the
       // pool's release as bytes handed over are.
       bytesSinceStart += fileLen;
+      // Counted only now, so the pool goes now rather than in 15 s.
+      releaseWhenIdle();
     }
     const cloud = assembly.finish();
     const { positions, vertexCount, scalarFields } = cloud;
@@ -801,22 +1059,29 @@ interface E57Part {
 }
 
 /**
- * Decode a multi-scan E57 one scan per page worker, as the extension host
- * does (`parallelParseE57`). Each worker gets the header page, the XML and its
- * scan's section; every scan is rebased on the file's first valid point
- * (found by the plan) and decode errors share the whole-file cap of twenty,
- * so the scans are what the one-worker `parse_e57` gives. Images are read
- * with the plan. Null (one scan, few points, no workers, any failure) to
- * decode on one worker.
+ * Decode an E57 on the page's workers, scan by scan and - for a large scan -
+ * in record ranges the crate plans from the packet headers (`e57_fast::split`).
+ *
+ * The plan asks for several parts per worker and each worker takes the next
+ * part when it finishes one, so a part's section is read only when a worker
+ * is free for it and the workers stay busy to the end. Given a `Blob`, the
+ * workers read the file themselves: the plan's worker reads it whole (the
+ * packet headers are spread through it), every other worker only its parts.
  */
 export async function decodeE57OnWorkers(
-  data: Uint8Array,
+  source: Uint8Array | Blob,
   fileName: string,
   minPoints = MIN_PARALLEL_LAS_POINTS
 ): Promise<SpatialData[] | null> {
+  const file = source instanceof Uint8Array ? null : source;
+  const fileLen = file ? file.size : (source as Uint8Array).byteLength;
+  const read = async (start: number, end: number): Promise<Uint8Array> =>
+    file
+      ? new Uint8Array(await file.slice(start, end).arrayBuffer())
+      : (source as Uint8Array).slice(start, end);
   // No cheap point count before the plan: a file this small cannot hold
   // enough points (the most compact E57 records take several bytes each).
-  if (data.length < minPoints * 4) {
+  if (fileLen < minPoints * 4) {
     return null;
   }
   pool ??= startPool();
@@ -829,8 +1094,8 @@ export async function decodeE57OnWorkers(
     const planned = await run(workers[0], {
       type: 'e57Plan',
       id: nextId++,
-      bytes: data.slice(),
-      workers: workers.length,
+      ...(file ? { file } : { bytes: (source as Uint8Array).slice() }),
+      workers: e57PartCount(fileLen, workers.length),
     }).finally(releaseWhenIdle);
     if (!planned.ok || !planned.plan) {
       throw new Error(planned.error ?? 'E57 plan failed');
@@ -854,43 +1119,55 @@ export async function decodeE57OnWorkers(
     }
     const plannedAt = performance.now();
     const origin = plan.origin ?? [0, 0, 0];
-    // Largest jobs first, each to the least-loaded worker.
+    const head = await read(0, plan.pageSize);
+    const xml = await read(plan.xmlStart, fileLen);
+    // Largest jobs first, so the longest does not start last; each worker
+    // takes the next job when it finishes one.
     const order = jobs.map((_, at) => at);
     order.sort((a, b) => jobs[b].records - jobs[a].records);
-    const load = workers.map(() => 0);
-    const xml = data.subarray(plan.xmlStart);
     const replies: TextRangeReply[] = new Array(jobs.length);
+    let next = 0;
+    let failed: TextRangeReply | null = null;
     await Promise.all(
-      order.map(at => {
-        const { index, part, start, end, records } = jobs[at];
-        const target = load.indexOf(Math.min(...load));
-        load[target] += records;
-        return run(workers[target], {
-          type: 'e57Scan',
-          id: nextId++,
-          head: data.slice(0, plan.pageSize),
-          xml: xml.slice(),
-          body: data.slice(start, end),
-          job: JSON.stringify({
-            fileLen: data.byteLength,
-            xmlStart: plan.xmlStart,
-            bodyStart: start,
-            scanIndex: index,
-            fileName,
-            // Every part of the origin's scan too: the plan's origin is its
-            // first valid point, which a later part would not see.
-            hasOrigin: plan.originScan !== null && index >= plan.originScan,
-            part,
-          }),
-          origin: [origin[0], origin[1], origin[2]],
-        }).then(reply => {
+      workers.map(async worker => {
+        while (next < order.length && !failed) {
+          const at = order[next++];
+          const { index, part, start, end } = jobs[at];
+          const reply = await run(worker, {
+            type: 'e57Scan',
+            id: nextId++,
+            head: head.slice(),
+            xml: xml.slice(),
+            ...(file ? { file, bodyStart: start, bodyEnd: end } : { body: await read(start, end) }),
+            job: JSON.stringify({
+              fileLen,
+              xmlStart: plan.xmlStart,
+              bodyStart: start,
+              scanIndex: index,
+              fileName,
+              // Every part of the origin's scan too: the plan's origin is its
+              // first valid point, which a later part would not see.
+              hasOrigin: plan.originScan !== null && index >= plan.originScan,
+              part,
+            }),
+            origin: [origin[0], origin[1], origin[2]],
+          });
+          if (!reply.ok || !reply.e57) {
+            failed ??= reply;
+            return;
+          }
           replies[at] = reply;
-        });
+        }
       })
     ).finally(releaseWhenIdle);
-    const failed = replies.find(reply => !reply.ok || !reply.e57);
     if (failed) {
-      throw new Error(failed.error ?? 'E57 scan failed');
+      throw new Error((failed as TextRangeReply).error ?? 'E57 scan failed');
+    }
+    if (file) {
+      // The workers read these bytes themselves; count them as handed over.
+      bytesSinceStart += fileLen;
+      // Counted only now, so the pool goes now rather than in 15 s.
+      releaseWhenIdle();
     }
     const decodedAt = performance.now();
     // Jobs are in scan order and, within a scan, in record order.
@@ -908,6 +1185,8 @@ export async function decodeE57OnWorkers(
         grouped.push({ scans: [scan], errors: [...errors] });
       }
     }
+    // Merged one scan at a time; each merge frees its parts as it goes.
+    replies.length = 0;
     const perScan = grouped.map(({ scans, errors }) => ({
       scan: scans[0] ? mergeE57Parts(scans as SpatialData[]) : null,
       errors,
@@ -936,7 +1215,7 @@ export async function decodeE57OnWorkers(
       console.warn(`[LiDAR] ${fileName} loaded with decoder warnings:`, errors);
     }
     console.log(
-      `⏱️ PERF[e57/workers ${fileName}] plan ${(plannedAt - startedAt).toFixed(0)}ms · decode ${(decodedAt - plannedAt).toFixed(0)}ms · join ${(performance.now() - decodedAt).toFixed(0)}ms  (${jobs.length} parts of ${scans.length} scans on ${workers.length} workers · ${points.toLocaleString('en-US')} records)`
+      `⏱️ PERF[e57/workers ${fileName}] plan ${(plannedAt - startedAt).toFixed(0)}ms · decode ${(decodedAt - plannedAt).toFixed(0)}ms · join ${(performance.now() - decodedAt).toFixed(0)}ms  (${jobs.length} parts of ${scans.length} scans on ${workers.length} workers · ${points.toLocaleString('en-US')} records · ${file ? 'read by the workers' : 'from memory'})`
     );
     return scans;
   } catch (error) {
@@ -952,8 +1231,7 @@ export async function decodeLidarOnWorkers(
   fileName: string
 ): Promise<SpatialData[] | null> {
   if (extension === 'e57') {
-    // E57 scans are planned from the whole file.
-    return data instanceof Uint8Array ? decodeE57OnWorkers(data, fileName) : null;
+    return decodeE57OnWorkers(data, fileName);
   }
   return decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
 }

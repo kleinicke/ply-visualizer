@@ -15,6 +15,13 @@
  * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
+import {
+  allocatePlyOutputs,
+  blobPieceReader,
+  decodeRecordsInto,
+  type PlyOutputs,
+  type RawPlyStream,
+} from './plyRecords';
 import { inspectStl } from './stlContent';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
@@ -93,31 +100,6 @@ interface RawNpyResult {
 }
 
 /** `PlyVertexStream` in ply.rs: a binary point cloud decoded as it arrives. */
-interface RawPlyStream {
-  readonly data_start: number;
-  readonly vertex_count: number;
-  readonly stride: number;
-  readonly chunk_records: number;
-  readonly has_colors: boolean;
-  readonly has_normals: boolean;
-  readonly has_intensity: boolean;
-  readonly is_gaussian_splat: boolean;
-  readonly metadata_json: string;
-  readonly scalar_field_names: string[];
-  readonly decoded: number;
-  readonly first_non_finite: number;
-  /** [minX, minY, minZ, maxX, maxY, maxZ] over the records decoded so far. */
-  bbox(): Float32Array;
-  input_ptr(): number;
-  decode(records: number): number;
-  positions_ptr(): number;
-  colors_ptr(): number;
-  normals_ptr(): number;
-  intensity_ptr(): number;
-  scalar_ptr(index: number): number;
-  free?(): void;
-}
-
 interface RawRowStream {
   push(chunk: Uint8Array): void;
   finish(): RawResult;
@@ -303,7 +285,11 @@ export interface RowsOutput {
   bbox: Float32Array;
 }
 
-export type ParallelRowParser = (data: Uint8Array, plan: RowPlan) => Promise<RowsOutput | null>;
+/** Parses rows elsewhere, from the bytes or from the user's file; null to parse here. */
+export type ParallelRowParser = (
+  data: Uint8Array | Blob,
+  plan: RowPlan
+) => Promise<RowsOutput | null>;
 
 let parallelRowParser: ParallelRowParser | null = null;
 
@@ -344,6 +330,45 @@ let wholePcdDecoder: WholePcdDecoder | null = null;
 /** Let the page decode PCDs with no ranged reader on a worker (`textRangePool.ts`). */
 export function setWholePcdDecoder(decoder: WholePcdDecoder | null): void {
   wholePcdDecoder = decoder;
+}
+
+/**
+ * Decodes a binary PLY's vertex records from the user's file on other threads
+ * into `out`, returning the box over them and whether any had a non-finite
+ * position; or null to decode them on this thread.
+ */
+export type PlyFileDecoder = (
+  file: Blob,
+  head: Uint8Array,
+  count: number,
+  out: PlyOutputs
+) => Promise<{ box: Float32Array; nonFinite: boolean } | null>;
+
+let plyFileDecoder: PlyFileDecoder | null = null;
+
+/** Let the page decode large binary PLY files on its workers (`textRangePool.ts`). */
+export function setPlyFileDecoder(decoder: PlyFileDecoder | null): void {
+  plyFileDecoder = decoder;
+}
+
+/**
+ * Decodes a `DATA binary` PCD's `rows` records from the user's file on other
+ * threads, adding each range to `assembly` in row order; false (nothing
+ * added) to read the file whole instead.
+ */
+export type PcdFileDecoder = (
+  file: Blob,
+  head: Uint8Array,
+  plan: PcdBinaryPlan,
+  rows: number,
+  assembly: PcdAssembly
+) => Promise<boolean>;
+
+let pcdFileDecoder: PcdFileDecoder | null = null;
+
+/** Let the page decode large binary PCD files on its workers (`textRangePool.ts`). */
+export function setPcdFileDecoder(decoder: PcdFileDecoder | null): void {
+  pcdFileDecoder = decoder;
 }
 
 /** Decodes an imported text table elsewhere, or null to decode it here. */
@@ -410,7 +435,39 @@ async function parseRowsInParallel(
   if (!plan || plan.start !== 0 || plan.expected !== 0) {
     return null;
   }
-  const rows = await parallelRowParser(data, plan);
+  return rowsResult(await parallelRowParser(data, plan));
+}
+
+/**
+ * A large header-less text cloud (XYZ and its variants, PTS) on the user's
+ * disk, parsed on the page's workers straight from the file, so the page
+ * never holds it: the layout and colour decisions come from its first 64 KiB,
+ * as they do for the bytes. Null - and the caller reads the bytes - when the
+ * rows cannot be planned from there or no worker path takes the file.
+ * Produces exactly what `parseXyzWasm` / `parsePtsWasm` give for its bytes.
+ */
+export async function parseTextRowsFromBlob(
+  blob: Blob,
+  format: string
+): Promise<WasmPointCloudResult | null> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.row_stream || !wasm.plan_rows || !parallelRowParser) {
+    return null;
+  }
+  // One byte past the sample, so the colour scan knows its last line may be
+  // cut, as it does reading the whole file.
+  const head = new Uint8Array(
+    await blob.slice(0, Math.min(blob.size, 64 * 1024 + 1)).arrayBuffer()
+  );
+  const colorMode = format === 'pts' ? '' : detectXyzColorMode(head, format);
+  const plan = planRows(wasm, head, format, colorMode);
+  if (!plan || plan.start !== 0 || plan.expected !== 0) {
+    return null;
+  }
+  return rowsResult(await parallelRowParser(blob, plan));
+}
+
+function rowsResult(rows: RowsOutput | null): WasmPointCloudResult | null {
   if (!rows) {
     return null;
   }
@@ -1058,94 +1115,6 @@ async function parsePlyInWasmMemory(
   }
 }
 
-/** The final arrays a streamed binary point cloud is decoded into. */
-interface PlyOutputs {
-  positions: Float32Array;
-  colors: Uint8Array | null;
-  normals: Float32Array | null;
-  intensity: Float32Array | null;
-  scalars: Float32Array[];
-}
-
-function allocatePlyOutputs(stream: RawPlyStream, count: number): PlyOutputs {
-  return {
-    positions: new Float32Array(count * 3),
-    colors: stream.has_colors ? new Uint8Array(count * 3) : null,
-    normals: stream.has_normals ? new Float32Array(count * 3) : null,
-    intensity: stream.has_intensity ? new Float32Array(count) : null,
-    scalars: stream.scalar_field_names.map(() => new Float32Array(count)),
-  };
-}
-
-/**
- * Decode `recordCount` vertex records, starting with `initial` and continuing
- * with whatever `reader` delivers, into `out` from record `firstRecord` on.
- * Records are gathered into the stream's scratch buffer; each full buffer is
- * decoded and its vertices copied straight into the final arrays. Returns how
- * many records were decoded; the caller decides what a shortfall means.
- */
-async function decodeRecordsInto(
-  wasm: PointcloudWasm,
-  stream: RawPlyStream,
-  out: PlyOutputs,
-  firstRecord: number,
-  recordCount: number,
-  initial: Uint8Array,
-  reader: ReadableStreamDefaultReader<Uint8Array> | null
-): Promise<number> {
-  const stride = stream.stride;
-  const capacity = stream.chunk_records;
-  // Bytes waiting in the scratch buffer (`filled`), always fewer than a full
-  // buffer between calls.
-  let filled = 0;
-  let decoded = 0;
-  const decode = (records: number) => {
-    const n = Math.min(stream.decode(records), recordCount - decoded);
-    // Views after the call: decoding the first chunk grows wasm memory.
-    const memory = wasm.memory!.buffer;
-    const at = firstRecord + decoded;
-    out.positions.set(new Float32Array(memory, stream.positions_ptr(), n * 3), at * 3);
-    out.colors?.set(new Uint8Array(memory, stream.colors_ptr(), n * 3), at * 3);
-    out.normals?.set(new Float32Array(memory, stream.normals_ptr(), n * 3), at * 3);
-    out.intensity?.set(new Float32Array(memory, stream.intensity_ptr(), n), at);
-    out.scalars.forEach((array, index) =>
-      array.set(new Float32Array(memory, stream.scalar_ptr(index), n), at)
-    );
-    decoded += n;
-  };
-  const take = (bytes: Uint8Array) => {
-    let at = 0;
-    while (at < bytes.byteLength && decoded < recordCount) {
-      // A batch is a full scratch buffer, or what is left of this range.
-      const batch = Math.min(capacity, recordCount - decoded) * stride;
-      const part = bytes.subarray(at, at + batch - filled);
-      // Pointer first: the first call allocates the buffer and can grow (and
-      // so detach) wasm memory.
-      const input = stream.input_ptr();
-      new Uint8Array(wasm.memory!.buffer, input, capacity * stride).set(part, filled);
-      filled += part.byteLength;
-      at += part.byteLength;
-      if (filled === batch) {
-        decode(batch / stride);
-        filled = 0;
-      }
-    }
-  };
-
-  take(initial);
-  while (reader && decoded < recordCount) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    take(value);
-  }
-  if (decoded < recordCount && filled >= stride) {
-    decode(Math.floor(filled / stride));
-  }
-  return decoded;
-}
-
 function plyStreamResult(
   stream: RawPlyStream,
   out: PlyOutputs,
@@ -1446,7 +1415,7 @@ export async function parsePlyFromRanges(
             const response = await responses[index];
             reader = response.body!.getReader();
             return await decodeRecordsInto(
-              wasm,
+              wasm.memory!,
               streams[index],
               out,
               firstRecord,
@@ -1486,6 +1455,102 @@ export async function parsePlyFromRanges(
 }
 
 /**
+ * A binary point cloud on the user's disk (a dropped or picked `File`),
+ * decoded straight from the file in `parts` record ranges read at once, as
+ * `parsePlyFromRanges` reads a served file. The page never holds the file:
+ * reading it whole first cost as long as decoding it (0.75 s for 600 MB) and
+ * left its bytes beside the decoded arrays until collected.
+ *
+ * Null - and the caller reads the bytes as before - for anything
+ * `PlyVertexStream` declines (ASCII, meshes, list properties). Produces
+ * exactly what `parsePlyBytes` gives for the same bytes.
+ */
+export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseResult | null> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.memory || !wasm.PlyVertexStream) {
+    return null;
+  }
+  const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 1 << 20)).arrayBuffer());
+  const headerEnd = findHeaderEnd([head], head.byteLength);
+  if (headerEnd < 0) {
+    return null;
+  }
+  const opened: RawPlyStream[] = [];
+  const open = () => {
+    const stream = wasm.PlyVertexStream!.open(head.subarray(0, headerEnd));
+    if (stream) {
+      opened.push(stream);
+    }
+    return stream;
+  };
+  const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+  try {
+    const first = open();
+    if (!first) {
+      return null;
+    }
+    const count = first.vertex_count;
+    const stride = first.stride;
+    const dataStart = first.data_start;
+    if (dataStart + count * stride > blob.size) {
+      throw truncatedError(count, Math.max(0, Math.floor((blob.size - dataStart) / stride)));
+    }
+    const out = allocatePlyOutputs(first, count);
+    const elsewhere = await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out);
+    if (elsewhere) {
+      return elsewhere.nonFinite
+        ? (() => {
+            const kept = dropNonFiniteVertices(out, count);
+            return plyStreamResult(first, kept.out, kept.count, kept.box);
+          })()
+        : plyStreamResult(first, out, count, elsewhere.box);
+    }
+    const ranges = recordRanges(count, Math.max(1, parts));
+    const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
+    // Settled, not raced: no range may still be writing into a stream after
+    // this function frees it.
+    const settled = await Promise.allSettled(
+      ranges.map(({ firstRecord, records }, index) => {
+        const start = dataStart + firstRecord * stride;
+        const reader = blobPieceReader(blob.slice(start, start + records * stride));
+        readers.push(reader);
+        return decodeRecordsInto(
+          wasm.memory!,
+          streams[index],
+          out,
+          firstRecord,
+          records,
+          new Uint8Array(0),
+          reader
+        );
+      })
+    );
+    const failed = settled.find(result => result.status === 'rejected');
+    if (failed) {
+      throw (failed as PromiseRejectedResult).reason;
+    }
+    ranges.forEach((range, index) => {
+      const decoded = (settled[index] as PromiseFulfilledResult<number>).value;
+      if (decoded !== range.records) {
+        throw truncatedError(count, range.firstRecord + decoded);
+      }
+    });
+    if (streams.some(stream => stream.first_non_finite > 0)) {
+      const kept = dropNonFiniteVertices(out, count);
+      return plyStreamResult(first, kept.out, kept.count, kept.box);
+    }
+    return plyStreamResult(first, out, count, mergedBox(streams));
+  } finally {
+    for (const reader of readers) {
+      void reader.cancel().catch(() => undefined);
+    }
+    for (const stream of opened) {
+      stream.free?.();
+    }
+  }
+}
+
+/**
  * A binary point cloud decoded while the rest of it is still arriving (see
  * `PlyVertexStream` in ply.rs for why). Produces exactly what
  * `marshalPly(parse_ply_at(...))` would.
@@ -1509,7 +1574,7 @@ async function streamPlyVertices(
   }
   const out = allocatePlyOutputs(stream, count);
   const decoded = await decodeRecordsInto(
-    wasm,
+    wasm.memory!,
     stream,
     out,
     0,
@@ -1627,6 +1692,39 @@ export async function parsePcdWasm(
     parsePcdBinaryInChunks(wasm, data) ??
     (await wholePcdDecoder?.(data)) ??
     marshalWasmPointCloud(wasm.parse_pcd(data));
+  return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
+}
+
+/**
+ * A `DATA binary` PCD on the user's disk decoded straight from the file by
+ * the page's workers (`setPcdFileDecoder`), each reading its own row ranges,
+ * so the page never holds the file. Null - and the caller reads the bytes and
+ * calls `parsePcdWasm` - for the other encodings, or when no worker path
+ * takes the file. Produces exactly what `parsePcdWasm` gives for its bytes.
+ */
+export async function parsePcdFromBlob(
+  blob: Blob
+): Promise<(WasmPointCloudResult & { header: PcdHeaderInfo }) | null> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.pcd_binary_plan || !pcdFileDecoder) {
+    return null;
+  }
+  const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 65536)).arrayBuffer());
+  const planJson = wasm.pcd_binary_plan(head);
+  if (!planJson) {
+    return null;
+  }
+  const plan = JSON.parse(planJson) as PcdBinaryPlan;
+  // Whole records actually present, as `parse_pcd` clamps them.
+  const rows = Math.min(plan.rows, Math.floor((blob.size - plan.dataStart) / plan.stride));
+  if (rows <= 0) {
+    return null;
+  }
+  const assembly = new PcdAssembly(rows);
+  if (!(await pcdFileDecoder(blob, head.slice(0, plan.dataStart), plan, rows, assembly))) {
+    return null;
+  }
+  const result = assembly.finish();
   return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
 }
 
@@ -1753,16 +1851,39 @@ function assemblePcdParts(
   parts: Iterable<{ part: WasmPointCloudResult; count: number }>,
   rows: number
 ): WasmPointCloudResult {
-  let out: WasmPointCloudResult | null = null;
-  let kept = 0;
-  // Source rows before the current part.
-  let row = 0;
-  // Allocated only once a row is dropped; until then the map is the identity.
-  let indices: Uint32Array | null = null;
-  const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  const assembly = new PcdAssembly(rows);
   for (const { part, count } of parts) {
-    if (!out) {
-      out = {
+    assembly.add(part, count);
+  }
+  return assembly.finish();
+}
+
+/**
+ * `assemblePcdParts` one range at a time, for ranges that arrive over time:
+ * `add` them in row order, each as soon as it can be, then `finish`.
+ */
+export class PcdAssembly {
+  private out: WasmPointCloudResult | null = null;
+  private kept = 0;
+  /** Source rows before the next part. */
+  private row = 0;
+  /** Allocated only once a row is dropped; until then the map is the identity. */
+  private indices: Uint32Array | null = null;
+  private readonly bbox = new Float32Array([
+    Infinity,
+    Infinity,
+    Infinity,
+    -Infinity,
+    -Infinity,
+    -Infinity,
+  ]);
+
+  constructor(private readonly rows: number) {}
+
+  add(part: WasmPointCloudResult, count: number): void {
+    const rows = this.rows;
+    if (!this.out) {
+      this.out = {
         ...part,
         positionsArray: new Float32Array(rows * 3),
         colorsArray: part.colorsArray ? new Uint8Array(rows * 3) : null,
@@ -1773,6 +1894,8 @@ function assemblePcdParts(
         ),
       };
     }
+    const out = this.out;
+    const kept = this.kept;
     const n = part.vertexCount;
     out.positionsArray.set(part.positionsArray, kept * 3);
     if (out.colorsArray && part.colorsArray) {
@@ -1787,48 +1910,52 @@ function assemblePcdParts(
     for (const [name, values] of Object.entries(part.scalarFields ?? {})) {
       out.scalarFields![name]?.set(values, kept);
     }
-    if (n !== count && !indices) {
-      indices = new Uint32Array(rows);
+    if (n !== count && !this.indices) {
+      this.indices = new Uint32Array(rows);
       for (let i = 0; i < kept; i++) {
-        indices[i] = i;
+        this.indices[i] = i;
       }
     }
-    if (indices) {
+    if (this.indices) {
       if (part.sourcePointIndices) {
-        indices.set(part.sourcePointIndices, kept);
+        this.indices.set(part.sourcePointIndices, kept);
       } else if (part.sourceRowsIdentity) {
         // A range that kept every row says so instead of listing them.
         for (let i = 0; i < n; i++) {
-          indices[kept + i] = row + i;
+          this.indices[kept + i] = this.row + i;
         }
       }
     }
     if (n > 0) {
       for (let axis = 0; axis < 3; axis++) {
-        bbox[axis] = Math.min(bbox[axis], part.bbox[axis]);
-        bbox[axis + 3] = Math.max(bbox[axis + 3], part.bbox[axis + 3]);
+        this.bbox[axis] = Math.min(this.bbox[axis], part.bbox[axis]);
+        this.bbox[axis + 3] = Math.max(this.bbox[axis + 3], part.bbox[axis + 3]);
       }
     }
-    kept += n;
-    row += count;
+    this.kept += n;
+    this.row += count;
   }
-  const result = out!;
-  const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>
-    kept === rows ? a : (a.slice(0, kept * width) as T);
-  result.vertexCount = kept;
-  result.positionsArray = trim(result.positionsArray, 3);
-  result.colorsArray = result.colorsArray && trim(result.colorsArray, 3);
-  result.normalsArray = result.normalsArray && trim(result.normalsArray, 3);
-  result.intensityArray = result.intensityArray && trim(result.intensityArray, 1);
-  for (const name of Object.keys(result.scalarFields!)) {
-    result.scalarFields![name] = trim(result.scalarFields![name], 1);
+
+  finish(): WasmPointCloudResult {
+    const { rows, kept, indices } = this;
+    const result = this.out!;
+    const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>
+      kept === rows ? a : (a.slice(0, kept * width) as T);
+    result.vertexCount = kept;
+    result.positionsArray = trim(result.positionsArray, 3);
+    result.colorsArray = result.colorsArray && trim(result.colorsArray, 3);
+    result.normalsArray = result.normalsArray && trim(result.normalsArray, 3);
+    result.intensityArray = result.intensityArray && trim(result.intensityArray, 1);
+    for (const name of Object.keys(result.scalarFields!)) {
+      result.scalarFields![name] = trim(result.scalarFields![name], 1);
+    }
+    result.bbox = kept === 0 ? new Float32Array(6) : this.bbox;
+    result.sourcePointCount = rows;
+    // As parse_pcd: when every row was kept, say so instead of a map.
+    result.sourcePointIndices = indices && kept > 0 ? indices.slice(0, kept) : undefined;
+    result.sourceRowsIdentity = indices ? undefined : true;
+    return result;
   }
-  result.bbox = kept === 0 ? new Float32Array(6) : bbox;
-  result.sourcePointCount = rows;
-  // As parse_pcd: when every row was kept, say so instead of a map.
-  result.sourcePointIndices = indices && kept > 0 ? indices.slice(0, kept) : undefined;
-  result.sourceRowsIdentity = indices ? undefined : true;
-  return result;
 }
 
 /**

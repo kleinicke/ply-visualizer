@@ -33,6 +33,62 @@ import type { StonexColourScans, StonexDecodeScans } from '../parsers/stonexWasm
 import { gltfSpatialData, objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
 
 /**
+ * A decoded XYZ (or variant) or PTS cloud as the viewer's file data, whether
+ * its bytes were parsed or its file was read by the workers
+ * (`parseTextRowsFromBlob`). The extension names the variant.
+ */
+export function textCloudSpatialData(
+  parsed: WasmPointCloudResult,
+  fileName: string,
+  convertToUnifiedFormat: UnifiedConverter,
+  timingCallback?: (message: string) => void
+) {
+  const variant = fileName.split('.').pop()?.toLowerCase() ?? 'xyz';
+  if (variant === 'pts') {
+    timingCallback?.(
+      `✅ PTS: parsed ${parsed.vertexCount.toLocaleString()} points (${describeLayout(parsed)})`
+    );
+    return convertToUnifiedFormat(
+      withDecoderBounds(toPointCloudPayload(parsed, 'pts'), parsed),
+      fileName
+    );
+  }
+  timingCallback?.(`✅ XYZ: parsed ${parsed.vertexCount.toLocaleString()} points`);
+  const payload = toPointCloudPayload(parsed, 'ascii', [
+    `Converted from ${variant.toUpperCase()}: ${fileName}`,
+    `Format variant: ${variant}`,
+  ]);
+  return convertToUnifiedFormat(withDecoderBounds(payload, parsed), fileName);
+}
+
+/**
+ * A decoded PCD as the viewer's file data, whether its bytes were decoded
+ * (the `pcd` format below) or its file was read by the workers
+ * (`parsePcdFromBlob`).
+ */
+export function pcdSpatialData(
+  parsed: Awaited<ReturnType<typeof parsePcdWasm>>,
+  fileName: string,
+  convertToUnifiedFormat: UnifiedConverter,
+  timingCallback?: (message: string) => void
+) {
+  timingCallback?.(
+    `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
+      `fields: ${parsed.header.fields.join(' ')})`
+  );
+  const unified = convertToUnifiedFormat(withDecoderBounds(toPcdPayload(parsed), parsed), fileName);
+  const notice = pcdCutShortNotice(
+    fileName,
+    parsed.header.width * parsed.header.height,
+    parsed.sourcePointCount ?? parsed.vertexCount
+  );
+  if (notice) {
+    unified.loadNotice = notice;
+  }
+  return unified;
+}
+
+/**
  * A point-cloud payload plus bounds built from the decoder's box, so the
  * geometry builder runs only its radius pass. The browser hosts parse here;
  * the extension host posts the bare payload and the webview takes both passes.
@@ -140,13 +196,8 @@ export function registerBuiltinFormats(
       const variant = fileName.split('.').pop()?.toLowerCase() ?? 'xyz';
       timingCallback?.(`🔍 XYZ: parsing ${variant} in Rust...`);
       const parsed = await parseXyzWasm(data, variant);
-      timingCallback?.(`✅ XYZ: parsed ${parsed.vertexCount.toLocaleString()} points`);
-      const payload = toPointCloudPayload(parsed, 'ascii', [
-        `Converted from ${variant.toUpperCase()}: ${fileName}`,
-        `Format variant: ${variant}`,
-      ]);
       return {
-        data: convertToUnifiedFormat(withDecoderBounds(payload, parsed), fileName),
+        data: textCloudSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
         type: 'xyzData',
       };
     },
@@ -158,23 +209,10 @@ export function registerBuiltinFormats(
     async parse({ data, fileName, timingCallback }) {
       timingCallback?.('🔍 PCD: parsing in Rust...');
       const parsed = await parsePcdWasm(data);
-      timingCallback?.(
-        `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
-          `fields: ${parsed.header.fields.join(' ')})`
-      );
-      const unified = convertToUnifiedFormat(
-        withDecoderBounds(toPcdPayload(parsed), parsed),
-        fileName
-      );
-      const notice = pcdCutShortNotice(
-        fileName,
-        parsed.header.width * parsed.header.height,
-        parsed.sourcePointCount ?? parsed.vertexCount
-      );
-      if (notice) {
-        unified.loadNotice = notice;
-      }
-      return { data: unified, type: 'pcdData' };
+      return {
+        data: pcdSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
+        type: 'pcdData',
+      };
     },
   });
 
@@ -184,14 +222,8 @@ export function registerBuiltinFormats(
     async parse({ data, fileName, timingCallback }) {
       timingCallback?.('🔍 PTS: parsing in Rust...');
       const parsed = await parsePtsWasm(data);
-      timingCallback?.(
-        `✅ PTS: parsed ${parsed.vertexCount.toLocaleString()} points (${describeLayout(parsed)})`
-      );
       return {
-        data: convertToUnifiedFormat(
-          withDecoderBounds(toPointCloudPayload(parsed, 'pts'), parsed),
-          fileName
-        ),
+        data: textCloudSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
         type: 'ptsData',
       };
     },
