@@ -32,6 +32,7 @@ const sources = [
   ...collect('crates/image-decoders', path => /\.(rs|toml|lock)$/.test(path)),
   ...collect('crates/jpegxr', path => /\.(rs|toml|lock)$/.test(path)),
   'scripts/build-wasm.mjs',
+  'scripts/strip-wasm-names.mjs',
 ];
 const outputs = [
   'wasm/pointcloud-parser/pkg',

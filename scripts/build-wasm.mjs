@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { stripWasmNames } from './strip-wasm-names.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const wasmPack = process.env.WASM_PACK || 'wasm-pack';
@@ -34,6 +35,13 @@ for (const file of ['tiff_wasm.js', 'tiff_wasm_bg.wasm']) {
     `${root}/engine/media/wasm/${file}`
   );
 }
+// Rust symbol names are 9 to 12% of each module and unused at runtime; see
+// strip-wasm-names.mjs, which also records why this is not wasm-opt.
+stripWasmNames([
+  `${root}/wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm`,
+  `${root}/wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm`,
+  `${root}/engine/media/wasm/tiff_wasm_bg.wasm`,
+]);
 // Normalize generated text so the committed outputs pass whitespace checks.
 for (const directory of [
   'wasm/pointcloud-parser/pkg',
