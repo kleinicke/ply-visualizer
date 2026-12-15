@@ -44,6 +44,7 @@ cd engine && npm run dev:vite # Optional Vite+ pilot, same port 8081
 cd engine && npm run build:vite # Optional Vite+ production build into dist/
 cd engine && npm run test:vite:dev # Browser checks against the Vite+ dev server
 cd engine && npm run bench:backend -- <file>   # WebGL vs WebGPU on one file
+cd engine && npm run bench:no-gpu              # load and orbit times with software rendering forced
 npm run benchmark:vscode # Real VS Code, scrapes the extension's own PERF lines
 ```
 
