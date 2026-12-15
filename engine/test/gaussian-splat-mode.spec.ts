@@ -21,8 +21,8 @@ test('3DGS file previews with DC colors and toggles into splat mode', async ({ p
   });
   await expect(page.locator('#file-list')).toContainText('3DGS');
 
-  // Point preview: colors synthesized from the SH DC coefficients, source
-  // bytes retained for splat mode.
+  // Point preview: colors synthesized from the SH DC coefficients. Splat mode
+  // reads the picked file again rather than the page holding its bytes.
   const preview = await page.evaluate(() => {
     const v = (window as any).visualizer;
     const data = v.spatialFiles[0];
@@ -30,7 +30,7 @@ test('3DGS file previews with DC colors and toggles into splat mode', async ({ p
       isSplat: !!data.isGaussianSplat,
       hasColors: !!data.hasColors,
       firstColor: Array.from(data.colorsArray.slice(0, 3)),
-      hasSource: !!data.splatSource?.bytes,
+      hasSource: data.splatSource?.blob instanceof File && !data.splatSource?.bytes,
     };
   });
   expect(preview).toEqual({
@@ -296,7 +296,7 @@ test('.splat container loads with splat mode on by default', async ({ page }) =>
       isSplat: !!data.isGaussianSplat,
       firstColor: Array.from(data.colorsArray.slice(0, 3)),
       opacityField: !!data.scalarFields?.opacity,
-      hasSourceBytes: !!data.splatSource?.bytes,
+      sourceIsFile: data.splatSource?.blob instanceof File && !data.splatSource?.bytes,
     };
   });
   expect(state.active).toBe(true);
@@ -305,7 +305,7 @@ test('.splat container loads with splat mode on by default', async ({ page }) =>
   expect(state.vertexCount).toBe(200);
   expect(state.isSplat).toBe(true);
   expect(state.opacityField).toBe(true);
-  expect(state.hasSourceBytes).toBe(true);
+  expect(state.sourceIsFile).toBe(true);
   // First anchor gaussian is (0.8, 0.2, 0.2) — allow small color-space wiggle.
   const [r, g, b] = state.firstColor as number[];
   expect(Math.abs(r - 204)).toBeLessThanOrEqual(8);
@@ -317,6 +317,17 @@ test('.splat container loads with splat mode on by default', async ({ page }) =>
   await expect(splatBtn).not.toHaveClass(/active/, { timeout: 15000 });
   const pointsVisible = await page.evaluate(() => (window as any).visualizer.meshes[0].visible);
   expect(pointsVisible).toBe(true);
+
+  // And back: the disposed mesh is rebuilt from the file on disk.
+  await splatBtn.click();
+  await expect(splatBtn).toHaveClass(/active/, { timeout: 60000 });
+  const rebuilt = await page.evaluate(() => {
+    const mesh = (window as any).visualizer.splatMode.getMesh(0);
+    let count = 0;
+    mesh?.forEachSplat(() => count++);
+    return { inScene: !!mesh?.parent, count };
+  });
+  expect(rebuilt).toEqual({ inScene: true, count: 200 });
 });
 
 test('removing a file during splat decode does not attach a ghost mesh', async ({ page }) => {
