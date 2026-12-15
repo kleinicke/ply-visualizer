@@ -819,39 +819,61 @@ function baseName(name: string): string {
 /**
  * Colours each OBJ of a batch with the MTL picked beside it: the library its
  * `mtllib` names, else one with the OBJ's own name, else the only one when the
- * batch has one OBJ and one MTL. MTLs no OBJ claimed are reported once.
+ * batch has one OBJ and one MTL. MTLs no OBJ claimed are reported once. A host
+ * that opens one file at a time (JetBrains) reads the same names from the
+ * OBJ's folder instead, as the extension does.
  */
 async function applyBatchMaterials(
   host: BrowserFileDragDropHost,
   displayed: readonly SpatialData[],
-  mtlFiles: readonly File[]
+  mtlFiles: readonly File[],
+  readResource?: (relative: string) => Promise<ModelResource>
 ): Promise<void> {
   const objs = displayed.filter(data => (data as any).isObjFile || (data as any).isObjWireframe);
   const unused = new Set(mtlFiles);
   for (const data of objs) {
-    const referenced = (data as any).objData?.materialFile ?? (data as any).materialFile;
-    const wanted = [referenced, data.fileName].filter(Boolean).map(name => baseName(String(name)));
-    const mtl =
-      wanted.map(name => mtlFiles.find(file => baseName(file.name) === name)).find(Boolean) ??
-      (objs.length === 1 && mtlFiles.length === 1 ? mtlFiles[0] : undefined);
     const entry = data.fileIndex === undefined ? undefined : host.fileEntries.all[data.fileIndex];
-    if (!mtl || !entry) {
+    if (!entry) {
       continue;
     }
-    unused.delete(mtl);
+    const referenced: string | undefined =
+      (data as any).objData?.materialFile ?? (data as any).materialFile;
+    const ownName = data.fileName ? `${data.fileName.replace(/\.[^.]*$/, '')}.mtl` : undefined;
+    const wanted = [referenced, ownName].filter((name): name is string => !!name);
+    const picked =
+      wanted
+        .map(name => mtlFiles.find(file => baseName(file.name) === baseName(name)))
+        .find(Boolean) ?? (objs.length === 1 && mtlFiles.length === 1 ? mtlFiles[0] : undefined);
+    let source: { name: string; bytes: Uint8Array } | undefined;
+    if (picked) {
+      unused.delete(picked);
+      source = { name: picked.name, bytes: new Uint8Array(await picked.arrayBuffer()) };
+    } else if (readResource && !mtlFiles.length) {
+      for (const name of new Set(wanted)) {
+        try {
+          source = { name, bytes: (await readResource(name)).bytes };
+          break;
+        } catch {
+          // Not beside the OBJ under this name; an OBJ without materials is common.
+        }
+      }
+    }
+    if (!source) {
+      continue;
+    }
     try {
-      const parsed = await new MtlParser().parse(new Uint8Array(await mtl.arrayBuffer()));
+      const parsed = await new MtlParser().parse(source.bytes);
       await host.deliverBrowserFileReply({
         type: 'mtlData',
         entryId: entry.id,
-        fileName: mtl.name,
+        fileName: source.name,
         data: {
           materials: Object.fromEntries(parsed.materials),
           materialCount: parsed.materials.size,
         },
       });
     } catch (error) {
-      host.showError(`Failed to load ${mtl.name}: ${errorText(error)}`);
+      host.showError(`Failed to load ${source.name}: ${errorText(error)}`);
     }
   }
   if (unused.size) {
@@ -1254,9 +1276,12 @@ export async function handleBrowserFiles(
         }
       }
       await host.displayFiles(spatialDataArray);
-      if (mtlFiles.length) {
-        await applyBatchMaterials(host, spatialDataArray, mtlFiles);
-      }
+      await applyBatchMaterials(
+        host,
+        spatialDataArray,
+        mtlFiles,
+        readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined)
+      );
 
       // Attach the source to each newly added depth-derived file.
       // The key is the index addNewFiles() actually assigned, read back off the
