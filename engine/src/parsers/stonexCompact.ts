@@ -219,3 +219,108 @@ export function expandStonexChunk(
     }
   }
 }
+
+/** A scan record's layout, as the archive parser validated it. */
+export interface StonexScanRecordLayout {
+  columns: number;
+  rows: number;
+  /** Of the first column block, relative to the record. */
+  columnOffset: number;
+  columnStride: number;
+  validPoints: number;
+}
+
+/**
+ * Decodes a scan record straight into `positions` and `intensity` - views of
+ * shared memory on the decoder pool - with exactly `stonex_decode_scan`'s
+ * output. The WASM call first copies the record (up to ~190 MB) into its own
+ * memory and its results out again, twice; here every byte is read once, in
+ * place. `trig` is `stonex_scan_trig`, the only part that is not plain IEEE
+ * arithmetic. Returns null, having written nothing reliable, if the record
+ * does not hold `validPoints` returns.
+ */
+export function decodeStonexScanInto(
+  record: Uint8Array,
+  layout: StonexScanRecordLayout,
+  trig: (azimuths: Float64Array, rows: number) => Float64Array,
+  positions: Float32Array,
+  intensity: Float32Array
+): {
+  azimuths: Float64Array;
+  counts: Uint32Array;
+  min: [number, number, number];
+  max: [number, number, number];
+} | null {
+  const { columns, rows, columnOffset, columnStride, validPoints } = layout;
+  if (
+    columnOffset + columns * columnStride > record.byteLength ||
+    columnStride < COLUMN_HEADER_BYTES + rows * 8 ||
+    positions.length !== validPoints * 3 ||
+    intensity.length !== validPoints
+  ) {
+    return null;
+  }
+  const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+  const azimuths = new Float64Array(columns);
+  for (let column = 0; column < columns; column++) {
+    azimuths[column] = view.getInt32(columnOffset + column * columnStride + 20, true) * 1e-6;
+  }
+  const table = trig(azimuths, rows);
+  const rowSinOffset = 0;
+  const rowCosOffset = rows;
+  const azimuthSinOffset = 2 * rows;
+  const azimuthCosOffset = 2 * rows + columns;
+  const counts = new Uint32Array(columns);
+  const aligned = (record.byteOffset + columnOffset) % 4 === 0 && columnStride % 4 === 0;
+  const words = aligned
+    ? new Int32Array(record.buffer, record.byteOffset + columnOffset, (columns * columnStride) / 4)
+    : null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let point = 0;
+  for (let column = 0; column < columns; column++) {
+    const sinAzimuth = table[azimuthSinOffset + column];
+    const cosAzimuth = table[azimuthCosOffset + column];
+    const columnFirst = point;
+    const block = column * columnStride + COLUMN_HEADER_BYTES;
+    for (let row = 0; row < rows; row++) {
+      const byte = block + row * 8;
+      const raw = words ? words[byte >> 2] : view.getInt32(columnOffset + byte, true);
+      if (raw > 0 && raw < INVALID_RANGE_MAX) {
+        if (point === validPoints) {
+          return null;
+        }
+        const pulse = words
+          ? words[(byte >> 2) + 1] >>> 0
+          : view.getUint32(columnOffset + byte + 4, true);
+        const range = raw * RANGE_SCALE_METRES;
+        const horizontal = range * table[rowCosOffset + row];
+        // Rounded as they are stored, so the box is the stored values' box.
+        const x = Math.fround(horizontal * cosAzimuth);
+        const y = Math.fround(horizontal * sinAzimuth);
+        const z = Math.fround(range * table[rowSinOffset + row]);
+        const out = point * 3;
+        positions[out] = x;
+        positions[out + 1] = y;
+        positions[out + 2] = z;
+        intensity[point] = Math.min(pulse / PULSE_WIDTH_MAX, 1);
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        minZ = Math.min(minZ, z);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+        maxZ = Math.max(maxZ, z);
+        point++;
+      }
+    }
+    counts[column] = point - columnFirst;
+  }
+  if (point !== validPoints) {
+    return null;
+  }
+  return { azimuths, counts, min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}

@@ -9,8 +9,17 @@ import {
   stonexCompactSource,
   stonexRowTrig,
 } from '../../../engine/src/parsers/stonexCompact';
-import { loadStonexWasm } from '../../../engine/src/parsers/stonexWasm';
+import {
+  loadStonexWasm,
+  runStonexDecodeScanJob,
+  type StonexDecodeScanJob,
+} from '../../../engine/src/parsers/stonexWasm';
 import { stonexCameraProjector } from '../../wasmPointcloud';
+import {
+  narrowStonexFrames,
+  STONEX_NARROW_NO_FRAME,
+  STONEX_NO_FRAME,
+} from '../../../engine/src/visualization/stonexColorCorrection';
 
 const LIDAR = path.resolve(__dirname, '../../../../testfiles/lidar');
 
@@ -68,4 +77,59 @@ suite('Compact Stonex geometry', () => {
       assert.ok(points > 1_000_000, name);
     });
   }
+
+  test('decodes OHP_FRONT straight into shared arrays exactly as WASM does', async function () {
+    const file = path.join(LIDAR, 'OHP_FRONT.x3a');
+    if (!fs.existsSync(file)) {
+      this.skip();
+    }
+    this.timeout(180_000);
+    const wasm = (await loadStonexWasm())!;
+    let jobs: StonexDecodeScanJob[] = [];
+    const bytes = fs.readFileSync(file);
+    const shared = new Uint8Array(new SharedArrayBuffer(bytes.byteLength));
+    shared.set(bytes);
+    // Capture the parser's own jobs, then let it decode them itself.
+    await new StonexX3aParser(stonexCameraProjector, undefined, async captured => {
+      jobs = captured;
+      return null;
+    })
+      .parseAll(shared, 'OHP_FRONT.x3a', undefined, undefined, () => {
+        throw new Error('stop after geometry');
+      })
+      .catch(() => undefined);
+    assert.ok(jobs.length > 1);
+    for (const job of jobs) {
+      const reference = runStonexDecodeScanJob(wasm, { ...job, into: undefined });
+      const into = {
+        positions: new Float32Array(new SharedArrayBuffer(job.validPoints * 12)),
+        intensity: new Float32Array(new SharedArrayBuffer(job.validPoints * 4)),
+      };
+      const direct = runStonexDecodeScanJob(wasm, { ...job, into });
+      assert.strictEqual(direct.placed, true);
+      const bytesOf = (
+        array: ArrayLike<number> & {
+          buffer: ArrayBufferLike;
+          byteOffset: number;
+          byteLength: number;
+        }
+      ) => Buffer.from(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+      assert.ok(bytesOf(into.positions).equals(bytesOf(reference.positions)), 'positions');
+      assert.ok(bytesOf(into.intensity).equals(bytesOf(reference.intensity)), 'intensity');
+      assert.ok(bytesOf(direct.azimuths).equals(bytesOf(reference.azimuths)), 'azimuths');
+      assert.ok(bytesOf(direct.counts).equals(bytesOf(reference.counts)), 'counts');
+      assert.deepStrictEqual(direct.bounds, reference.bounds);
+    }
+  });
+
+  test('narrows frame indices to a byte only when every frame fits', () => {
+    const frames = Uint16Array.from([0, 7, 254, STONEX_NO_FRAME]);
+    assert.deepStrictEqual(Array.from(narrowStonexFrames(frames)!), [
+      0,
+      7,
+      254,
+      STONEX_NARROW_NO_FRAME,
+    ]);
+    assert.strictEqual(narrowStonexFrames(Uint16Array.from([3, 255])), null);
+  });
 });

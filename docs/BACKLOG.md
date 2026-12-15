@@ -699,7 +699,17 @@ Remaining ideas, roughly by expected value:
    sines and cosines come from Rust (`stonex_scan_trig`), so positions and
    intensity are bit-identical (unit test on both archives, and the webview's
    hashes checked in real VS Code). OHP_FRONT, interleaved A/B under heavy load:
-   summed sends median ~3.6 s to ~2.2 s. The frame id as a byte is still open.
+   summed sends median ~3.6 s to ~2.2 s. The frame id now also crosses as one
+   byte below 255 frames, and pool workers decode scans in place from the shared
+   archive (no ~190 MB record copy into WASM): point decode ~1.75 s to ~0.9 s,
+   geometry/all ~5.2 s to ~4.1 s, all ~6.9 s to ~6.0 s.
+
+   Left on OHP_FRONT (quiet Mac, Dec 2026): the extension host's main thread
+   encodes the compact chunks (~0.3 s for 42M points) while also posting them
+   and collecting colour results; moving the encode onto the decode workers
+   costs 8 B/pt of extra shared memory until sent. Colour CPU is ~4 s over 8
+   jobs (~35 ns per candidate, 118M candidates, 56M in frame); on 4 P + 4 E
+   cores the slow cores set the wall time, so finer jobs may balance better.
 
 Per the general bar: reliable wins ≥ ~50 ms are worth shipping.
 

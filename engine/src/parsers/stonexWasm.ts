@@ -11,7 +11,8 @@
 // relative request itself always resolves to a real module, so a missed build
 // mapping cannot turn into an activation-time missing-module stub.
 import { loadRegistrationWasm } from '../registration/wasmLoader';
-import type { PositionBounds } from '../visualization/positionBounds';
+import { boundsAroundBox, type PositionBounds } from '../visualization/positionBounds';
+import { decodeStonexScanInto } from './stonexCompact';
 
 export interface StonexColourSession {
   colour_scan(
@@ -354,6 +355,30 @@ export function runStonexDecodeScanJob(
   wasm: StonexWasm,
   job: StonexDecodeScanJob
 ): StonexDecodeScanResult {
+  const into = job.into;
+  if (into && wasm.stonex_scan_trig) {
+    // Straight into shared memory, the bytes read in place (stonexCompact.ts).
+    const direct = decodeStonexScanInto(
+      job.record,
+      job,
+      (azimuths, rows) => wasm.stonex_scan_trig!(azimuths, rows),
+      into.positions,
+      into.intensity
+    );
+    if (direct) {
+      return {
+        positions: new Float32Array(0),
+        intensity: new Float32Array(0),
+        placed: true,
+        azimuths: direct.azimuths,
+        counts: direct.counts,
+        bounds:
+          job.validPoints > 0
+            ? boundsAroundBox(into.positions, job.validPoints, direct.min, direct.max)
+            : undefined,
+      };
+    }
+  }
   const decoded = wasm.stonex_decode_scan_known_layout(
     job.record,
     job.columns,
@@ -369,7 +394,6 @@ export function runStonexDecodeScanJob(
     const intensity = decoded.take_intensity();
     const azimuths = decoded.take_column_azimuths();
     const counts = decoded.take_points_per_column();
-    const into = job.into;
     if (
       into &&
       into.positions.length === positions.length &&

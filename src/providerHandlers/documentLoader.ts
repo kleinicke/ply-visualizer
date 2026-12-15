@@ -1,4 +1,5 @@
 import { sendToWebview } from './webviewTransport';
+import { narrowStonexFrames } from '../../engine/src/visualization/stonexColorCorrection';
 import { decodesInViewer } from '../../engine/src/fileHandler';
 import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
 import { isSceneModel } from '../../engine/src/models/modelFormats';
@@ -199,6 +200,8 @@ async function sendStonexColors(
   // below Electron's unreliable huge-message range while avoiding hundreds of
   // tiny sequential colour messages on large archives.
   const pointsPerChunk = 1_000_000;
+  // Posted but unconfirmed; a second overlaps slicing with the previous copy.
+  const inFlight: Promise<void>[] = [];
   for (const scan of scans) {
     const rawColors = scan.metadata.stonexRawColors as Uint8Array | null;
     const frameIndices = scan.metadata.stonexFrameIndices as Uint16Array | null;
@@ -208,7 +211,11 @@ async function sendStonexColors(
     for (let pointOffset = 0; pointOffset < scan.vertexCount; pointOffset += pointsPerChunk) {
       const pointEnd = Math.min(scan.vertexCount, pointOffset + pointsPerChunk);
       const final = pointEnd === scan.vertexCount;
-      const delivered = await sendToWebview(webviewPanel, {
+      if (inFlight.length >= 2) {
+        await inFlight.shift();
+      }
+      const frames = frameIndices?.subarray(pointOffset, pointEnd);
+      const sent = sendToWebview(webviewPanel, {
         type: 'stonexColorReady',
         updates: [
           {
@@ -221,7 +228,8 @@ async function sendStonexColors(
             // avoids shipping two three-byte colour arrays per point.
             colors: rawColors.slice(pointOffset * 3, pointEnd * 3),
             colorsAreRaw: true,
-            frameIndices: frameIndices?.slice(pointOffset, pointEnd) ?? null,
+            // One byte a point when the archive has fewer than 255 frames.
+            frameIndices: frames ? (narrowStonexFrames(frames) ?? frames.slice()) : null,
             colorCalibration: final ? scan.metadata.stonexColorCalibration : undefined,
             photographicallyColoredPoints: final
               ? scan.metadata.photographicallyColoredPoints
@@ -230,11 +238,20 @@ async function sendStonexColors(
             container: final ? container : undefined,
           },
         ],
+      }).then(delivered => {
+        if (!delivered) {
+          throw new Error(`The webview rejected colour for ${scan.fileName}`);
+        }
       });
-      if (!delivered) {
-        throw new Error(`The webview rejected colour for ${scan.fileName}`);
-      }
+      sent.catch(() => undefined);
+      inFlight.push(sent);
     }
+  }
+  // Settles every send, so a rejected one cannot go unobserved.
+  const results = await Promise.allSettled(inFlight);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) {
+    throw (failed as PromiseRejectedResult).reason;
   }
 }
 
