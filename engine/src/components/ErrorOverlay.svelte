@@ -38,7 +38,6 @@
 
 <div
   id="error"
-  role="alert"
   class="error"
   class:notice={noticeOnly}
   class:hidden={!uiState.isErrorVisible}

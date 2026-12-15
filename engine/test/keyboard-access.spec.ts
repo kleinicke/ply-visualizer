@@ -92,7 +92,9 @@ test('Escape closes the message overlay', async ({ page }) => {
     buffer: Buffer.from('not a glb'),
   });
   await expect(page.locator('#error')).toBeVisible();
-  await expect(page.locator('#error')).toHaveRole('alert');
+  // Announced through aria-live; other specs find host alerts by role="alert",
+  // which this always-mounted overlay must not claim while hidden.
+  await expect(page.locator('#error')).toHaveAttribute('aria-live', 'assertive');
   await page.keyboard.press('Escape');
   await expect(page.locator('#error')).toBeHidden();
 });
