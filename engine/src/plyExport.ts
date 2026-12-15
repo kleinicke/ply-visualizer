@@ -7,6 +7,7 @@ export interface PlyExportHost {
   vscode: { postMessage(message: any): void };
   showStatus(message: string): void;
   showError(message: string): void;
+  fileEntries?: { readonly all: readonly { readonly state: { colorMode: string } }[] };
 }
 
 export function savePlyFile(host: PlyExportHost, fileIndex: number): void {
@@ -132,7 +133,14 @@ export function generatePlyFileContent(
   // Point-cloud colors are stored as raw 8-bit sRGB (Uint8); mesh and
   // intensity/field colors as 16-bit normalized [0,1] (Uint16), and older
   // paths as Float32 [0,1]. Scale accordingly so export matches what's shown.
-  const colorArray = hasColors ? colorAttribute.array : null;
+  // A mesh's own colours are drawn linearised from its sRGB bytes; writing
+  // those linear levels darkened every save (128 became 55), so the file's
+  // source bytes are written instead.
+  const sourceColors =
+    hasColors && host.fileEntries?.all[fileIndex]?.state.colorMode === 'original'
+      ? originalSrgbBytes(spatialData, vertexCount)
+      : null;
+  const colorArray = sourceColors ?? (hasColors ? colorAttribute.array : null);
   const colorScale =
     colorArray instanceof Uint8Array || colorArray instanceof Uint8ClampedArray
       ? 1
@@ -156,9 +164,9 @@ export function generatePlyFileContent(
     content += `${coordinate(x)} ${coordinate(y)} ${coordinate(z)}`;
 
     if (hasColors) {
-      const r = Math.round(colorAttribute.array[i3] * colorScale);
-      const g = Math.round(colorAttribute.array[i3 + 1] * colorScale);
-      const b = Math.round(colorAttribute.array[i3 + 2] * colorScale);
+      const r = Math.round(colorArray![i3] * colorScale);
+      const g = Math.round(colorArray![i3 + 1] * colorScale);
+      const b = Math.round(colorArray![i3 + 2] * colorScale);
       content += ` ${r} ${g} ${b}`;
     }
 
@@ -188,6 +196,26 @@ export function generatePlyFileContent(
   }
 
   return content;
+}
+
+/** The file's own 8-bit sRGB colours, one triple per exported vertex, if it has them. */
+function originalSrgbBytes(data: SpatialData, vertexCount: number): Uint8Array | null {
+  if (!data.hasColors) {
+    return null;
+  }
+  if (data.colorsArray && data.colorsArray.length === vertexCount * 3) {
+    return data.colorsArray;
+  }
+  if (data.vertices?.length !== vertexCount) {
+    return null;
+  }
+  const bytes = new Uint8Array(vertexCount * 3);
+  data.vertices.forEach((vertex, i) => {
+    bytes[i * 3] = (vertex.red || 0) & 255;
+    bytes[i * 3 + 1] = (vertex.green || 0) & 255;
+    bytes[i * 3 + 2] = (vertex.blue || 0) & 255;
+  });
+  return bytes;
 }
 
 /**
