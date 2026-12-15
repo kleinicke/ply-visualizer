@@ -12,7 +12,7 @@
     "crates/image-decoders/src/formats/compression.rs": "1bd86d9863de78065c8775a48ab80e0e6fc96eaea5b24a2a06398d5d0133e4e8",
     "crates/image-decoders/src/formats/czi.rs": "72bac9095ad1a58c4082ae1d8892e83e46ae042b34f5b097838d410b446fdbc6",
     "crates/image-decoders/src/formats/dicom.rs": "804d01e6e31b03893c0e8b07c7d67d4fdf882b33cf778c392bb452e9f1724916",
-    "crates/image-decoders/src/formats/exr.rs": "46c5879c83d60aac28ddc35ba00cee3a4d5955b1315538ae67e6a4c0152d140d",
+    "crates/image-decoders/src/formats/exr.rs": "64e543de2f9889a2cb5fd3acf8dcf59c02126837baf69b2bb09c24b203fe8356",
     "crates/image-decoders/src/formats/external_codec.rs": "4364334594d1b468919dd305e24f3aaa1f969e6b7d2fc2dd4073d7a357831b81",
     "crates/image-decoders/src/formats/fits.rs": "908a436347fec60519815b99617b26a8e3b3fb1b36c11dec7c2db75e207f7eb9",
     "crates/image-decoders/src/formats/fits_hcompress.rs": "95371332579a373ddfb0a9b01b8bf8eef703c8df2dcac30ce5b7f80666942498",
@@ -158,7 +158,7 @@
   },
   "outputs": {
     "engine/media/wasm/tiff_wasm.js": "05707719514b6362f71b83ba362a7375cbb985c9fae5f3ad91c98b6311bcd945",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "62e17ed188fca8eac42699c8abd89aa6963a9a5adcaf3ffc6ea811a211bce849",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "8ce2a4ccd8aba5826321fdc3edc2480d38adf39b7b9ae725be9de986a9152b8e",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "45d7e4e56d2c102710588c949f88c495b38de570ed9f11b6e00364f432225c46",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "8e47c953a6d3a28d945b71165a8237c399c0e8b8713de73fac2539e8b5f5a5cb",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "ee0d9b6cf3ae943622534ee8a1f1351b81e11db0af571135eb86c5712c1cb250",
