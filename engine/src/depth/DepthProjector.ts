@@ -101,6 +101,13 @@ export function projectToPointCloud(
   // closed-form model instead of iterating per pixel.
   const { model: cameraModel, coefficients } = resolveCameraModel(meta as any);
   const fy = meta.fy || fx; // Use fx if fy is not provided
+  // The kernel refuses these too, but its refusal reads as a missing module.
+  if (!(fx > 0) || !(fy > 0) || !Number.isFinite(fx) || !Number.isFinite(fy)) {
+    throw new Error(`Focal lengths must be finite and positive (fx ${fx}, fy ${fy})`);
+  }
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    throw new Error(`The principal point must be finite (cx ${cx}, cy ${cy})`);
+  }
 
   const wasmResult = projectDepthWasmSync(data, width, height, {
     kind: meta.kind,

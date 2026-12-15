@@ -50,33 +50,39 @@ export function parseSpaceSeparatedValues(input: string): number[] {
     .replace(/\s+/g, ' ') // Normalize multiple spaces to single
     .trim();
 
-  // Split by spaces and parse numbers
-  return cleaned
-    .split(' ')
-    .map(s => parseFloat(s))
-    .filter(n => !isNaN(n));
+  return finiteTokens(cleaned.split(' ')) ?? [];
+}
+
+/**
+ * Every token as a finite number, or null when any is not one. Dropping the
+ * unreadable tokens let "1 x 2 3" pass as a 3-vector, and parseFloat let
+ * "Infinity" or "2abc" through.
+ */
+function finiteTokens(tokens: string[]): number[] | null {
+  const values = tokens.map(token =>
+    /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(token) ? Number(token) : NaN
+  );
+  return values.every(Number.isFinite) ? values : null;
 }
 
 export function parseMatrixInput(input: string): number[] | null {
   try {
     // Remove brackets, commas, and other unwanted characters, keep numbers, spaces, dots, minus signs
+    // Pasted NumPy output ("array([[1., 0.], ...], dtype=float32)") is accepted too.
     const cleaned = input
-      .replace(/[\[\],]/g, ' ')
+      .replace(/\b(?:np\.|numpy\.)?(?:array|matrix)\b|\bdtype\s*=\s*[\w.]+/gi, ' ')
+      .replace(/[\[\](){},;]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
     // Split by whitespace and parse numbers
-    const values = cleaned
-      .split(/\s+/)
-      .map(str => {
-        const num = parseFloat(str);
-        return isNaN(num) ? null : num;
-      })
-      .filter(val => val !== null) as number[];
+    const values = cleaned ? finiteTokens(cleaned.split(/\s+/)) : [];
 
     // Should have exactly 16 numbers
-    if (values.length !== 16) {
-      console.warn(`Matrix parsing: Expected 16 numbers, got ${values.length}`);
+    if (!values || values.length !== 16) {
+      console.warn(
+        `Matrix parsing: Expected 16 numbers, got ${values ? values.length : 'a non-number'}`
+      );
       return null;
     }
 

@@ -658,9 +658,11 @@ impl LasPoints {
                     }
                     above_byte += usize::from(value > 255);
                 }
-                // 65535 / 257 is 255, so the quotient always fits.
+                // The high byte: exact for colours stored as c * 256
+                // (LAStools, PDAL) and as c * 257 alike. Dividing by 257
+                // turned c * 256 into c - 1, so stored white read 254.
                 self.colors_high
-                    .extend_from_slice(&rgb.map(|value| (value / 257) as u8));
+                    .extend_from_slice(&rgb.map(|value| (value >> 8) as u8));
                 self.colors_low
                     .extend_from_slice(&rgb.map(|value| value.min(255) as u8));
             }
@@ -1440,7 +1442,8 @@ mod tests {
             assert_eq!(2, scan.positions.len() / 3);
             assert_eq!(vec![42.0, 84.0], scan.intensity);
             assert_eq!(vec![2.0, 6.0], scan.classification);
-            assert_eq!(&[255, 127, 0, 0, 255, 127], scan.colors.as_slice());
+            // 32768 is 128 * 256: the high byte, not a division by 257 (127).
+            assert_eq!(&[255, 128, 0, 0, 255, 128], scan.colors.as_slice());
             assert!(scan.positions.iter().all(|v| v.abs() <= 1.01));
             assert!(scan.source_origin[0] > 4_000_000.0);
             let metadata: serde_json::Value = serde_json::from_str(&scan.metadata_json).unwrap();
@@ -2930,14 +2933,14 @@ mod range_tests {
             assert_eq!(bits(got), bits(want), "{label} column {index}");
         }
         // The two byte readings, as the conversion from 16 bits gave them.
-        let to_bytes = |divisor: u32| -> Vec<u8> {
+        let to_bytes = |shift: u32| -> Vec<u8> {
             want_colors
                 .iter()
-                .map(|v| u8::try_from((u32::from(*v) / divisor).min(255)).unwrap())
+                .map(|v| u8::try_from((u32::from(*v) >> shift).min(255)).unwrap())
                 .collect()
         };
-        assert_eq!(got_high, to_bytes(257), "{label} 16-bit colours");
-        assert_eq!(got_low, to_bytes(1), "{label} 8-bit colours");
+        assert_eq!(got_high, to_bytes(8), "{label} 16-bit colours");
+        assert_eq!(got_low, to_bytes(0), "{label} 8-bit colours");
         assert_eq!(bits(&got_box), bits(&want_box), "{label} bounds");
         assert_eq!(
             points.max_color,
