@@ -38,7 +38,7 @@ import type {
 import type { DecodedMesh, MeshKind } from './meshDecode';
 import type { SpatialData } from '../interfaces';
 import { boundsFromDecoder, positionBounds } from '../visualization/positionBounds';
-import { associateE57Images, mergeE57Parts } from './lidarMarshal';
+import { associateE57Images, e57PartCount, mergeE57Parts } from './lidarMarshal';
 import type { WasmNrrdVolume } from './volumeDecode';
 import type {
   StonexColourScanWork,
@@ -801,22 +801,29 @@ interface E57Part {
 }
 
 /**
- * Decode a multi-scan E57 one scan per page worker, as the extension host
- * does (`parallelParseE57`). Each worker gets the header page, the XML and its
- * scan's section; every scan is rebased on the file's first valid point
- * (found by the plan) and decode errors share the whole-file cap of twenty,
- * so the scans are what the one-worker `parse_e57` gives. Images are read
- * with the plan. Null (one scan, few points, no workers, any failure) to
- * decode on one worker.
+ * Decode an E57 on the page's workers, scan by scan and - for a large scan -
+ * in record ranges the crate plans from the packet headers (`e57_fast::split`).
+ *
+ * The plan asks for several parts per worker and each worker takes the next
+ * part when it finishes one, so a part's section is read only when a worker
+ * is free for it and the workers stay busy to the end. Given a `Blob`, the
+ * workers read the file themselves: the plan's worker reads it whole (the
+ * packet headers are spread through it), every other worker only its parts.
  */
 export async function decodeE57OnWorkers(
-  data: Uint8Array,
+  source: Uint8Array | Blob,
   fileName: string,
   minPoints = MIN_PARALLEL_LAS_POINTS
 ): Promise<SpatialData[] | null> {
+  const file = source instanceof Uint8Array ? null : source;
+  const fileLen = file ? file.size : (source as Uint8Array).byteLength;
+  const read = async (start: number, end: number): Promise<Uint8Array> =>
+    file
+      ? new Uint8Array(await file.slice(start, end).arrayBuffer())
+      : (source as Uint8Array).slice(start, end);
   // No cheap point count before the plan: a file this small cannot hold
   // enough points (the most compact E57 records take several bytes each).
-  if (data.length < minPoints * 4) {
+  if (fileLen < minPoints * 4) {
     return null;
   }
   pool ??= startPool();
@@ -829,8 +836,8 @@ export async function decodeE57OnWorkers(
     const planned = await run(workers[0], {
       type: 'e57Plan',
       id: nextId++,
-      bytes: data.slice(),
-      workers: workers.length,
+      ...(file ? { file } : { bytes: (source as Uint8Array).slice() }),
+      workers: e57PartCount(fileLen, workers.length),
     }).finally(releaseWhenIdle);
     if (!planned.ok || !planned.plan) {
       throw new Error(planned.error ?? 'E57 plan failed');
@@ -854,43 +861,53 @@ export async function decodeE57OnWorkers(
     }
     const plannedAt = performance.now();
     const origin = plan.origin ?? [0, 0, 0];
-    // Largest jobs first, each to the least-loaded worker.
+    const head = await read(0, plan.pageSize);
+    const xml = await read(plan.xmlStart, fileLen);
+    // Largest jobs first, so the longest does not start last; each worker
+    // takes the next job when it finishes one.
     const order = jobs.map((_, at) => at);
     order.sort((a, b) => jobs[b].records - jobs[a].records);
-    const load = workers.map(() => 0);
-    const xml = data.subarray(plan.xmlStart);
     const replies: TextRangeReply[] = new Array(jobs.length);
+    let next = 0;
+    let failed: TextRangeReply | null = null;
     await Promise.all(
-      order.map(at => {
-        const { index, part, start, end, records } = jobs[at];
-        const target = load.indexOf(Math.min(...load));
-        load[target] += records;
-        return run(workers[target], {
-          type: 'e57Scan',
-          id: nextId++,
-          head: data.slice(0, plan.pageSize),
-          xml: xml.slice(),
-          body: data.slice(start, end),
-          job: JSON.stringify({
-            fileLen: data.byteLength,
-            xmlStart: plan.xmlStart,
-            bodyStart: start,
-            scanIndex: index,
-            fileName,
-            // Every part of the origin's scan too: the plan's origin is its
-            // first valid point, which a later part would not see.
-            hasOrigin: plan.originScan !== null && index >= plan.originScan,
-            part,
-          }),
-          origin: [origin[0], origin[1], origin[2]],
-        }).then(reply => {
+      workers.map(async worker => {
+        while (next < order.length && !failed) {
+          const at = order[next++];
+          const { index, part, start, end } = jobs[at];
+          const reply = await run(worker, {
+            type: 'e57Scan',
+            id: nextId++,
+            head: head.slice(),
+            xml: xml.slice(),
+            ...(file ? { file, bodyStart: start, bodyEnd: end } : { body: await read(start, end) }),
+            job: JSON.stringify({
+              fileLen,
+              xmlStart: plan.xmlStart,
+              bodyStart: start,
+              scanIndex: index,
+              fileName,
+              // Every part of the origin's scan too: the plan's origin is its
+              // first valid point, which a later part would not see.
+              hasOrigin: plan.originScan !== null && index >= plan.originScan,
+              part,
+            }),
+            origin: [origin[0], origin[1], origin[2]],
+          });
+          if (!reply.ok || !reply.e57) {
+            failed ??= reply;
+            return;
+          }
           replies[at] = reply;
-        });
+        }
       })
     ).finally(releaseWhenIdle);
-    const failed = replies.find(reply => !reply.ok || !reply.e57);
     if (failed) {
-      throw new Error(failed.error ?? 'E57 scan failed');
+      throw new Error((failed as TextRangeReply).error ?? 'E57 scan failed');
+    }
+    if (file) {
+      // The workers read these bytes themselves; count them as handed over.
+      bytesSinceStart += fileLen;
     }
     const decodedAt = performance.now();
     // Jobs are in scan order and, within a scan, in record order.
@@ -908,6 +925,8 @@ export async function decodeE57OnWorkers(
         grouped.push({ scans: [scan], errors: [...errors] });
       }
     }
+    // Merged one scan at a time; each merge frees its parts as it goes.
+    replies.length = 0;
     const perScan = grouped.map(({ scans, errors }) => ({
       scan: scans[0] ? mergeE57Parts(scans as SpatialData[]) : null,
       errors,
@@ -936,7 +955,7 @@ export async function decodeE57OnWorkers(
       console.warn(`[LiDAR] ${fileName} loaded with decoder warnings:`, errors);
     }
     console.log(
-      `⏱️ PERF[e57/workers ${fileName}] plan ${(plannedAt - startedAt).toFixed(0)}ms · decode ${(decodedAt - plannedAt).toFixed(0)}ms · join ${(performance.now() - decodedAt).toFixed(0)}ms  (${jobs.length} parts of ${scans.length} scans on ${workers.length} workers · ${points.toLocaleString('en-US')} records)`
+      `⏱️ PERF[e57/workers ${fileName}] plan ${(plannedAt - startedAt).toFixed(0)}ms · decode ${(decodedAt - plannedAt).toFixed(0)}ms · join ${(performance.now() - decodedAt).toFixed(0)}ms  (${jobs.length} parts of ${scans.length} scans on ${workers.length} workers · ${points.toLocaleString('en-US')} records · ${file ? 'read by the workers' : 'from memory'})`
     );
     return scans;
   } catch (error) {
@@ -952,8 +971,7 @@ export async function decodeLidarOnWorkers(
   fileName: string
 ): Promise<SpatialData[] | null> {
   if (extension === 'e57') {
-    // E57 scans are planned from the whole file.
-    return data instanceof Uint8Array ? decodeE57OnWorkers(data, fileName) : null;
+    return decodeE57OnWorkers(data, fileName);
   }
   return decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
 }

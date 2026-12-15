@@ -2329,6 +2329,16 @@ file now opens in 2.9 s (LAS) and 8.0 s (LAZ) on the same page, at 2.4 GB peak.
 Each range is still checked against the wasm limit, and the joined cloud against
 8 GiB (`validate_joined_size`).
 
+E57 got the same treatment on the website: the workers read the file themselves
+(the plan's worker whole, since packet headers are spread through it; every
+other worker only its sections), the plan asks for several parts per worker
+which the workers take in turn, and the merge frees each part as it copies it.
+Same machine, time to geometry and peak memory: 10M points 0.94 s to 0.90 s and
+1.45 GB to 0.72 GB; 40M points 4.9 s to 3.3 s and 5.5 GB to 2.5 GB. The decoded
+arrays hash identically before and after for LAS, LAZ and E57. Of the 40M E57
+load, the plan is now 1.1 s (reading the whole file into one worker); planning
+from the XML and packet headers alone would be next.
+
 LAZ is now bound by the `laz` crate's arithmetic decoder (about 2.7M points a
 second natively on that machine, 25% slower in wasm), so it scales with workers.
 A faster decoder would mean patching that crate to read from a slice instead of

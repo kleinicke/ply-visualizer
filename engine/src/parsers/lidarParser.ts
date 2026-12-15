@@ -207,8 +207,8 @@ function associateE57Images(scans: SpatialData[], images: E57EmbeddedImage[]): v
 
 /**
  * Decodes a large LAS/LAZ or multi-scan E57 on several workers, or resolves
- * null to use the one below. A LAS/LAZ `Blob` is read by the workers, range
- * by range, and never held whole.
+ * null to use the one below. A `Blob` is read by the workers, a part each,
+ * and never held whole by the page.
  */
 export type ParallelLidarDecoder = (
   data: Uint8Array | Blob,
@@ -234,15 +234,13 @@ export async function parseLidarFile(
 ): Promise<SpatialData[]> {
   const readAll = async () =>
     source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
-  // An E57 is planned from the whole file; LAS and LAZ from their two ends.
-  const input = extension === 'e57' ? await readAll() : source;
   if (parallelLidarDecoder) {
-    const scans = await parallelLidarDecoder(input, extension, fileName);
+    const scans = await parallelLidarDecoder(source, extension, fileName);
     if (scans) {
       return scans;
     }
   }
-  const data = input instanceof Uint8Array ? input : await readAll();
+  const data = await readAll();
   // Compiled once in the page and handed to each worker, so restarting one
   // after an idle release (WORKER_IDLE_MS) does not compile the crate again.
   const module = await (

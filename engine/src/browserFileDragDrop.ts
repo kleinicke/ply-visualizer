@@ -818,11 +818,11 @@ export async function handleBrowserFiles(
         return;
       }
     }
-    // LAS and LAZ files are not read here: the decode workers read their own
-    // point ranges from the file (`decodeLasOnWorkers`), so the page never
-    // holds it. Bytes a host already delivered are used as they are.
+    // LiDAR files are not read here: the decode workers read their own parts
+    // of the file (`decodeLasOnWorkers`, `decodeE57OnWorkers`), so the page
+    // never holds it. Bytes a host already delivered are used as they are.
     const unreadLidarFiles = files.filter(
-      file => /\.(las|laz)$/i.test(file.name) && !holdsFileBytes(file)
+      file => /\.(las|laz|e57)$/i.test(file.name) && !holdsFileBytes(file)
     );
     if (unreadLidarFiles.length) {
       files = files.filter(file => !unreadLidarFiles.includes(file));
