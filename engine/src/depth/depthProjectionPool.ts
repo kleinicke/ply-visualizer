@@ -22,7 +22,9 @@ import {
   tiffWasmModule,
   type DepthProjectWasmParams,
   type DepthProjectWasmResult,
+  type NormalizeDepthWasmParams,
 } from './readers/tiffWasm';
+import { combinePositionBoxes, type PositionBoxPart } from '../visualization/positionBounds';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { BAND_ROWS_MISSING } from './depthBandProtocol';
 
@@ -43,6 +45,14 @@ export interface DepthBandRequest {
    * "project the rows you kept".
    */
   bandKey?: string;
+  /** Applied to rows when they arrive, before they are kept. */
+  normalization?: NormalizeDepthWasmParams;
+  /** Report the kept rows' depth range instead of projecting them. */
+  measure?: boolean;
+  /** Return each point's source pixel (default true); only colouring reads them. */
+  pixelCoords?: boolean;
+  /** Return the band's share of the cloud's box (`positionBoxPart`). */
+  measureBox?: boolean;
   /** Set instead of a projection: decode this run of TIFF strips. */
   strips?: { blob: ArrayBuffer; counts: Uint32Array; firstStrip: number; fields: Float64Array };
   /** Or this run of ZIP16 EXR blocks. */
@@ -60,8 +70,27 @@ export interface DepthBandResponse {
   id: number;
   ok: boolean;
   band?: DepthProjectWasmResult;
+  boxPart?: PositionBoxPart;
+  range?: BandRange;
   samples?: Float32Array;
   error?: string;
+}
+
+/** A band's finite positive depth range, and how many of its pixels are in it. */
+interface BandRange {
+  depthMin: number;
+  depthMax: number;
+  valid: number;
+}
+
+export interface BandProjectionOptions {
+  /** Keep each point's source pixel, for a colour image (default true). */
+  pixelCoords?: boolean;
+  /**
+   * `normalizeDepth`'s conversions still to apply to `data`: each band then
+   * converts its own rows, and keeps them converted for the next projection.
+   */
+  normalization?: NormalizeDepthWasmParams;
 }
 
 /**
@@ -334,8 +363,11 @@ function release(part: Float32Array | Uint8Array | Uint16Array): void {
   }
 }
 
-/** Which rows each worker keeps (see `DepthBandSession`). */
-const heldBands = new WeakMap<Worker, string>();
+/**
+ * Which rows each worker keeps (see `DepthBandSession`), and their depth
+ * range once measured.
+ */
+const heldBands = new WeakMap<Worker, { key: string; range?: BandRange }>();
 const depthImageIds = new WeakMap<Float32Array, number>();
 let nextDepthImageId = 1;
 
@@ -348,49 +380,41 @@ function depthImageId(data: Float32Array): number {
   return id;
 }
 
-/**
- * Positive finite depth range, remembered per array: a settings change that
- * leaves the depth values alone (anything but scale, bias, disparity or
- * clamping) projects the same decoded array again, and the scan is 50 ms of a
- * 26-megapixel re-projection.
- */
-const depthRanges = new WeakMap<Float32Array, { depthMin: number; depthMax: number }>();
-function depthRange(data: Float32Array): { depthMin: number; depthMax: number } {
-  const known = depthRanges.get(data);
-  if (known) {
-    return known;
-  }
-  let depthMin = Infinity;
-  let depthMax = -Infinity;
-  for (let index = 0; index < data.length; index++) {
-    const value = data[index];
-    if (value > 0 && Number.isFinite(value)) {
-      if (value < depthMin) {
-        depthMin = value;
-      }
-      if (value > depthMax) {
-        depthMax = value;
-      }
-    }
-  }
-  const range = { depthMin, depthMax };
-  depthRanges.set(data, range);
-  return range;
-}
+/** Points per output array element, for the layout of the joined result. */
+const VERTEX_STRIDE = 3;
+const COLOR_STRIDE = 3;
+const PIXEL_STRIDE = 2;
 
 /**
  * Project `data` in parallel, or return null when the caller should do it
  * itself.
  *
+ * Three steps, each across the workers. The bands load (and, when asked,
+ * normalise) their rows and measure their depth range: the grey ramp is
+ * logarithmic over the whole image's range, so it is combined before any band
+ * projects. Then they project with it and measure their share of the cloud's
+ * box. Each band's points are copied into the joined arrays as it arrives, at
+ * an offset its count of valid pixels bounds, so the copying overlaps the
+ * slower bands instead of following them all.
+ *
  * @returns the same result a whole-image projection produces — verified band
  *   for band, not just point count, in engine/test/depth-band-projection.spec.ts
+ *   and engine/test/depth-projection-identity.spec.ts
  */
 export async function projectDepthInBands(
   data: Float32Array,
   width: number,
   height: number,
-  params: DepthProjectWasmParams
-): Promise<(DepthProjectWasmResult & { bands: number; phases: string }) | null> {
+  params: DepthProjectWasmParams,
+  options: BandProjectionOptions = {}
+): Promise<
+  | (DepthProjectWasmResult & {
+      bands: number;
+      phases: string;
+      box?: { min: [number, number, number]; max: [number, number, number] };
+    })
+  | null
+> {
   if (width * height < MIN_PIXELS_TO_SPLIT || height < 8) {
     return null;
   }
@@ -399,111 +423,237 @@ export async function projectDepthInBands(
     return null;
   }
 
-  // The grey ramp is logarithmic over the whole image's depth range, so it has
-  // to be measured before the rows are split up. One pass over the depth values
-  // is cheap next to the projection it feeds.
-  const scanStarted = performance.now();
-  const { depthMin, depthMax } = depthRange(data);
-  if (!Number.isFinite(depthMin) || !Number.isFinite(depthMax)) {
-    return null;
-  }
-
-  const postStarted = performance.now();
+  const rangeStarted = performance.now();
   const bandCount = Math.min(pool.length, height);
   const rowsPerBand = Math.ceil(height / bandCount);
   const glueUrl = (globalThis as any).__TIFF_WASM_GLUE_URL__;
   const wasmUrl = (globalThis as any).__TIFF_WASM_URL__;
+  const { normalization, pixelCoords = true } = options;
 
   // Each band goes to the same worker every time, which keeps its rows in
   // wasm after the first projection (`DepthBandSession`): a parameter change
-  // then sends only the parameters, not 100 MB of rows.
-  const imageId = depthImageId(data);
-  const project = (index: number, rowOffset: number, rows: number, withRows: boolean) => {
-    const worker = pool[index];
-    const bandKey = `${imageId}:${width}:${rowOffset}:${rows}`;
-    const sendRows = withRows || heldBands.get(worker) !== bandKey;
-    return runBand(worker, {
-      id: nextRequestId++,
-      // Only this band's rows cross, as a transfer rather than a copy - and
-      // only when the worker does not hold them already.
-      depth: sendRows
-        ? data.slice(rowOffset * width, (rowOffset + rows) * width).buffer
-        : new ArrayBuffer(0),
-      bandKey,
-      width,
-      height: rows,
-      rowOffset,
-      depthMin,
-      depthMax,
-      // The rays are computed from row indices inside the slice, so the
-      // principal point moves with it.
-      params: { ...params, cy: params.cy - rowOffset },
-      tiffWasmGlueUrl: glueUrl,
-      tiffWasmUrl: wasmUrl,
-      tiffWasmModule: tiffWasm ?? undefined,
-    }).then(response => {
-      if (response.ok) {
-        heldBands.set(worker, bandKey);
-      } else {
-        heldBands.delete(worker);
-      }
-      return response;
-    });
-  };
-  const jobs: Array<Promise<DepthBandResponse>> = [];
+  // then sends only the parameters, not 100 MB of rows. Rows are kept as
+  // normalised, so the key names the normalisation too.
+  const imageKey = `${depthImageId(data)}:${normalization ? JSON.stringify(normalization) : ''}`;
+  const bands: Array<{ worker: Worker; key: string; rowOffset: number; rows: number }> = [];
   for (let index = 0; index < bandCount; index++) {
     const rowOffset = index * rowsPerBand;
     const rows = Math.min(rowsPerBand, height - rowOffset);
     if (rows <= 0) {
       break;
     }
-    jobs.push(
-      project(index, rowOffset, rows, false).then(response =>
-        // A worker that lost its rows (restarted) gets them once more.
-        !response.ok && response.error === BAND_ROWS_MISSING
-          ? project(index, rowOffset, rows, true)
-          : response
-      )
-    );
+    bands.push({
+      worker: pool[index],
+      key: `${imageKey}:${width}:${rowOffset}:${rows}`,
+      rowOffset,
+      rows,
+    });
   }
 
-  const waitStarted = performance.now();
-  const responses = await Promise.all(jobs);
-  const joinStarted = performance.now();
-  if (responses.some(response => !response.ok || !response.band)) {
-    const failure = responses.find(response => !response.ok);
-    console.warn('[DepthProjection] band failed, projecting in one pass:', failure?.error);
+  let splitMs = 0;
+  const send = (
+    band: (typeof bands)[number],
+    withRows: boolean,
+    request: Partial<DepthBandRequest>
+  ) => {
+    const sendRows = withRows || heldBands.get(band.worker)?.key !== band.key;
+    const sliceStarted = performance.now();
+    // Only this band's rows cross, as a transfer rather than a copy - and
+    // only when the worker does not hold them already.
+    const depth = sendRows
+      ? data.slice(band.rowOffset * width, (band.rowOffset + band.rows) * width).buffer
+      : new ArrayBuffer(0);
+    splitMs += performance.now() - sliceStarted;
+    return runBand(band.worker, {
+      id: nextRequestId++,
+      depth,
+      bandKey: band.key,
+      normalization: sendRows ? normalization : undefined,
+      width,
+      height: band.rows,
+      rowOffset: band.rowOffset,
+      depthMin: 0,
+      depthMax: 0,
+      params,
+      tiffWasmGlueUrl: glueUrl,
+      tiffWasmUrl: wasmUrl,
+      tiffWasmModule: tiffWasm ?? undefined,
+      ...request,
+    }).then(response => {
+      if (!response.ok) {
+        heldBands.delete(band.worker);
+      } else if (heldBands.get(band.worker)?.key !== band.key) {
+        heldBands.set(band.worker, { key: band.key });
+      }
+      return response;
+    });
+  };
+  // A worker that lost its rows (restarted, or reused by another image in
+  // between) gets them once more.
+  const sendOrResend = (band: (typeof bands)[number], request: Partial<DepthBandRequest>) =>
+    send(band, false, request).then(response =>
+      !response.ok && response.error === BAND_ROWS_MISSING ? send(band, true, request) : response
+    );
+
+  // 1. Ranges: remembered with the rows, measured by the bands otherwise.
+  const ranges = await Promise.all(
+    bands.map(async band => {
+      const known = heldBands.get(band.worker);
+      if (known?.key === band.key && known.range) {
+        return known.range;
+      }
+      const response = await sendOrResend(band, { measure: true });
+      if (!response.ok || !response.range) {
+        console.warn('[DepthProjection] band failed, projecting in one pass:', response.error);
+        return null;
+      }
+      heldBands.set(band.worker, { key: band.key, range: response.range });
+      return response.range;
+    })
+  );
+  if (ranges.some(range => !range)) {
+    return null;
+  }
+  let depthMin = Infinity;
+  let depthMax = -Infinity;
+  let valid = 0;
+  const offsets: number[] = [];
+  for (const range of ranges as BandRange[]) {
+    offsets.push(valid);
+    depthMin = Math.min(depthMin, range.depthMin);
+    depthMax = Math.max(depthMax, range.depthMax);
+    valid += range.valid;
+  }
+  if (!Number.isFinite(depthMin) || !Number.isFinite(depthMax)) {
     return null;
   }
 
-  const bands = responses.map(response => response.band!);
-  const hasPixelCoords = bands.every(band => !!band.pixelCoords);
+  // 2. Project. A band's points are at most its valid pixels, so each band
+  // is copied in at the sum of the earlier bands' counts as soon as it lands.
+  const projectStarted = performance.now();
+  // Allocated once the bands are busy (below); no reply is handled before.
+  let vertices!: Float32Array;
+  let colors!: Uint8Array;
+  let pixels: Uint16Array | undefined;
+  let copyMs = 0;
+  const jobs = bands.map((band, index) =>
+    sendOrResend(band, {
+      depthMin,
+      depthMax,
+      // The rays are computed from row indices inside the slice, so the
+      // principal point moves with it.
+      params: { ...params, cy: params.cy - band.rowOffset },
+      pixelCoords,
+      measureBox: true,
+    }).then(response => {
+      const result = response.band;
+      if (!response.ok || !result || !response.boxPart) {
+        return { response, result: undefined };
+      }
+      if (
+        result.pointCount > (ranges[index] as BandRange).valid ||
+        result.vertices.length !== result.pointCount * VERTEX_STRIDE ||
+        result.colors.length !== result.pointCount * COLOR_STRIDE ||
+        (pixels && result.pixelCoords?.length !== result.pointCount * PIXEL_STRIDE)
+      ) {
+        return { response: { ...response, ok: false, error: 'band result out of layout' } };
+      }
+      const copyStarted = performance.now();
+      const at = offsets[index];
+      vertices.set(result.vertices, at * VERTEX_STRIDE);
+      colors.set(result.colors, at * COLOR_STRIDE);
+      if (pixels) {
+        pixels.set(result.pixelCoords!, at * PIXEL_STRIDE);
+      }
+      copyMs += performance.now() - copyStarted;
+      const summary = {
+        pointCount: result.pointCount,
+        rejectedCount: result.rejectedCount,
+        nonConvergedCount: result.nonConvergedCount,
+        boxPart: response.boxPart,
+      };
+      release(result.vertices);
+      release(result.colors);
+      if (result.pixelCoords) {
+        release(result.pixelCoords);
+      }
+      return { response, result: summary };
+    })
+  );
+  // While the bands project, this thread would only wait: allocate the joined
+  // arrays and write them once, so their pages are mapped before the copies
+  // instead of during them (a third of the copying time on 33M points).
+  const allocateStarted = performance.now();
+  vertices = new Float32Array(valid * VERTEX_STRIDE).fill(0);
+  colors = new Uint8Array(valid * COLOR_STRIDE).fill(0);
+  pixels = pixelCoords ? new Uint16Array(valid * PIXEL_STRIDE).fill(0) : undefined;
+  const allocateMs = performance.now() - allocateStarted;
+  const done = await Promise.all(jobs);
+  const joinStarted = performance.now();
+  if (done.some(job => !job.result)) {
+    const failure = done.find(job => !job.result)?.response;
+    console.warn('[DepthProjection] band failed, projecting in one pass:', failure?.error);
+    return null;
+  }
+  const parts = done.map(job => job.result!);
+
+  // Close the gaps that bands with rejected pixels left. Usually none.
+  let pointCount = 0;
+  parts.forEach((part, index) => {
+    const at = offsets[index];
+    if (at !== pointCount && part.pointCount > 0) {
+      vertices.copyWithin(
+        pointCount * VERTEX_STRIDE,
+        at * VERTEX_STRIDE,
+        (at + part.pointCount) * VERTEX_STRIDE
+      );
+      colors.copyWithin(
+        pointCount * COLOR_STRIDE,
+        at * COLOR_STRIDE,
+        (at + part.pointCount) * COLOR_STRIDE
+      );
+      pixels?.copyWithin(
+        pointCount * PIXEL_STRIDE,
+        at * PIXEL_STRIDE,
+        (at + part.pointCount) * PIXEL_STRIDE
+      );
+    }
+    pointCount += part.pointCount;
+  });
+  // Views of the first `pointCount` points; when the unused tail is a
+  // noticeable share of the buffers, copy out so it is not kept for the life
+  // of the cloud.
+  const trim = <T extends Float32Array | Uint8Array | Uint16Array>(array: T, stride: number): T => {
+    const length = pointCount * stride;
+    if (length === array.length) {
+      return array;
+    }
+    return (
+      array.length - length > array.length / 16 ? array.slice(0, length) : array.subarray(0, length)
+    ) as T;
+  };
+
   const joined = {
-    vertices: concat(
-      bands.map(band => band.vertices),
-      length => new Float32Array(length)
-    ),
-    colors: concat(
-      bands.map(band => band.colors),
-      length => new Uint8Array(length)
-    ),
-    pointCount: bands.reduce((sum, band) => sum + band.pointCount, 0),
+    vertices: trim(vertices, VERTEX_STRIDE),
+    colors: trim(colors, COLOR_STRIDE),
+    pointCount,
     width,
     height,
-    pixelCoords: hasPixelCoords
-      ? concat(
-          bands.map(band => band.pixelCoords!),
-          length => new Uint16Array(length)
-        )
-      : undefined,
-    rejectedCount: bands.reduce((sum, band) => sum + band.rejectedCount, 0),
-    nonConvergedCount: bands.reduce((sum, band) => sum + band.nonConvergedCount, 0),
-    bands: bands.length,
+    pixelCoords: pixels ? trim(pixels, PIXEL_STRIDE) : undefined,
+    rejectedCount: parts.reduce((sum, part) => sum + part.rejectedCount, 0),
+    nonConvergedCount: parts.reduce((sum, part) => sum + part.nonConvergedCount, 0),
+    bands: parts.length,
+    box: combinePositionBoxes(
+      parts.map(part => part.boxPart),
+      pointCount
+    ),
     phases: '',
   };
   joined.phases =
-    `range ${(postStarted - scanStarted).toFixed(0)} · split ${(waitStarted - postStarted).toFixed(0)} · ` +
-    `bands ${(joinStarted - waitStarted).toFixed(0)} · join ${(performance.now() - joinStarted).toFixed(0)}`;
+    `range ${(projectStarted - rangeStarted).toFixed(0)} · split ${splitMs.toFixed(0)} · ` +
+    `bands ${(joinStarted - projectStarted).toFixed(0)} · alloc ${allocateMs.toFixed(0)} · ` +
+    `copy ${copyMs.toFixed(0)} · ` +
+    `join ${(performance.now() - joinStarted).toFixed(0)}`;
   return joined;
 }
 

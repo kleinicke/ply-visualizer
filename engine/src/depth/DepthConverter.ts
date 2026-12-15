@@ -1,6 +1,10 @@
 import { CameraParams, DepthConversionResult, SpatialVertex } from '../interfaces';
 import { registerDefaultReaders, readDepth, registerReader } from './DepthRegistry';
-import { normalizeDepth, projectToPointCloud, projectToPointCloudParallel } from './DepthProjector';
+import {
+  depthNormalization,
+  projectToPointCloud,
+  projectToPointCloudParallel,
+} from './DepthProjector';
 import { PngReader } from './readers/PngReader';
 import { TifReader } from './readers/TifReader';
 import { DepthImage, DepthMetadata } from './types';
@@ -171,7 +175,9 @@ export class DepthConverter {
     decoded: DecodedDepthImage,
     fileName: string,
     cameraParams: CameraParams,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** Keep each point's source pixel; only a colour image needs them (default true). */
+    options: { pixelCoords?: boolean } = {}
   ): Promise<DepthConversionResult> {
     signal?.throwIfAborted();
     const { image, meta: baseMeta } = decoded;
@@ -226,9 +232,13 @@ export class DepthConverter {
       depthScale: cameraParams.depthScale,
       depthBias: cameraParams.depthBias,
     };
-    const normalizeStarted = performance.now();
-    const norm = normalizeDepth(image, normalizationMeta);
-    const normalizeMs = performance.now() - normalizeStarted;
+    // Applied by the projection: by each band to its own rows, or to the
+    // whole image when it runs in one pass.
+    const normalization = depthNormalization(normalizationMeta);
+    if (normalization) {
+      normalizationMeta.kind = normalization.kind;
+      normalizationMeta.unit = normalization.unit;
+    }
 
     // Prepare projection parameters
     const projectionParams = {
@@ -253,7 +263,7 @@ export class DepthConverter {
     // Single consolidated log for conversion parameters
     console.log(`🚀 DEPTH-TO-POINT-CLOUD CONVERSION
 📁 File: ${fileName}
-📏 Image Dimensions: ${norm.width}×${norm.height}
+📏 Image Dimensions: ${image.width}×${image.height}
 🎯 Depth Type (kind): ${meta.kind}
 📷 Camera Model: ${projectionParams.cameraModel}
 🔧 Coordinate Convention: ${projectionParams.convention}
@@ -276,9 +286,11 @@ export class DepthConverter {
   - depthBias: ${cameraParams.depthBias ?? 'not set'}`);
 
     signal?.throwIfAborted();
-    const result = await projectToPointCloudParallel(norm, projectionParams);
+    const result = await projectToPointCloudParallel(image, projectionParams, {
+      normalization: normalization?.params,
+      pixelCoords: options.pixelCoords,
+    });
     signal?.throwIfAborted();
-    result.phases = `normalize ${normalizeMs.toFixed(0)}${result.phases ? ` · ${result.phases}` : ''}`;
 
     if (result.projectionDiagnostics?.rejectedCount) {
       console.warn(

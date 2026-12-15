@@ -69,6 +69,7 @@ import {
 // Depth processing modules
 import { ColorImageLoader } from './colorImageLoader';
 import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
+import { presentedFrame } from './utils/presentedFrame';
 import { createRotationMatrix, parseMatrixInput } from './utils/matrix';
 import { messageBytes } from './utils/messageBytes';
 import * as sequencePlayback from './sequencePlayback';
@@ -3993,6 +3994,14 @@ export class PointCloudVisualizer {
 
   async processDepthWithParams(requestId: string, cameraParams: CameraParams): Promise<void> {
     await depthConversionPipeline.processDepthWithParams(this, requestId, cameraParams);
+  }
+
+  presentedFrame(): Promise<void> {
+    return presentedFrame(
+      this.rendererBackend === 'webgl' && !this.contextLost
+        ? this.webglRenderer?.getContext()
+        : null
+    );
   }
 
   prepareDepthConversion(fileName: string): void {

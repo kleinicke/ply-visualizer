@@ -54,6 +54,8 @@ export interface DepthConversionPipelineHost {
   triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
   /** Warm the conversion path while the camera parameters are being chosen. */
   prepareDepthConversion?(fileName: string): void;
+  /** Resolves when the frame showing the new file is on screen (see presentedFrame.ts). */
+  presentedFrame?(): Promise<void>;
 }
 
 let depthPrefetch: { uri: string; bytes: Promise<ArrayBuffer> } | null = null;
@@ -487,8 +489,14 @@ export async function processDepthWithParams(
   const assignedIndex = spatialData.fileIndex!;
   perf.mark('geometry+display');
   perf.note('verts', result.pointCount);
+  // The total ends where the user sees the cloud: the frame that uploads its
+  // buffers is drawn after this point, and for tens of millions of points it
+  // is no small part of the wait. Reported without holding up the rest.
   // The file name is already in the PERF[kind name] tag; no need to repeat it.
-  perf.summary();
+  void (host.presentedFrame?.() ?? Promise.resolve()).then(() => {
+    perf.mark('first-frame');
+    perf.summary();
+  });
 
   // A freshly converted depth file opens its settings: the numbers that
   // produced it are the ones most likely to need changing. Recorded as state

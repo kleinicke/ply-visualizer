@@ -1,6 +1,10 @@
 import { CameraModel, DepthImage, DepthMetadata } from './types';
-import { normalizeDepthWasmSync, projectDepthWasmSync } from './readers/tiffWasm';
-import { projectDepthInBands } from './depthProjectionPool';
+import {
+  normalizeDepthWasmSync,
+  projectDepthWasmSync,
+  type NormalizeDepthWasmParams,
+} from './readers/tiffWasm';
+import { projectDepthInBands, type BandProjectionOptions } from './depthProjectionPool';
 import { resolveCameraModel } from './cameraModels';
 
 export interface PointCloudResult {
@@ -16,6 +20,8 @@ export interface PointCloudResult {
   bands?: number;
   /** Where a banded projection spent its time, for the PERF line. */
   phases?: string;
+  /** The cloud's box as `positionBounds` takes it, when the bands measured it. */
+  box?: { min: [number, number, number]; max: [number, number, number] };
 }
 
 /**
@@ -30,23 +36,41 @@ export interface PointCloudResult {
  */
 export async function projectToPointCloudParallel(
   image: DepthImage,
-  meta: Parameters<typeof projectToPointCloud>[1]
+  meta: Parameters<typeof projectToPointCloud>[1],
+  /**
+   * `options.normalization` is still to be applied to `image` (see
+   * `depthNormalization`); `meta.kind` is the kind it leaves.
+   */
+  options: BandProjectionOptions = {}
 ): Promise<PointCloudResult> {
   const { width, height, data } = image;
   const { fx, cx, cy } = meta;
   const { model: cameraModel, coefficients } = resolveCameraModel(meta as any);
-  const banded = await projectDepthInBands(data, width, height, {
-    kind: meta.kind,
-    cameraModel,
-    convention: meta.convention || 'opengl',
-    fx,
-    fy: meta.fy || fx,
-    cx,
-    cy,
-    coefficients,
-  });
+  const banded = await projectDepthInBands(
+    data,
+    width,
+    height,
+    {
+      kind: meta.kind,
+      cameraModel,
+      convention: meta.convention || 'opengl',
+      fx,
+      fy: meta.fy || fx,
+      cx,
+      cy,
+      coefficients,
+    },
+    options
+  );
   if (!banded) {
-    return projectToPointCloud(image, meta);
+    // One pass instead, on this thread: normalise the whole image first.
+    const normalized = options.normalization
+      ? normalizeDepthWasmSync(data, width, height, options.normalization)
+      : null;
+    if (options.normalization && !normalized) {
+      throw new Error('Depth normalization requires the Rust/WASM kernel');
+    }
+    return projectToPointCloud(normalized ?? image, meta);
   }
   return {
     ...banded,
@@ -108,7 +132,17 @@ export function projectToPointCloud(
   };
 }
 
-export function normalizeDepth(image: DepthImage, meta: DepthMetadata): DepthImage {
+/**
+ * The conversions `normalizeDepth` applies for `meta` - units, scale and bias,
+ * disparity or inverse depth to depth, clamping - and the kind and unit they
+ * leave, or null when the depth values are used as they are. Split out so the
+ * projection's bands can each convert their own rows.
+ */
+export function depthNormalization(meta: DepthMetadata): {
+  params: NormalizeDepthWasmParams;
+  kind: DepthMetadata['kind'];
+  unit: DepthMetadata['unit'];
+} | null {
   const unitScale =
     meta.kind === 'depth' || meta.kind === 'z'
       ? (meta.unit === 'millimeter' ? 1 / 1000 : 1) * (meta.scale ?? 1)
@@ -130,10 +164,9 @@ export function normalizeDepth(image: DepthImage, meta: DepthMetadata): DepthIma
     needsClamp;
 
   if (!needsTransform) {
-    return image;
+    return null;
   }
-
-  const wasmResult = normalizeDepthWasmSync(image.data, image.width, image.height, {
+  const params: NormalizeDepthWasmParams = {
     kind: meta.kind || 'depth',
     unit: meta.unit || 'meter',
     scale: meta.scale ?? 1,
@@ -143,7 +176,31 @@ export function normalizeDepth(image: DepthImage, meta: DepthMetadata): DepthIma
     baseline: meta.baseline ?? 0,
     disparityOffset: meta.disparityOffset ?? 0,
     depthClamp: meta.depthClamp,
-  });
+  };
+  // As the kernel decides it, in f32 (`normalize_depth_fast`).
+  const converts =
+    (params.kind === 'disparity' &&
+      Math.fround(params.fx!) > 0 &&
+      Math.fround(params.baseline!) > 0) ||
+    params.kind === 'inverse_depth';
+  return {
+    params,
+    kind: (converts ? 'depth' : params.kind) as DepthMetadata['kind'],
+    unit: (converts ? 'meter' : params.unit) as DepthMetadata['unit'],
+  };
+}
+
+export function normalizeDepth(image: DepthImage, meta: DepthMetadata): DepthImage {
+  const normalization = depthNormalization(meta);
+  if (!normalization) {
+    return image;
+  }
+  const wasmResult = normalizeDepthWasmSync(
+    image.data,
+    image.width,
+    image.height,
+    normalization.params
+  );
   if (!wasmResult) {
     throw new Error('Depth normalization requires the Rust/WASM kernel');
   }

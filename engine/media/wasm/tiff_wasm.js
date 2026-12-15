@@ -84,6 +84,20 @@ let wasm_bindgen = (function(exports) {
             wasm.__wbg_depthbandsession_free(ptr, 0);
         }
         /**
+         * `[min, max, count]` of the session's finite, positive depths
+         * (`[inf, -inf, 0]` when there are none). The image's range is the
+         * bands' combined, so each band measures its own in parallel instead of
+         * one pass over the whole image first; the count bounds the band's
+         * points, so the joined output can be laid out before the bands finish.
+         * @returns {Float64Array}
+         */
+        depth_range() {
+            const ret = wasm.depthbandsession_depth_range(this.__wbg_ptr);
+            var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+            return v1;
+        }
+        /**
          * @param {Float32Array | number[]} data
          * @param {number} width
          * @param {number} height
@@ -99,6 +113,47 @@ let wasm_bindgen = (function(exports) {
             this.__wbg_ptr = ret;
             DepthBandSessionFinalization.register(this, this.__wbg_ptr, this);
             return this;
+        }
+        /**
+         * Apply `normalize_depth_fast`'s conversions to the session's rows in
+         * place, so a band is normalised by its own worker rather than the whole
+         * image on one thread first (and the rows need not cross again).
+         * @param {string} kind
+         * @param {string} unit
+         * @param {number} scale
+         * @param {number} depth_scale
+         * @param {number} depth_bias
+         * @param {number} fx
+         * @param {number} baseline
+         * @param {number} disparity_offset
+         * @param {boolean} has_clamp_min
+         * @param {number} clamp_min
+         * @param {boolean} has_clamp_max
+         * @param {number} clamp_max
+         */
+        normalize(kind, unit, scale, depth_scale, depth_bias, fx, baseline, disparity_offset, has_clamp_min, clamp_min, has_clamp_max, clamp_max) {
+            const val3 = +scale;
+            const val4 = +depth_scale;
+            const val5 = +depth_bias;
+            const val6 = +fx;
+            const val7 = +baseline;
+            const val8 = +disparity_offset;
+            const val9 = +has_clamp_min;
+            const val10 = +clamp_min;
+            const val11 = +has_clamp_max;
+            const val12 = +clamp_max;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(unit, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            wasm.depthbandsession_normalize(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7, val8, val9, val10, val11, val12);
         }
         /**
          * `project_depth_band` over the session's rows.
@@ -151,6 +206,8 @@ let wasm_bindgen = (function(exports) {
         /**
          * `project` over `row_count` of the session's rows from `first_row`: the
          * same points, in the same order, as that stretch of a whole-band call.
+         * `pixel_coords` keeps each point's source pixel, which only a colour
+         * pass reads: 4 bytes a point that are otherwise copied and thrown away.
          *
          * The kernel's output vectors live in wasm memory, which never shrinks, so
          * a whole-band call left every band worker holding its band's full point
@@ -173,9 +230,10 @@ let wasm_bindgen = (function(exports) {
          * @param {number} cx
          * @param {number} cy
          * @param {Float64Array | number[]} coefficients
+         * @param {boolean} pixel_coords
          * @returns {DepthProjectResult}
          */
-        project_rows(first_row, row_count, depth_min, depth_max, kind, camera_model, convention, fx, fy, cx, cy, coefficients) {
+        project_rows(first_row, row_count, depth_min, depth_max, kind, camera_model, convention, fx, fy, cx, cy, coefficients, pixel_coords) {
             const val5 = +first_row;
             const val6 = +row_count;
             const val7 = +depth_min;
@@ -184,6 +242,7 @@ let wasm_bindgen = (function(exports) {
             const val10 = +fy;
             const val11 = +cx;
             const val12 = +cy;
+            const val13 = +pixel_coords;
             let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
             try {
                 ptr0 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -201,7 +260,7 @@ let wasm_bindgen = (function(exports) {
                 if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
                 throw e;
             }
-            const ret = wasm.depthbandsession_project_rows(this.__wbg_ptr, val5, val6, val7, val8, ptr0, len0, ptr1, len1, ptr2, len2, val9, val10, val11, val12, ptr3, len3);
+            const ret = wasm.depthbandsession_project_rows(this.__wbg_ptr, val5, val6, val7, val8, ptr0, len0, ptr1, len1, ptr2, len2, val9, val10, val11, val12, ptr3, len3, val13);
             if (ret[2]) {
                 throw takeFromExternrefTable0(ret[1]);
             }

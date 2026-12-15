@@ -3,7 +3,7 @@ import { DecodedDepthImage, DepthConverter } from './DepthConverter';
 import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { ensureTiffWasmGlueLoaded, initTiffWasm } from './readers/tiffWasm';
 import { adoptWorkerPublicPath } from '../utils/webviewWorker';
-import { positionBounds } from '../visualization/positionBounds';
+import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
 
 // This worker starts the projection pool's workers; their chunk URLs must
 // point at the bundle even when this worker runs from a blob.
@@ -152,7 +152,10 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
     const result = await converter.projectDecodedDepthImage(
       decoded,
       message.fileName,
-      message.cameraParams
+      message.cameraParams,
+      undefined,
+      // Source pixels are only read to colour the points from an image.
+      { pixelCoords: !!message.colorImageData }
     );
     result.timings = {
       decodeMs,
@@ -164,11 +167,20 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
       phases: (result as { phases?: string }).phases,
     };
 
+    const finishStart = performance.now();
     if (message.colorImageData) {
       applyColorToDepthResult(result, message.colorImageData, message.cameraParams);
     }
-    // Two passes over every point, here rather than on the main thread.
-    result.positionBounds = positionBounds(result.vertices, result.pointCount);
+    // Off the main thread. Banded projections measured the box already, in
+    // parallel, which leaves only the radius pass.
+    const box = (
+      result as { box?: { min: [number, number, number]; max: [number, number, number] } }
+    ).box;
+    delete (result as { box?: unknown }).box;
+    result.positionBounds = box
+      ? boundsAroundBox(result.vertices, result.pointCount, box.min, box.max)
+      : positionBounds(result.vertices, result.pointCount);
+    result.timings.phases = `${result.timings.phases ?? ''} · colour+bounds ${(performance.now() - finishStart).toFixed(0)}`;
 
     const response: DepthWorkerSuccess = {
       id: message.id,

@@ -19,24 +19,21 @@ import {
   createDepthBandSession,
   decodeExrZipBlocksSync,
   decodeTiffStripRangeSync,
+  depthBandSessionRangeSync,
   ensureTiffWasmGlueLoaded,
   initTiffWasm,
+  normalizeDepthBandSessionSync,
   projectDepthBandSessionInRunsSync,
   projectDepthBandWasmSync,
+  type DepthBandSessionHandle,
 } from './readers/tiffWasm';
+import { positionBoxPart } from '../visualization/positionBounds';
 import type { DepthBandRequest, DepthBandResponse } from './depthProjectionPool';
 
 const workerScope: any = self;
 
 /** This worker's band, when the pool asked it to keep one. */
-let session: {
-  key: string;
-  handle: {
-    free(): void;
-    project(...args: unknown[]): unknown;
-    project_rows?(...args: unknown[]): unknown;
-  };
-} | null = null;
+let session: { key: string; handle: DepthBandSessionHandle } | null = null;
 
 workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
   const request = event.data;
@@ -94,11 +91,29 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
         );
         release(request.depth);
         if (handle) {
+          // The band converts its own rows (units, disparity, clamping), the
+          // same per-pixel arithmetic as the whole image's normalisation.
+          if (
+            request.normalization &&
+            !normalizeDepthBandSessionSync(handle, request.normalization)
+          ) {
+            handle.free();
+            throw new Error('Depth projection worker cannot normalise a band');
+          }
           session = { key: request.bandKey, handle };
         }
       }
       if (!session || session.key !== request.bandKey) {
         throw new Error(BAND_ROWS_MISSING);
+      }
+      if (request.measure) {
+        const range = depthBandSessionRangeSync(session.handle);
+        if (!range) {
+          throw new Error('Depth projection worker cannot measure a band');
+        }
+        const response: DepthBandResponse = { id: request.id, ok: true, range };
+        workerScope.postMessage(response);
+        return;
       }
       band = projectDepthBandSessionInRunsSync(
         session.handle,
@@ -106,7 +121,8 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
         request.height,
         request.depthMin,
         request.depthMax,
-        request.params
+        request.params,
+        request.pixelCoords ?? true
       );
     } else {
       band = projectDepthBandWasmSync(
@@ -128,6 +144,10 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
       transfers.push(band.pixelCoords.buffer);
     }
     const response: DepthBandResponse = { id: request.id, ok: true, band };
+    if (request.measureBox) {
+      // The band's share of the cloud's bounds, measured here in parallel.
+      response.boxPart = positionBoxPart(band.vertices, band.pointCount);
+    }
     workerScope.postMessage(response, transfers);
   } catch (error) {
     const response: DepthBandResponse = {

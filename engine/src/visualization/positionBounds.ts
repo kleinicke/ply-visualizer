@@ -54,6 +54,81 @@ export function positionBounds(values: Float32Array, count: number): PositionBou
 }
 
 /**
+ * The two boxes `positionBounds` may take for part of a cloud: `box` from the
+ * `Math.min`/`Math.max` pass and, only when that is not finite, `finite` over
+ * finite coordinates alone. `Math.min`/`Math.max` are associative and
+ * commutative (-0 and NaN included), so parts measured on their own combine
+ * with `combinePositionBoxes` into exactly the whole cloud's box - which lets
+ * the depth projection's bands measure their own points in parallel.
+ */
+export interface PositionBoxPart {
+  box: number[];
+  finite?: number[];
+}
+
+export function positionBoxPart(values: Float32Array, count: number): PositionBoxPart {
+  const end = count * 3;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < end; i += 3) {
+    const x = values[i];
+    const y = values[i + 1];
+    const z = values[i + 2];
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    minZ = Math.min(minZ, z);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+    maxZ = Math.max(maxZ, z);
+  }
+  const box = [minX, minY, minZ, maxX, maxY, maxZ];
+  return boxIsFinite(box) ? { box } : { box, finite: finiteBox(values, end) };
+}
+
+function boxIsFinite(box: readonly number[]): boolean {
+  return (
+    box[0] > -Infinity &&
+    box[1] > -Infinity &&
+    box[2] > -Infinity &&
+    box[3] < Infinity &&
+    box[4] < Infinity &&
+    box[5] < Infinity
+  );
+}
+
+/**
+ * The box `positionBounds` takes over the parts' points together, as
+ * `[min, max]`; `count` is their total.
+ */
+export function combinePositionBoxes(
+  parts: readonly PositionBoxPart[],
+  count: number
+): { min: [number, number, number]; max: [number, number, number] } {
+  const merge = (pick: (part: PositionBoxPart) => number[]) => {
+    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const part of parts) {
+      const other = pick(part);
+      for (let axis = 0; axis < 3; axis++) {
+        box[axis] = Math.min(box[axis], other[axis]);
+        box[axis + 3] = Math.max(box[axis + 3], other[axis + 3]);
+      }
+    }
+    return box;
+  };
+  let box = merge(part => part.box);
+  if (!boxIsFinite(box) && count > 0) {
+    // A part whose own box is finite has no non-finite coordinate, so its
+    // finite box is that box.
+    box = merge(part => part.finite ?? part.box);
+  }
+  return { min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]] };
+}
+
+/**
  * The box over finite coordinates only, each axis skipping its own NaN and
  * infinite values as the decoders' boxes do. One NaN used to turn the box,
  * sphere and fitted camera into NaN and leave the whole view blank.

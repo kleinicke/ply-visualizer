@@ -538,17 +538,69 @@ export function projectDepthBandWasmSync(
  * later projection of the same rows sends only the parameters. Null when the
  * module is not ready or predates sessions.
  */
+export interface DepthBandSessionHandle {
+  free(): void;
+  project(...args: unknown[]): unknown;
+  project_rows?(...args: unknown[]): unknown;
+  normalize?(...args: unknown[]): void;
+  depth_range?(): Float64Array | number[];
+}
+
 export function createDepthBandSession(
   data: Float32Array,
   width: number,
   height: number,
   rowOffset: number
-): { project(...args: unknown[]): unknown; free(): void } | null {
+): DepthBandSessionHandle | null {
   const wasmApi = getWasmBindgen();
   if (!ready || typeof wasmApi?.DepthBandSession !== 'function') {
     return null;
   }
   return new wasmApi.DepthBandSession(data, width, height, rowOffset);
+}
+
+/**
+ * Apply `normalizeDepthWasmSync`'s conversions to a session's rows in place
+ * (`DepthBandSession.normalize`): the same values that rows of the normalised
+ * whole image have, worked out by the band's own worker. False when the module
+ * predates it.
+ */
+export function normalizeDepthBandSessionSync(
+  session: DepthBandSessionHandle,
+  params: NormalizeDepthWasmParams
+): boolean {
+  if (typeof session.normalize !== 'function') {
+    return false;
+  }
+  session.normalize(
+    params.kind,
+    params.unit || 'meter',
+    params.scale ?? 1,
+    params.depthScale ?? 1,
+    params.depthBias ?? 0,
+    params.fx ?? 0,
+    params.baseline ?? 0,
+    params.disparityOffset ?? 0,
+    params.depthClamp?.min !== undefined,
+    params.depthClamp?.min ?? 0,
+    params.depthClamp?.max !== undefined,
+    params.depthClamp?.max ?? 0
+  );
+  return true;
+}
+
+/**
+ * A session's finite positive depth range and how many pixels are in it, or
+ * null when the module predates it.
+ */
+export function depthBandSessionRangeSync(
+  session: DepthBandSessionHandle
+): { depthMin: number; depthMax: number; valid: number } | null {
+  if (typeof session.depth_range !== 'function') {
+    return null;
+  }
+  const [depthMin, depthMax, valid] = session.depth_range();
+  return { depthMin, depthMax, valid };
 }
 
 export function projectDepthBandSessionSync(
@@ -598,7 +650,9 @@ export function projectDepthBandSessionInRunsSync(
   height: number,
   depthMin: number,
   depthMax: number,
-  params: DepthProjectWasmParams
+  params: DepthProjectWasmParams,
+  /** Keep each point's source pixel; only a colour pass reads them. */
+  withPixelCoords = true
 ): DepthProjectWasmResult | null {
   const wasmApi = getWasmBindgen();
   if (
@@ -631,7 +685,8 @@ export function projectDepthBandSessionInRunsSync(
         params.fy,
         params.cx,
         params.cy,
-        coefficients
+        coefficients,
+        withPixelCoords
       );
       const points: number = result.point_count;
       if (points > 0) {
