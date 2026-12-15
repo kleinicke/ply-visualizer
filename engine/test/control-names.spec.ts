@@ -15,7 +15,11 @@ test('the welcome text opens the file picker from the keyboard', async ({ page }
   const link = page.locator('#welcome-add-cloud');
   await expect(link).toHaveRole('button');
   await expect(page.locator('#welcome-message')).toContainText('drop files anywhere');
+  // The card is hidden until startup decides nothing is loading; a hidden
+  // button cannot take focus, and Enter would go nowhere.
+  await expect(link).toBeVisible();
   await link.focus();
+  await expect(link).toBeFocused();
   const chooser = page.waitForEvent('filechooser');
   await page.keyboard.press('Enter');
   await chooser;
