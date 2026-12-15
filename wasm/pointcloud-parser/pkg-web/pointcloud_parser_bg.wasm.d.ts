@@ -248,6 +248,7 @@ export const stlstream_push: (a: number, b: number, c: number) => void;
 export const stonex_decode_frame: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const stonex_decode_scan: (a: number, b: number) => [number, number, number];
 export const stonex_decode_scan_known_layout: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+export const stonex_scan_trig: (a: number, b: number, c: number) => [number, number];
 export const stonexcolourresult_candidate_total: (a: number) => number;
 export const stonexcolourresult_coloured_points: (a: number) => number;
 export const stonexcolourresult_pixels_in_frame: (a: number) => number;

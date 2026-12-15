@@ -33,6 +33,7 @@ import {
   type StonexColourSession,
   type StonexWasm,
 } from './stonexWasm';
+import { setStonexCompactSource, type StonexCompactSource } from './stonexCompact';
 import {
   colorFromAllStations,
   type StationFrame,
@@ -587,6 +588,9 @@ function mayFaceColumns(pan: number, azimuths: Float64Array, start: number, end:
   }
   return false;
 }
+
+/** The geometry snapshot's per-scan compact sources, by scan name. */
+const compactSourcesOf = new WeakMap<StonexX3aData, Map<string, StonexCompactSource>>();
 
 interface ColourWork {
   scan: { frames: CameraFrame[]; azimuths: Float64Array; counts: Uint32Array; pointOffset: number };
@@ -1292,6 +1296,9 @@ export class StonexX3aParser {
     // (reading their records from shared memory when the archive is there,
     // else from copies); the result is the same call's.
     let predecoded: StonexDecodeScanResult[] | null = null;
+    // Per scan, what a host needs to send its geometry compactly; handed over
+    // with the geometry snapshot only (see stonexCompact.ts).
+    const compactSources = new Map<string, StonexCompactSource>();
     const placedEarly = new Set<number>();
     const earlyOffsets: number[] = [];
     if (scanWasm && this.decodeScans && layouts.length > 1) {
@@ -1365,6 +1372,17 @@ export class StonexX3aParser {
           counts,
           pointOffset,
         });
+        const trig = scanWasm.stonex_scan_trig?.(azimuths, layout.rows);
+        if (trig) {
+          compactSources.set(layout.name, {
+            record: data.subarray(layout.offset, layout.offset + layout.size),
+            columnOffset: layout.columnOffset - layout.offset,
+            columnStride: layout.columnStride,
+            rows: layout.rows,
+            counts,
+            trig,
+          });
+        }
         scanPointRanges.push({
           name: layout.name,
           memberSize: layout.size,
@@ -1549,19 +1567,17 @@ export class StonexX3aParser {
       // below only reads positions (shared views, or copies it makes), and the
       // delivery is awaited before the coloured result is returned, so the
       // caller still sees geometry strictly before colour.
-      geometryDelivery = Promise.resolve(
-        onGeometryReady(
-          buildResult({
-            colors: null,
-            rawColors: null,
-            frameIndices: null,
-            colorCalibration: undefined,
-            photographicallyColoredPoints: 0,
-            stationSources: null,
-            cameraFrames: [],
-          })
-        )
-      );
+      const snapshot = buildResult({
+        colors: null,
+        rawColors: null,
+        frameIndices: null,
+        colorCalibration: undefined,
+        photographicallyColoredPoints: 0,
+        stationSources: null,
+        cameraFrames: [],
+      });
+      compactSourcesOf.set(snapshot, compactSources);
+      geometryDelivery = Promise.resolve(onGeometryReady(snapshot));
       // Observed here so a failed handover cannot surface as an unhandled
       // rejection while colouring runs; the await below still rethrows it.
       geometryDelivery.catch(() => undefined);
@@ -1833,7 +1849,17 @@ export class StonexX3aParser {
       // Views, not copies: the hand-over only posts them, and the transfer
       // copies each to its own bytes as it goes (chunked for large scans) -
       // a copy here was ~670 MB more on a 42M-point archive.
-      geometry => onGeometryReady?.(splitByScan(geometry, null, false)),
+      geometry => {
+        const scans = splitByScan(geometry, null, false);
+        const compact = compactSourcesOf.get(geometry);
+        for (const scan of scans) {
+          const source = compact?.get(scan.metadata.embeddedScanName as string);
+          if (source && source.counts.length > 0) {
+            setStonexCompactSource(scan, source);
+          }
+        }
+        return onGeometryReady?.(scans);
+      },
       pipeline?.scopeScanStems
     );
 
