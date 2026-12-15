@@ -5,6 +5,7 @@ import { initTiffWasm, tiffWasmModule } from './readers/tiffWasm';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { bandWorkerScript } from './depthProjectionPool';
 import type { PositionBand, PositionBandSink } from '../visualization/positionPreupload';
+import { rememberRobustExtents } from '../visualization/robustBounds';
 
 interface PendingRequest {
   resolve: (result: DepthConversionResult) => void;
@@ -310,6 +311,9 @@ export class DepthWorkerClient {
         resolve: result => {
           this.primedCacheKeys.add(cacheKey);
           sink?.finish(id, result.vertices);
+          if (result.robustExtents !== undefined) {
+            rememberRobustExtents(result.vertices, result.robustExtents);
+          }
           resolve(result);
         },
         reject: error => {

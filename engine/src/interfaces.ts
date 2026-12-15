@@ -215,6 +215,8 @@ export interface DepthConversionResult {
    */
   /** Bounds of `vertices`, computed where they were produced (the worker). */
   positionBounds?: import('./visualization/positionBounds').PositionBounds;
+  /** `robustPointExtents(vertices)`, also taken in the worker; see robustBounds.ts. */
+  robustExtents?: import('./visualization/robustBounds').RobustExtents | null;
   timings?: {
     decodeMs: number;
     projectMs: number;

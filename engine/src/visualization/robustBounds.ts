@@ -25,48 +25,109 @@ const TRIM = 0.01;
  */
 const MAX_SAMPLES = 50_000;
 
+/** A percentile box as `[minX, minY, minZ, maxX, maxY, maxZ]`. */
+export type RobustExtents = [number, number, number, number, number, number];
+
 /**
  * Percentile bounds of a packed xyz array, or null when there are too few
  * points for trimming to mean anything.
  */
 export function robustPointBounds(positions: Float32Array): THREE.Box3 | null {
+  const extents = precomputed.has(positions)
+    ? precomputed.get(positions)!
+    : robustPointExtents(positions);
+  if (!extents) {
+    return null;
+  }
+  return new THREE.Box3(
+    new THREE.Vector3(extents[0], extents[1], extents[2]),
+    new THREE.Vector3(extents[3], extents[4], extents[5])
+  );
+}
+
+/**
+ * `robustPointBounds` as plain numbers. Depth projections take them from the
+ * samples their bands gather (`gatherRobustSample`): this strided sample
+ * touches a fresh page per point, which on the main thread cost 20-70 ms of an
+ * 8K depth image's first frame.
+ */
+export function robustPointExtents(positions: Float32Array): RobustExtents | null {
   const count = Math.floor(positions.length / 3);
   if (count < 100) {
     return null;
   }
+  return robustExtentsFromSample(
+    gatherRobustSample(positions, count, 0, robustSampleStride(count))
+  );
+}
 
-  const stride = Math.max(1, Math.floor(count / MAX_SAMPLES));
-  const sampleCount = Math.floor((count + stride - 1) / stride);
-  const axes = [
-    new Float32Array(sampleCount),
-    new Float32Array(sampleCount),
-    new Float32Array(sampleCount),
-  ];
+/** Every how many points the sample for `count` points takes one. */
+export function robustSampleStride(count: number): number {
+  return Math.max(1, Math.floor(count / MAX_SAMPLES));
+}
 
+/**
+ * The xyz of the sampled points among `count` packed points that start at
+ * index `at` of the whole cloud: those whose cloud index is a multiple of
+ * `stride`. Parts of a cloud gathered this way and joined in order are the
+ * whole cloud's sample.
+ */
+export function gatherRobustSample(
+  positions: Float32Array,
+  count: number,
+  at: number,
+  stride: number
+): Float32Array {
+  const first = (stride - (at % stride)) % stride;
+  const sample = new Float32Array(first < count ? Math.ceil((count - first) / stride) * 3 : 0);
   let written = 0;
-  for (let index = 0; index < count; index += stride) {
-    axes[0][written] = positions[index * 3];
-    axes[1][written] = positions[index * 3 + 1];
-    axes[2][written] = positions[index * 3 + 2];
-    written++;
+  for (let index = first; index < count; index += stride) {
+    sample[written++] = positions[index * 3];
+    sample[written++] = positions[index * 3 + 1];
+    sample[written++] = positions[index * 3 + 2];
   }
+  return sample;
+}
 
-  const min = new THREE.Vector3();
-  const max = new THREE.Vector3();
-  const components: Array<'x' | 'y' | 'z'> = ['x', 'y', 'z'];
+/** `robustPointExtents` from the cloud's whole sample (`gatherRobustSample`). */
+export function robustExtentsFromSample(sample: Float32Array): RobustExtents | null {
+  const written = Math.floor(sample.length / 3);
+  const extents: RobustExtents = [0, 0, 0, 0, 0, 0];
+  const values = new Float32Array(written);
   for (let axis = 0; axis < 3; axis++) {
-    const values = axes[axis].subarray(0, written);
+    for (let index = 0; index < written; index++) {
+      values[index] = sample[index * 3 + axis];
+    }
     const low = Math.floor(written * TRIM);
     const high = Math.min(written - 1, Math.ceil(written * (1 - TRIM)));
     const [lowValue, highValue] = orderStatistics(values, low, high);
-    min[components[axis]] = lowValue;
-    max[components[axis]] = highValue;
+    extents[axis] = lowValue;
+    extents[axis + 3] = highValue;
   }
 
-  if (!Number.isFinite(min.x) || !Number.isFinite(max.x)) {
+  if (!Number.isFinite(extents[0]) || !Number.isFinite(extents[3])) {
     return null;
   }
-  return new THREE.Box3(min, max);
+  return extents;
+}
+
+/** Extents measured where the positions were made, keyed by the array itself. */
+const precomputed = new WeakMap<Float32Array, RobustExtents | null>();
+
+/**
+ * Hand over `robustPointExtents(positions)` computed elsewhere (a worker), so
+ * `robustPointBounds` does not sample the array again. Whoever later rewrites
+ * the array in place must call `forgetRobustExtents`.
+ */
+export function rememberRobustExtents(
+  positions: Float32Array,
+  extents: RobustExtents | null
+): void {
+  precomputed.set(positions, extents);
+}
+
+export function forgetRobustExtents(positions: Float32Array): void {
+  precomputed.delete(positions);
 }
 
 /**

@@ -22,6 +22,8 @@ export interface PointCloudResult {
   phases?: string;
   /** The cloud's box as `positionBounds` takes it, when the bands measured it. */
   box?: { min: [number, number, number]; max: [number, number, number] };
+  /** The whole cloud's `gatherRobustSample`, when the bands gathered it. */
+  robustSample?: Float32Array;
 }
 
 /**

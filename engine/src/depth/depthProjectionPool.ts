@@ -25,6 +25,7 @@ import {
   type NormalizeDepthWasmParams,
 } from './readers/tiffWasm';
 import { combinePositionBoxes, type PositionBoxPart } from '../visualization/positionBounds';
+import { robustSampleStride } from '../visualization/robustBounds';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { BAND_ROWS_MISSING } from './depthBandProtocol';
 
@@ -53,6 +54,11 @@ export interface DepthBandRequest {
   pixelCoords?: boolean;
   /** Return the band's share of the cloud's box (`positionBoxPart`). */
   measureBox?: boolean;
+  /**
+   * Return the band's part of the cloud's `gatherRobustSample`, taking the
+   * band's points to start at cloud index `at`.
+   */
+  robustSample?: { at: number; stride: number };
   /** Set instead of a projection: decode this run of TIFF strips. */
   strips?: { blob: ArrayBuffer; counts: Uint32Array; firstStrip: number; fields: Float64Array };
   /** Or this run of ZIP16 EXR blocks. */
@@ -71,6 +77,7 @@ export interface DepthBandResponse {
   ok: boolean;
   band?: DepthProjectWasmResult;
   boxPart?: PositionBoxPart;
+  robustSample?: Float32Array;
   range?: BandRange;
   samples?: Float32Array;
   error?: string;
@@ -338,6 +345,28 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   };
 }
 
+/**
+ * The bands' shares of the cloud's `gatherRobustSample`, joined - or undefined
+ * when a band lost pixels, which moves the points after it, so the shares were
+ * gathered at the wrong cloud indices, or when the cloud is too small to trim.
+ */
+function joinRobustSample(
+  parts: { pointCount: number; robustSample?: Float32Array }[],
+  ranges: BandRange[],
+  pointCount: number
+): Float32Array | undefined {
+  if (
+    pointCount < 100 ||
+    parts.some((part, index) => !part.robustSample || part.pointCount !== ranges[index].valid)
+  ) {
+    return undefined;
+  }
+  return concat(
+    parts.map(part => part.robustSample!),
+    length => new Float32Array(length)
+  );
+}
+
 /** The parts joined end to end. Each part is released (see `release`). */
 function concat<T extends Float32Array | Uint8Array | Uint16Array>(
   parts: T[],
@@ -539,6 +568,9 @@ export async function projectDepthInBands(
   // 2. Project. A band's points are at most its valid pixels, so each band
   // is copied in at the sum of the earlier bands' counts as soon as it lands.
   const projectStarted = performance.now();
+  // Each band gathers its share of the camera fit's sample, assuming it keeps
+  // all its valid pixels; the shares are only used when every band did.
+  const robustStride = robustSampleStride(valid);
   // Allocated once the bands are busy (below); no reply is handled before.
   let vertices!: Float32Array;
   let colors!: Uint8Array;
@@ -553,6 +585,7 @@ export async function projectDepthInBands(
       params: { ...params, cy: params.cy - band.rowOffset },
       pixelCoords,
       measureBox: true,
+      robustSample: { at: offsets[index], stride: robustStride },
     }).then(response => {
       const result = response.band;
       if (!response.ok || !result || !response.boxPart) {
@@ -579,6 +612,7 @@ export async function projectDepthInBands(
         rejectedCount: result.rejectedCount,
         nonConvergedCount: result.nonConvergedCount,
         boxPart: response.boxPart,
+        robustSample: response.robustSample,
       };
       if (!onBand?.(valid, at, result.vertices)) {
         release(result.vertices);
@@ -657,6 +691,7 @@ export async function projectDepthInBands(
       parts.map(part => part.boxPart),
       pointCount
     ),
+    robustSample: joinRobustSample(parts, ranges as BandRange[], pointCount),
     phases: '',
   };
   joined.phases =

@@ -28,6 +28,7 @@ import {
   type DepthBandSessionHandle,
 } from './readers/tiffWasm';
 import { positionBoxPart } from '../visualization/positionBounds';
+import { gatherRobustSample } from '../visualization/robustBounds';
 import type { DepthBandRequest, DepthBandResponse } from './depthProjectionPool';
 
 const workerScope: any = self;
@@ -147,6 +148,11 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
     if (request.measureBox) {
       // The band's share of the cloud's bounds, measured here in parallel.
       response.boxPart = positionBoxPart(band.vertices, band.pointCount);
+    }
+    if (request.robustSample) {
+      const { at, stride } = request.robustSample;
+      response.robustSample = gatherRobustSample(band.vertices, band.pointCount, at, stride);
+      transfers.push(response.robustSample.buffer);
     }
     workerScope.postMessage(response, transfers);
   } catch (error) {

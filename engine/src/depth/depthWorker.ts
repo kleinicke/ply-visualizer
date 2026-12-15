@@ -4,6 +4,7 @@ import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { ensureTiffWasmGlueLoaded, initTiffWasm } from './readers/tiffWasm';
 import { adoptWorkerPublicPath } from '../utils/webviewWorker';
 import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
+import { robustExtentsFromSample } from '../visualization/robustBounds';
 
 // This worker starts the projection pool's workers; their chunk URLs must
 // point at the bundle even when this worker runs from a blob.
@@ -60,6 +61,23 @@ interface DepthWorkerFailure {
 }
 
 const converter = new DepthConverter();
+
+let robustExtentsWarm = false;
+
+/**
+ * Run `robustExtentsFromSample` once on made-up points while the projection
+ * bands work and this thread only waits. Its first real call otherwise runs
+ * unoptimized, several times slower, after the bands.
+ */
+function warmRobustExtents(): void {
+  let seed = 1;
+  const sample = new Float32Array(3 * 50_000).map(() => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  });
+  robustExtentsFromSample(sample);
+}
+
 const decodedCache = new Map<string, DecodedDepthImage>();
 const decodedCacheOrder: string[] = [];
 const maxDecodedCacheEntries = 4;
@@ -160,6 +178,10 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
     const decodeMs = performance.now() - decodeStart;
 
     const projectStart = performance.now();
+    if (!robustExtentsWarm) {
+      robustExtentsWarm = true;
+      setTimeout(warmRobustExtents, 0);
+    }
     const result = await converter.projectDecodedDepthImage(
       decoded,
       message.fileName,
@@ -200,6 +222,13 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
     result.positionBounds = box
       ? boundsAroundBox(result.vertices, result.pointCount, box.min, box.max)
       : positionBounds(result.vertices, result.pointCount);
+    // The camera fit's percentile box, from the sample the bands gathered in
+    // parallel; the page would otherwise take it before the first frame.
+    const robustSample = (result as { robustSample?: Float32Array }).robustSample;
+    delete (result as { robustSample?: unknown }).robustSample;
+    if (robustSample) {
+      result.robustExtents = robustExtentsFromSample(robustSample);
+    }
     result.timings.phases = `${result.timings.phases ?? ''} · colour+bounds ${(performance.now() - finishStart).toFixed(0)}`;
 
     const response: DepthWorkerSuccess = {
