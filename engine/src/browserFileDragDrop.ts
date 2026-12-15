@@ -18,9 +18,13 @@ import {
   FileError,
   processFiles,
   convertDepthToUnified,
+  convertToUnifiedFormat,
   SUPPORTED_EXTENSIONS,
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
+import { PlyParser } from './parsers/plyParser';
+import { parsePcdFromBlob } from './parsers/pointcloudWasm';
+import { pcdSpatialData } from './formats/builtinFormats';
 import {
   buildSparseCloud,
   collectColmapModelFiles,
@@ -763,6 +767,28 @@ async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
   return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
 }
 
+/**
+ * From this size a binary PLY or PCD point cloud is decoded straight from the
+ * file. Smaller ones are read whole: the gain is too small to notice.
+ */
+const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;
+
+/**
+ * A binary PLY or PCD point cloud decoded from its file without the page
+ * reading it whole (`PlyParser.parseFile`, `parsePcdFromBlob`); null for one
+ * the decoders take only as bytes.
+ */
+async function decodeCloudFile(file: File): Promise<SpatialData | null> {
+  const log = (message: string) => console.log(`⏱️ ${message}`);
+  if (/\.ply$/i.test(file.name)) {
+    return new PlyParser().parseFile(file, log);
+  }
+  const parsed = await parsePcdFromBlob(file);
+  return parsed
+    ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+    : null;
+}
+
 /** Meshes whose decode does not read their bytes again (see `markConsumable`). */
 const BYTES_CONSUMED_BY_WORKERS = /\.(stl|obj|off|pcd)$/i;
 
@@ -827,6 +853,33 @@ export async function handleBrowserFiles(
     if (unreadLidarFiles.length) {
       files = files.filter(file => !unreadLidarFiles.includes(file));
     }
+    // Large binary PLY and PCD point clouds are decoded straight from the
+    // file for the same reason; any other PLY or PCD is read below.
+    const streamedClouds: SpatialData[] = [];
+    for (const file of files.filter(
+      file =>
+        /\.(ply|pcd)$/i.test(file.name) &&
+        file.size >= STREAMED_CLOUD_BYTES &&
+        !holdsFileBytes(file)
+    )) {
+      try {
+        const data = await decodeCloudFile(file);
+        if (data) {
+          data.fileName = file.name;
+          data.fileSizeInBytes = file.size;
+          if (data.isGaussianSplat) {
+            // Splat mode reads the full file again on demand (see below).
+            data.splatSource = { blob: file };
+          }
+          streamedClouds.push(data);
+          files = files.filter(other => other !== file);
+        }
+      } catch (error) {
+        console.error(`❌ Error loading ${file.name}:`, error);
+        host.showError(`Failed to load ${file.name}: ${errorText(error)}`);
+        files = files.filter(other => other !== file);
+      }
+    }
     // Files read from the user's disk, by name, so splat mode can read one
     // again on demand instead of holding its bytes (see `splatSource`).
     const diskFiles = new Map<string, File | null>();
@@ -862,7 +915,7 @@ export async function handleBrowserFiles(
       }
     }
 
-    const spatialDataArray: SpatialData[] = [];
+    const spatialDataArray: SpatialData[] = [...streamedClouds];
     // Remember starting index to map newly added files
     const baseIndexStart = host.spatialFiles.length;
     // Retain source metadata on each decoded depth file after display

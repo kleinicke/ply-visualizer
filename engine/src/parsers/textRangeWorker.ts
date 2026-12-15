@@ -9,6 +9,12 @@ import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcl
 import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
 import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
+import {
+  allocatePlyOutputs,
+  blobPieceReader,
+  decodeRecordsInto,
+  type RawPlyStream,
+} from './plyRecords';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 import {
@@ -46,7 +52,11 @@ export interface PcdRangeRequest {
   type: 'pcdRange';
   id: number;
   head: Uint8Array;
-  bytes: Uint8Array;
+  /** The range's bytes; or, given `file`, read here from `[bodyStart, bodyEnd)` of it. */
+  bytes?: Uint8Array;
+  file?: Blob;
+  bodyStart?: number;
+  bodyEnd?: number;
   firstRow: number;
   ascii?: boolean;
   /** The whole file in `bytes`, any encoding, as `parse_pcd` reads it. */
@@ -195,7 +205,36 @@ export type PoolRequest =
   | MeshRequest
   | LasEndsRequest
   | LasPlanRequest
-  | LasRangeRequest;
+  | LasRangeRequest
+  | PlyRangeRequest;
+
+/**
+ * Records `[firstRecord, firstRecord + records)` of a binary PLY point cloud,
+ * read here from the user's file and decoded through `PlyVertexStream`, as
+ * the page decodes them (`decodeRecordsInto`).
+ */
+export interface PlyRangeRequest {
+  type: 'plyRange';
+  id: number;
+  /** The header, through `end_header\n`. */
+  head: Uint8Array;
+  file: Blob;
+  firstRecord: number;
+  records: number;
+}
+
+/** A decoded PLY record range (`PlyRangeRequest`). */
+export interface PlyRangePart {
+  decoded: number;
+  positions: Float32Array;
+  colors: Uint8Array | null;
+  normals: Float32Array | null;
+  intensity: Float32Array | null;
+  scalars: Float32Array[];
+  bbox: Float32Array;
+  /** Whether a record had a non-finite position (`first_non_finite`). */
+  nonFinite: boolean;
+}
 
 export interface TextRangeReply {
   id: number;
@@ -219,20 +258,65 @@ export interface TextRangeReply {
   volume?: WasmNrrdVolume;
   stonexDecoded?: StonexDecodeScanResult;
   stonexColoured?: StonexColourScanResult;
+  ply?: PlyRangePart;
 }
 
 const workerScope: any = self;
 /** Bytes handed to the parser per call: keeps wasm memory to one chunk. */
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
-let ready: Promise<unknown> | null = null;
+let ready: Promise<{ memory: WebAssembly.Memory }> | null = null;
 
-function parsePcdRange(message: PcdRangeRequest): void {
+async function decodePlyRange(memory: WebAssembly.Memory, message: PlyRangeRequest) {
+  const stream = wasm.PlyVertexStream.open(message.head) as unknown as RawPlyStream | undefined;
+  if (!stream) {
+    throw new Error('PLY header is not a streamable binary point cloud');
+  }
+  const reader = blobPieceReader(
+    message.file.slice(
+      stream.data_start + message.firstRecord * stream.stride,
+      stream.data_start + (message.firstRecord + message.records) * stream.stride
+    )
+  );
+  try {
+    const out = allocatePlyOutputs(stream, message.records);
+    const decoded = await decodeRecordsInto(
+      memory,
+      stream,
+      out,
+      0,
+      message.records,
+      new Uint8Array(0),
+      reader
+    );
+    const ply: PlyRangePart = {
+      decoded,
+      ...out,
+      bbox: stream.bbox(),
+      nonFinite: stream.first_non_finite > 0,
+    };
+    const transfer = [ply.positions, ply.colors, ply.normals, ply.intensity, ...ply.scalars]
+      .filter((array): array is Float32Array | Uint8Array => !!array)
+      .map(array => array.buffer as ArrayBuffer);
+    workerScope.postMessage({ id: message.id, ok: true, ply } satisfies TextRangeReply, transfer);
+  } finally {
+    void reader.cancel();
+    stream.free?.();
+  }
+}
+
+async function parsePcdRange(message: PcdRangeRequest): Promise<void> {
+  const bytes = message.file
+    ? new Uint8Array(await message.file.slice(message.bodyStart, message.bodyEnd).arrayBuffer())
+    : message.bytes!;
   const r = message.whole
-    ? wasm.parse_pcd(message.bytes)
+    ? wasm.parse_pcd(bytes)
     : message.ascii
-      ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
-      : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+      ? wasm.parse_pcd_ascii_range(message.head, bytes)
+      : wasm.parse_pcd_binary_range(message.head, bytes, message.firstRow);
+  if (message.file) {
+    releaseBytes(bytes);
+  }
   postPart(message.id, r);
 }
 
@@ -388,9 +472,13 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     if (!ready) {
       throw new Error('text range worker was not initialized');
     }
-    await ready;
+    const { memory } = await ready;
+    if (message.type === 'plyRange') {
+      await decodePlyRange(memory, message);
+      return;
+    }
     if (message.type === 'pcdRange') {
-      parsePcdRange(message);
+      await parsePcdRange(message);
       return;
     }
     if (message.type === 'textTable') {
