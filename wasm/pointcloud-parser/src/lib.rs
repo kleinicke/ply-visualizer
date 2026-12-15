@@ -274,12 +274,23 @@ fn is_ws(c: u8) -> bool {
     c == b' ' || c == b'\t' || c == b'\r'
 }
 
+/// Whether a line whose first token starts at `rest` is a comment: `#` or
+/// `//`, as CloudCompare, Open3D and most exporters write them. Its words
+/// are skipped anyway, but a date or version in it (`# 2024-01-05`) would
+/// otherwise read as three coordinates.
+#[inline(always)]
+fn is_comment(rest: &[u8]) -> bool {
+    let rest = rest.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(rest);
+    rest.first() == Some(&b'#') || rest.starts_with(b"//")
+}
+
 /// Parse the numeric columns of the current line into `vals`, advancing `pos`
 /// past the trailing newline. Returns how many numbers were found.
 #[inline]
 fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
     let len = data.len();
     let mut n = 0usize;
+    let mut first = true;
     while *pos < len {
         let c = data[*pos];
         if c == b'\n' {
@@ -289,6 +300,15 @@ fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
         if is_ws(c) {
             *pos += 1;
             continue;
+        }
+        if first {
+            first = false;
+            if is_comment(&data[*pos..]) {
+                while *pos < len && data[*pos] != b'\n' {
+                    *pos += 1;
+                }
+                continue;
+            }
         }
         // A numeric token (fast-float also accepts inf/nan).
         match fast_float::parse_partial::<f64, _>(&data[*pos..]) {
@@ -544,11 +564,18 @@ fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
     let len = line.len();
     let mut n = 0usize;
     let mut i = 0usize;
+    let mut first = true;
     while i < len {
         let c = line[i];
         if is_ws(c) || c == b'\n' {
             i += 1;
             continue;
+        }
+        if first {
+            first = false;
+            if is_comment(&line[i..]) {
+                return 0;
+            }
         }
         match fast_float::parse_partial::<f64, _>(&line[i..]) {
             Ok((v, consumed)) if consumed > 0 => {
@@ -578,6 +605,9 @@ pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
     let head = &data[..data.len().min(64 * 1024)];
     let mut vals = [0f64; 16];
     for line in head.split(|&b| b == b'\n').take(64) {
+        if is_comment(line.trim_ascii_start()) {
+            continue;
+        }
         for sep in [b',', b';'] {
             let numeric = line
                 .split(|&b| b == sep)
@@ -2230,6 +2260,31 @@ mod tests {
 
     /// The layouts the TypeScript PTS parser used to detect, kept here because
     /// this crate is now the only implementation of them.
+    #[test]
+    fn comment_lines_never_become_points() {
+        // Words in a comment were skipped, but a date in it read as x y z.
+        let text: &[u8] =
+            b"\xEF\xBB\xBF# exported 2024-01-05 by tool 1 2 3\r\n// x y z 7 8 9\n  # 4 5 6\n1 2 3\n4\t5\t6 # trailing 7 8\n";
+        let mut cloud = parse_xyz(text, "xyz", "auto");
+        assert_eq!(cloud.take_positions(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut pts = parse_pts(text);
+        assert_eq!(pts.take_positions(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut stream = StreamParser::new("xyz", "auto");
+        for chunk in text.chunks(7) {
+            stream.push(chunk);
+        }
+        assert_eq!(
+            stream.finish().take_positions(),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        );
+        // Delimited files: a comment with commas is not the first data row.
+        let mut delimited = parse_xyz(b"# 1,2,3 is a date\n1;2;3\n4,5;6;7\n", "xyz", "auto");
+        assert_eq!(
+            delimited.take_positions(),
+            vec![1.0, 2.0, 3.0, 4.5, 6.0, 7.0]
+        );
+    }
+
     #[test]
     fn pts_detects_its_column_layouts() {
         let plain = parse_pts(b"0 0 0\n1 2 3\n");
