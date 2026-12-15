@@ -213,6 +213,7 @@ import {
   setParallelPcdParser,
   setParallelRowParser,
   setWholePcdDecoder,
+  setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
 import { markConsumable } from './utils/consumableBytes';
@@ -226,6 +227,7 @@ import {
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
   decodePcdOnWorker,
+  decodeTextTableOnWorker,
   parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
@@ -248,6 +250,7 @@ setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setWholePcdDecoder(decodePcdOnWorker);
+setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
@@ -4649,6 +4652,8 @@ export class PointCloudVisualizer {
   parsePcdAsciiSlices,
   decodePcdOnWorker,
   usePcdWhole: setWholePcdDecoder,
+  decodeTextTableOnWorker,
+  useTextTable: setTextTableDecoder,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,
