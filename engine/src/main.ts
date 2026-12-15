@@ -3675,6 +3675,11 @@ export class PointCloudVisualizer {
         disposeObjects([entry.pose?.object, entry.pose?.labelsGroup, entry.camera?.object]);
       }
     }
+    // three.js keeps the last drawn geometry's attributes in its current
+    // binding state until another geometry is drawn. After removing the last
+    // file nothing else is, so that cache pinned the removed arrays (320 MB
+    // for a 4M-triangle STL). Resetting the state drops the reference.
+    this.webglRenderer?.resetState();
 
     // Optional WebGPU caches must release removed files even if no further
     // pick or visibility render occurs (including removal of the last file).
