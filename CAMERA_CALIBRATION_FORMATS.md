@@ -299,6 +299,9 @@ timestamp_rgb rgb_filename timestamp_depth depth_filename
 1305031102.175304 rgb/1305031102.175304.png 1305031102.160407 depth/1305031102.160407.png
 ```
 
+TUM depth PNGs store 5000 steps per metre: set **PNG stored steps per metre** to
+5000 (the default 1000 is for millimetre PNGs).
+
 ## Parameter Definitions
 
 ### Common Intrinsic Parameters

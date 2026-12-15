@@ -479,7 +479,8 @@ suite('PngReader', () => {
       try {
         const result = await reader.read(buffer);
 
-        assert.strictEqual(result.meta.scale, 500);
+        // The decoder divides by pngScaleFactor; the metadata must not scale again.
+        assert.strictEqual(result.meta.scale, 1);
         assert.strictEqual(result.meta.invalidValue, 0);
       } finally {
         (global as any).Image = originalImage;
