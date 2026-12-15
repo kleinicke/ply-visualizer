@@ -230,6 +230,22 @@ class LasRangeResult {
         return ret >>> 0;
     }
     /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     * @returns {string}
+     */
+    get extra_field_names_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.lasrangeresult_extra_field_names_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @returns {number}
      */
     get max_color() {
@@ -264,6 +280,17 @@ class LasRangeResult {
         const ret = wasm.lasrangeresult_take_colors_low(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    take_extra_field(index) {
+        const ret = wasm.lasrangeresult_take_extra_field(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -445,6 +472,22 @@ class LidarScanResult {
         return v1;
     }
     /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     * @returns {string}
+     */
+    get extra_field_names_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.lidarscanresult_extra_field_names_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @returns {boolean}
      */
     get has_colors() {
@@ -520,6 +563,17 @@ class LidarScanResult {
      */
     take_column_index() {
         const ret = wasm.lidarscanresult_take_column_index(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    take_extra_field(index) {
+        const ret = wasm.lidarscanresult_take_extra_field(this.__wbg_ptr, index);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;

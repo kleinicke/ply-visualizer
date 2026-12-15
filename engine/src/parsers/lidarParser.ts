@@ -4,6 +4,7 @@ import initWasm, {
 } from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { E57EmbeddedImage, SpatialData } from '../interfaces';
 import { compactScalarFields } from '../utils/scalarFields';
+import { takeExtraFields } from './lasAssembly';
 
 let initPromise: Promise<unknown> | null = null;
 let worker: Worker | null = null;
@@ -129,6 +130,9 @@ function marshalScan(scan: any, fallbackName: string): SpatialData {
     if (value) {
       scalarFields[name] = value;
     }
+  }
+  for (const [name, values] of takeExtraFields(scan)) {
+    scalarFields[name] = values;
   }
   const hasColors = scan.has_colors;
   const metadata = JSON.parse(scan.metadata_json || '{}') as Record<string, unknown>;

@@ -8,7 +8,7 @@ import path from 'path';
  * The split must be invisible: every array, the metadata, the origin and the
  * bounds equal to the one-worker `parse_las` of the same bytes. The LAZ
  * fixture holds three compressed chunks with 16-bit colours and GPS times;
- * the LAS file is written in the page.
+ * the LAS file is written in the page, with two Extra Bytes dimensions.
  */
 
 const chunksLaz = readFileSync(path.resolve('test/fixtures/lidar/chunks.laz'));
@@ -29,17 +29,39 @@ for (const kind of ['laz', 'las'] as const) {
         if (kind === 'laz') {
           bytes = Uint8Array.from(laz);
         } else {
-          // LAS 1.2, point format 3 (GPS time and RGB), 60,000 records.
+          // LAS 1.2, point format 3 (GPS time and RGB), 60,000 records,
+          // each followed by an f32 "height" and a u16 "amp" (scale 0.5,
+          // no-data 65535) that an Extra Bytes VLR describes.
           const n = 60_000;
           const headerSize = 227;
-          const recordLength = 34;
-          bytes = new Uint8Array(headerSize + n * recordLength);
+          const vlrSize = 54 + 2 * 192;
+          const pointOffset = headerSize + vlrSize;
+          const recordLength = 34 + 6;
+          bytes = new Uint8Array(pointOffset + n * recordLength);
           const view = new DataView(bytes.buffer);
           bytes.set([76, 65, 83, 70], 0); // LASF
           view.setUint8(24, 1);
           view.setUint8(25, 2);
           view.setUint16(94, headerSize, true);
-          view.setUint32(96, headerSize, true);
+          view.setUint32(96, pointOffset, true);
+          view.setUint32(100, 1, true);
+          const text = (at: number, value: string) =>
+            bytes.set(
+              Array.from(value, c => c.charCodeAt(0)),
+              at
+            );
+          text(headerSize + 2, 'LASF_Spec');
+          view.setUint16(headerSize + 18, 4, true);
+          view.setUint16(headerSize + 20, 2 * 192, true);
+          const height = headerSize + 54;
+          view.setUint8(height + 2, 9);
+          text(height + 4, 'height');
+          const amp = height + 192;
+          view.setUint8(amp + 2, 3);
+          view.setUint8(amp + 3, 1 | 8);
+          text(amp + 4, 'amp');
+          view.setBigUint64(amp + 40, 65535n, true);
+          view.setFloat64(amp + 112, 0.5, true);
           view.setUint8(104, 3);
           view.setUint16(105, recordLength, true);
           view.setUint32(107, n, true);
@@ -50,7 +72,7 @@ for (const kind of ['laz', 'las'] as const) {
           const lo = [Infinity, Infinity, Infinity];
           const hi = [-Infinity, -Infinity, -Infinity];
           for (let i = 0; i < n; i++) {
-            const o = headerSize + i * recordLength;
+            const o = pointOffset + i * recordLength;
             const xyz = [(i % 300) * 25 - 3000, Math.floor(i / 300) * 25, (i % 977) - 400];
             xyz.forEach((v, axis) => {
               view.setInt32(o + axis * 4, v, true);
@@ -69,6 +91,8 @@ for (const kind of ['laz', 'las'] as const) {
             view.setUint16(o + 28, i % 256, true);
             view.setUint16(o + 30, (i * 3) % 256, true);
             view.setUint16(o + 32, 255 - (i % 256), true);
+            view.setFloat32(o + 34, i * 0.25 - 7, true);
+            view.setUint16(o + 38, i % 9 === 0 ? 65535 : i % 1000, true);
           }
           [hi[0], lo[0], hi[1], lo[1], hi[2], lo[2]].forEach((v, i) =>
             view.setFloat64(179 + i * 8, v, true)
@@ -120,6 +144,10 @@ for (const kind of ['laz', 'las'] as const) {
                 )
               : !same(split[key], fromFile[key])
           ),
+          extra:
+            kind === 'las'
+              ? [split.scalarFields.height[5], split.scalarFields.amp[5], split.scalarFields.amp[9]]
+              : null,
           scalarTypes: Object.fromEntries(
             scalarNames.map(name => [name, split.scalarFields[name].constructor.name])
           ),
@@ -135,6 +163,8 @@ for (const kind of ['laz', 'las'] as const) {
     expect(result.scalarDiffering).toEqual([]);
     expect(result.colorEncoding).toBe(kind === 'laz' ? '16-bit' : '8-bit-in-16-bit');
     expect(result.fileDiffering).toEqual([]);
+    // Extra Bytes: the stored value scaled, and NaN for the no-data value.
+    expect(result.extra).toEqual(kind === 'las' ? [-5.75, 2.5, NaN] : null);
     // Attributes arrive at the narrowest type that holds them exactly, which
     // is what the viewer stores; intensity stays float for the intensity modes.
     expect(result.scalarTypes).toMatchObject({

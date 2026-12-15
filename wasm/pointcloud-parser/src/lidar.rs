@@ -140,10 +140,26 @@ pub struct LidarScanResult {
     source_origin: [f64; 3],
     min: [f32; 3],
     max: [f32; 3],
+    /// The LAS Extra Bytes dimensions, by name, beside their values.
+    extra_names: Vec<String>,
+    extra_values: Vec<Vec<f32>>,
 }
 
 #[wasm_bindgen]
 impl LidarScanResult {
+    /// The names of the file's Extra Bytes dimensions, as a JSON array.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn extra_field_names_json(&self) -> String {
+        serde_json::to_string(&self.extra_names).unwrap_or_else(|_| "[]".into())
+    }
+    /// The values of Extra Bytes dimension `index`; empty once taken.
+    pub fn take_extra_field(&mut self, index: usize) -> Vec<f32> {
+        self.extra_values
+            .get_mut(index)
+            .map(mem::take)
+            .unwrap_or_default()
+    }
     #[wasm_bindgen(getter)]
     pub fn name(&self) -> String {
         self.name.clone()
@@ -442,7 +458,8 @@ fn las_origin(header: &las::Header) -> [f64; 3] {
 /// temporary/final RGB storage, per point.
 fn las_bytes_per_point(header: &las::Header) -> u64 {
     let format = header.point_format();
-    40 + if format.has_gps_time { 4 } else { 0 } + if format.has_color { 9 } else { 0 }
+    let extra = las_extra_fields(header).len() as u64 * 4;
+    40 + if format.has_gps_time { 4 } else { 0 } + if format.has_color { 9 } else { 0 } + extra
 }
 
 /// How GPS times are made relative. A whole-file parse takes the first finite
@@ -485,6 +502,149 @@ struct LasPoints {
     point_source_id: Vec<u16>,
     min: [f32; 3],
     max: [f32; 3],
+    /// The Extra Bytes dimensions this decode reads, and their values.
+    extra: Vec<ExtraField>,
+    extra_values: Vec<Vec<f32>>,
+}
+
+/// One dimension the LAS Extra Bytes VLR (`LASF_Spec`, record 4) describes:
+/// where it lies in a point record and how its stored value becomes the one
+/// it means.
+#[derive(Clone, Debug, PartialEq)]
+struct ExtraField {
+    name: String,
+    /// Byte offset in the point record.
+    at: usize,
+    /// The descriptor's data type, 1-10: u8 i8 u16 i16 u32 i32 u64 i64 f32 f64.
+    kind: u8,
+    scale: f64,
+    offset: f64,
+    /// The stored value that means "no data", compared before scaling.
+    no_data: Option<f64>,
+}
+
+/// At most this many Extra Bytes dimensions become scalar fields; each costs
+/// four bytes a point.
+const MAX_EXTRA_FIELDS: usize = 32;
+
+/// The size in bytes of an Extra Bytes data type, 1-10.
+fn extra_type_size(kind: u8) -> Option<usize> {
+    [1, 1, 2, 2, 4, 4, 8, 8, 4, 8]
+        .get(usize::from(kind).wrapping_sub(1))
+        .copied()
+}
+
+/// The Extra Bytes dimensions of a LAS 1.4 (or later 1.x) file, in record
+/// order. Dimensions of the deprecated array types (11-30) and undocumented
+/// bytes (type 0) are stepped over; an unknown type ends the list, since its
+/// size, and so every later offset, is unknown.
+fn las_extra_fields(header: &las::Header) -> Vec<ExtraField> {
+    let format = header.point_format();
+    let record_len = usize::from(format.len());
+    let Some(mut at) = record_len.checked_sub(usize::from(format.extra_bytes)) else {
+        return Vec::new();
+    };
+    let Some(vlr) = header
+        .vlrs()
+        .iter()
+        .chain(header.evlrs())
+        .find(|vlr| vlr.user_id == "LASF_Spec" && vlr.record_id == 4)
+    else {
+        return Vec::new();
+    };
+    let f64_at = |d: &[u8], i: usize| {
+        let mut raw = [0u8; 8];
+        raw.copy_from_slice(&d[i..i + 8]);
+        raw
+    };
+    let mut fields: Vec<ExtraField> = Vec::new();
+    for d in vlr.data.chunks_exact(192) {
+        let (kind, options) = (d[2], d[3]);
+        let size = match kind {
+            0 => usize::from(options),
+            1..=10 => extra_type_size(kind).unwrap_or(0),
+            11..=30 => {
+                let base = extra_type_size((kind - 11) % 10 + 1).unwrap_or(0);
+                base * usize::from((kind - 11) / 10 + 2)
+            }
+            _ => break,
+        };
+        if at + size > record_len {
+            break;
+        }
+        if (1..=10).contains(&kind) && fields.len() < MAX_EXTRA_FIELDS {
+            let end = d[4..36].iter().position(|b| *b == 0).unwrap_or(32);
+            let mut name = String::from_utf8_lossy(&d[4..4 + end]).trim().to_owned();
+            if name.is_empty() {
+                name = format!("extra {}", fields.len() + 1);
+            }
+            let base = name.clone();
+            let mut copy = 2;
+            while fields.iter().any(|field| field.name == name) {
+                name = format!("{base} {copy}");
+                copy += 1;
+            }
+            let raw = f64_at(d, 40);
+            let no_data = (options & 1 != 0).then(|| match kind {
+                1 | 3 | 5 | 7 => u64::from_le_bytes(raw) as f64,
+                2 | 4 | 6 | 8 => i64::from_le_bytes(raw) as f64,
+                _ => f64::from_le_bytes(raw),
+            });
+            let scale = f64::from_le_bytes(f64_at(d, 112));
+            let offset = f64::from_le_bytes(f64_at(d, 136));
+            fields.push(ExtraField {
+                name,
+                at,
+                kind,
+                scale: if options & 8 != 0 && scale.is_finite() && scale != 0.0 {
+                    scale
+                } else {
+                    1.0
+                },
+                offset: if options & 16 != 0 && offset.is_finite() {
+                    offset
+                } else {
+                    0.0
+                },
+                no_data,
+            });
+        }
+        at += size;
+    }
+    fields
+}
+
+impl ExtraField {
+    /// The stored value of this dimension in one record, widened exactly
+    /// except for 64-bit integers beyond 2^53.
+    #[inline]
+    fn stored(&self, record: &[u8]) -> f64 {
+        let b = &record[self.at..];
+        match self.kind {
+            1 => f64::from(b[0]),
+            2 => f64::from(b[0] as i8),
+            3 => f64::from(u16::from_le_bytes([b[0], b[1]])),
+            4 => f64::from(i16::from_le_bytes([b[0], b[1]])),
+            5 => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            6 => f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            7 => u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f64,
+            8 => i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f64,
+            9 => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            _ => f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+        }
+    }
+
+    /// The value the dimension means: NaN for its no-data value, otherwise
+    /// the stored value scaled and offset, as laspy reports it.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn value(&self, record: &[u8]) -> f32 {
+        let stored = self.stored(record);
+        if self.no_data == Some(stored) {
+            return f32::NAN;
+        }
+        (stored * self.scale + self.offset) as f32
+    }
 }
 
 /// Little-endian fields of one point record. The record length is checked
@@ -506,6 +666,7 @@ impl LasPoints {
     fn new(header: &las::Header, origin: [f64; 3], gps: GpsOffset, count: usize) -> Self {
         let has_colors = header.point_format().has_color;
         let has_gps = header.point_format().has_gps_time;
+        let extra = las_extra_fields(header);
         LasPoints {
             origin,
             has_colors,
@@ -538,6 +699,8 @@ impl LasPoints {
             point_source_id: Vec::with_capacity(count),
             min: [f32::INFINITY; 3],
             max: [f32::NEG_INFINITY; 3],
+            extra_values: extra.iter().map(|_| Vec::with_capacity(count)).collect(),
+            extra,
         }
     }
 
@@ -663,6 +826,23 @@ impl LasPoints {
                 self.colors_low
                     .extend_from_slice(&rgb.map(|value| value.min(255) as u8));
             }
+        }
+        // Extra Bytes lie past the standard fields; the header's record length
+        // bounds them, and a block with shorter records reads none.
+        for (field, values) in self.extra.iter().zip(&mut self.extra_values) {
+            let size = extra_type_size(field.kind).unwrap_or(0);
+            if field.at + size > record_len {
+                return Err(format!(
+                    "LAS point records are {record_len} bytes, too short for extra dimension {}",
+                    field.name
+                ));
+            }
+            values.extend(
+                block
+                    .raw_bytes()
+                    .chunks_exact(record_len)
+                    .map(|record| field.value(record)),
+            );
         }
         self.min = min;
         self.max = max;
@@ -812,6 +992,12 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
         source_origin: origin,
         min: points.min,
         max: points.max,
+        extra_names: points
+            .extra
+            .iter()
+            .map(|field| field.name.clone())
+            .collect(),
+        extra_values: points.extra_values,
     };
     Ok(LidarCollectionResult {
         scans: vec![Some(result)],
@@ -1039,6 +1225,8 @@ fn decode_e57_scan<T: std::io::Read + std::io::Seek>(
         source_origin: origin,
         min,
         max,
+        extra_names: Vec::new(),
+        extra_values: Vec::new(),
     })
 }
 
@@ -2598,6 +2786,21 @@ impl LasRangeResult {
     pub fn take_point_source_id(&mut self) -> Vec<u16> {
         mem::take(&mut self.points.point_source_id)
     }
+    /// The names of the file's Extra Bytes dimensions, as a JSON array.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn extra_field_names_json(&self) -> String {
+        let names: Vec<&str> = self.points.extra.iter().map(|f| f.name.as_str()).collect();
+        serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())
+    }
+    /// The values of Extra Bytes dimension `index`; empty once taken.
+    pub fn take_extra_field(&mut self, index: usize) -> Vec<f32> {
+        self.points
+            .extra_values
+            .get_mut(index)
+            .map(mem::take)
+            .unwrap_or_default()
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -2969,6 +3172,168 @@ mod range_tests {
             want_colors.iter().filter(|v| **v > 255).count(),
             "{label}"
         );
+    }
+
+    fn extra_descriptor(
+        kind: u8,
+        options: u8,
+        name: &str,
+        no_data: u64,
+        scale: f64,
+        offset: f64,
+    ) -> Vec<u8> {
+        let mut d = vec![0u8; 192];
+        d[2] = kind;
+        d[3] = options;
+        d[4..4 + name.len()].copy_from_slice(name.as_bytes());
+        d[40..48].copy_from_slice(&no_data.to_le_bytes());
+        d[112..120].copy_from_slice(&scale.to_le_bytes());
+        d[136..144].copy_from_slice(&offset.to_le_bytes());
+        d
+    }
+
+    /// A u16 with a no-data value, scale and offset; three undocumented bytes;
+    /// an f32, an i8 and an f64; a deprecated two-u16 array; a u8.
+    fn extra_bytes_fixture(compressed: bool, points: u32) -> Vec<u8> {
+        let mut builder = Builder::from((1, 4));
+        builder.point_format = las::point::Format::new(6).unwrap();
+        builder.point_format.is_compressed = compressed;
+        builder.point_format.extra_bytes = 23;
+        let data = [
+            extra_descriptor(3, 1 | 8 | 16, "range", 65_535, 0.01, 5.0),
+            extra_descriptor(0, 3, "", 0, 0.0, 0.0),
+            extra_descriptor(9, 0, "height", 0, 0.0, 0.0),
+            extra_descriptor(2, 0, "flag", 0, 0.0, 0.0),
+            extra_descriptor(10, 0, "time", 0, 0.0, 0.0),
+            extra_descriptor(13, 0, "pair", 0, 0.0, 0.0),
+            extra_descriptor(1, 0, "after", 0, 0.0, 0.0),
+        ]
+        .concat();
+        builder.vlrs.push(las::Vlr {
+            user_id: "LASF_Spec".into(),
+            record_id: 4,
+            description: "extra bytes".into(),
+            data,
+        });
+        let header = builder.into_header().unwrap();
+        let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
+        for i in 0..points {
+            let range: u16 = if i % 10 == 0 {
+                65_535
+            } else {
+                (i * 7 % 60_000) as u16
+            };
+            let mut extra = Vec::new();
+            extra.extend_from_slice(&range.to_le_bytes());
+            extra.extend_from_slice(&[9, 9, 9]);
+            extra.extend_from_slice(&(i as f32 * 0.5 - 3.0).to_le_bytes());
+            extra.extend_from_slice(&((i % 5) as i8 - 2).to_le_bytes());
+            extra.extend_from_slice(&(1.0e9 + f64::from(i)).to_le_bytes());
+            extra.extend_from_slice(&[1, 2, 3, 4]);
+            extra.push((i % 200) as u8);
+            writer
+                .write_point(Point {
+                    x: f64::from(i),
+                    gps_time: Some(f64::from(i)),
+                    extra_bytes: extra,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        writer.close().unwrap();
+        writer.into_inner().unwrap().into_inner()
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn extra_bytes_dimensions_decode_whole_and_by_range() {
+        for compressed in [false, true] {
+            let points = 120_000u32;
+            let data = extra_bytes_fixture(compressed, points);
+            let mut whole = parse_las(data.clone(), "extra.las").unwrap();
+            let scan = whole.scans[0].as_mut().unwrap();
+            let names: Vec<String> = serde_json::from_str(&scan.extra_field_names_json()).unwrap();
+            assert_eq!(names, ["range", "height", "flag", "time", "after"]);
+            let fields: Vec<Vec<f32>> =
+                (0..names.len()).map(|i| scan.take_extra_field(i)).collect();
+            for i in [0u32, 1, 2, 9, 10, 77, points - 1] {
+                let n = i as usize;
+                if i % 10 == 0 {
+                    assert!(fields[0][n].is_nan(), "point {i} has no range");
+                } else {
+                    let want = (f64::from(i * 7 % 60_000) * 0.01 + 5.0) as f32;
+                    assert_eq!(fields[0][n], want, "range {i}");
+                }
+                assert_eq!(fields[1][n], i as f32 * 0.5 - 3.0);
+                assert_eq!(fields[2][n], f32::from((i % 5) as i8 - 2));
+                assert_eq!(fields[3][n], (1.0e9 + f64::from(i)) as f32);
+                assert_eq!(fields[4][n], (i % 200) as f32);
+            }
+            // The ranges of the extension host and the page give the same values.
+            let plan: Plan =
+                serde_json::from_str(&las_range_plan_inner(&data, 5).unwrap()).unwrap();
+            let gps_offset = las_header_and_gps_offset(&data, &las_layout(&data).unwrap())
+                .unwrap()
+                .1;
+            let mut joined: Vec<Vec<f32>> = vec![Vec::new(); names.len()];
+            for range in &plan.ranges {
+                let job = LasRangeJob {
+                    file_len: data.len() as u64,
+                    tail_start: plan.tail_start,
+                    body_start: range.byte_start,
+                    first: range.first,
+                    count: range.count,
+                    gps_offset,
+                };
+                let mut part = parse_las_range_inner(
+                    slice(&data, 0, plan.head_end),
+                    slice(&data, plan.tail_start, data.len() as u64),
+                    slice(&data, range.byte_start, range.byte_end),
+                    &job,
+                )
+                .unwrap();
+                let part_names: Vec<String> =
+                    serde_json::from_str(&part.extra_field_names_json()).unwrap();
+                assert_eq!(part_names, names);
+                for (index, column) in joined.iter_mut().enumerate() {
+                    column.extend(part.take_extra_field(index));
+                }
+            }
+            for (got, want) in joined.iter().zip(&fields) {
+                let got: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+                let want: Vec<u32> = want.iter().map(|v| v.to_bits()).collect();
+                assert_eq!(got, want, "compressed {compressed}");
+            }
+        }
+    }
+
+    /// A descriptor list that runs past the records, or names an unknown type,
+    /// stops there instead of reading past the record.
+    #[test]
+    fn extra_bytes_descriptors_stay_inside_the_record() {
+        let mut builder = Builder::from((1, 4));
+        builder.point_format = las::point::Format::new(0).unwrap();
+        builder.point_format.extra_bytes = 4;
+        builder.vlrs.push(las::Vlr {
+            user_id: "LASF_Spec".into(),
+            record_id: 4,
+            description: String::new(),
+            data: [
+                extra_descriptor(5, 0, "fits", 0, 0.0, 0.0),
+                extra_descriptor(1, 0, "beyond", 0, 0.0, 0.0),
+            ]
+            .concat(),
+        });
+        let header = builder.clone().into_header().unwrap();
+        let fields = las_extra_fields(&header);
+        assert_eq!(fields.len(), 1);
+        assert_eq!((fields[0].name.as_str(), fields[0].at), ("fits", 20));
+        builder.vlrs[0].data = [
+            extra_descriptor(31, 0, "unknown", 0, 0.0, 0.0),
+            extra_descriptor(1, 0, "after", 0, 0.0, 0.0),
+        ]
+        .concat();
+        assert!(las_extra_fields(&builder.into_header().unwrap()).is_empty());
     }
 
     /// Classes are reported as stored, as laspy and PDAL do: 28 in the legacy

@@ -69,6 +69,10 @@ export class LasRangeResult {
      * range alone settles that the file's colours are 16-bit.
      */
     take_colors_low(): Uint8Array;
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     */
+    take_extra_field(index: number): Float32Array;
     take_gps_time(): Float32Array;
     take_intensity(): Uint16Array;
     take_number_of_returns(): Uint8Array;
@@ -78,6 +82,10 @@ export class LasRangeResult {
     take_scan_angle(): Float32Array;
     take_user_data(): Uint8Array;
     readonly color_channels_above_byte: number;
+    /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     */
+    readonly extra_field_names_json: string;
     readonly max_color: number;
 }
 
@@ -105,6 +113,10 @@ export class LidarScanResult {
     take_classification(): Float32Array;
     take_colors(): Uint8Array;
     take_column_index(): Float32Array;
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     */
+    take_extra_field(index: number): Float32Array;
     take_gps_time(): Float32Array;
     take_intensity(): Float32Array;
     take_number_of_returns(): Float32Array;
@@ -114,6 +126,10 @@ export class LidarScanResult {
     take_row_index(): Float32Array;
     take_scan_angle(): Float32Array;
     take_user_data(): Float32Array;
+    /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     */
+    readonly extra_field_names_json: string;
     readonly has_colors: boolean;
     readonly metadata_json: string;
     readonly name: string;
@@ -1461,10 +1477,12 @@ export interface InitOutput {
     readonly las_range_plan_from_ends: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly lasrangeresult_bounds: (a: number) => [number, number];
     readonly lasrangeresult_color_channels_above_byte: (a: number) => number;
+    readonly lasrangeresult_extra_field_names_json: (a: number) => [number, number];
     readonly lasrangeresult_max_color: (a: number) => number;
     readonly lasrangeresult_take_classification: (a: number) => [number, number];
     readonly lasrangeresult_take_colors_high: (a: number) => [number, number];
     readonly lasrangeresult_take_colors_low: (a: number) => [number, number];
+    readonly lasrangeresult_take_extra_field: (a: number, b: number) => [number, number];
     readonly lasrangeresult_take_gps_time: (a: number) => [number, number];
     readonly lasrangeresult_take_intensity: (a: number) => [number, number];
     readonly lasrangeresult_take_number_of_returns: (a: number) => [number, number];
@@ -1479,6 +1497,7 @@ export interface InitOutput {
     readonly lidarcollectionresult_take_image: (a: number, b: number) => [number, number, number];
     readonly lidarcollectionresult_take_scan: (a: number, b: number) => [number, number, number];
     readonly lidarscanresult_bbox: (a: number) => [number, number];
+    readonly lidarscanresult_extra_field_names_json: (a: number) => [number, number];
     readonly lidarscanresult_has_colors: (a: number) => number;
     readonly lidarscanresult_metadata_json: (a: number) => [number, number];
     readonly lidarscanresult_name: (a: number) => [number, number];
@@ -1487,6 +1506,7 @@ export interface InitOutput {
     readonly lidarscanresult_take_classification: (a: number) => [number, number];
     readonly lidarscanresult_take_colors: (a: number) => [number, number];
     readonly lidarscanresult_take_column_index: (a: number) => [number, number];
+    readonly lidarscanresult_take_extra_field: (a: number, b: number) => [number, number];
     readonly lidarscanresult_take_gps_time: (a: number) => [number, number];
     readonly lidarscanresult_take_intensity: (a: number) => [number, number];
     readonly lidarscanresult_take_number_of_returns: (a: number) => [number, number];
