@@ -54,14 +54,16 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
 
     const spatialData = host.spatialFiles[fileIndex];
     host.showStatus(`Generating PLY file for ${spatialData.fileName}...`);
+    const writer = await loadPlyTextWriter();
+    // Files may have been removed while the writer loaded: resolve the index again.
+    fileIndex = host.spatialFiles.indexOf(spatialData);
+    if (fileIndex < 0) {
+      host.showStatus(`${spatialData.fileName} was closed before it could be saved.`);
+      return;
+    }
 
     // Generate PLY file content with current state (including transformations and colors)
-    const plyContent = generatePlyFileContent(
-      host,
-      spatialData,
-      fileIndex,
-      await loadPlyTextWriter()
-    );
+    const plyContent = generatePlyFileContent(host, spatialData, fileIndex, writer);
 
     // Use VS Code save dialog instead of automatic download
     const defaultFileName = spatialData.fileName || `pointcloud_${fileIndex + 1}.ply`;
