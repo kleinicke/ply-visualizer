@@ -2127,7 +2127,8 @@ export class PointCloudVisualizer {
 
     this.lifetime.listen(document, 'dblclick', e => {
       const slider = e.target;
-      if (!(slider instanceof HTMLInputElement) || slider.type !== 'range') {
+      // A slider with a computed default resets itself and prevents this.
+      if (!(slider instanceof HTMLInputElement) || slider.type !== 'range' || e.defaultPrevented) {
         return;
       }
 
