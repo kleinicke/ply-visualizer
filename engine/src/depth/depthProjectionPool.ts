@@ -91,6 +91,14 @@ export interface BandProjectionOptions {
    * converts its own rows, and keeps them converted for the next projection.
    */
   normalization?: NormalizeDepthWasmParams;
+  /**
+   * Called with each band's positions once they are in the joined array, at
+   * the point index they start at, out of `capacity` points at most. Returning
+   * true keeps the band's array (it is otherwise released at once): the depth
+   * worker hands it to the page, which uploads it while the rest project
+   * (visualization/positionPreupload.ts).
+   */
+  onBand?(capacity: number, at: number, vertices: Float32Array): boolean;
 }
 
 /**
@@ -428,7 +436,7 @@ export async function projectDepthInBands(
   const rowsPerBand = Math.ceil(height / bandCount);
   const glueUrl = (globalThis as any).__TIFF_WASM_GLUE_URL__;
   const wasmUrl = (globalThis as any).__TIFF_WASM_URL__;
-  const { normalization, pixelCoords = true } = options;
+  const { normalization, pixelCoords = true, onBand } = options;
 
   // Each band goes to the same worker every time, which keeps its rows in
   // wasm after the first projection (`DepthBandSession`): a parameter change
@@ -572,7 +580,9 @@ export async function projectDepthInBands(
         nonConvergedCount: result.nonConvergedCount,
         boxPart: response.boxPart,
       };
-      release(result.vertices);
+      if (!onBand?.(valid, at, result.vertices)) {
+        release(result.vertices);
+      }
       release(result.colors);
       if (result.pixelCoords) {
         release(result.pixelCoords);

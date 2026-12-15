@@ -70,6 +70,7 @@ import {
 import { ColorImageLoader } from './colorImageLoader';
 import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
 import { presentedFrame } from './utils/presentedFrame';
+import { PositionPreupload } from './visualization/positionPreupload';
 import { createRotationMatrix, parseMatrixInput } from './utils/matrix';
 import { messageBytes } from './utils/messageBytes';
 import * as sequencePlayback from './sequencePlayback';
@@ -499,6 +500,7 @@ export class PointCloudVisualizer {
   // Depth converter instance
   private depthConverter: DepthConverter = new DepthConverter();
   private depthWorkerClient: DepthWorkerClient = new DepthWorkerClient(this.depthConverter);
+  private positionPreupload: PositionPreupload | null = null;
 
   get poseGroups(): readonly THREE.Group[] {
     return this.fileEntries.ofKind('pose').map(entry => entry.pose!.object);
@@ -911,6 +913,7 @@ export class PointCloudVisualizer {
     // Not `canvas`: a failed WebGPU start swaps in a fresh element, because a
     // canvas keeps the first graphics context it was given.
     this.setupContextLossHandling(this.renderer.domElement);
+    this.setupPositionPreupload();
 
     // Initial check for formatted welcome message
     this.updateWelcomeMessageVisibility();
@@ -2126,6 +2129,28 @@ export class PointCloudVisualizer {
 
   shouldUseVertexColors(data: SpatialData, colorMode: string): boolean {
     return colorModeUtils.shouldUseVertexColors(data, colorMode);
+  }
+
+  /**
+   * Upload large depth conversions' positions while they project, instead of
+   * in the frame that first shows them (visualization/positionPreupload.ts).
+   */
+  private setupPositionPreupload(): void {
+    if (this.rendererBackend !== 'webgl' || !this.webglRenderer) {
+      return;
+    }
+    const preupload = new PositionPreupload(this.webglRenderer, () => !this.contextLost);
+    this.positionPreupload = preupload;
+    this.depthWorkerClient.positionSink = preupload;
+    this.lifetime.add(() => {
+      this.depthWorkerClient.positionSink = null;
+      this.positionPreupload = null;
+      preupload.dispose();
+    });
+  }
+
+  takePreuploadedPositions(positions: Float32Array): THREE.BufferAttribute | null {
+    return this.positionPreupload?.take(positions) ?? null;
   }
 
   createGeometryFromSpatialData(data: SpatialData, colorMode?: string): THREE.BufferGeometry {

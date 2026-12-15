@@ -22,6 +22,17 @@ interface DepthWorkerRequest {
   tiffWasmUrl?: string;
   tiffWasmModule?: WebAssembly.Module;
   pointcloudWasmModule?: WebAssembly.Module;
+  /** Hand each projected band's positions to the page as it lands (`DepthWorkerBand`). */
+  streamPositions?: boolean;
+}
+
+/**
+ * One band's positions, sent ahead of the result so the page can upload them
+ * while the other bands still project (visualization/positionPreupload.ts).
+ */
+interface DepthWorkerBand {
+  id: number;
+  band: { capacity: number; at: number; vertices: Float32Array };
 }
 
 interface DepthWorkerSuccess {
@@ -154,8 +165,17 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
       message.fileName,
       message.cameraParams,
       undefined,
-      // Source pixels are only read to colour the points from an image.
-      { pixelCoords: !!message.colorImageData }
+      {
+        // Source pixels are only read to colour the points from an image.
+        pixelCoords: !!message.colorImageData,
+        onBand: message.streamPositions
+          ? (capacity, at, vertices) => {
+              const band: DepthWorkerBand = { id: message.id, band: { capacity, at, vertices } };
+              (self as any).postMessage(band, [vertices.buffer]);
+              return true;
+            }
+          : undefined,
+      }
     );
     result.timings = {
       decodeMs,

@@ -9,6 +9,7 @@ import { PngReader } from './readers/PngReader';
 import { TifReader } from './readers/TifReader';
 import { DepthImage, DepthMetadata } from './types';
 import { initTiffWasm } from './readers/tiffWasm';
+import type { BandProjectionOptions } from './depthProjectionPool';
 
 export interface DecodedDepthImage {
   image: DepthImage;
@@ -177,7 +178,7 @@ export class DepthConverter {
     cameraParams: CameraParams,
     signal?: AbortSignal,
     /** Keep each point's source pixel; only a colour image needs them (default true). */
-    options: { pixelCoords?: boolean } = {}
+    options: Pick<BandProjectionOptions, 'pixelCoords' | 'onBand'> = {}
   ): Promise<DepthConversionResult> {
     signal?.throwIfAborted();
     const { image, meta: baseMeta } = decoded;
@@ -289,6 +290,7 @@ export class DepthConverter {
     const result = await projectToPointCloudParallel(image, projectionParams, {
       normalization: normalization?.params,
       pixelCoords: options.pixelCoords,
+      onBand: options.onBand,
     });
     signal?.throwIfAborted();
 
