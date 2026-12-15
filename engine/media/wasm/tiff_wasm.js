@@ -2084,6 +2084,29 @@ let wasm_bindgen = (function(exports) {
         return ret === 0 ? undefined : TiffStripPlan.__wrap(ret);
     }
     exports.tiff_strip_plan = tiff_strip_plan;
+
+    /**
+     * A copy of a JPEG or PNG colour image whose Exif orientation no longer
+     * turns it, or an empty vector when nothing would turn it.
+     *
+     * A colour image pairs with a depth map pixel for pixel, and camera models
+     * (COLMAP, E57) describe the stored pixels, but the browser applies Exif
+     * orientation to JPEG and PNG on every decode path, `createImageBitmap`
+     * with `imageOrientation: 'none'` included. A JPEG keeps its Exif with the
+     * orientation set to 1; a PNG loses its `eXIf` chunk, whose CRC covers the
+     * value.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {Uint8Array}
+     */
+    function without_exif_orientation(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.without_exif_orientation(ptr0, len0);
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v2;
+    }
+    exports.without_exif_orientation = without_exif_orientation;
     function __wbg_get_imports() {
         const import0 = {
             __proto__: null,

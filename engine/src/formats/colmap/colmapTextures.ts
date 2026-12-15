@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { isImageFile, MAX_TEXTURES } from './colmapFiles';
+import { withoutExifOrientation } from '../../depth/readers/tiffWasm';
 
 /**
  * Photographs for COLMAP camera frames.
@@ -41,7 +42,10 @@ async function decodeScaled(data: Uint8Array): Promise<THREE.CanvasTexture | nul
   try {
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);
-    const bitmap = await createImageBitmap(new Blob([copy.buffer]));
+    // As stored, like COLMAP itself, which ignores Exif orientation: the
+    // camera's width, height and intrinsics describe the stored pixels.
+    const upright = await withoutExifOrientation(copy);
+    const bitmap = await createImageBitmap(new Blob([upright as Uint8Array<ArrayBuffer>]));
     const scale = Math.min(1, MAX_TEXTURE_EDGE / Math.max(bitmap.width, bitmap.height));
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));

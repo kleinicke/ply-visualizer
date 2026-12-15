@@ -905,6 +905,21 @@ export async function decodeDepthPfmWasm(bytes: Uint8Array) {
   }
 }
 
+/**
+ * `bytes` as the browser should decode them for a camera or depth pairing:
+ * a JPEG or PNG whose Exif orientation would turn it comes back with that
+ * orientation neutralised (Rust `without_exif_orientation`), anything else
+ * unchanged. Browsers apply Exif orientation on every decode path, but depth
+ * maps and camera models describe the stored pixels.
+ */
+export async function withoutExifOrientation(bytes: Uint8Array): Promise<Uint8Array> {
+  if (!(await initTiffWasm())) {
+    return bytes;
+  }
+  const upright = getWasmBindgen().without_exif_orientation(bytes) as Uint8Array;
+  return upright.length > 0 ? upright : bytes;
+}
+
 /** NetPBM/PAM colour image as 8-bit RGBA (Rust `decode_netpbm_rgba`). */
 export function decodeNetpbmRgbaWasm(bytes: Uint8Array) {
   return decodeColorRgba('decode_netpbm_rgba', bytes);
