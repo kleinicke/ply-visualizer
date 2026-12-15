@@ -12,14 +12,53 @@
 import { isJetBrainsHost } from './ideEnvironment';
 import { streamBinaryPlyOrCollect, type PlyParseResult } from '../parsers/pointcloudWasm';
 
-/** `bytes` is a whole ArrayBuffer: the bridge leaves it for the viewer to reuse. */
-type SourceResult = { name: string; bytes: ArrayBuffer } | { name: string; handled: true };
+/**
+ * `bytes` is a whole ArrayBuffer: the bridge leaves it for the viewer to reuse.
+ * `file` is a File the viewer decodes from directly, as a picked file.
+ */
+type SourceResult =
+  | { name: string; bytes: ArrayBuffer }
+  | { name: string; file: File }
+  | { name: string; handled: true };
+
+/**
+ * Formats the viewer decodes from a File without reading it whole (LAS and LAZ
+ * on decode workers, large PCD, XYZ and PTS clouds in pieces), from this size.
+ * They are kept as a File built from the download, so the page never holds the
+ * whole file: the bridge's File copy of a whole buffer held both.
+ */
+const FILE_DECODED = /\.(las|laz|pcd|xyz|xyzn|xyzrgb|pts)$/i;
+const FILE_DECODED_MIN_BYTES = 16 * 1024 * 1024;
+
+/** A response body as a File, gathered in pieces of a few MiB. */
+async function responseAsFile(response: Response, name: string): Promise<File> {
+  const reader = response.body!.getReader();
+  const parts: Blob[] = [];
+  let pending: Uint8Array<ArrayBuffer>[] = [];
+  let pendingBytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    pending.push(value as Uint8Array<ArrayBuffer>);
+    pendingBytes += value.byteLength;
+    if (pendingBytes >= 8 * 1024 * 1024) {
+      parts.push(new Blob(pending));
+      pending = [];
+      pendingBytes = 0;
+    }
+  }
+  parts.push(new Blob(pending));
+  return new File(parts, name);
+}
 
 let claimed: Promise<{
   name: string;
   size: number;
   parsed?: PlyParseResult;
   bytes?: ArrayBuffer;
+  file?: File;
 }> | null = null;
 
 export function claimJetBrainsSource(): void {
@@ -33,6 +72,13 @@ export function claimJetBrainsSource(): void {
       }
       const name = await filename.text();
       const size = Number(source.headers.get('content-length')) || 0;
+      if (FILE_DECODED.test(name) && size >= FILE_DECODED_MIN_BYTES && source.body) {
+        const file = await responseAsFile(source, name);
+        if (file.size !== size) {
+          throw new Error(`Source ended after ${file.size} of ${size} bytes`);
+        }
+        return { name, size, file };
+      }
       if (!/\.ply$/i.test(name)) {
         return { name, size, bytes: await source.arrayBuffer() };
       }
@@ -52,7 +98,9 @@ export function claimJetBrainsSource(): void {
   const forBridge: Promise<SourceResult> = work.then(result =>
     result.parsed
       ? { name: result.name, handled: true }
-      : { name: result.name, bytes: result.bytes! }
+      : result.file
+        ? { name: result.name, file: result.file }
+        : { name: result.name, bytes: result.bytes! }
   );
   forBridge.catch(() => undefined);
   (window as Window & { jetbrainsSource?: Promise<SourceResult> }).jetbrainsSource = forBridge;

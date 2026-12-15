@@ -38,6 +38,7 @@ mod npy;
 mod obj;
 mod pick;
 mod ply;
+mod ply_export;
 mod registration;
 mod row_ranges;
 mod selection;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ViewerRenderer } from '../rendering/viewerRenderer';
 import { exportWithStatus } from '../hosts/exportFile';
+import { getBackgroundCssColor } from '../sceneBrightness';
 
 declare const acquireVsCodeApi: () => any;
 const isVSCode = typeof acquireVsCodeApi !== 'undefined';
@@ -10,6 +11,8 @@ export interface ViewCaptureHost {
   camera: THREE.PerspectiveCamera;
   controls: { target: THREE.Vector3 };
   vscode: { postMessage(message: any): void };
+  /** Percent grey of the CSS background behind the transparent canvas. */
+  backgroundBrightness?: number;
   performRender(): void;
   showStatus(message: string): void;
 }
@@ -21,10 +24,14 @@ export interface ViewCaptureHost {
  * valid immediately after a render — render synchronously, then read the
  * canvas in the same task. In VS Code the bytes go to the extension host
  * (webviews can't trigger downloads); in the browser a download is triggered.
+ *
+ * The WebGL canvas is transparent and the background the user sees is CSS, so
+ * the frame is composited onto that colour, as film recording does. Otherwise
+ * the PNG has a transparent background that viewers show as white or a checker.
  */
 export function captureScreenshot(host: ViewCaptureHost): void {
   host.performRender();
-  const dataUrl = host.renderer.domElement.toDataURL('image/png');
+  const dataUrl = opaqueFrameDataUrl(host);
 
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\..+/, '');
   const fileName = `pointcloud-${stamp}.png`;
@@ -44,6 +51,23 @@ export function captureScreenshot(host: ViewCaptureHost): void {
   exportWithStatus(fileName, new Blob([bytes], { type: 'image/png' }), message =>
     host.showStatus(message)
   );
+}
+
+function opaqueFrameDataUrl(host: ViewCaptureHost): string {
+  const source = host.renderer.domElement;
+  const output = document.createElement('canvas');
+  output.width = source.width;
+  output.height = source.height;
+  const context = output.getContext('2d');
+  if (!context || host.backgroundBrightness === undefined) {
+    return source.toDataURL('image/png');
+  }
+  context.fillStyle = getBackgroundCssColor({
+    backgroundBrightness: host.backgroundBrightness,
+  } as any);
+  context.fillRect(0, 0, output.width, output.height);
+  context.drawImage(source, 0, 0);
+  return output.toDataURL('image/png');
 }
 
 /**

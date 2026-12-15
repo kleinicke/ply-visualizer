@@ -210,6 +210,14 @@ export function marshalWasmPointCloud(r: RawResult): WasmPointCloudResult {
 
 let loaded: Promise<PointcloudWasm | null> | null = null;
 
+/**
+ * The whole point-cloud module for callers outside the parsers (the PLY
+ * writer), loaded through the same per-host loader, or null without it.
+ */
+export function loadPointcloudModule(): Promise<unknown> {
+  return loadPointcloudWasm();
+}
+
 function loadPointcloudWasm(): Promise<PointcloudWasm | null> {
   if (!loaded) {
     loaded = loadRegistrationWasm().then(wasm => {

@@ -4590,15 +4590,23 @@ export class PointCloudVisualizer {
   }
 
   private savePlyFile(fileIndex: number): void {
-    plyExport.savePlyFile(this, fileIndex);
+    void plyExport.savePlyFile(this, fileIndex);
   }
 
   measurementSceneOrigin(): readonly number[] | null {
     return this.spatialFiles.find(data => data.sourceOrigin)?.sourceOrigin ?? null;
   }
 
-  private generatePlyFileContent(spatialData: SpatialData, fileIndex: number): string {
-    return plyExport.generatePlyFileContent(this, spatialData, fileIndex);
+  private generatePlyFileContent(
+    spatialData: SpatialData,
+    fileIndex: number,
+    writer: plyExport.PlyTextWriter | null = null
+  ): string {
+    return plyExport.generatePlyFileContent(this, spatialData, fileIndex, writer);
+  }
+
+  private plyTextWriter(): Promise<plyExport.PlyTextWriter | null> {
+    return plyExport.loadPlyTextWriter();
   }
 
   // ========== Pose loading ==========

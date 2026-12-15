@@ -1,5 +1,41 @@
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
+import { loadPointcloudModule } from './parsers/pointcloudWasm';
+
+/** The Rust line writers in `wasm/pointcloud-parser/src/ply_export.rs`. */
+export interface PlyTextWriter {
+  ply_ascii_vertex_lines(
+    positions: Float32Array,
+    matrix: Float64Array,
+    origin: Float64Array,
+    wide: boolean,
+    colorsU8: Uint8Array,
+    colorsU16: Uint16Array,
+    colorsF32: Float32Array,
+    normalsI16: Int16Array,
+    normalsF32: Float32Array,
+    normalMatrix: Float64Array,
+    fields: Float64Array,
+    fieldCount: number
+  ): Uint8Array;
+  ply_ascii_triangle_lines(indices: Uint32Array): Uint8Array;
+}
+
+/** The point-cloud module's PLY writers, or null where it is unavailable. */
+export async function loadPlyTextWriter(): Promise<PlyTextWriter | null> {
+  try {
+    const wasm = (await loadPointcloudModule()) as Partial<PlyTextWriter> | null;
+    return typeof wasm?.ply_ascii_vertex_lines === 'function' &&
+      typeof wasm.ply_ascii_triangle_lines === 'function'
+      ? (wasm as PlyTextWriter)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Vertices per Rust call: wasm memory holds one block's text, not the file's. */
+const WRITER_BLOCK = 65536;
 
 export interface PlyExportHost {
   spatialFiles: readonly SpatialData[];
@@ -10,7 +46,7 @@ export interface PlyExportHost {
   fileEntries?: { readonly all: readonly { readonly state: { colorMode: string } }[] };
 }
 
-export function savePlyFile(host: PlyExportHost, fileIndex: number): void {
+export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promise<void> {
   try {
     if (fileIndex < 0 || fileIndex >= host.spatialFiles.length) {
       throw new Error('Invalid file index');
@@ -20,7 +56,12 @@ export function savePlyFile(host: PlyExportHost, fileIndex: number): void {
     host.showStatus(`Generating PLY file for ${spatialData.fileName}...`);
 
     // Generate PLY file content with current state (including transformations and colors)
-    const plyContent = generatePlyFileContent(host, spatialData, fileIndex);
+    const plyContent = generatePlyFileContent(
+      host,
+      spatialData,
+      fileIndex,
+      await loadPlyTextWriter()
+    );
 
     // Use VS Code save dialog instead of automatic download
     const defaultFileName = spatialData.fileName || `pointcloud_${fileIndex + 1}.ply`;
@@ -41,10 +82,16 @@ export function savePlyFile(host: PlyExportHost, fileIndex: number): void {
   }
 }
 
+/**
+ * The file as ASCII PLY. With `writer` the vertex and triangle lines come from
+ * Rust, which prints exactly what the TypeScript loop below does; that loop
+ * remains for inputs the writer does not take and where wasm is unavailable.
+ */
 export function generatePlyFileContent(
   host: PlyExportHost,
   spatialData: SpatialData,
-  fileIndex: number
+  fileIndex: number,
+  writer: PlyTextWriter | null = null
 ): string {
   // Get current transformed vertices from the actual geometry
   const mesh = host.meshes[fileIndex];
@@ -52,7 +99,7 @@ export function generatePlyFileContent(
   // A glTF/GLB or CAD scene model is drawn by the meshes under a position-only
   // proxy; its colours, normals and triangles live on those meshes.
   if (spatialData.sceneModel) {
-    return sceneModelPlyContent(mesh, spatialData);
+    return sceneModelPlyContent(mesh, spatialData, writer);
   }
   const geometry = mesh.geometry as THREE.BufferGeometry;
   const positionAttribute = geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -72,14 +119,34 @@ export function generatePlyFileContent(
     spatialData.faces.length === 0
       ? (spatialData.indicesArray ?? (mesh instanceof THREE.Mesh ? geometry.index?.array : null))
       : null;
+  let triangleText = '';
+  let faceCount = 0;
   if (triangles) {
-    for (let i = 0; i + 2 < triangles.length; i += 3) {
-      faceLines.push(`3 ${triangles[i]} ${triangles[i + 1]} ${triangles[i + 2]}`);
+    faceCount = Math.floor(triangles.length / 3);
+    const indices =
+      triangles instanceof Uint32Array
+        ? triangles
+        : triangles instanceof Uint16Array
+          ? Uint32Array.from(triangles)
+          : null;
+    if (writer && indices) {
+      const decoder = new TextDecoder();
+      const block = WRITER_BLOCK * 3;
+      for (let start = 0; start + 2 < indices.length; start += block) {
+        triangleText += decoder.decode(
+          writer.ply_ascii_triangle_lines(indices.subarray(start, start + block))
+        );
+      }
+    } else {
+      for (let i = 0; i + 2 < triangles.length; i += 3) {
+        faceLines.push(`3 ${triangles[i]} ${triangles[i + 1]} ${triangles[i + 2]}`);
+      }
     }
   }
   spatialData.faces.forEach(face => {
     faceLines.push(`${face.indices.length} ${face.indices.join(' ')}`);
   });
+  faceCount += spatialData.faces.length;
 
   // PLY header
   let content = 'ply\n';
@@ -123,8 +190,8 @@ export function generatePlyFileContent(
   }
 
   // Face element definition (if any)
-  if (faceLines.length > 0) {
-    content += `element face ${faceLines.length}\n`;
+  if (faceCount > 0) {
+    content += `element face ${faceCount}\n`;
     content += 'property list uchar int vertex_indices\n';
   }
 
@@ -147,6 +214,23 @@ export function generatePlyFileContent(
       : colorArray instanceof Uint16Array
         ? 255 / 65535
         : 255;
+
+  const rustBody = writer
+    ? rustVertexLines(writer, {
+        positionAttribute,
+        matrixWorld: mesh.matrixWorld,
+        normalMatrix,
+        sourceOrigin,
+        wide,
+        colorArray,
+        normals: spatialData.hasNormals ? spatialData.normalsArray : undefined,
+        fields,
+        vertexCount,
+      })
+    : null;
+  if (rustBody !== null) {
+    return `${content}${rustBody}${triangleText}${faceLines.map(line => `${line}\n`).join('')}`;
+  }
 
   // Export through matrixWorld so the editable per-file transform is reflected
   // in the saved coordinates, as promised by the save action.
@@ -191,11 +275,111 @@ export function generatePlyFileContent(
     content += '\n';
   }
 
+  content += triangleText;
   for (const line of faceLines) {
     content += `${line}\n`;
   }
 
   return content;
+}
+
+interface VertexLineInputs {
+  positionAttribute: THREE.BufferAttribute;
+  matrixWorld: THREE.Matrix4;
+  normalMatrix: THREE.Matrix3;
+  sourceOrigin: readonly number[];
+  wide: boolean;
+  colorArray: ArrayLike<number> | null;
+  /** Undefined when normals are not written; null when only vertex objects hold them. */
+  normals: Float32Array | Int16Array | null | undefined;
+  fields: { values: ArrayLike<number> }[];
+  vertexCount: number;
+}
+
+/**
+ * The vertex lines from Rust, or null when an input is one the writer does
+ * not take (interleaved or quantized positions, unusual colour arrays,
+ * normals only on vertex objects, short arrays): the caller then writes them
+ * in TypeScript, which prints the same text.
+ */
+function rustVertexLines(writer: PlyTextWriter, inputs: VertexLineInputs): string | null {
+  const { positionAttribute, colorArray, normals, fields, vertexCount } = inputs;
+  const positions = positionAttribute.array;
+  if (
+    (positionAttribute as unknown as { isInterleavedBufferAttribute?: boolean })
+      .isInterleavedBufferAttribute ||
+    !(positions instanceof Float32Array) ||
+    positionAttribute.itemSize !== 3 ||
+    positionAttribute.normalized ||
+    positions.length < vertexCount * 3
+  ) {
+    return null;
+  }
+  const colorKind =
+    colorArray === null
+      ? 'none'
+      : colorArray instanceof Uint8Array || colorArray instanceof Uint8ClampedArray
+        ? 'u8'
+        : colorArray instanceof Uint16Array
+          ? 'u16'
+          : colorArray instanceof Float32Array
+            ? 'f32'
+            : null;
+  if (colorKind === null || (colorArray && colorArray.length < vertexCount * 3)) {
+    return null;
+  }
+  if (
+    normals === null ||
+    (normals !== undefined &&
+      (!(normals instanceof Int16Array || normals instanceof Float32Array) ||
+        normals.length < vertexCount * 3))
+  ) {
+    return null;
+  }
+  const matrix = new Float64Array(inputs.matrixWorld.elements);
+  const normalMatrix = new Float64Array(inputs.normalMatrix.elements);
+  const origin = new Float64Array(inputs.sourceOrigin.slice(0, 3));
+  const emptyU8 = new Uint8Array(0);
+  const emptyU16 = new Uint16Array(0);
+  const emptyF32 = new Float32Array(0);
+  const emptyI16 = new Int16Array(0);
+  const decoder = new TextDecoder();
+  let body = '';
+  for (let start = 0; start < vertexCount; start += WRITER_BLOCK) {
+    const end = Math.min(vertexCount, start + WRITER_BLOCK);
+    const count = end - start;
+    const colors = colorArray as (Uint8Array | Uint16Array | Float32Array) | null;
+    const colorBlock = colors?.subarray(start * 3, end * 3);
+    const u8 =
+      colorKind === 'u8'
+        ? new Uint8Array(colorBlock!.buffer, colorBlock!.byteOffset, colorBlock!.length)
+        : emptyU8;
+    const fieldBlock = new Float64Array(count * fields.length);
+    fields.forEach((field, f) => {
+      const values = field.values;
+      const offset = f * count;
+      for (let i = 0; i < count; i++) {
+        fieldBlock[offset + i] = values[start + i];
+      }
+    });
+    body += decoder.decode(
+      writer.ply_ascii_vertex_lines(
+        positions.subarray(start * 3, end * 3),
+        matrix,
+        origin,
+        inputs.wide,
+        u8,
+        colorKind === 'u16' ? (colorBlock as Uint16Array) : emptyU16,
+        colorKind === 'f32' ? (colorBlock as Float32Array) : emptyF32,
+        normals instanceof Int16Array ? normals.subarray(start * 3, end * 3) : emptyI16,
+        normals instanceof Float32Array ? normals.subarray(start * 3, end * 3) : emptyF32,
+        normalMatrix,
+        fieldBlock,
+        fields.length
+      )
+    );
+  }
+  return body;
 }
 
 function linearToSrgb(value: number): number {
@@ -308,8 +492,23 @@ function transformedNormal(normal: THREE.Vector3, normalMatrix: THREE.Matrix3): 
   return `${float32Text(normal.x)} ${float32Text(normal.y)} ${float32Text(normal.z)}`;
 }
 
+/** A plain float attribute of three components, as the Rust writer takes it. */
+function plainFloat3(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) {
+  return !(attribute as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute &&
+    attribute.array instanceof Float32Array &&
+    attribute.itemSize === 3 &&
+    !attribute.normalized &&
+    attribute.array.length >= attribute.count * 3
+    ? attribute.array.subarray(0, attribute.count * 3)
+    : null;
+}
+
 /** Merges a scene model's visible triangle meshes in their current world placement. */
-function sceneModelPlyContent(root: THREE.Object3D, spatialData: SpatialData): string {
+function sceneModelPlyContent(
+  root: THREE.Object3D,
+  spatialData: SpatialData,
+  writer: PlyTextWriter | null = null
+): string {
   const parts: THREE.Mesh[] = [];
   root.traverse(object => {
     const part = object as THREE.Mesh;
@@ -323,45 +522,94 @@ function sceneModelPlyContent(root: THREE.Object3D, spatialData: SpatialData): s
   const point = new THREE.Vector3();
   const normal = new THREE.Vector3();
   const normalMatrix = new THREE.Matrix3();
-  const vertexLines: string[] = [];
-  const faceLines: string[] = [];
+  // glTF vertex colours are linear and PLY colours sRGB, so they are encoded.
+  // getX/Y/Z return normalized integer colours in 0..1.
+  const channel = (value: number) =>
+    Math.round(linearToSrgb(Math.min(1, Math.max(0, value))) * 255);
+  const decoder = new TextDecoder();
+  let vertexText = '';
+  let faceText = '';
+  let vertexCount = 0;
+  let faceCount = 0;
   for (const part of parts) {
     const geometry = part.geometry;
     const positions = geometry.getAttribute('position');
     const colors = geometry.getAttribute('color');
     const normals = geometry.getAttribute('normal');
-    const base = vertexLines.length;
+    const base = vertexCount;
     normalMatrix.getNormalMatrix(part.matrixWorld);
-    for (let i = 0; i < positions.count; i++) {
-      point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
-      let line = `${float32Text(point.x)} ${float32Text(point.y)} ${float32Text(point.z)}`;
+    const plainPositions = writer ? plainFloat3(positions) : null;
+    const plainNormals = hasNormals && plainPositions ? plainFloat3(normals) : null;
+    if (writer && plainPositions && (!hasNormals || plainNormals)) {
+      // The same lines from Rust; colours are encoded here, as above.
+      const srgb = new Uint8Array(hasColors ? positions.count * 3 : 0);
       if (hasColors) {
-        // getX/Y/Z return normalized integer colours in 0..1. glTF vertex
-        // colours are linear and PLY colours sRGB, so they are encoded.
-        const channel = (value: number) =>
-          Math.round(linearToSrgb(Math.min(1, Math.max(0, value))) * 255);
-        line += ` ${channel(colors.getX(i))} ${channel(colors.getY(i))} ${channel(colors.getZ(i))}`;
+        for (let i = 0; i < positions.count; i++) {
+          srgb[i * 3] = channel(colors.getX(i));
+          srgb[i * 3 + 1] = channel(colors.getY(i));
+          srgb[i * 3 + 2] = channel(colors.getZ(i));
+        }
       }
-      if (hasNormals) {
-        normal.fromBufferAttribute(normals, i);
-        line += ` ${transformedNormal(normal, normalMatrix)}`;
+      const matrix = new Float64Array(part.matrixWorld.elements);
+      const normal3 = new Float64Array(normalMatrix.elements);
+      for (let start = 0; start < positions.count; start += WRITER_BLOCK) {
+        const end = Math.min(positions.count, start + WRITER_BLOCK);
+        vertexText += decoder.decode(
+          writer.ply_ascii_vertex_lines(
+            plainPositions.subarray(start * 3, end * 3),
+            matrix,
+            new Float64Array(3),
+            false,
+            srgb.subarray(start * 3, hasColors ? end * 3 : 0),
+            new Uint16Array(0),
+            new Float32Array(0),
+            new Int16Array(0),
+            plainNormals ? plainNormals.subarray(start * 3, end * 3) : new Float32Array(0),
+            normal3,
+            new Float64Array(0),
+            0
+          )
+        );
       }
-      vertexLines.push(line);
+    } else {
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
+        let line = `${float32Text(point.x)} ${float32Text(point.y)} ${float32Text(point.z)}`;
+        if (hasColors) {
+          line += ` ${channel(colors.getX(i))} ${channel(colors.getY(i))} ${channel(colors.getZ(i))}`;
+        }
+        if (hasNormals) {
+          normal.fromBufferAttribute(normals, i);
+          line += ` ${transformedNormal(normal, normalMatrix)}`;
+        }
+        vertexText += `${line}\n`;
+      }
     }
+    vertexCount += positions.count;
     const index = geometry.index;
     const corners = index ? index.count : positions.count;
-    for (let i = 0; i + 2 < corners; i += 3) {
-      const [a, b, c] = index
-        ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)]
-        : [i, i + 1, i + 2];
-      faceLines.push(`3 ${base + a} ${base + b} ${base + c}`);
+    const triangles = Math.floor(corners / 3);
+    faceCount += triangles;
+    if (writer) {
+      const indices = new Uint32Array(triangles * 3);
+      for (let i = 0; i < indices.length; i++) {
+        indices[i] = base + (index ? index.getX(i) : i);
+      }
+      faceText += decoder.decode(writer.ply_ascii_triangle_lines(indices));
+    } else {
+      for (let i = 0; i + 2 < corners; i += 3) {
+        const [a, b, c] = index
+          ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)]
+          : [i, i + 1, i + 2];
+        faceText += `3 ${base + a} ${base + b} ${base + c}\n`;
+      }
     }
   }
 
   let content = 'ply\nformat ascii 1.0\n';
   content += `comment Generated from ${spatialData.fileName || 'scene model'}\n`;
   content += `comment Coordinate system: OpenGL (Y-up, Z-backward)\n`;
-  content += `element vertex ${vertexLines.length}\n`;
+  content += `element vertex ${vertexCount}\n`;
   content += 'property float x\nproperty float y\nproperty float z\n';
   if (hasColors) {
     content += 'property uchar red\nproperty uchar green\nproperty uchar blue\n';
@@ -369,9 +617,9 @@ function sceneModelPlyContent(root: THREE.Object3D, spatialData: SpatialData): s
   if (hasNormals) {
     content += 'property float nx\nproperty float ny\nproperty float nz\n';
   }
-  if (faceLines.length > 0) {
-    content += `element face ${faceLines.length}\nproperty list uchar int vertex_indices\n`;
+  if (faceCount > 0) {
+    content += `element face ${faceCount}\nproperty list uchar int vertex_indices\n`;
   }
   content += 'end_header\n';
-  return `${content}${vertexLines.join('\n')}${vertexLines.length ? '\n' : ''}${faceLines.join('\n')}${faceLines.length ? '\n' : ''}`;
+  return `${content}${vertexText}${faceText}`;
 }

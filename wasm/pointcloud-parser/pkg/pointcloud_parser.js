@@ -4286,6 +4286,96 @@ function plan_rows(head, format, color_mode) {
 exports.plan_rows = plan_rows;
 
 /**
+ * `3 a b c` face lines for consecutive index triples; a trailing partial
+ * triple is left out, as the header counts only whole ones.
+ * @param {Uint32Array | number[]} indices
+ * @returns {Uint8Array}
+ */
+function ply_ascii_triangle_lines(indices) {
+    const ptr0 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.ply_ascii_triangle_lines(ptr0, len0);
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+exports.ply_ascii_triangle_lines = ply_ascii_triangle_lines;
+
+/**
+ * One block of `x y z [r g b] [nx ny nz] [fields...]` lines.
+ *
+ * * `matrix` is the object's column-major `matrixWorld`, `origin` the source
+ *   origin added after it; `wide` prints coordinates as doubles.
+ * * One colour slice is non-empty: 8-bit levels are written as they are,
+ *   16-bit and float ones are scaled to 0..255 and rounded as `Math.round`.
+ * * One normal slice is non-empty when normals are written; snorm16 normals
+ *   are divided by 32767 first. `normal_matrix` is three.js' column-major
+ *   normal matrix; each normal keeps its length.
+ * * `fields` holds `field_count` scalar fields one after another, each one
+ *   value per vertex of this block.
+ * @param {Float32Array | number[]} positions
+ * @param {Float64Array | number[]} matrix
+ * @param {Float64Array | number[]} origin
+ * @param {boolean} wide
+ * @param {Uint8Array | number[]} colors_u8
+ * @param {Uint16Array | number[]} colors_u16
+ * @param {Float32Array | number[]} colors_f32
+ * @param {Int16Array | number[]} normals_i16
+ * @param {Float32Array | number[]} normals_f32
+ * @param {Float64Array | number[]} normal_matrix
+ * @param {Float64Array | number[]} fields
+ * @param {number} field_count
+ * @returns {Uint8Array}
+ */
+function ply_ascii_vertex_lines(positions, matrix, origin, wide, colors_u8, colors_u16, colors_f32, normals_i16, normals_f32, normal_matrix, fields, field_count) {
+    const val11 = +wide;
+    const val12 = +field_count;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArrayF64ToWasm0(origin, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray8ToWasm0(colors_u8, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+        ptr4 = passArray16ToWasm0(colors_u16, wasm.__wbindgen_malloc);
+        len4 = WASM_VECTOR_LEN;
+        ptr5 = passArrayF32ToWasm0(colors_f32, wasm.__wbindgen_malloc);
+        len5 = WASM_VECTOR_LEN;
+        ptr6 = passArray16ToWasm0(normals_i16, wasm.__wbindgen_malloc);
+        len6 = WASM_VECTOR_LEN;
+        ptr7 = passArrayF32ToWasm0(normals_f32, wasm.__wbindgen_malloc);
+        len7 = WASM_VECTOR_LEN;
+        ptr8 = passArrayF64ToWasm0(normal_matrix, wasm.__wbindgen_malloc);
+        len8 = WASM_VECTOR_LEN;
+        ptr9 = passArrayF64ToWasm0(fields, wasm.__wbindgen_malloc);
+        len9 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr9) { wasm.__wbindgen_free(ptr9, len9 * 8, 8); }
+        if (ptr8) { wasm.__wbindgen_free(ptr8, len8 * 8, 8); }
+        if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 4, 4); }
+        if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 2, 2); }
+        if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 4, 4); }
+        if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 2, 2); }
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.ply_ascii_vertex_lines(ptr0, len0, ptr1, len1, ptr2, len2, val11, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, val12);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v13 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v13;
+}
+exports.ply_ascii_vertex_lines = ply_ascii_vertex_lines;
+
+/**
  * @param {Float32Array | number[]} source
  * @param {Float32Array | number[]} target
  * @param {number} radius
