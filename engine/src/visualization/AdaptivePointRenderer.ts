@@ -49,9 +49,11 @@ const scratchModelView = new THREE.Matrix4();
 export class AdaptivePointRenderer {
   private readonly views = new Map<THREE.Points, AdaptivePointView>();
   /** Stands in for dense, zoomed-out square passes; see pointSpread.ts. */
-  readonly spread = new PointSpreadPass();
+  readonly spread: PointSpreadPass;
 
-  constructor(private readonly host: AdaptivePointRendererHost) {}
+  constructor(private readonly host: AdaptivePointRendererHost) {
+    this.spread = new PointSpreadPass(() => host.requestRender());
+  }
 
   beforeRender(): void {
     // The size-band hook below is GLSL/WebGL-specific. WebGPU remains an opt-in
@@ -101,9 +103,13 @@ export class AdaptivePointRenderer {
       const square = view.sourceMaterial;
       // Only a lone square pass can be merged exactly; a visible disc pass
       // interleaves its own fragments with the squares.
+      // The square pass never draws a point above the disc threshold, however
+      // loose the size estimate is.
       this.spread.update(
         source,
-        !view.roundPoints.visible && minPixels <= ROUND_POINT_THRESHOLD_PIXELS ? maxPixels : null
+        !view.roundPoints.visible && minPixels <= ROUND_POINT_THRESHOLD_PIXELS
+          ? Math.min(maxPixels, ROUND_POINT_THRESHOLD_PIXELS)
+          : null
       );
       squareNeeded.set(
         square,

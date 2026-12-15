@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { denseCore, lowerBound, type DenseCore } from './denseCore';
 
 /**
  * Exact spreading of a dense, zoomed-out point cloud over the GPU's tiles.
@@ -26,6 +27,19 @@ import * as THREE from 'three';
  * a zero offset, which is trivially exact. Offsets that leave the binade were
  * measured to change a few pixels per frame, and snapping in the shader was
  * never exact, which is why neither is used.
+ *
+ * A cloud rarely fits a binade box whole: a few stray points far from the rest
+ * stretch its bounds over the screen. Such a cloud is split by pixel instead.
+ * A rectangle over its dense part (denseCore.ts) is drawn spread as above,
+ * keeping only the fragments inside the rectangle; every point that can touch
+ * it stays inside the binade box, so those fragments are exact. The rest of
+ * the picture comes from an ordinary, unshifted draw whose fragments inside
+ * the rectangle are discarded, since the spread draw already holds those.
+ * Each pixel is thus produced by exactly one of the two draws, from the same
+ * fragments the single draw would have put there. When the rectangle holds
+ * the whole dense part, the ordinary draw needs only the stray points;
+ * otherwise (the dense part crosses a power of two and is cut there) it runs
+ * every point and skips those that lie safely inside the rectangle.
  */
 
 /** Chunks per cloud: past 16, the M1 Pro gained nothing measurable. */
@@ -41,6 +55,15 @@ const TILE = 32;
  * JavaScript and the GPU projects in floats; this absorbs that difference.
  */
 const FOOTPRINT_MARGIN = 2;
+/** Share of a cloud's points assumed to lie inside its dense box. */
+const DENSE_SHARE = 0.9;
+/**
+ * A rectangle cut out of the dense part makes every vertex run twice, so it
+ * needs denser pixels and enough slots to win that back (measured on an M1
+ * Pro with 8M points).
+ */
+const CUT_MIN_POINTS_PER_PIXEL = 48;
+const CUT_MIN_SLOTS = 4;
 /** Frames an unused atlas survives before its GPU memory is released. */
 const ATLAS_IDLE_FRAMES = 120;
 
@@ -107,6 +130,87 @@ export function planSlots(
   );
 }
 
+/**
+ * The part of `[lo, hi]` whose points, `margin` pixels of point radius
+ * included, stay inside one binade: the longest such piece, or null.
+ */
+export function binadeSegment(axis: SpreadAxis, margin: number): SpreadAxis | null {
+  let best: SpreadAxis | null = null;
+  for (let low = 1; low < axis.size; low *= 2) {
+    const high = Math.min(low * 2, axis.size);
+    const lo = Math.max(axis.lo, low + margin);
+    const hi = Math.min(axis.hi, high - 1 - margin);
+    if (hi >= lo && (!best || hi - lo > best.hi - best.lo)) {
+      best = { lo, hi, size: axis.size };
+    }
+  }
+  return best;
+}
+
+export interface RectanglePlan {
+  /** The rectangle drawn spread, in pixels (inclusive). */
+  x: SpreadAxis;
+  y: SpreadAxis;
+  slots: [number, number][];
+  /** The rectangle is smaller than the footprint it was planned for. */
+  cut: boolean;
+}
+
+/**
+ * The rectangle of a dense footprint to draw spread, with its slots. Slots are
+ * planned for the rectangle grown by `margin`, which holds every point able
+ * to put a fragment inside it.
+ *
+ * An axis on which the footprint crosses a power of two has two options: keep
+ * the whole extent and never shift along it (a zero offset is always exact),
+ * or cut the extent to its longest piece inside one binade and shift that.
+ * The plan with the most slots wins; a cut one only when it at least doubles
+ * the slots of the best uncut plan, because it costs a second run over every
+ * point.
+ */
+export function planRectangle(
+  x: SpreadAxis,
+  y: SpreadAxis,
+  margin: number,
+  maxSlots: number
+): RectanglePlan | null {
+  const grown = (axis: SpreadAxis) => ({
+    lo: Math.max(0, axis.lo - margin),
+    hi: Math.min(axis.size - 1, axis.hi + margin),
+    size: axis.size,
+  });
+  const same = (a: SpreadAxis, b: SpreadAxis) => a.lo === b.lo && a.hi === b.hi;
+  const cutX = binadeSegment(x, margin);
+  const cutY = binadeSegment(y, margin);
+  let whole: RectanglePlan | null = null;
+  let cut: RectanglePlan | null = null;
+  for (const planX of [x, cutX]) {
+    for (const planY of [y, cutY]) {
+      if (!planX || !planY) {
+        continue;
+      }
+      const slots = planSlots(grown(planX), grown(planY), maxSlots);
+      if (!slots) {
+        continue;
+      }
+      const isCut = !same(planX, x) || !same(planY, y);
+      const plan = { x: planX, y: planY, slots, cut: isCut };
+      const best = isCut ? cut : whole;
+      if (!best || slots.length > best.slots.length) {
+        if (isCut) {
+          cut = plan;
+        } else {
+          whole = plan;
+        }
+      }
+    }
+  }
+  if (cut && (!whole || cut.slots.length >= whole.slots.length * 2)) {
+    return cut;
+  }
+  return whole;
+}
+
 interface Atlas {
   target: THREE.WebGLRenderTarget;
   lastUsed: number;
@@ -121,6 +225,22 @@ interface SpreadSource {
   hiddenCount: number | null;
   previousBefore: THREE.Object3D['onBeforeRender'];
   previousAfter: THREE.Object3D['onAfterRender'];
+  /** The ordinary draw around the spread rectangle; built on first use. */
+  hole: HoleDraw | null;
+}
+
+interface HoleDraw {
+  material: THREE.PointsMaterial;
+  /** The source material this one was cloned from, and its version when synced. */
+  from: THREE.PointsMaterial;
+  fromVersion: number;
+  points: THREE.Points;
+  scene: THREE.Scene;
+  uniforms: {
+    uSpreadHole: { value: THREE.Vector4 };
+    uSpreadInner: { value: THREE.Vector4 };
+    uSpreadSize: { value: THREE.Vector2 };
+  };
 }
 
 const COMPOSITE_VERTEX = /* glsl */ `
@@ -189,6 +309,8 @@ export class PointSpreadPass {
   enabled = true;
   /** Chunks drawn by the latest spread draw, 0 when none ran (diagnostics, tests). */
   lastChunks = 0;
+  /** Whether the latest spread draw covered only the cloud's dense rectangle. */
+  lastSplit = false;
   private frame = 0;
   private nested = false;
   private readonly sources = new Map<THREE.Points, SpreadSource>();
@@ -213,7 +335,8 @@ export class PointSpreadPass {
   private readonly compositeScene = new THREE.Scene();
   private readonly compositeCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-  constructor() {
+  /** `requestRender` is asked for a frame once a cloud's dense core is known. */
+  constructor(private readonly requestRender: () => void = () => {}) {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMaterial);
     quad.frustumCulled = false;
     this.compositeScene.add(quad);
@@ -224,6 +347,7 @@ export class PointSpreadPass {
   beginFrame(): void {
     this.frame++;
     this.lastChunks = 0;
+    this.lastSplit = false;
     for (const [key, atlas] of this.atlases) {
       if (this.frame - atlas.lastUsed > ATLAS_IDLE_FRAMES) {
         atlas.target.dispose();
@@ -255,12 +379,11 @@ export class PointSpreadPass {
     source.onBeforeRender = entry.previousBefore;
     source.onAfterRender = entry.previousAfter;
     for (const proxy of entry.proxies) {
-      // The attributes and their GL buffers belong to the source.
-      for (const name of Object.keys(proxy.geometry.attributes)) {
-        proxy.geometry.deleteAttribute(name);
-      }
-      proxy.geometry.setIndex(null);
-      proxy.geometry.dispose();
+      releaseSharedGeometry(proxy.geometry);
+    }
+    if (entry.hole) {
+      releaseSharedGeometry(entry.hole.points.geometry, true);
+      entry.hole.material.dispose();
     }
     this.sources.delete(source);
   }
@@ -290,6 +413,7 @@ export class PointSpreadPass {
       hiddenCount: null,
       previousBefore: source.onBeforeRender,
       previousAfter: source.onAfterRender,
+      hole: null,
     };
     source.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
       entry.previousBefore.call(source, renderer, scene, camera, geometry, material, group);
@@ -344,24 +468,24 @@ export class PointSpreadPass {
       return false;
     }
 
-    const footprint = projectFootprint(source, camera, width, height, maxPixels);
-    if (!footprint) {
-      return false;
-    }
-    const [x, y] = footprint;
     const geometry = source.geometry;
     const total = geometry.index ? geometry.index.count : geometry.getAttribute('position').count;
     const start = Math.max(0, geometry.drawRange.start);
     const end = Math.min(total, start + geometry.drawRange.count);
     const points = end - start;
-    const pixels = (x.hi - x.lo + 1) * (y.hi - y.lo + 1);
-    if (points < pixels * MIN_POINTS_PER_PIXEL) {
+    const maxSlots = Math.min(MAX_CHUNKS, Math.floor(points / MIN_CHUNK_POINTS));
+    if (maxSlots < 2) {
       return false;
     }
-    const slots = planSlots(x, y, Math.min(MAX_CHUNKS, Math.floor(points / MIN_CHUNK_POINTS)));
-    if (!slots) {
+    const margin = Math.ceil(maxPixels / 2) + FOOTPRINT_MARGIN;
+    const whole = planWhole(source, camera, width, height, margin, points, maxSlots);
+    const core = whole && whole.slots.length >= maxSlots ? null : this.core(geometry, start, end);
+    const split = core && planSplit(core, source, camera, width, height, margin, points, maxSlots);
+    const plan = split && (!whole || split.slots.length > whole.slots.length) ? split : whole;
+    if (!plan) {
       return false;
     }
+    const { x, y, slots, rest } = plan;
 
     const atlas = this.atlas(renderer, target, width, height);
     this.ensureProxies(source, entry, slots.length, scene);
@@ -408,6 +532,34 @@ export class PointSpreadPass {
       atlas.scissorTest = false;
       atlas.viewport.set(0, 0, width, height);
 
+      if (rest) {
+        // Everything outside the rectangle, drawn the ordinary way.
+        const hole = this.holeDraw(source, entry, material);
+        hole.uniforms.uSpreadHole.value.set(x.lo, y.lo, x.hi + 1, y.hi + 1);
+        hole.uniforms.uSpreadSize.value.set(width, height);
+        if (rest === 'all') {
+          // Points this far inside the rectangle have every fragment in it.
+          hole.uniforms.uSpreadInner.value.set(
+            x.lo + margin,
+            y.lo + margin,
+            x.hi + 1 - margin,
+            y.hi + 1 - margin
+          );
+          shareChunkAttributes(hole.points.geometry, geometry);
+          hole.points.geometry.setDrawRange(start, points);
+        } else {
+          hole.uniforms.uSpreadInner.value.set(0, 0, 0, 0);
+          shareChunkAttributes(hole.points.geometry, geometry, rest);
+          const first = lowerBound(rest.array, start);
+          hole.points.geometry.setDrawRange(first, lowerBound(rest.array, end) - first);
+        }
+        hole.points.matrixWorld.copy(source.matrixWorld);
+        hole.points.layers.mask = source.layers.mask;
+        hole.scene.fog = scene.fog;
+        renderer.setRenderTarget(previousTarget, previousFace, previousMip);
+        renderer.render(hole.scene, camera);
+      }
+
       const uniforms = this.compositeMaterial.uniforms;
       uniforms.tColor.value = atlas.texture;
       uniforms.tDepth.value = atlas.depthTexture;
@@ -431,7 +583,94 @@ export class PointSpreadPass {
       this.nested = false;
     }
     this.lastChunks = slots.length;
+    this.lastSplit = rest !== null;
     return true;
+  }
+
+  /**
+   * The dense core of a cloud drawn whole and unindexed; null until it is
+   * known, and for any other draw.
+   */
+  private core(geometry: THREE.BufferGeometry, start: number, end: number): DenseCore | null {
+    const position = geometry.getAttribute('position');
+    if (geometry.index || !(position instanceof THREE.BufferAttribute) || end <= start) {
+      return null;
+    }
+    return denseCore(position, this.requestRender);
+  }
+
+  /** The draw around the rectangle, kept in step with the cloud's own material. */
+  private holeDraw(
+    source: THREE.Points,
+    entry: SpreadSource,
+    material: THREE.PointsMaterial
+  ): HoleDraw {
+    let hole = entry.hole;
+    if (hole && hole.from !== material) {
+      releaseSharedGeometry(hole.points.geometry, true);
+      hole.material.dispose();
+      hole = null;
+    }
+    if (!hole) {
+      const uniforms = {
+        uSpreadHole: { value: new THREE.Vector4() },
+        uSpreadInner: { value: new THREE.Vector4() },
+        uSpreadSize: { value: new THREE.Vector2() },
+      };
+      const clone = material.clone();
+      clone.onBeforeCompile = (shader, renderer) => {
+        // The cloud's own hooks first (colour decode, the size band), read at
+        // compile time so a later change of them is picked up.
+        material.onBeforeCompile.call(material, shader, renderer);
+        Object.assign(shader.uniforms, uniforms);
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nuniform vec4 uSpreadInner;\nuniform vec2 uSpreadSize;'
+          )
+          .replace(
+            '#include <logdepthbuf_vertex>',
+            `if (gl_Position.w > 0.0) {
+  vec2 spreadWindow = (gl_Position.xy / gl_Position.w * 0.5 + 0.5) * uSpreadSize;
+  if (all(greaterThan(spreadWindow, uSpreadInner.xy)) && all(lessThan(spreadWindow, uSpreadInner.zw))) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  }
+}
+#include <logdepthbuf_vertex>`
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform vec4 uSpreadHole;')
+          .replace(
+            /void\s+main\s*\(\s*\)\s*\{/,
+            `void main() {
+if (all(greaterThanEqual(gl_FragCoord.xy, uSpreadHole.xy)) && all(lessThan(gl_FragCoord.xy, uSpreadHole.zw))) discard;`
+          );
+      };
+      clone.customProgramCacheKey = () => `${material.customProgramCacheKey()}|spread-hole`;
+      const points = new THREE.Points(new THREE.BufferGeometry(), clone);
+      points.name = 'point-spread-rest';
+      points.frustumCulled = false;
+      points.matrixAutoUpdate = false;
+      points.matrixWorldAutoUpdate = false;
+      const holeScene = new THREE.Scene();
+      holeScene.matrixWorldAutoUpdate = false;
+      holeScene.add(points);
+      hole = {
+        material: clone,
+        from: material,
+        fromVersion: material.version,
+        points,
+        scene: holeScene,
+        uniforms,
+      };
+      entry.hole = hole;
+    }
+    if (syncPointsMaterial(hole.material, material) || hole.fromVersion !== material.version) {
+      hole.fromVersion = material.version;
+      hole.material.needsUpdate = true;
+    }
+    hole.points.renderOrder = source.renderOrder;
+    return hole;
   }
 
   private ensureProxies(
@@ -501,6 +740,132 @@ export class PointSpreadPass {
   }
 }
 
+interface SpreadPlan {
+  x: SpreadAxis;
+  y: SpreadAxis;
+  slots: [number, number][];
+  /**
+   * What is drawn around the rectangle: nothing (it holds the whole cloud),
+   * the stray points with these indices, or every point.
+   */
+  rest: THREE.BufferAttribute | 'all' | null;
+}
+
+/** The whole cloud inside one binade box: a single spread draw replaces it. */
+function planWhole(
+  source: THREE.Points,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+  margin: number,
+  points: number,
+  maxSlots: number
+): SpreadPlan | null {
+  const box =
+    source.geometry.boundingBox ??
+    (source.geometry.computeBoundingBox(), source.geometry.boundingBox);
+  const footprint = box && projectFootprint(box, source, camera, width, height, margin);
+  if (!footprint) {
+    return null;
+  }
+  const [x, y] = footprint;
+  const pixels = (x.hi - x.lo + 1) * (y.hi - y.lo + 1);
+  if (points < pixels * MIN_POINTS_PER_PIXEL) {
+    return null;
+  }
+  const slots = planSlots(x, y, maxSlots);
+  return slots ? { x, y, slots, rest: null } : null;
+}
+
+/**
+ * The cloud's dense part inside a binade box. The dense box's footprint holds
+ * every fragment of every point in the box (a box projects inside its
+ * corners), so a rectangle that keeps all of it leaves only the stray points
+ * to draw around it.
+ */
+function planSplit(
+  core: DenseCore,
+  source: THREE.Points,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+  margin: number,
+  points: number,
+  maxSlots: number
+): SpreadPlan | null {
+  const footprint = projectFootprint(core.box, source, camera, width, height, margin);
+  if (!footprint) {
+    return null;
+  }
+  const area = (x: SpreadAxis, y: SpreadAxis) => (x.hi - x.lo + 1) * (y.hi - y.lo + 1);
+  const plan = planRectangle(footprint[0], footprint[1], margin, maxSlots);
+  if (!plan) {
+    return null;
+  }
+  const pixels = area(plan.x, plan.y);
+  const inside = points * DENSE_SHARE * (pixels / area(footprint[0], footprint[1]));
+  if (plan.cut) {
+    if (plan.slots.length < CUT_MIN_SLOTS || inside < pixels * CUT_MIN_POINTS_PER_PIXEL) {
+      return null;
+    }
+    return { x: plan.x, y: plan.y, slots: plan.slots, rest: 'all' };
+  }
+  if (inside < pixels * MIN_POINTS_PER_PIXEL) {
+    return null;
+  }
+  return { x: plan.x, y: plan.y, slots: plan.slots, rest: core.outliers };
+}
+
+/**
+ * Copy what a draw depends on from one point material to its stand-in.
+ * Returns whether a change needs the stand-in's program rebuilt.
+ */
+function syncPointsMaterial(to: THREE.PointsMaterial, from: THREE.PointsMaterial): boolean {
+  to.size = from.size;
+  to.color.copy(from.color);
+  to.opacity = from.opacity;
+  to.map = from.map;
+  to.alphaMap = from.alphaMap;
+  to.alphaTest = from.alphaTest;
+  let changed = false;
+  for (const key of [
+    'transparent',
+    'blending',
+    'depthTest',
+    'depthWrite',
+    'depthFunc',
+    'colorWrite',
+    'fog',
+    'vertexColors',
+    'sizeAttenuation',
+    'toneMapped',
+    'premultipliedAlpha',
+    'dithering',
+    'alphaHash',
+    'alphaToCoverage',
+  ] as const) {
+    if (to[key] !== from[key]) {
+      (to as unknown as Record<string, unknown>)[key] = from[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Detach a stand-in geometry from the attributes and GL buffers it borrowed.
+ * An index it owns (`ownsIndex`) is released with it.
+ */
+function releaseSharedGeometry(geometry: THREE.BufferGeometry, ownsIndex = false): void {
+  for (const name of Object.keys(geometry.attributes)) {
+    geometry.deleteAttribute(name);
+  }
+  if (!ownsIndex) {
+    geometry.setIndex(null);
+  }
+  geometry.dispose();
+}
+
 /**
  * Only a plain opaque draw can be reproduced by a nearest-depth merge:
  * blending, alpha tests, coverage tricks or a non-default depth test would
@@ -543,23 +908,19 @@ function plainTarget(target: THREE.WebGLRenderTarget): boolean {
 }
 
 /**
- * The cloud's covered pixels on each axis, from its projected bounding box
- * widened by half the largest point and a rounding margin. Null when a box
- * corner is behind the camera or nothing lands on the target.
+ * The pixels a box of the cloud covers on each axis, widened by `margin`
+ * (half the largest point and a rounding allowance). Null when a box corner is
+ * behind the camera or nothing lands on the target.
  */
 function projectFootprint(
+  box: THREE.Box3,
   source: THREE.Points,
   camera: THREE.Camera,
   width: number,
   height: number,
-  maxPixels: number
+  margin: number
 ): [SpreadAxis, SpreadAxis] | null {
-  const geometry = source.geometry;
-  if (!geometry.boundingBox) {
-    geometry.computeBoundingBox();
-  }
-  const box = geometry.boundingBox;
-  if (!box || box.isEmpty()) {
+  if (box.isEmpty()) {
     return null;
   }
   scratchMatrix
@@ -588,7 +949,6 @@ function projectFootprint(
     minY = Math.min(minY, py);
     maxY = Math.max(maxY, py);
   }
-  const margin = Math.ceil(maxPixels / 2) + FOOTPRINT_MARGIN;
   const x = {
     lo: Math.max(0, Math.floor(minX) - margin),
     hi: Math.min(width - 1, Math.floor(maxX) + margin),
@@ -605,8 +965,12 @@ function projectFootprint(
   return [x, y];
 }
 
-/** Point `target` at the source's attribute objects; no data is copied. */
-function shareChunkAttributes(target: THREE.BufferGeometry, source: THREE.BufferGeometry): void {
+/** Point `target` at the source's attribute objects (and `index`); no data is copied. */
+function shareChunkAttributes(
+  target: THREE.BufferGeometry,
+  source: THREE.BufferGeometry,
+  index: THREE.BufferAttribute | null = source.index
+): void {
   for (const name of Object.keys(source.attributes)) {
     if (target.attributes[name] !== source.attributes[name]) {
       target.setAttribute(name, source.attributes[name]);
@@ -617,7 +981,7 @@ function shareChunkAttributes(target: THREE.BufferGeometry, source: THREE.Buffer
       target.deleteAttribute(name);
     }
   }
-  if (target.index !== source.index) {
-    target.setIndex(source.index);
+  if (target.index !== index) {
+    target.setIndex(index);
   }
 }
