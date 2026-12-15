@@ -223,6 +223,29 @@ export function setParallelLidarDecoder(decoder: ParallelLidarDecoder | null): v
   parallelLidarDecoder = decoder;
 }
 
+/** Identifies a File across copies of it (a file input's File is not the host's object). */
+const fileKey = (file: File) => `${file.name}\0${file.size}\0${file.lastModified}`;
+
+/** A decode started before the viewer asked for its file (`predecodeLidarFile`). */
+let heldDecode: { key: string; scans: Promise<SpatialData[] | null> } | null = null;
+
+/**
+ * Starts the workers' decode of `file` now, for a host that has the file
+ * before the viewer is ready for it (`hosts/jetbrainsSource.ts`): the
+ * viewer's own decode of this file takes the result instead of starting
+ * over. Only the parallel decode runs early; whatever it declines is
+ * decoded as usual.
+ */
+export function predecodeLidarFile(file: File, extension: 'las' | 'laz' | 'e57'): void {
+  if (!parallelLidarDecoder) {
+    return;
+  }
+  const scans = parallelLidarDecoder(file, extension, file.name);
+  // Its failure is the viewer's decode's to report, when it takes this.
+  scans.catch(() => undefined);
+  heldDecode = { key: fileKey(file), scans };
+}
+
 /**
  * `source` is the file's bytes, or - for a file the page has not read - the
  * `Blob` itself, which is read here only if the one-worker decoder needs it.
@@ -234,7 +257,17 @@ export async function parseLidarFile(
 ): Promise<SpatialData[]> {
   const readAll = async () =>
     source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
-  if (parallelLidarDecoder) {
+  const held =
+    source instanceof File && heldDecode?.key === fileKey(source) && source.name === fileName
+      ? heldDecode
+      : null;
+  if (held) {
+    heldDecode = null;
+    const scans = await held.scans;
+    if (scans) {
+      return scans;
+    }
+  } else if (parallelLidarDecoder) {
     const scans = await parallelLidarDecoder(source, extension, fileName);
     if (scans) {
       return scans;

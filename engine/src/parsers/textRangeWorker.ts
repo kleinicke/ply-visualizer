@@ -225,6 +225,17 @@ export interface E57PlanRequest {
   file?: Blob;
   /** Workers to plan for: a scan larger than its share is split into parts. */
   workers: number;
+  /**
+   * Reply with the plan alone and keep the bytes for an `e57Images` request,
+   * so the scans' decode need not wait for the images.
+   */
+  deferImages?: boolean;
+}
+
+/** The images of the file this worker last planned with `deferImages`. */
+export interface E57ImagesRequest {
+  type: 'e57Images';
+  id: number;
 }
 
 /**
@@ -272,6 +283,7 @@ export type PoolRequest =
   | StonexColourRequest
   | NrrdRequest
   | E57PlanRequest
+  | E57ImagesRequest
   | E57ScanRequest
   | TextRangeRequest
   | PcdRangeRequest
@@ -464,28 +476,46 @@ async function requestBytes(
   return bytes ?? new Uint8Array(await file!.slice(start, end).arrayBuffer());
 }
 
+/** A planned file's bytes and origin, kept for its `e57Images` request. */
+let heldE57: { bytes: Uint8Array; origin: number[] | null } | null = null;
+
 async function e57Plan(message: E57PlanRequest): Promise<void> {
   const bytes = await requestBytes(message.bytes, message.file);
   const plan = wasm.e57_scan_plan(bytes, message.workers);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
-  let images: E57EmbeddedImage[] = [];
-  if (parsed.imageCount > 0) {
-    const origin = parsed.origin ?? [0, 0, 0];
-    const collection = wasm.e57_images_only(
-      bytes,
-      origin[0],
-      origin[1],
-      origin[2],
-      parsed.origin !== null
-    );
-    try {
-      images = takeE57Images(collection);
-    } finally {
-      collection.free();
-    }
+  if (message.deferImages && parsed.imageCount > 0) {
+    heldE57 = { bytes, origin: parsed.origin };
+    workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
+    return;
   }
+  const images = parsed.imageCount > 0 ? readE57Images(bytes, parsed.origin) : [];
   // The whole file, in wasm memory now and read nowhere else.
   releaseBytes(bytes);
+  postE57Images(message.id, images, plan);
+}
+
+function e57Images(message: E57ImagesRequest): void {
+  const held = heldE57;
+  heldE57 = null;
+  if (!held) {
+    throw new Error('No E57 file was planned for its images');
+  }
+  const images = readE57Images(held.bytes, held.origin);
+  releaseBytes(held.bytes);
+  postE57Images(message.id, images);
+}
+
+function readE57Images(bytes: Uint8Array, origin: number[] | null): E57EmbeddedImage[] {
+  const [x, y, z] = origin ?? [0, 0, 0];
+  const collection = wasm.e57_images_only(bytes, x, y, z, origin !== null);
+  try {
+    return takeE57Images(collection);
+  } finally {
+    collection.free();
+  }
+}
+
+function postE57Images(id: number, images: E57EmbeddedImage[], plan?: string): void {
   const transfer = new Set<ArrayBuffer>();
   for (const image of images) {
     transfer.add(image.data.buffer as ArrayBuffer);
@@ -493,9 +523,7 @@ async function e57Plan(message: E57PlanRequest): Promise<void> {
       transfer.add(image.mask.buffer as ArrayBuffer);
     }
   }
-  workerScope.postMessage({ id: message.id, ok: true, plan, images } satisfies TextRangeReply, [
-    ...transfer,
-  ]);
+  workerScope.postMessage({ id, ok: true, plan, images } satisfies TextRangeReply, [...transfer]);
 }
 
 async function e57Scan(message: E57ScanRequest): Promise<void> {
@@ -615,6 +643,10 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     }
     if (message.type === 'e57Plan') {
       await e57Plan(message);
+      return;
+    }
+    if (message.type === 'e57Images') {
+      e57Images(message);
       return;
     }
     if (message.type === 'e57Scan') {

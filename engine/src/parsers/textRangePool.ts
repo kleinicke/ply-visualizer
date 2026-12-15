@@ -146,6 +146,14 @@ async function startPool(): Promise<Worker[] | null> {
   }
 }
 
+/**
+ * Start the workers now, for a host that knows a file for them is on its way
+ * (`hosts/jetbrainsSource.ts`): they then start while it downloads.
+ */
+export function startTextRangePool(): void {
+  pool ??= startPool();
+}
+
 /** Whether the pool's workers are currently started (or starting). */
 export function textRowPoolRunning(): boolean {
   return pool !== undefined;
@@ -1487,11 +1495,20 @@ export async function decodeE57OnWorkers(
       id: nextId++,
       ...(file ? { file } : { bytes: (source as Uint8Array).slice() }),
       workers: e57PartCount(fileLen, workers.length),
+      deferImages: true,
     }).finally(releaseWhenIdle);
     if (!planned.ok || !planned.plan) {
       throw new Error(planned.error ?? 'E57 plan failed');
     }
     const plan = JSON.parse(planned.plan) as E57ScanPlan;
+    // The plan's worker reads the images (always: it holds the file for
+    // them) while the others decode, and decodes once it has them.
+    const images =
+      plan.imageCount > 0
+        ? run(workers[0], { type: 'e57Images', id: nextId++ }).finally(releaseWhenIdle)
+        : Promise.resolve<TextRangeReply>({ id: 0, ok: true, images: [] });
+    // Awaited below unless the plan is declined first.
+    images.catch(() => undefined);
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
     // One job per scan, or per part of a scan the plan split.
     const jobs = plan.scans.flatMap((span, index): E57Job[] =>
@@ -1520,7 +1537,10 @@ export async function decodeE57OnWorkers(
     let next = 0;
     let failed: TextRangeReply | null = null;
     await Promise.all(
-      workers.map(async worker => {
+      workers.map(async (worker, n) => {
+        if (n === 0) {
+          await images;
+        }
         while (next < order.length && !failed) {
           const at = order[next++];
           const { index, part, start, end } = jobs[at];
@@ -1601,7 +1621,11 @@ export async function decodeE57OnWorkers(
       // The one-worker decoder reports this case with its own message.
       return null;
     }
-    associateE57Images(scans, planned.images ?? []);
+    const imaged = await images;
+    if (!imaged.ok) {
+      throw new Error(imaged.error ?? 'E57 images failed');
+    }
+    associateE57Images(scans, imaged.images ?? []);
     if (errors.length) {
       console.warn(`[LiDAR] ${fileName} loaded with decoder warnings:`, errors);
     }

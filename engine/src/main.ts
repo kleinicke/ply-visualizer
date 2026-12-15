@@ -156,7 +156,7 @@ import { mountPerformanceStats } from './performanceStatsMount';
 import { mountSequenceControls } from './sequenceControlsMount';
 import { mountFileList } from './fileListMount';
 import { mountGlobalAlignMenu } from './globalAlignMenuMount';
-import { runBenchmarkScenario } from './benchmarkScenario';
+import { runBenchmarkScenario, type BenchmarkStep } from './benchmarkScenario';
 import { mountStats } from './statsMount';
 import { mountControlsTab } from './controlsTabMount';
 import { mountSceneGuides } from './sceneGuidesMount';
@@ -4817,6 +4817,11 @@ export class PointCloudVisualizer {
 // Lets a browser test drive the background-work row without needing the
 // extension host to stream real images.
 (window as any).__plyFilesState = filesState;
+// The benchmark steps (`orbit`, `pick`, ...) for hosts without the VS Code
+// message channel: a browser harness on the website or the JetBrains host
+// times the same code the extension's `benchmarkScenario` message runs.
+(window as any).__plyBenchmarkScenario = (step: BenchmarkStep) =>
+  visualizer ? runBenchmarkScenario(visualizer, step) : Promise.resolve();
 
 // Initialize when DOM is ready
 let visualizer: PointCloudVisualizer | null = null;
