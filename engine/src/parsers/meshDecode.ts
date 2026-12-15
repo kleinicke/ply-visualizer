@@ -294,10 +294,27 @@ export function weldStlPart(
   first: number,
   count: number
 ): StlPart {
-  const stream = wasm.stl_part_stream!(data.subarray(0, 84), count);
-  const end = 84 + (first + count) * 50;
-  for (let at = 84 + first * 50; at < end; at += MESH_PIECE_BYTES) {
-    stream.push(data.subarray(at, Math.min(end, at + MESH_PIECE_BYTES)));
+  return weldStlRange(
+    wasm,
+    data.subarray(0, 84),
+    data.subarray(84 + first * 50, 84 + (first + count) * 50),
+    count
+  );
+}
+
+/**
+ * `weldStlPart` from the range's own bytes: `head` is the file's first 84
+ * bytes and `range` holds exactly `count` facet records.
+ */
+export function weldStlRange(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  range: Uint8Array,
+  count: number
+): StlPart {
+  const stream = wasm.stl_part_stream!(head, count);
+  for (let at = 0; at < range.length; at += MESH_PIECE_BYTES) {
+    stream.push(range.subarray(at, Math.min(range.length, at + MESH_PIECE_BYTES)));
   }
   // `finish` consumes the stream.
   const raw = stream.finish();
@@ -311,10 +328,49 @@ export function weldStlPart(
   return part;
 }
 
+/** Facet ranges of a binary STL for `weldStlPart`, and the whole file's facet count. */
+export interface StlPartPlan {
+  facets: number;
+  ranges: Array<{ first: number; count: number }>;
+}
+
+/**
+ * How a binary STL splits into `parts` facet ranges, or null when it should
+ * be decoded whole. The crate reads a file whose first 1024 bytes mention
+ * `facet normal` as ASCII when its size does not fit the binary count; all of
+ * those are left to the whole-file decoder rather than repeat that test here.
+ * (Non-ASCII bytes cannot spell it, in either the crate's lossy UTF-8 or
+ * latin1.) Callers check the content first (`inspectStl`).
+ */
+export function planStlParts(data: Uint8Array, parts: number): StlPartPlan | null {
+  if (data.byteLength < 84) {
+    return null;
+  }
+  const head = data.subarray(0, Math.min(data.byteLength, 1024));
+  if (/facet normal/i.test(String.fromCharCode(...head))) {
+    return null;
+  }
+  const declared = new DataView(data.buffer, data.byteOffset, 84).getUint32(80, true);
+  const facets = Math.min(declared, Math.floor((data.byteLength - 84) / 50));
+  const count = Math.min(parts, facets);
+  if (count < 2) {
+    return null;
+  }
+  return {
+    facets,
+    ranges: Array.from({ length: count }, (_, part) => {
+      const first = Math.floor((facets * part) / count);
+      return { first, count: Math.floor((facets * (part + 1)) / count) - first };
+    }),
+  };
+}
+
 /**
  * The parts of a binary STL, in file order, joined into exactly the mesh
  * `parse_stl` makes of the whole file (`StlMerge` in mesh.rs says why).
  * `head` is the file's first 80 bytes or more; `facets` the whole file's count.
+ * Each part's arrays are let go once copied in (when they own their buffers),
+ * so the parts and the merged mesh are not all held at once.
  */
 export function mergeStlParts(
   wasm: MeshWasm,
@@ -327,6 +383,16 @@ export function mergeStlParts(
   try {
     for (const part of parts) {
       merge.add_part(part.positions, part.normals, part.colors, part.indices);
+      for (const array of [part.positions, part.normals, part.colors, part.indices]) {
+        const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+        if (
+          typeof buffer.transfer === 'function' &&
+          array.byteOffset === 0 &&
+          array.byteLength === buffer.byteLength
+        ) {
+          buffer.transfer(0);
+        }
+      }
     }
   } catch (error) {
     merge.free?.();
@@ -352,6 +418,40 @@ function streamObj(wasm: MeshWasm, data: Uint8Array): RawObjResult | null {
   }
   // `finish` consumes the stream.
   return stream.finish();
+}
+
+/**
+ * An OBJ decoded from pieces pushed as they arrive (a download), into the
+ * same mesh as `parse_obj`; null for a build without the stream. Throws with
+ * the decoder's message on a malformed file.
+ */
+export function openObjPieces(
+  wasm: MeshWasm,
+  totalLength: number
+): { push(bytes: Uint8Array): void; finish(): ObjMesh; free(): void } | null {
+  if (typeof wasm.ObjStream !== 'function') {
+    return null;
+  }
+  const stream = new wasm.ObjStream(totalLength);
+  const unwrap = <T>(call: () => T): T => {
+    try {
+      return call();
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+  };
+  return {
+    push: bytes => {
+      for (let at = 0; at < bytes.length; at += MESH_PIECE_BYTES) {
+        unwrap(() =>
+          stream.push(bytes.subarray(at, Math.min(bytes.length, at + MESH_PIECE_BYTES)))
+        );
+      }
+    },
+    // `finish` consumes the stream.
+    finish: () => objMesh(unwrap(() => stream.finish())),
+    free: () => stream.free?.(),
+  };
 }
 
 /**
