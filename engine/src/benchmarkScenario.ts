@@ -12,13 +12,15 @@
  * emits its own PERF line (`registration/align-all`, `registration/refine-all`,
  * `x3a/recolour-all`), which is what the runner scrapes — a second measurement
  * taken out here could disagree with the one in the Output channel, and then
- * neither would be trustworthy. The one exception is `orbit`: turning the
- * camera has no instrumented button, so utils/orbitBenchmark.ts times the
- * frames and logs `benchmark/orbit` itself.
+ * neither would be trustworthy. The exceptions are `orbit`/`zoom`, timed by
+ * utils/orbitBenchmark.ts, and `pick`/`measure`, which drive the real
+ * double-click handler from utils/pickBenchmark.ts: neither gesture has an
+ * instrumented button, so those modules log `benchmark/<step>` themselves.
  */
 import { alignAllTo } from './registrationFeature';
 import { firstArchiveScanIndex, runStationPipeline } from './stationPipelineTrigger';
 import { runOrbitBenchmark } from './utils/orbitBenchmark';
+import { runPickBenchmark } from './utils/pickBenchmark';
 import { perfLog } from './utils/perfLog';
 
 import type { BenchmarkStep } from './hosts/viewerProtocol';
@@ -74,6 +76,10 @@ export async function runBenchmarkScenario(
     case 'orbit':
     case 'zoom':
       await runOrbitBenchmark(host, step);
+      return;
+    case 'pick':
+    case 'measure':
+      await runPickBenchmark(host, step);
       return;
     default:
       perfLog(`⏱️ PERF[benchmark/skipped] unknown step "${step}"`);

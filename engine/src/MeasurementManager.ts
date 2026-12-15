@@ -535,69 +535,56 @@ export class MeasurementManager {
    * Should be called every frame or when camera moves
    */
   updateLabelPositions(): void {
+    if (this.measurements.length === 0 && !this.paths.some(path => path.labels.length > 0)) {
+      return;
+    }
+    // Read the canvas rectangle once, before any label is moved: reading it
+    // after a style write forces a synchronous layout, once per label.
+    const rect = this.renderer.domElement.getBoundingClientRect();
     for (const measurement of this.measurements) {
-      this.updateLabelPosition(measurement);
+      this.placeLabel(
+        measurement.label,
+        this.midpoint.addVectors(measurement.startPoint, measurement.endPoint).multiplyScalar(0.5),
+        rect
+      );
     }
 
     for (const path of this.paths) {
       for (let i = 0; i < path.labels.length; i++) {
         const nextIndex = (i + 1) % path.points.length;
-        const midpoint = new THREE.Vector3()
-          .addVectors(path.points[i], path.points[nextIndex])
-          .multiplyScalar(0.5);
-        const screenPosition = this.projectToScreen(midpoint);
-        const label = path.labels[i];
-        if (screenPosition) {
-          label.style.left = `${screenPosition.x}px`;
-          label.style.top = `${screenPosition.y}px`;
-          label.style.display = 'block';
-        } else {
-          label.style.display = 'none';
-        }
+        this.placeLabel(
+          path.labels[i],
+          this.midpoint.addVectors(path.points[i], path.points[nextIndex]).multiplyScalar(0.5),
+          rect
+        );
       }
     }
   }
 
-  /**
-   * Update a single measurement label position
-   */
-  private updateLabelPosition(measurement: Measurement): void {
-    // Calculate midpoint between start and end
-    const midpoint = new THREE.Vector3()
-      .addVectors(measurement.startPoint, measurement.endPoint)
-      .multiplyScalar(0.5);
-
-    // Project to screen coordinates
-    const screenPosition = this.projectToScreen(midpoint);
-
-    // Update label position
-    if (screenPosition) {
-      measurement.label.style.left = `${screenPosition.x}px`;
-      measurement.label.style.top = `${screenPosition.y}px`;
-      measurement.label.style.display = 'block';
-    } else {
-      measurement.label.style.display = 'none';
-    }
-  }
+  private readonly midpoint = new THREE.Vector3();
 
   /**
-   * Project a 3D point to screen coordinates
+   * Put a label at the screen position of a world point (its midpoint
+   * scratch vector is projected in place), or hide it behind the camera.
    */
-  private projectToScreen(point: THREE.Vector3): { x: number; y: number } | null {
-    const vector = point.clone().project(this.camera);
-
+  private placeLabel(label: HTMLDivElement, point: THREE.Vector3, rect: DOMRect): void {
+    const vector = point.project(this.camera);
     // Check if point is in front of camera
     if (vector.z > 1) {
-      return null;
+      label.style.display = 'none';
+      return;
     }
-
-    const canvas = this.renderer.domElement;
-    const rect = canvas.getBoundingClientRect();
-
-    const x = (vector.x * 0.5 + 0.5) * rect.width + rect.left;
-    const y = (-(vector.y * 0.5) + 0.5) * rect.height + rect.top;
-
-    return { x, y };
+    const left = `${(vector.x * 0.5 + 0.5) * rect.width + rect.left}px`;
+    const top = `${(-(vector.y * 0.5) + 0.5) * rect.height + rect.top}px`;
+    if (label.style.left !== left) {
+      label.style.left = left;
+    }
+    if (label.style.top !== top) {
+      label.style.top = top;
+    }
+    if (label.style.display !== 'block') {
+      label.style.display = 'block';
+    }
   }
 
   /**

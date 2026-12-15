@@ -13,6 +13,8 @@
  *   ITER=4 node scripts/benchmark-vscode.mjs
  *   STEPS=open,orbit node scripts/benchmark-vscode.mjs         # + frame time while turning
  *   STEPS=open,zoom node scripts/benchmark-vscode.mjs          # + frame time while zooming
+ *   STEPS=open,pick node scripts/benchmark-vscode.mjs          # + double-click pick latency
+ *   STEPS=open,measure,orbit node scripts/benchmark-vscode.mjs # + measurement picks, then frames with labels
  *   STEPS=open,close node scripts/benchmark-vscode.mjs         # + MB the extension host keeps after closing
  *
  * Without a GPU (cloud machine, VM, remote desktop) Electron draws WebGL with a
@@ -241,12 +243,13 @@ async function main() {
 }
 
 /**
- * The number a step reports: its PERF line's total, except for `orbit`, whose
- * total is the length of the whole turn and whose result is the median frame.
+ * The number a step reports: its PERF line's total, except for `orbit`/`zoom`,
+ * whose result is the median frame, and `pick`/`measure`, whose result is the
+ * median warm double-click (the first one, which may build caches, is logged).
  */
 function stepValue(run, step) {
   const measurement = run.measurements.find(candidate => candidate.step === step);
-  if (step === 'orbit' || step === 'zoom') {
+  if (step === 'orbit' || step === 'zoom' || step === 'pick' || step === 'measure') {
     return Number(measurement?.line.match(/median ([0-9.]+)ms/)?.[1] ?? 0);
   }
   // `close`: MB of heap and array buffers the extension host kept.

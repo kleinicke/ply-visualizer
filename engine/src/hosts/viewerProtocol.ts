@@ -22,7 +22,9 @@ export type BenchmarkStep =
   | 'alignAllComplex'
   | 'reapplyDepth'
   | 'orbit'
-  | 'zoom';
+  | 'zoom'
+  | 'pick'
+  | 'measure';
 import type { LoadTimeColorUpdate, StationPipelineUpdate } from './stationPipelineTypes';
 import type { SpatialData, PointDataPayload } from '../interfaces';
 import { readFileDataMessage } from '../formats/fileMessage';
@@ -57,6 +59,8 @@ const step: Guard<BenchmarkStep> = (v): v is BenchmarkStep =>
     'reapplyDepth',
     'orbit',
     'zoom',
+    'pick',
+    'measure',
   ].includes(v);
 const loadColors: Guard<LoadTimeColorUpdate[]> = (v): v is LoadTimeColorUpdate[] =>
   Array.isArray(v) &&
