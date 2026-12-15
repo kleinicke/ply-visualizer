@@ -21,6 +21,8 @@ const MIN_PUSH_BYTES = 32 * 1024 * 1024;
 const PIECE_BYTES = 16 * 1024 * 1024;
 /** Pieces posted and not yet handed over; each holds its own buffer. */
 const MAX_IN_FLIGHT = 2;
+/** Pieces being read at once, ahead of the one being posted. */
+const READ_AHEAD = 3;
 
 export interface PushablePly {
   dataStart: number;
@@ -84,13 +86,22 @@ export async function pushPlyRecords(
       return;
     }
     const pieceAt = (start: number) => read(start, Math.min(PIECE_BYTES, layout.dataEnd - start));
-    // The next piece is read while the current one is being posted.
-    let next: Promise<Uint8Array> | null = pieceAt(layout.dataStart);
-    for (let start = layout.dataStart; next;) {
-      const piece = await next;
-      start += piece.byteLength;
-      next = start < layout.dataEnd ? pieceAt(start) : null;
-      next?.catch(() => undefined);
+    // Several pieces are read at once (a cold disk delivers about twice as
+    // fast that way) and posted in file order.
+    const reads: Array<Promise<Uint8Array>> = [];
+    let readAt = layout.dataStart;
+    const readAhead = () => {
+      while (reads.length < READ_AHEAD && readAt < layout.dataEnd) {
+        const piece = pieceAt(readAt);
+        piece.catch(() => undefined);
+        reads.push(piece);
+        readAt += Math.min(PIECE_BYTES, layout.dataEnd - readAt);
+      }
+    };
+    readAhead();
+    while (reads.length) {
+      const piece = await reads.shift()!;
+      readAhead();
       if (inFlight.length >= MAX_IN_FLIGHT) {
         await inFlight.shift();
       }
