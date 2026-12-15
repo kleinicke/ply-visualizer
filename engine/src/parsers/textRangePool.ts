@@ -29,6 +29,7 @@ import type {
   MeshDecoder,
   ParallelPcdAsciiParser,
   ParallelPcdParser,
+  PlyFileDecoder,
   ParallelRowParser,
   RowPlan,
   TextTableDecoder,
@@ -365,6 +366,100 @@ export const parseRowSlices: ParallelRowParser = async (
     return { parsedRows: parsed + skipped, positions, colors, normals, intensity, bbox };
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel row parse failed, parsing on one thread:', error);
+    return null;
+  }
+};
+
+/** Below this many vertices a binary PLY decodes on the page: the pool would cost more. */
+const MIN_PARALLEL_PLY_RECORDS = 2_000_000;
+/** Records per worker job: several jobs per worker, so they finish together. */
+const PLY_RECORDS_PER_JOB = 2_000_000;
+
+/**
+ * A binary PLY's vertex records decoded on the page's workers, each reading
+ * its own record ranges from the user's file (`PlyRangeRequest`), so neither
+ * the page nor any worker holds the file whole. Jobs are taken in turn by
+ * whichever worker is free and copied into `out` as they arrive, their
+ * buffers released at once. Null (small file, no pool, any failure) to decode
+ * on the page.
+ */
+export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, out) => {
+  if (count < MIN_PARALLEL_PLY_RECORDS) {
+    return null;
+  }
+  try {
+    pool ??= startPool();
+    const workers = await pool;
+    if (!workers || workers.length < 2) {
+      return null;
+    }
+    const startedAt = performance.now();
+    const jobs = Math.max(workers.length * 2, Math.ceil(count / PLY_RECORDS_PER_JOB));
+    const perJob = Math.ceil(count / jobs);
+    const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    let nonFinite = false;
+    let next = 0;
+    let failure: Error | null = null;
+    await Promise.all(
+      workers.map(async worker => {
+        while (next * perJob < count && !failure) {
+          const firstRecord = next++ * perJob;
+          const records = Math.min(perJob, count - firstRecord);
+          const reply = await run(worker, {
+            type: 'plyRange',
+            id: nextId++,
+            head: head.slice(),
+            file,
+            firstRecord,
+            records,
+          });
+          const part = reply.ply;
+          if (!reply.ok || !part || part.decoded !== records) {
+            failure ??= new Error(
+              reply.error ??
+                `PLY vertex data is truncated: header declares ${count} vertices, but only ${firstRecord + (part?.decoded ?? 0)} complete records are present`
+            );
+            return;
+          }
+          out.positions.set(part.positions, firstRecord * 3);
+          out.colors?.set(part.colors!, firstRecord * 3);
+          out.normals?.set(part.normals!, firstRecord * 3);
+          out.intensity?.set(part.intensity!, firstRecord);
+          out.scalars.forEach((array, index) => array.set(part.scalars[index], firstRecord));
+          for (const array of [
+            part.positions,
+            part.colors,
+            part.normals,
+            part.intensity,
+            ...part.scalars,
+          ]) {
+            if (array) {
+              release(array);
+            }
+          }
+          for (let axis = 0; axis < 3; axis++) {
+            box[axis] = Math.min(box[axis], part.bbox[axis]);
+            box[axis + 3] = Math.max(box[axis + 3], part.bbox[axis + 3]);
+          }
+          nonFinite ||= part.nonFinite;
+        }
+      })
+    ).finally(releaseWhenIdle);
+    if (failure) {
+      throw failure;
+    }
+    // The workers read these bytes themselves; count them towards the pool's
+    // release as bytes handed over are.
+    bytesSinceStart += file.size;
+    console.log(
+      `⏱️ PERF[ply/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${count.toLocaleString('en-US')} pts · read by the workers)`
+    );
+    return { box, nonFinite };
+  } catch (error) {
+    if (/truncated/.test(String(error))) {
+      throw error;
+    }
+    console.warn('[pointcloud-wasm] parallel PLY decode failed, decoding on the page:', error);
     return null;
   }
 };

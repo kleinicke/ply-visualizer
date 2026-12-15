@@ -1,0 +1,135 @@
+import { expect, test } from '@playwright/test';
+
+/**
+ * Browser hosts decode a large binary PLY point cloud straight from the
+ * user's file (`parsePlyFromBlob`): in record ranges on the page's workers
+ * (`decodePlyFileOnWorkers`), or in ranges on the page when no pool runs.
+ * Neither may differ from decoding the same bytes in memory
+ * (`parsePlyBytes`): every array, the box, the dropped non-finite vertices.
+ * PLY files the vertex stream does not take (ASCII, meshes) come back null so
+ * the caller reads them whole.
+ */
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyTextRows);
+});
+
+test('a binary PLY decoded from the file equals the in-memory decode', async ({ page }) => {
+  test.setTimeout(180_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    // Above the pool's 2M-vertex threshold, with normals, colours,
+    // intensity, a further scalar and a scatter of NaN positions.
+    const n = 2_100_003;
+    const header =
+      'ply\nformat binary_little_endian 1.0\ncomment written in the page\n' +
+      `element vertex ${n}\nproperty float x\nproperty float y\nproperty float z\n` +
+      'property float nx\nproperty float ny\nproperty float nz\n' +
+      'property uchar red\nproperty uchar green\nproperty uchar blue\n' +
+      'property float intensity\nproperty float curvature\nend_header\n';
+    const stride = 35;
+    const head = new TextEncoder().encode(header);
+    const bytes = new Uint8Array(head.length + n * stride);
+    bytes.set(head);
+    const view = new DataView(bytes.buffer);
+    let seed = 12345;
+    const random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32) * 2 - 1;
+    for (let i = 0; i < n; i++) {
+      const o = head.length + i * stride;
+      for (let k = 0; k < 6; k++) {
+        view.setFloat32(o + k * 4, random() * 100, true);
+      }
+      if (i % 99_991 === 7) {
+        view.setFloat32(o + 4, Number.NaN, true);
+      }
+      bytes[o + 24] = i & 255;
+      bytes[o + 25] = (i >> 8) & 255;
+      bytes[o + 26] = (i >> 16) & 255;
+      view.setFloat32(o + 27, random(), true);
+      view.setFloat32(o + 31, random(), true);
+    }
+
+    const hash = async (array: ArrayBufferView | null) => {
+      if (!array) {
+        return null;
+      }
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new Uint8Array(array.buffer, array.byteOffset, array.byteLength) as BufferSource
+      );
+      return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16)).join('');
+    };
+    const summary = async (r: any) => ({
+      vertexCount: r.vertexCount,
+      positions: await hash(r.positionsArray),
+      colors: await hash(r.colorsArray),
+      normals: await hash(r.normalsArray),
+      intensity: await hash(r.intensityArray),
+      scalars: await Promise.all(
+        Object.entries(r.scalarFields).map(async ([name, v]) => [name, await hash(v as any)])
+      ),
+      box: Array.from(r.positionBox as Float32Array),
+      flags: [r.hasColors, r.hasNormals, r.hasIntensity, r.isGaussianSplat, r.format, r.comments],
+    });
+
+    const expected = await summary(await hooks.parsePlyBytes(bytes));
+    const file = new File([bytes], 'cloud.ply');
+    const workerLogs: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]) => {
+      workerLogs.push(String(args[0]));
+      log(...args);
+    };
+    let onWorkers;
+    try {
+      onWorkers = await summary(await hooks.parsePlyFromBlob(file));
+    } finally {
+      console.log = log;
+    }
+    hooks.usePlyFile(null);
+    let onPage;
+    try {
+      onPage = await summary(await hooks.parsePlyFromBlob(file, 3));
+    } finally {
+      hooks.usePlyFile(hooks.decodePlyFileOnWorkers);
+    }
+
+    const ascii = new File(
+      [
+        'ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\n',
+      ],
+      'ascii.ply'
+    );
+    const mesh = new File(
+      [
+        'ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n' +
+          'element face 1\nproperty list uchar int vertex_indices\nend_header\n',
+        new Uint8Array(3 * 12 + 1 + 12),
+      ],
+      'mesh.ply'
+    );
+    const truncated = new File([bytes.subarray(0, bytes.length - 10)], 'short.ply');
+    const truncatedError = await hooks
+      .parsePlyFromBlob(truncated)
+      .then(() => 'no error')
+      .catch((error: Error) => error.message);
+    return {
+      expected,
+      onWorkers,
+      onPage,
+      usedWorkers: workerLogs.some(line => line.includes('PERF[ply/workers]')),
+      ascii: await hooks.parsePlyFromBlob(ascii),
+      mesh: await hooks.parsePlyFromBlob(mesh),
+      truncatedError,
+    };
+  });
+
+  expect(result.expected.vertexCount).toBe(2_100_003 - 22);
+  expect(result.usedWorkers).toBe(true);
+  expect(result.onWorkers).toEqual(result.expected);
+  expect(result.onPage).toEqual(result.expected);
+  expect(result.ascii).toBeNull();
+  expect(result.mesh).toBeNull();
+  expect(result.truncatedError).toMatch(/truncated/);
+});
