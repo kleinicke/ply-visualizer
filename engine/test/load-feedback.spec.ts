@@ -59,6 +59,8 @@ test('a file that decodes to no geometry says so', async ({ page }) => {
   );
   await expect(page.locator('#file-list .file-item')).toHaveCount(1);
   await expect(error(page)).toContainText('header-only.ply contains no points or faces');
+  // Nothing failed, so it is not presented as an error.
+  await expect(page.locator('#error-title')).toHaveText('Notice');
 });
 
 test('a file with geometry shows no notice and reports its size', async ({ page }) => {
@@ -76,11 +78,130 @@ test('a damaged model names the file that failed', async ({ page }) => {
   await expect(error(page)).toContainText('Failed to load broken.glb:');
 });
 
-test('a damaged depth image reports the reason once', async ({ page }) => {
-  await open(page, 'broken.pfm', 'nope');
+test('a depth image that fails after the camera form reports the reason once', async ({ page }) => {
+  // A TIFF header whose image directory is present but empty passes the
+  // signature check, so it fails in the decoder.
+  await open(page, 'hollow.tif', Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
   await page.locator('#depth-ok').click();
-  await expect(error(page)).toContainText('Failed to process depth image broken.pfm:');
+  await expect(error(page)).toContainText('Failed to process depth image hollow.tif:');
   await expect(error(page)).not.toContainText('Error: ');
+});
+
+for (const [name, label] of [
+  ['broken.tif', 'TIFF'],
+  ['broken.png', 'PNG'],
+  ['broken.pfm', 'PFM'],
+  ['broken.exr', 'EXR'],
+] as const) {
+  test(`${name} that is not ${label} is refused before the camera form`, async ({ page }) => {
+    await open(page, name, 'this is some other kind of file, saved under the wrong name');
+    await expect(error(page)).toContainText(`${name} is not a valid ${label} file`);
+    await expect(page.locator('#depth-ok')).toHaveCount(0);
+    await expect(page.locator('#file-list .file-item')).toHaveCount(0);
+  });
+}
+
+test('a depth image cut short is refused before the camera form', async ({ page }) => {
+  await open(page, 'short.pfm', Buffer.concat([Buffer.from('Pf\n4 4\n-1.0\n'), Buffer.alloc(10)]));
+  await expect(error(page)).toContainText('short.pfm is cut short');
+  await expect(error(page)).toContainText('4 × 4 pixels (64 bytes), but only 10 bytes follow');
+  await expect(page.locator('#depth-ok')).toHaveCount(0);
+});
+
+test('a text file with an .stl extension is not drawn as garbage triangles', async ({ page }) => {
+  const obj = Array.from({ length: 200 }, (_, i) => `v ${i} ${i * 2} ${i * 3}`).join('\n');
+  await open(page, 'really-an-obj.stl', obj);
+  await expect(error(page)).toContainText('Failed to parse STL file really-an-obj.stl');
+  await expect(error(page)).toContainText('does not look like an STL');
+  await expect(page.locator('#file-list .file-item')).toHaveCount(0);
+});
+
+function binaryStl(declared: number, present: number): Buffer {
+  const header = Buffer.alloc(84);
+  header.writeUInt32LE(declared, 80);
+  const facets = Buffer.alloc(present * 50);
+  for (let t = 0; t < present; t++) {
+    const corners = [
+      [t, 0, 0],
+      [t + 1, 0, 0],
+      [t, 1, 0],
+    ];
+    facets.writeFloatLE(1, t * 50 + 8); // normal 0 0 1
+    corners.flat().forEach((value, i) => facets.writeFloatLE(value, t * 50 + 12 + i * 4));
+  }
+  return Buffer.concat([header, facets]);
+}
+
+test('a binary STL that ends early loads what it holds and says so as a notice', async ({
+  page,
+}) => {
+  await open(page, 'short.stl', binaryStl(10, 4));
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(error(page)).toContainText(
+    'short.stl is cut short: its header declares 10 triangles, but the file holds 4'
+  );
+  await expect(page.locator('#error-title')).toHaveText('Notice');
+  await expect(page.locator('#error')).toHaveClass(/notice/);
+});
+
+test('a complete binary STL shows no notice', async ({ page }) => {
+  await open(page, 'whole.stl', binaryStl(4, 4));
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(page.locator('#error')).toBeHidden();
+});
+
+test('every failure of a batch stays listed, and a file that loads does not hide them', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.locator('#hiddenFileInput').setInputFiles([
+    { name: 'broken.glb', mimeType: 'application/octet-stream', buffer: Buffer.from('not a glb') },
+    { name: 'broken.pfm', mimeType: 'application/octet-stream', buffer: Buffer.from('not a pfm') },
+    { name: 'empty.ply', mimeType: 'application/octet-stream', buffer: Buffer.alloc(0) },
+    {
+      name: 'sample_pointcloud.ply',
+      mimeType: 'application/octet-stream',
+      buffer: fs.readFileSync(sample),
+    },
+  ]);
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  const entries = page.locator('#error:not(.hidden) .error-entry');
+  await expect(entries).toHaveCount(3);
+  await expect(error(page)).toContainText('Failed to load broken.glb:');
+  await expect(error(page)).toContainText('broken.pfm is not a valid PFM file');
+  await expect(error(page)).toContainText('empty.ply is empty (0 bytes)');
+  await expect(page.locator('#error-title')).toHaveText('Error');
+
+  // A status line from later work leaves the unread messages alone.
+  await page.evaluate(() => (window as any).visualizer.showStatus?.('Something else finished'));
+  await expect(entries).toHaveCount(3);
+
+  // Closing forgets them; the next problem starts a fresh list.
+  await page.locator('#error-close').click();
+  await expect(page.locator('#error')).toBeHidden();
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'notes.xyzzy',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('hello'),
+  });
+  await expect(entries).toHaveCount(1);
+});
+
+test('opening another file starts from a clean overlay', async ({ page }) => {
+  await open(page, 'broken.glb', 'not a glb');
+  await expect(error(page)).toContainText('Failed to load broken.glb:');
+  await page.locator('#hiddenFileInput').setInputFiles(sample);
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(page.locator('#error')).toBeHidden();
+});
+
+test('the welcome card steps back while a message is open', async ({ page }) => {
+  await open(page, 'broken.glb', 'not a glb');
+  await expect(error(page)).toBeVisible();
+  await expect(page.locator('#welcome-message')).toHaveClass(/behind-message/);
+  await page.locator('#error-close').click();
+  await expect(page.locator('#welcome-message')).not.toHaveClass(/behind-message/);
 });
 
 test('the unsupported-format message keeps its list on separate lines', async ({ page }) => {

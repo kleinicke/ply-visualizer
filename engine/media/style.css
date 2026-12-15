@@ -109,6 +109,39 @@ body {
 #error-message {
   white-space: pre-line;
   overflow-wrap: anywhere;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+/* One paragraph per message; a rule separates the files of a batch. */
+#error-message .error-entry {
+  margin: 0;
+}
+
+#error-message .error-entry + .error-entry {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--vscode-inputValidation-errorBorder);
+}
+
+/* Only notices: nothing failed, so no error colours. */
+.error.notice {
+  background-color: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border-color: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+}
+
+.error.notice h3 {
+  color: var(--vscode-foreground);
+}
+
+.error.notice .error-entry + .error-entry {
+  border-top-color: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+}
+
+/* The overlay sits where the welcome card is; fade the card so its text does
+   not read as part of the message. */
+.welcome-message.behind-message {
+  opacity: 0.12;
 }
 
 .error-header {

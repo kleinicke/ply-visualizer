@@ -192,58 +192,9 @@ if (Symbol.dispose) IsosurfaceMesh.prototype[Symbol.dispose] = IsosurfaceMesh.pr
 exports.IsosurfaceMesh = IsosurfaceMesh;
 
 /**
- * The 8-bit colours of a whole LAS/LAZ file from its ranges' 16-bit ones,
- * with the encoding decided over every channel as the whole-file parse does.
- */
-class LasColorBytes {
-    static __wrap(ptr) {
-        const obj = Object.create(LasColorBytes.prototype);
-        obj.__wbg_ptr = ptr;
-        LasColorBytesFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        LasColorBytesFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_lascolorbytes_free(ptr, 0);
-    }
-    /**
-     * @returns {string}
-     */
-    get encoding() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const ret = wasm.lascolorbytes_encoding(this.__wbg_ptr);
-            deferred1_0 = ret[0];
-            deferred1_1 = ret[1];
-            return getStringFromWasm0(ret[0], ret[1]);
-        } finally {
-            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * @returns {Uint8Array}
-     */
-    take_colors() {
-        const ret = wasm.lascolorbytes_take_colors(this.__wbg_ptr);
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-}
-if (Symbol.dispose) LasColorBytes.prototype[Symbol.dispose] = LasColorBytes.prototype.free;
-exports.LasColorBytes = LasColorBytes;
-
-/**
  * One range of a LAS/LAZ file, decoded. Colours stay 16-bit: whether they
  * are 8-bit-in-16-bit is a decision over the whole file (see
- * [`las_colors_to_bytes`]).
+ * [`las_colors_are_16_bit`]).
  */
 class LasRangeResult {
     static __wrap(ptr) {
@@ -286,21 +237,33 @@ class LasRangeResult {
         return ret;
     }
     /**
-     * @returns {Float32Array}
+     * @returns {Uint8Array}
      */
     take_classification() {
         const ret = wasm.lasrangeresult_take_classification(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
-     * @returns {Uint16Array}
+     * The colours read as true 16-bit values, as bytes.
+     * @returns {Uint8Array}
      */
-    take_colors16() {
-        const ret = wasm.lasrangeresult_take_colors16(this.__wbg_ptr);
-        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+    take_colors_high() {
+        const ret = wasm.lasrangeresult_take_colors_high(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The colours read as 8-bit values in 16-bit fields. Empty when this
+     * range alone settles that the file's colours are 16-bit.
+     * @returns {Uint8Array}
+     */
+    take_colors_low() {
+        const ret = wasm.lasrangeresult_take_colors_low(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -313,30 +276,30 @@ class LasRangeResult {
         return v1;
     }
     /**
-     * @returns {Float32Array}
+     * @returns {Uint16Array}
      */
     take_intensity() {
         const ret = wasm.lasrangeresult_take_intensity(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
         return v1;
     }
     /**
-     * @returns {Float32Array}
+     * @returns {Uint8Array}
      */
     take_number_of_returns() {
         const ret = wasm.lasrangeresult_take_number_of_returns(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
-     * @returns {Float32Array}
+     * @returns {Uint16Array}
      */
     take_point_source_id() {
         const ret = wasm.lasrangeresult_take_point_source_id(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
         return v1;
     }
     /**
@@ -349,12 +312,12 @@ class LasRangeResult {
         return v1;
     }
     /**
-     * @returns {Float32Array}
+     * @returns {Uint8Array}
      */
     take_return_number() {
         const ret = wasm.lasrangeresult_take_return_number(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
     /**
@@ -367,12 +330,12 @@ class LasRangeResult {
         return v1;
     }
     /**
-     * @returns {Float32Array}
+     * @returns {Uint8Array}
      */
     take_user_data() {
         const ret = wasm.lasrangeresult_take_user_data(this.__wbg_ptr);
-        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
         return v1;
     }
 }
@@ -3286,20 +3249,58 @@ function inspection_fingerprint(points) {
 exports.inspection_fingerprint = inspection_fingerprint;
 
 /**
- * @param {Uint16Array | number[]} colors16
+ * Whether a file's colours are true 16-bit values, from its ranges' joined
+ * statistics: the largest channel, how many channels exceed 255 and how many
+ * there are. The caller keeps each range's matching reading.
  * @param {number} max_color
  * @param {number} above_byte
- * @returns {LasColorBytes}
+ * @param {number} channel_count
+ * @returns {boolean}
  */
-function las_colors_to_bytes(colors16, max_color, above_byte) {
-    const val2 = +max_color;
-    const val3 = +above_byte;
-    const ptr0 = passArray16ToWasm0(colors16, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.las_colors_to_bytes(ptr0, len0, val2, val3);
-    return LasColorBytes.__wrap(ret);
+function las_colors_are_16_bit(max_color, above_byte, channel_count) {
+    const ret = wasm.las_colors_are_16_bit(max_color, above_byte, channel_count);
+    return ret !== 0;
 }
-exports.las_colors_to_bytes = las_colors_to_bytes;
+exports.las_colors_are_16_bit = las_colors_are_16_bit;
+
+/**
+ * Where the two ends a plan needs lie: `[0, headEnd)` and `[tailStart, len)`.
+ *
+ * `head` is the start of the file (a megabyte is plenty: the header, the
+ * VLRs and the first bytes of point data) and `last8` its last eight bytes,
+ * where a LAZ writer that could not seek back leaves the chunk-table
+ * pointer. With the answer the caller reads the two ends and calls
+ * [`las_range_plan_from_ends`], and the point data is never read for the plan.
+ *
+ * # Errors
+ * Fails on a malformed header, or when `head` stops short of the point data.
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} last8
+ * @param {number} file_len
+ * @returns {Float64Array}
+ */
+function las_plan_ends(head, last8, file_len) {
+    const val3 = +file_len;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(last8, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.las_plan_ends(ptr0, len0, ptr1, len1, val3);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v4;
+}
+exports.las_plan_ends = las_plan_ends;
 
 /**
  * Split a LAS/LAZ file into about `parts` ranges a worker each can decode on
@@ -3333,6 +3334,54 @@ function las_range_plan(data, parts) {
     }
 }
 exports.las_range_plan = las_range_plan;
+
+/**
+ * [`las_range_plan`] from the two ends of the file alone: `head` from byte 0
+ * (at least to `headEnd`, and far enough into the points to meet a finite
+ * GPS time) and `tail` from `tail_start` to the end.
+ *
+ * # Errors
+ * As [`las_range_plan`], and when the ends do not hold what the plan reads.
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} tail
+ * @param {number} tail_start
+ * @param {number} file_len
+ * @param {number} parts
+ * @returns {string}
+ */
+function las_range_plan_from_ends(head, tail, tail_start, file_len, parts) {
+    let deferred7_0;
+    let deferred7_1;
+    try {
+        const val3 = +tail_start;
+        const val4 = +file_len;
+        const val5 = +parts;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(tail, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.las_range_plan_from_ends(ptr0, len0, ptr1, len1, val3, val4, val5);
+        var ptr6 = ret[0];
+        var len6 = ret[1];
+        if (ret[3]) {
+            ptr6 = 0; len6 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred7_0 = ptr6;
+        deferred7_1 = len6;
+        return getStringFromWasm0(ptr6, len6);
+    } finally {
+        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+    }
+}
+exports.las_range_plan_from_ends = las_range_plan_from_ends;
 
 /**
  * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
@@ -4507,9 +4556,6 @@ const E57ScanJobResultFinalization = (typeof FinalizationRegistry === 'undefined
 const IsosurfaceMeshFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_isosurfacemesh_free(ptr, 1));
-const LasColorBytesFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_lascolorbytes_free(ptr, 1));
 const LasRangeResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lasrangeresult_free(ptr, 1));

@@ -15,6 +15,7 @@
  * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
+import { inspectStl } from './stlContent';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
   decodeMesh,
@@ -2100,8 +2101,19 @@ async function requirePointcloudWasm(): Promise<PointcloudWasm> {
 }
 
 /** An STL, binary or ASCII, with its corners welded into an indexed mesh. */
-export function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
-  return decodeMeshHere('stl', data);
+export async function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
+  // Read before decoding: a worker may take the bytes.
+  const content = inspectStl(data);
+  const mesh = await decodeMeshHere('stl', data);
+  if (
+    mesh.format === 'binary' &&
+    content.declared !== undefined &&
+    content.held !== undefined &&
+    content.declared > content.held
+  ) {
+    mesh.declaredTriangleCount = content.declared;
+  }
+  return mesh;
 }
 
 export function parseOffWasm(data: Uint8Array): Promise<OffMesh> {

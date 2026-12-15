@@ -6,6 +6,7 @@
  * reads from the same bytes, through the same `row_stream` builder.
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
+import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
 import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
@@ -87,49 +88,49 @@ export interface MeshRequest {
   bytes: Uint8Array;
 }
 
-/** Plan a LAS/LAZ split, as the extension host's `lasPlan` job does. */
+/**
+ * Where a LAS/LAZ file's two ends lie (`las_plan_ends`): the plan is made
+ * from them alone, so the point data is not copied here for it.
+ */
+export interface LasEndsRequest {
+  type: 'lasEnds';
+  id: number;
+  /** The start of the file; a megabyte holds any ordinary header. */
+  head: Uint8Array;
+  last8: Uint8Array;
+  fileLen: number;
+}
+
+/** Plan a LAS/LAZ split from the file's ends, as the extension host's `lasPlan` job does. */
 export interface LasPlanRequest {
   type: 'lasPlan';
   id: number;
-  bytes: Uint8Array;
+  head: Uint8Array;
+  tail: Uint8Array;
+  tailStart: number;
+  fileLen: number;
   parts: number;
 }
 
-/** One chunk-aligned point range: the header, the tail and its own body bytes. */
+/**
+ * One chunk-aligned point range: the header, the tail and its own body bytes.
+ * The body arrives as bytes, or as the file itself for this worker to read
+ * `[bodyStart, bodyEnd)` from - then the page never holds the file at all.
+ */
 export interface LasRangeRequest {
   type: 'lasRange';
   id: number;
   head: Uint8Array;
   tail: Uint8Array;
-  body: Uint8Array;
+  body?: Uint8Array;
+  file?: Blob;
+  bodyStart?: number;
+  bodyEnd?: number;
   job: string;
   gpsOffset: number;
 }
 
-/** The whole file's 16-bit colours to bytes, decided over every range together. */
-export interface LasColorsRequest {
-  type: 'lasColors';
-  id: number;
-  colors16: Uint16Array;
-  maxColor: number;
-  aboveByte: number;
-}
-
-export interface LasRangePart {
-  positions: Float32Array;
-  colors16: Uint16Array;
-  maxColor: number;
-  colorChannelsAboveByte: number;
-  bounds: Float32Array;
-  intensity: Float32Array;
-  classification: Float32Array;
-  returnNumber: Float32Array;
-  numberOfReturns: Float32Array;
-  scanAngle: Float32Array;
-  gpsTime: Float32Array;
-  userData: Float32Array;
-  pointSourceId: Float32Array;
-}
+export type { LasRangePart };
 
 /** Plan an E57 split by scan, and read its images, as the extension host's `e57Plan` does. */
 export interface E57PlanRequest {
@@ -186,9 +187,9 @@ export type PoolRequest =
   | PcdRangeRequest
   | TextTableRequest
   | MeshRequest
+  | LasEndsRequest
   | LasPlanRequest
-  | LasRangeRequest
-  | LasColorsRequest;
+  | LasRangeRequest;
 
 export interface TextRangeReply {
   id: number;
@@ -205,7 +206,8 @@ export interface TextRangeReply {
   mesh?: unknown;
   plan?: string;
   las?: LasRangePart;
-  lasColors?: { colors: Uint8Array; encoding: string };
+  /** `[headEnd, tailStart]` of a LAS/LAZ file (`LasEndsRequest`). */
+  lasEnds?: Float64Array;
   images?: E57EmbeddedImage[];
   e57?: { scan: SpatialData | null; errors: string[] };
   volume?: WasmNrrdVolume;
@@ -339,38 +341,25 @@ function e57Scan(message: E57ScanRequest): void {
   );
 }
 
-function lasRange(message: LasRangeRequest): void {
+async function lasRange(message: LasRangeRequest): Promise<void> {
+  const body =
+    message.body ??
+    new Uint8Array(await message.file!.slice(message.bodyStart, message.bodyEnd).arrayBuffer());
   const raw = wasm.parse_las_range(
     message.head,
     message.tail,
-    message.body,
+    body,
     message.job,
     message.gpsOffset
   );
-  let las: LasRangePart;
-  try {
-    las = {
-      maxColor: raw.max_color,
-      colorChannelsAboveByte: raw.color_channels_above_byte,
-      bounds: raw.bounds(),
-      positions: raw.take_positions(),
-      colors16: raw.take_colors16(),
-      intensity: raw.take_intensity(),
-      classification: raw.take_classification(),
-      returnNumber: raw.take_return_number(),
-      numberOfReturns: raw.take_number_of_returns(),
-      scanAngle: raw.take_scan_angle(),
-      gpsTime: raw.take_gps_time(),
-      userData: raw.take_user_data(),
-      pointSourceId: raw.take_point_source_id(),
-    };
-  } finally {
-    raw.free();
-  }
-  const transfer = Object.values(las)
-    .filter((value): value is Float32Array | Uint16Array => ArrayBuffer.isView(value))
-    .map(array => array.buffer);
-  workerScope.postMessage({ id: message.id, ok: true, las } satisfies TextRangeReply, transfer);
+  // The call copied the bytes into wasm memory; free this copy before the
+  // decoded arrays are copied out beside it.
+  releaseBytes(body);
+  const las = takeLasRange(raw);
+  workerScope.postMessage(
+    { id: message.id, ok: true, las } satisfies TextRangeReply,
+    lasRangeTransferables(las)
+  );
 }
 
 workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>) => {
@@ -392,8 +381,19 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       parseTextTable(message);
       return;
     }
+    if (message.type === 'lasEnds') {
+      const lasEnds = wasm.las_plan_ends(message.head, message.last8, message.fileLen);
+      workerScope.postMessage({ id: message.id, ok: true, lasEnds } satisfies TextRangeReply);
+      return;
+    }
     if (message.type === 'lasPlan') {
-      const plan = wasm.las_range_plan(message.bytes, message.parts);
+      const plan = wasm.las_range_plan_from_ends(
+        message.head,
+        message.tail,
+        message.tailStart,
+        message.fileLen,
+        message.parts
+      );
       workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
       return;
     }
@@ -434,20 +434,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       return;
     }
     if (message.type === 'lasRange') {
-      lasRange(message);
-      return;
-    }
-    if (message.type === 'lasColors') {
-      const converted = wasm.las_colors_to_bytes(
-        message.colors16,
-        message.maxColor,
-        message.aboveByte
-      );
-      const lasColors = { encoding: converted.encoding, colors: converted.take_colors() };
-      converted.free();
-      workerScope.postMessage({ id: message.id, ok: true, lasColors } satisfies TextRangeReply, [
-        lasColors.colors.buffer,
-      ]);
+      await lasRange(message);
       return;
     }
     if (message.type === 'mesh') {
