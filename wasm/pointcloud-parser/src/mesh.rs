@@ -316,6 +316,9 @@ struct StlWelder<K, M> {
     /// Every corner the file declares, and how many have been pushed.
     corners: usize,
     pushed: usize,
+    /// Size for the sample's projection whenever it outgrows the guess, not
+    /// only for a file that barely welds (see `reserve_for_sample`).
+    trust_sample: bool,
 }
 
 impl<K, M: WeldIndex<K>> StlWelder<K, M> {
@@ -333,6 +336,7 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             indices: Vec::with_capacity(triangles * 3),
             corners: triangles * 3,
             pushed: 0,
+            trust_sample: false,
         }
     }
 
@@ -341,12 +345,13 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
     /// closed-surface guess several times over, and every doubling of the map
     /// and the vertex buffers held the old and new allocations at once in
     /// wasm memory, which never shrinks. Once a sample says so, size them for
-    /// the projected count in one step. A closed surface is left alone.
+    /// the projected count in one step. A closed surface is left alone,
+    /// unless `trust_sample` is set.
     #[cold]
     fn reserve_for_sample(&mut self) {
         let unique = self.positions.len() / 3;
         // Below one new vertex per two corners the guess holds.
-        if unique * 2 <= self.pushed {
+        if !self.trust_sample && unique * 2 <= self.pushed {
             return;
         }
         let projected = (unique as f64 * self.corners as f64 / self.pushed as f64 * 1.05) as usize;
@@ -681,8 +686,15 @@ impl StlStream {
 #[must_use]
 pub fn stl_part_stream(head: &[u8], facets: u32) -> StlStream {
     let count = facets as usize;
+    let mut welder = StlWelder::with_triangles(count);
+    // A range of a closed surface has an open edge, and may not be a surface
+    // at all (a file can list one kind of facet before another), so its
+    // vertices often outnumber the closed-surface guess. Doubling there held
+    // up to three times the part's buffers in each worker's wasm memory: size
+    // a part from its sample whenever the sample outgrows the guess.
+    welder.trust_sample = true;
     StlStream {
-        welder: StlWelder::with_triangles(count),
+        welder,
         header: String::new(),
         count,
         done: 0,
@@ -713,11 +725,15 @@ pub struct StlMerge {
     welder: BinaryWelder,
     header: String,
     count: usize,
+    /// Facets of the parts added so far.
+    merged: usize,
     has_colors: bool,
 }
 
 /// A merge of a binary STL with `facets` facets whose first 80 bytes `head`
-/// holds, from parts with `vertices` vertices between them.
+/// holds. `vertices` sizes the buffers: the parts' vertex count between them
+/// when all are welded, or 0 to merge parts as they finish, sizing for the
+/// whole file from the vertices per facet so far.
 #[wasm_bindgen]
 #[must_use]
 pub fn stl_merge(head: &[u8], facets: u32, vertices: u32) -> StlMerge {
@@ -731,12 +747,14 @@ pub fn stl_merge(head: &[u8], facets: u32, vertices: u32) -> StlMerge {
             colors: Vec::new(),
             colored: false,
             indices: Vec::with_capacity(count * 3),
-            // The parts' vertex counts are exact: no sampled resizing.
+            // Sized from the parts' vertex counts: no sampled resizing.
             corners: 0,
             pushed: 0,
+            trust_sample: false,
         },
         header: stl_header_text(head),
         count,
+        merged: 0,
         has_colors: false,
     }
 }
@@ -769,6 +787,28 @@ impl StlMerge {
 }
 
 impl StlMerge {
+    /// Room for a part of `vertices` vertices. Growing by doubling would hold
+    /// the old and new buffers at once in wasm memory, which never shrinks,
+    /// so a merge that outgrows its buffers sizes them for the whole file in
+    /// one step: the vertices per facet so far (this part's counted as all
+    /// new), over every facet, plus 2%.
+    fn reserve_for(&mut self, vertices: usize) {
+        let welder = &mut self.welder;
+        let have = welder.positions.len() / 3;
+        let need = have + vertices;
+        if need <= welder.positions.capacity() / 3 {
+            return;
+        }
+        let projected = need as f64 * self.count as f64 / self.merged.max(1) as f64 * 1.02;
+        let more = (projected as usize).max(need) - have;
+        welder.map.reserve(more, &welder.positions);
+        welder.positions.reserve_exact(more * 3);
+        welder.normals.reserve_exact(more * 3);
+        if welder.colored {
+            welder.colors.reserve_exact(more * 3);
+        }
+    }
+
     fn add_part_native(
         &mut self,
         positions: &[f32],
@@ -786,6 +826,8 @@ impl StlMerge {
         // A part with a facet has a vertex, so a part's colours are empty
         // exactly when none of its facets is coloured.
         self.has_colors |= colored;
+        self.merged += indices.len() / 3;
+        self.reserve_for(positions.len() / 3);
         let remap: Vec<u32> = (0..positions.len() / 3)
             .map(|vertex| {
                 let at = vertex * 3;
@@ -1836,7 +1878,12 @@ mod tests {
                 )
             })
             .collect();
-        let vertices = welded.iter().map(|part| part.0.len() / 3).sum::<usize>();
+        // Odd splits merge as parts finish: no vertex count up front.
+        let vertices = if parts % 2 == 1 {
+            0
+        } else {
+            welded.iter().map(|part| part.0.len() / 3).sum::<usize>()
+        };
         let mut merge = stl_merge(head, facets as u32, vertices as u32);
         for (positions, normals, colors, indices) in &welded {
             merge

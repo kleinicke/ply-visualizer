@@ -21,6 +21,11 @@ import { sharedBytes } from './parallelLidarParse';
 
 /** Below this (about 30 ms of welding) the split gains little over starting the workers. */
 const MIN_PARALLEL_BYTES = 16 * 1024 * 1024;
+/**
+ * From this size each welder's wasm memory (tens of MB) is given back as soon
+ * as its range is done; a smaller file's welders stay for the next load.
+ */
+const RETIRE_WELDERS_BYTES = 64 * 1024 * 1024;
 
 export async function parallelParseStl(
   bytes: Uint8Array,
@@ -38,8 +43,12 @@ export async function parallelParseStl(
   const { facets } = plan;
   const shared = sharedBytes(bytes);
   const welded = await runParseJobs<StlPart>(
-    plan.ranges.map(({ first, count }) => ({
+    plan.ranges.map(({ first, count }, index) => ({
       message: { kind: 'stlPart', bytes: shared, first, count } satisfies StlPartJob,
+      // Each welder's wasm memory holds its range's tables and copies: end
+      // all but the first (which merges) instead of holding them through the
+      // merge and the idle delay.
+      retire: index > 0 && bytes.byteLength >= RETIRE_WELDERS_BYTES,
     }))
   );
   const [mesh] = await runParseJobs<StlMesh>([
