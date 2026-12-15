@@ -3,7 +3,7 @@ import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
-import { boundsFromDecoder } from './visualization/positionBounds';
+import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
 import {
   parsePlyBytes,
   parsePlyFromPushedRecords,
@@ -507,11 +507,9 @@ export async function handleBinarySpatialData(
   spatialData.positionsArray = positionArray;
   // The host decoder's box, where it sent one: the geometry builder then
   // runs only the radius pass.
-  spatialData.positionBounds = boundsFromDecoder(
-    positionArray,
-    message.vertexCount,
-    message.positionBox
-  );
+  spatialData.positionBounds =
+    sentBounds(message.positionBounds, message.vertexCount) ??
+    boundsFromDecoder(positionArray, message.vertexCount, message.positionBox);
   spatialData.colorsArray = colorArray;
   spatialData.normalsArray = normalArray;
   spatialData.scalarFields = scalarFields;

@@ -161,3 +161,21 @@ export function boundsFromDecoder(
   }
   return boundsAroundBox(values, count, usable.min, usable.max);
 }
+
+/**
+ * Bounds a host sent with `count` points, when they are well formed: finite
+ * numbers and the same point count. Only decoders that compute them exactly as
+ * `positionBounds` does send them (the Stonex decoder's `bounds()`).
+ */
+export function sentBounds(value: unknown, count: number): PositionBounds | undefined {
+  const b = value as PositionBounds | null | undefined;
+  if (!b || b.count !== count || count === 0) {
+    return undefined;
+  }
+  const numbers = [...(b.min ?? []), ...(b.max ?? []), ...(b.center ?? []), b.radius];
+  return numbers.length === 10 &&
+    numbers.every(n => typeof n === 'number' && Number.isFinite(n)) &&
+    b.radius >= 0
+    ? { min: [...b.min], max: [...b.max], center: [...b.center], radius: b.radius, count }
+    : undefined;
+}

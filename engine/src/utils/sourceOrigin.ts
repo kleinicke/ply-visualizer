@@ -26,4 +26,6 @@ export function alignSourceOrigin(data: SpatialData, existing: readonly SpatialD
     positions[i + 2] += dz;
   }
   data.sourceOrigin = [...reference];
+  // Bounds from the decoder describe the positions before the shift.
+  delete data.positionBounds;
 }

@@ -4,6 +4,7 @@ import {
   boundsFromDecoder,
   decoderBox,
   positionBounds,
+  sentBounds,
 } from '../../../engine/src/visualization/positionBounds';
 
 /** Compares numbers bit for bit, so -0 and +0 differ. */
@@ -88,5 +89,28 @@ suite('Decoder-supplied position bounds', () => {
       boundsFromDecoder(payload.positionsArray, payload.vertexCount, payload.positionBox),
       positionBounds(payload.positionsArray, payload.vertexCount)
     );
+  });
+
+  test('bounds a host sent are used only when well formed and for the same points', () => {
+    const values = new Float32Array([1, 2, 3, -4, 5, 6, 7, -8, 9]);
+    const full = positionBounds(values, 3);
+    identical(sentBounds(JSON.parse(JSON.stringify(full)), 3), full);
+    assert.strictEqual(sentBounds(full, 2), undefined);
+    assert.strictEqual(sentBounds({ ...full, radius: NaN }, 3), undefined);
+    assert.strictEqual(sentBounds({ ...full, min: [1, 2] }, 3), undefined);
+    assert.strictEqual(sentBounds(undefined, 3), undefined);
+  });
+
+  test('shifting a cloud to the scene origin drops its decoder bounds', async () => {
+    const { alignSourceOrigin } = await import('../../../engine/src/utils/sourceOrigin');
+    const values = new Float32Array([1, 2, 3]);
+    const data = {
+      positionsArray: values,
+      sourceOrigin: [10, 0, 0],
+      positionBounds: positionBounds(values, 1),
+    } as any;
+    alignSourceOrigin(data, [{ sourceOrigin: [0, 0, 0] } as any]);
+    assert.strictEqual(values[0], 11);
+    assert.strictEqual(data.positionBounds, undefined);
   });
 });
