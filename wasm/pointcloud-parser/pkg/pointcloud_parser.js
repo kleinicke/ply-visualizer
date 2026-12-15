@@ -4598,7 +4598,9 @@ exports.select_point_indices = select_point_indices;
 
 /**
  * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
- * holds, from parts with `vertices` vertices between them.
+ * holds. `vertices` sizes the buffers: the parts' vertex count between them
+ * when all are welded, or 0 to merge parts as they finish, sizing for the
+ * whole file from the vertices per facet so far.
  * @param {Uint8Array | number[]} head
  * @param {number} facets
  * @param {number} vertices

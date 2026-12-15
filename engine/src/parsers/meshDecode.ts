@@ -312,20 +312,41 @@ export function weldStlRange(
   range: Uint8Array,
   count: number
 ): StlPart {
+  const part = openStlPart(wasm, head, count);
+  part.push(range);
+  return part.finish();
+}
+
+/**
+ * `weldStlRange` from pieces of the range pushed as they arrive (a
+ * download). `free` gives the stream up unfinished.
+ */
+export function openStlPart(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  count: number
+): { push(bytes: Uint8Array): void; finish(): StlPart; free(): void } {
   const stream = wasm.stl_part_stream!(head, count);
-  for (let at = 0; at < range.length; at += MESH_PIECE_BYTES) {
-    stream.push(range.subarray(at, Math.min(range.length, at + MESH_PIECE_BYTES)));
-  }
-  // `finish` consumes the stream.
-  const raw = stream.finish();
-  const part = {
-    positions: raw.take_positions(),
-    normals: raw.take_normals(),
-    colors: raw.has_colors ? raw.take_colors() : new Uint8Array(0),
-    indices: raw.take_indices(),
+  return {
+    push: bytes => {
+      for (let at = 0; at < bytes.length; at += MESH_PIECE_BYTES) {
+        stream.push(bytes.subarray(at, Math.min(bytes.length, at + MESH_PIECE_BYTES)));
+      }
+    },
+    finish: () => {
+      // `finish` consumes the stream.
+      const raw = stream.finish();
+      const part = {
+        positions: raw.take_positions(),
+        normals: raw.take_normals(),
+        colors: raw.has_colors ? raw.take_colors() : new Uint8Array(0),
+        indices: raw.take_indices(),
+      };
+      raw.free?.();
+      return part;
+    },
+    free: () => stream.free?.(),
   };
-  raw.free?.();
-  return part;
 }
 
 /** Facet ranges of a binary STL for `weldStlPart`, and the whole file's facet count. */
@@ -379,10 +400,38 @@ export function mergeStlParts(
   parts: StlPart[]
 ): StlMesh {
   const vertices = parts.reduce((sum, part) => sum + part.positions.length / 3, 0);
-  const merge = wasm.stl_merge!(head, facets, vertices);
+  const merge = openStlMerge(wasm, head, facets, vertices);
   try {
     for (const part of parts) {
-      merge.add_part(part.positions, part.normals, part.colors, part.indices);
+      merge.add(part);
+    }
+  } catch (error) {
+    merge.free();
+    throw error;
+  }
+  return merge.finish();
+}
+
+/**
+ * `mergeStlParts` a part at a time, for parts handed over as they finish (in
+ * file order). `vertices` sizes the merge (the parts' vertex count between
+ * them), or 0 when it is not known yet. `add` lets each part's arrays go once
+ * copied in (when they own their buffers); `free` gives the merge up.
+ */
+export function openStlMerge(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  facets: number,
+  vertices = 0
+): { add(part: StlPart): void; finish(): StlMesh; free(): void } {
+  const merge = wasm.stl_merge!(head, facets, vertices);
+  return {
+    add: part => {
+      try {
+        merge.add_part(part.positions, part.normals, part.colors, part.indices);
+      } catch (error) {
+        throw error instanceof Error ? error : new Error(String(error));
+      }
       for (const array of [part.positions, part.normals, part.colors, part.indices]) {
         const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
         if (
@@ -393,13 +442,11 @@ export function mergeStlParts(
           buffer.transfer(0);
         }
       }
-    }
-  } catch (error) {
-    merge.free?.();
-    throw error instanceof Error ? error : new Error(String(error));
-  }
-  // `finish` consumes the merge.
-  return stlMeshOf(merge.finish());
+    },
+    // `finish` consumes the merge.
+    finish: () => stlMeshOf(merge.finish()),
+    free: () => merge.free?.(),
+  };
 }
 
 /** `streamBinaryStl` for OBJ: the same result as `parse_obj`, a piece at a time. */
