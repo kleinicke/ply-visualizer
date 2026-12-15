@@ -825,6 +825,7 @@ export async function decodeE57OnWorkers(
     return null;
   }
   try {
+    const startedAt = performance.now();
     const planned = await run(workers[0], {
       type: 'e57Plan',
       id: nextId++,
@@ -851,6 +852,7 @@ export async function decodeE57OnWorkers(
     if (jobs.length < 2 || points < minPoints) {
       return null;
     }
+    const plannedAt = performance.now();
     const origin = plan.origin ?? [0, 0, 0];
     // Largest jobs first, each to the least-loaded worker.
     const order = jobs.map((_, at) => at);
@@ -890,6 +892,7 @@ export async function decodeE57OnWorkers(
     if (failed) {
       throw new Error(failed.error ?? 'E57 scan failed');
     }
+    const decodedAt = performance.now();
     // Jobs are in scan order and, within a scan, in record order.
     const grouped: Array<{ scans: Array<SpatialData | null>; errors: string[] }> = [];
     for (let at = 0; at < jobs.length; at++) {
@@ -932,6 +935,9 @@ export async function decodeE57OnWorkers(
     if (errors.length) {
       console.warn(`[LiDAR] ${fileName} loaded with decoder warnings:`, errors);
     }
+    console.log(
+      `⏱️ PERF[e57/workers ${fileName}] plan ${(plannedAt - startedAt).toFixed(0)}ms · decode ${(decodedAt - plannedAt).toFixed(0)}ms · join ${(performance.now() - decodedAt).toFixed(0)}ms  (${jobs.length} parts of ${scans.length} scans on ${workers.length} workers · ${points.toLocaleString('en-US')} records)`
+    );
     return scans;
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel E57 decode failed, decoding on one worker:', error);
