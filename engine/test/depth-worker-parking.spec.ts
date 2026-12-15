@@ -112,7 +112,9 @@ test('removing a depth file releases its result, parked images and worker', asyn
       return page.evaluate(() => (window as any).removedPositions.deref() === undefined);
     })
     .toBe(true);
-  await page.locator('#hiddenFileInput').setInputFiles(path.resolve('../testfiles/np/test_depth.npy'));
+  await page
+    .locator('#hiddenFileInput')
+    .setInputFiles(path.resolve('../testfiles/np/test_depth.npy'));
   await page.locator('#depth-ok').click({ timeout: 10000 });
   await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 15000 });
   await page.evaluate(() => (window as any).visualizer.removeFileByIndex(0));
@@ -124,5 +126,41 @@ test('removing a depth file releases its result, parked images and worker', asyn
         timeout: 5000,
       }
     )
+    .toBe(true);
+});
+
+/**
+ * A depth settings change replaces the cloud. The file list must let the
+ * replaced one go (its first row used to hold it for the item's lifetime)
+ * and show the new cloud's point count.
+ */
+test('a depth settings change lets the replaced cloud go', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.locator('#hiddenFileInput').setInputFiles(path.resolve('../testfiles/tif/depth.tif'));
+  await page.locator('#depth-ok').click({ timeout: 10000 });
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 15000 });
+  await page.evaluate(async () => {
+    const host = (window as any).visualizer;
+    (window as any).replacedPositions = new WeakRef(host.spatialFiles[0].positionsArray);
+    await host.applyDepthSettings(0);
+  });
+  const current = await page.evaluate(() => {
+    const host = (window as any).visualizer;
+    return {
+      replaced: host.spatialFiles[0].positionsArray !== (window as any).replacedPositions.deref(),
+      count: host.spatialFiles[0].vertexCount as number,
+    };
+  });
+  expect(current.replaced).toBe(true);
+  await expect(page.locator('#file-list .file-info').first()).toContainText(
+    `${current.count.toLocaleString('en-US')} vertices`
+  );
+  const cdp = await page.context().newCDPSession(page);
+  await expect
+    .poll(async () => {
+      await cdp.send('HeapProfiler.collectGarbage');
+      return page.evaluate(() => (window as any).replacedPositions.deref() === undefined);
+    })
     .toBe(true);
 });
