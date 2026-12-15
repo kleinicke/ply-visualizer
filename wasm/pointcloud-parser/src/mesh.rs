@@ -1045,86 +1045,66 @@ fn keywords(line: &[u8], words: &[&[u8]]) -> bool {
     })
 }
 
-/// A `facet normal` line, whatever whitespace separates the two words.
-fn is_facet_line(line: &[u8]) -> bool {
-    keywords(line, &[b"facet", b"normal"])
-}
-
-fn contains_ignore_case(line: &[u8], needle: &[u8]) -> bool {
-    line.windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
-/// `keyword a b c` with exactly that keyword first; the three numbers follow.
-fn keyword_triple(line: &[u8], keyword: &[&[u8]]) -> Option<[f64; 3]> {
-    let mut it = tokens(line);
-    for word in keyword {
-        if !it.next()?.eq_ignore_ascii_case(word) {
-            return None;
-        }
-    }
-    let a = it.next()?;
-    let b = it.next()?;
-    let c = it.next()?;
-    Some([
-        parse_float_prefix(a),
-        parse_float_prefix(b),
-        parse_float_prefix(c),
-    ])
-}
-
-/// One facet: the normal line plus the six lines that must follow it.
-fn ascii_facet(lines: &[&[u8]]) -> Option<([f32; 3], [[f64; 3]; 3])> {
-    if lines.len() < 7 {
-        return None;
-    }
-    let n = keyword_triple(lines[0], &[b"facet", b"normal"])?;
-    if !keywords(lines[1], &[b"outer", b"loop"]) {
-        return None;
-    }
-    let a = keyword_triple(lines[2], &[b"vertex"])?;
-    let b = keyword_triple(lines[3], &[b"vertex"])?;
-    let c = keyword_triple(lines[4], &[b"vertex"])?;
-    if !contains_ignore_case(lines[5], b"endloop") || !contains_ignore_case(lines[6], b"endfacet") {
-        return None;
-    }
-    Some(([n[0] as f32, n[1] as f32, n[2] as f32], [a, b, c]))
-}
-
+/// Parse an ASCII STL by its keywords rather than its line layout. The usual
+/// file has one keyword per line, but writers also put a whole facet on one
+/// line, `endloop endfacet` together, a polygon of more than three vertices
+/// in one loop, no `outer loop` at all, or old Mac CR line ends; a facet is
+/// whatever `vertex` triples precede its `endfacet`, fanned into triangles.
+/// `solid` and `endsolid` lines carry free-text names and are skipped whole,
+/// so a name never reads as a keyword. Several `solid ... endsolid` bodies
+/// in one file (common in CAD exports) all load.
 fn parse_ascii_stl(data: &[u8]) -> MeshResult {
-    let lines: Vec<&[u8]> = trimmed_lines(data).collect();
-    let mut cursor = 0usize;
+    let mut lines = data
+        .split(|&b| b == b'\n' || b == b'\r')
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| !line.is_empty())
+        .peekable();
     let mut header = String::new();
-    if let Some(first) = lines.first() {
+    if let Some(first) = lines.peek() {
         if keywords(first, &[b"solid"]) {
             header = String::from_utf8_lossy(&first[5..]).trim().to_string();
-            cursor = 1;
         }
     }
-    let mut welder = StlWelder::<Key64, FxMap<Key64, u32>>::with_triangles(lines.len() / 7);
+    let mut welder = StlWelder::<Key64, FxMap<Key64, u32>>::with_triangles(data.len() / 250 + 16);
     let mut count = 0usize;
-    while cursor < lines.len() {
-        let line = lines[cursor];
-        if is_facet_line(line) {
-            if let Some((normal, corners)) = ascii_facet(&lines[cursor..]) {
-                for corner in &corners {
-                    let key = Key64([
-                        weld_bits(corner[0]),
-                        weld_bits(corner[1]),
-                        weld_bits(corner[2]),
-                    ]);
-                    let xyz = [corner[0] as f32, corner[1] as f32, corner[2] as f32];
-                    welder.push_corner(key, xyz, normal, None);
+    let mut normal = [0f32; 3];
+    let mut corners: Vec<[f64; 3]> = Vec::with_capacity(3);
+    for line in lines {
+        if keywords(line, &[b"solid"]) || keywords(line, &[b"endsolid"]) {
+            continue;
+        }
+        let mut it = tokens(line).peekable();
+        while let Some(token) = it.next() {
+            if token.eq_ignore_ascii_case(b"facet") {
+                corners.clear();
+                normal = [0.0; 3];
+                if it.peek().is_some_and(|t| t.eq_ignore_ascii_case(b"normal")) {
+                    it.next();
+                    for value in &mut normal {
+                        *value = it.next().map_or(f64::NAN, parse_float_prefix) as f32;
+                    }
                 }
-                count += 1;
-                cursor += 7;
-            } else {
-                cursor += 1;
+            } else if token.eq_ignore_ascii_case(b"vertex") {
+                let mut xyz = [f64::NAN; 3];
+                for value in &mut xyz {
+                    *value = it.next().map_or(f64::NAN, parse_float_prefix);
+                }
+                corners.push(xyz);
+            } else if token.eq_ignore_ascii_case(b"endfacet") {
+                for i in 1..corners.len().saturating_sub(1) {
+                    for corner in [corners[0], corners[i], corners[i + 1]] {
+                        let key = Key64([
+                            weld_bits(corner[0]),
+                            weld_bits(corner[1]),
+                            weld_bits(corner[2]),
+                        ]);
+                        let xyz = [corner[0] as f32, corner[1] as f32, corner[2] as f32];
+                        welder.push_corner(key, xyz, normal, None);
+                    }
+                    count += 1;
+                }
+                corners.clear();
             }
-        } else {
-            // `endsolid` closes one body; CAD exports often write several
-            // `solid ... endsolid` blocks to one file, so keep reading.
-            cursor += 1;
         }
     }
     welder.finish(stl_metadata("ascii", &header, count, false))
@@ -2163,6 +2143,30 @@ pub fn parse_off_native(data: &[u8]) -> Result<MeshResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_stl_facets_are_read_by_keyword_not_by_line() {
+        let tri = |dx: u8| {
+            format!("facet normal 0 0 1\nouter loop\nvertex {dx} 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n")
+        };
+        let cases: Vec<(String, usize)> = vec![
+            // A whole facet on one line.
+            ("solid a\nfacet normal 0 0 1 outer loop vertex 0 0 0 vertex 1 0 0 vertex 0 1 0 endloop endfacet\nendsolid\n".into(), 1),
+            // `endloop endfacet` together used to drop the facet.
+            (format!("solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop endfacet\n{}endsolid\n", tri(5)), 2),
+            // A quad loop is fanned into two triangles.
+            (format!("solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 1 1 0\nvertex 0 1 0\nendloop\nendfacet\n{}endsolid\n", tri(5)), 3),
+            // No `outer loop`, old Mac line ends, a name that is a keyword.
+            ("solid facet\nfacet normal 0 0 1\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendfacet\nendsolid vertex\n".into(), 1),
+            (format!("solid a\n{}endsolid a\n", tri(0)).replace('\n', "\r"), 1),
+            // Two bodies, and a missing `endsolid`.
+            (format!("solid a\n{}endsolid a\nsolid b\n{}", tri(0), tri(5)), 2),
+        ];
+        for (text, triangles) in cases {
+            let mut mesh = parse_stl(text.as_bytes());
+            assert_eq!(mesh.take_indices().len(), triangles * 3, "{text:?}");
+        }
+    }
 
     #[test]
     fn ascii_stl_without_a_solid_name() {

@@ -198,6 +198,24 @@ export class NpyColorRgba {
 }
 
 /**
+ * Columns of an `(N, 4)` or `(N, 6)` point array beyond x, y and z.
+ */
+export class NpyPointColumns {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * RGB bytes per point; empty for four columns.
+     */
+    take_colors(): Uint8Array;
+    /**
+     * Intensity per point; empty for six columns.
+     */
+    take_intensity(): Float32Array;
+    take_positions(): Float32Array;
+}
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 export class NrrdVolume {
@@ -998,6 +1016,15 @@ export function npy_inspect(data: Uint8Array | number[]): string;
 export function npy_layout(header: Uint8Array | number[], total_len: number): string;
 
 /**
+ * Split the rows of a C-ordered `(N, columns)` array the way stacked point
+ * arrays are written (`np.hstack` of points with intensity or colours, as
+ * KITTI-style scans and Open3D exports have it): four columns are x, y, z,
+ * intensity; six are x, y, z, r, g, b. Colours within 0..1 everywhere are
+ * the unit convention and scale to bytes; otherwise they are 0..255 values.
+ */
+export function npy_point_columns(values: Float32Array | number[], columns: number): NpyPointColumns;
+
+/**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
  * a plain `.npy`, and an empty name takes the archive's first array.
  */
@@ -1408,6 +1435,7 @@ export interface InitOutput {
     readonly __wbg_meshresult_free: (a: number, b: number) => void;
     readonly __wbg_npyarrayresult_free: (a: number, b: number) => void;
     readonly __wbg_npycolorrgba_free: (a: number, b: number) => void;
+    readonly __wbg_npypointcolumns_free: (a: number, b: number) => void;
     readonly __wbg_nrrdvolume_free: (a: number, b: number) => void;
     readonly __wbg_objresult_free: (a: number, b: number) => void;
     readonly __wbg_objstream_free: (a: number, b: number) => void;
@@ -1521,6 +1549,7 @@ export interface InitOutput {
     readonly npy_convert: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly npy_inspect: (a: number, b: number) => [number, number, number, number];
     readonly npy_layout: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly npy_point_columns: (a: number, b: number, c: number) => [number, number, number];
     readonly npy_read: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly npyarrayresult_dtype: (a: number) => [number, number];
     readonly npyarrayresult_name: (a: number) => [number, number];
@@ -1529,6 +1558,9 @@ export interface InitOutput {
     readonly npyarrayresult_take_intensity: (a: number) => [number, number];
     readonly npyarrayresult_take_values: (a: number) => [number, number];
     readonly npycolorrgba_take_rgba: (a: number) => [number, number];
+    readonly npypointcolumns_take_colors: (a: number) => [number, number];
+    readonly npypointcolumns_take_intensity: (a: number) => [number, number];
+    readonly npypointcolumns_take_positions: (a: number) => [number, number];
     readonly nrrdvolume_channels: (a: number) => number;
     readonly nrrdvolume_ijk_to_world: (a: number) => [number, number];
     readonly nrrdvolume_metadata_json: (a: number) => [number, number];

@@ -163,6 +163,15 @@ interface PointcloudWasm {
   ): { width: number; height: number; take_rgba(): Uint8Array; free(): void };
   npy_layout?(header: Uint8Array, totalLength: number): string;
   npy_convert?(descr: string, body: Uint8Array): Float32Array;
+  npy_point_columns?(
+    values: Float32Array,
+    columns: number
+  ): {
+    take_positions(): Float32Array;
+    take_colors(): Uint8Array;
+    take_intensity(): Float32Array;
+    free?(): void;
+  };
   /** Present only in the browser build, where the loader attaches it. */
   memory?: WebAssembly.Memory;
 }
@@ -2213,11 +2222,44 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
 
 /**
  * True when the array is a point list rather than an image: NumPy carries no
- * hint of its own, so the shape ending in 3 (`(N,3)`, `(H,W,3)`, and so on) is
- * the whole test - the same one the TypeScript parser used.
+ * hint of its own, so the shape decides. A last dimension of 3 (`(N,3)`,
+ * `(H,W,3)`, and so on) is a point list, as is a stacked `(N,4)` (with
+ * intensity) or `(N,6)` (with colour) list - longer than it is wide, which a
+ * depth image four or six pixels across never is.
  */
 export function isNpyPointCloudShape(shape: number[]): boolean {
-  return shape.length >= 1 && shape[shape.length - 1] === 3;
+  const last = shape[shape.length - 1];
+  if (shape.length >= 1 && last === 3) {
+    return true;
+  }
+  return shape.length === 2 && (last === 4 || last === 6) && shape[0] > last;
+}
+
+/**
+ * A point-list array as positions with its colour or intensity columns:
+ * `(N,4)` and `(N,6)` arrays are split in Rust (`npy_point_columns`); every
+ * other point array already holds positions only.
+ */
+export async function npyPointRows(array: NpyArray): Promise<NpyArray> {
+  const columns = array.shape[array.shape.length - 1];
+  if (columns === 3 || array.colors || array.intensity) {
+    return array;
+  }
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.npy_point_columns) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  const split = wasm.npy_point_columns(array.values, columns);
+  const colors = split.take_colors();
+  const intensity = split.take_intensity();
+  const result: NpyArray = {
+    ...array,
+    values: split.take_positions(),
+    colors: colors.length ? colors : null,
+    intensity: intensity.length ? intensity : null,
+  };
+  split.free?.();
+  return result;
 }
 
 export async function parseTextTableWasm(

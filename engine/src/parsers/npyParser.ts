@@ -3,7 +3,8 @@
  *
  * The array is a point list when its last dimension is 3 - `(N,3)`, `(H,W,3)`,
  * `(B,H,W,3)`, any rank - and everything before that dimension is flattened, so
- * a grid of points and a list of points read the same way. A structured
+ * a grid of points and a list of points read the same way. Stacked `(N,4)`
+ * (x, y, z, intensity) and `(N,6)` (x, y, z, r, g, b) lists read too. A structured
  * (record) array with `x`, `y`, `z` fields reads as such a list too, with its
  * colour and intensity fields when it has them (PCL/ROS packed `rgb`, separate
  * `r`/`g`/`b` or `red`/`green`/`blue`, `intensity`).
@@ -13,7 +14,7 @@
  * is left here is the point-cloud interpretation of the result.
  */
 
-import { isNpyPointCloudShape, readNpyWasm } from './pointcloudWasm';
+import { isNpyPointCloudShape, npyPointRows, readNpyWasm } from './pointcloudWasm';
 import type { SpatialData } from '../interfaces';
 
 export class NpyParser {
@@ -21,12 +22,13 @@ export class NpyParser {
     const log = timingCallback || console.log;
     log(`📋 Parser: Starting NPY point cloud parsing (${data.length} bytes)...`);
 
-    const array = await readNpyWasm(data);
-    if (!isNpyPointCloudShape(array.shape)) {
+    const read = await readNpyWasm(data);
+    if (!isNpyPointCloudShape(read.shape)) {
       throw new Error(
-        `Expected NPY array ending with dimension 3 for XYZ coordinates, got shape [${array.shape.join(', ')}]`
+        `Expected NPY array ending with dimension 3 for XYZ coordinates (or an (N,4) or (N,6) list), got shape [${read.shape.join(', ')}]`
       );
     }
+    const array = await npyPointRows(read);
 
     const vertexCount = array.values.length / 3;
     log(
