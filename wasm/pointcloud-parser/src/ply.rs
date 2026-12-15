@@ -816,8 +816,8 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         split_vertices_by_face_color(&mut sink, &mut faces);
     }
     let Faces {
-        indices: face_indices,
-        sizes: face_sizes,
+        indices: mut face_indices,
+        sizes: mut face_sizes,
         ..
     } = faces;
     if actual != vertex_count {
@@ -826,10 +826,13 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         ));
     }
     // PCL and Open3D write an organised cloud's invalid range pixels as NaN
-    // vertices. A point cloud drops them, as PCD does; a mesh cannot, because
-    // its faces index the vertices by position.
-    if face_sizes.is_empty() {
-        drop_non_finite_vertices(&mut sink);
+    // vertices, and scanners leave them in meshes too. They are dropped, as
+    // PCD does; a mesh renumbers its faces and loses the ones that touched a
+    // dropped vertex, since there is no position to draw them at.
+    if let Some(remap) = drop_non_finite_vertices(&mut sink) {
+        if !face_sizes.is_empty() {
+            remap_faces(&mut face_indices, &mut face_sizes, &remap);
+        }
     }
     if let Some((index, _)) = sink
         .positions
@@ -872,20 +875,34 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     })
 }
 
+/// Vertex index that marks a dropped vertex in a remap table.
+const DROPPED: u32 = u32::MAX;
+
 /// Removes every vertex with a non-finite coordinate from all per-vertex
 /// buffers, keeping the rest in order, and recomputes the bounds from what is
-/// left. Nothing moves when every vertex is finite.
-fn drop_non_finite_vertices(sink: &mut VertexSink) {
+/// left. Nothing moves when every vertex is finite (`None`); otherwise the
+/// result maps each old vertex index to its new one, or to `DROPPED`.
+fn drop_non_finite_vertices(sink: &mut VertexSink) -> Option<Vec<u32>> {
     let count = sink.positions.len() / 3;
     let finite = |i: usize| {
         sink.positions[i * 3..i * 3 + 3]
             .iter()
             .all(|v| v.is_finite())
     };
-    let Some(first) = (0..count).find(|&i| !finite(i)) else {
-        return;
-    };
+    let first = (0..count).find(|&i| !finite(i))?;
     let keep: Vec<bool> = (0..count).map(finite).collect();
+    let mut next = 0u32;
+    let remap: Vec<u32> = keep
+        .iter()
+        .map(|&kept| {
+            if kept {
+                next += 1;
+                next - 1
+            } else {
+                DROPPED
+            }
+        })
+        .collect();
     fn compact<T: Copy>(values: &mut Vec<T>, width: usize, keep: &[bool], first: usize) {
         if values.len() != keep.len() * width {
             return;
@@ -911,6 +928,38 @@ fn drop_non_finite_vertices(sink: &mut VertexSink) {
     for xyz in sink.positions.chunks_exact(3) {
         widen(&mut sink.min, &mut sink.max, [xyz[0], xyz[1], xyz[2]]);
     }
+    Some(remap)
+}
+
+/// Renumbers faces after `drop_non_finite_vertices` and removes each face
+/// that used a dropped vertex. An index past the declared vertices stays out
+/// of range, so geometry validation still reports the corrupt face.
+fn remap_faces(indices: &mut Vec<u32>, sizes: &mut Vec<u32>, remap: &[u32]) {
+    let kept_vertices = remap.iter().filter(|&&index| index != DROPPED).count() as u32;
+    let old_count = remap.len() as u32;
+    let map = |index: u32| match remap.get(index as usize) {
+        Some(&new) => new,
+        None => kept_vertices.saturating_add(index - old_count),
+    };
+    let (mut read, mut write, mut kept_faces) = (0usize, 0usize, 0usize);
+    for face in 0..sizes.len() {
+        let size = sizes[face] as usize;
+        let end = (read + size).min(indices.len());
+        if indices[read..end]
+            .iter()
+            .all(|&index| map(index) != DROPPED)
+        {
+            for i in read..end {
+                indices[write] = map(indices[i]);
+                write += 1;
+            }
+            sizes[kept_faces] = sizes[face];
+            kept_faces += 1;
+        }
+        read = end;
+    }
+    indices.truncate(write);
+    sizes.truncate(kept_faces);
 }
 
 /// Gives faces their own colour the only way a vertex-coloured mesh can: a
@@ -2479,7 +2528,7 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_points_are_dropped_from_clouds_but_not_meshes() {
+    fn non_finite_points_are_dropped_from_clouds_and_meshes() {
         let cloud = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float quality\nend_header\nnan nan nan 1 1 1 1\n1 2 3 10 20 30 2\n4 inf 6 40 50 60 3\n-1 5 9 70 80 90 4\n";
         let mut parsed = parse_ply_inner(cloud).unwrap();
         assert_eq!(parsed.vertex_count, 2);
@@ -2488,11 +2537,17 @@ mod tests {
         assert_eq!(parsed.take_colors(), vec![10, 20, 30, 70, 80, 90]);
         assert_eq!(parsed.take_scalar_at(0), vec![2.0, 4.0]);
 
-        let mesh = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\nnan 0 0\n1 1 0\n3 0 1 2\n";
-        let error = parse_ply_inner(mesh).err().unwrap();
-        assert!(
-            error.contains("non-finite x/y/z coordinate at vertex 2"),
-            "{error}"
+        // A mesh renumbers its faces and loses the ones that touched a dropped
+        // vertex; an index past the declared vertices stays out of range.
+        let mesh = b"ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nelement face 3\nproperty list uchar int vertex_indices\nend_header\n0 0 0\nnan 0 0\n1 1 0\n0 1 0\n1 0 0\n3 0 1 2\n4 0 2 3 4\n3 2 3 9\n";
+        let mut parsed = parse_ply_inner(mesh).unwrap();
+        assert_eq!(parsed.vertex_count, 4);
+        assert_eq!(parsed.face_count(), 2);
+        assert_eq!(
+            parsed.take_positions(),
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]
         );
+        assert_eq!(parsed.take_face_sizes(), vec![4, 3]);
+        assert_eq!(parsed.take_face_indices(), vec![0, 1, 2, 3, 1, 2, 8]);
     }
 }
