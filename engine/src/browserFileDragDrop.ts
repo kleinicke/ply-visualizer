@@ -32,6 +32,8 @@ import { isCameraProfileData } from './cameraProfile';
 import { filmState } from './state/film.svelte';
 import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
+import { emptyFileMessage } from './utils/loadMessages';
+import { depthImageProblem } from './depth/depthSignature';
 import { uiState } from './state/ui.svelte';
 import type { FilmManager } from './film/FilmManager';
 
@@ -64,7 +66,8 @@ export interface BrowserFileDragDropHost {
   showImmediateLoading(message: any): void;
   /** Ends the loading state if nothing displayed ended it (all cancelled or failed). */
   endImmediateLoading(): void;
-  showError(message: string): void;
+  showError(message: string, kind?: 'error' | 'notice'): void;
+  clearError(): void;
   removeFileByIndex(fileIndex: number): void;
   deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
@@ -459,6 +462,8 @@ export async function handleDropEvent(
   if (isVSCode) {
     const filePaths = extractDroppedFilePaths(event.dataTransfer, isWebExtension);
     if (filePaths.length > 0) {
+      // One drop is one batch: forget the last load's messages, keep this one's together.
+      host.clearError();
       host.showImmediateLoading({ fileName: `${filePaths.length} dropped file(s)` });
       filePaths.forEach((filePath, index) => {
         // Each path finishes independently in the extension host, so each one
@@ -734,6 +739,15 @@ function takeHeldBytes(file: File): ArrayBuffer | Uint8Array<ArrayBuffer> | unde
   return held.bytes;
 }
 
+/** Whether `takeHeldBytes` has bytes for `file`, without taking them. */
+function holdsFileBytes(file: File): boolean {
+  if (heldFileBytes.has(file)) {
+    return true;
+  }
+  const held = (globalThis as { __plyHeldFileBytes?: { key: string } }).__plyHeldFileBytes;
+  return held?.key === `${file.name}\0${file.size}\0${file.lastModified}`;
+}
+
 async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
   const held = takeHeldBytes(file);
   return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
@@ -756,6 +770,9 @@ export async function handleBrowserFiles(
     files = files.filter(file => file.size > 0);
   }
   console.log(`🌐 Loading ${files.length} files in browser...`);
+  // A new load the user asked for: what the last one reported has been seen.
+  // From here on every failure of this batch stays listed until closed.
+  host.clearError();
   host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
 
   try {
@@ -763,12 +780,16 @@ export async function handleBrowserFiles(
       return;
     }
     const modelFiles = files.filter(file => isSceneModel(file.name));
+    // Buffers and textures a model actually read. Other .bin, image or .mtl
+    // files in the same selection (a KITTI scan, a depth PNG) still open.
+    const consumed = new Set<File>();
     for (const file of modelFiles) {
       try {
         const model = await loadSceneModel({
           bytes: await readFileBytes(file),
           fileName: file.name,
           files,
+          consumed,
           readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
         });
         await host.displayFiles([model]);
@@ -780,10 +801,21 @@ export async function handleBrowserFiles(
       }
     }
     if (modelFiles.length) {
-      files = files.filter(file => !isSceneModel(file.name) && !isModelCompanion(file.name));
+      files = files.filter(
+        file => !isSceneModel(file.name) && !(isModelCompanion(file.name) && consumed.has(file))
+      );
       if (!files.length) {
         return;
       }
+    }
+    // LAS and LAZ files are not read here: the decode workers read their own
+    // point ranges from the file (`decodeLasOnWorkers`), so the page never
+    // holds it. Bytes a host already delivered are used as they are.
+    const unreadLidarFiles = files.filter(
+      file => /\.(las|laz)$/i.test(file.name) && !holdsFileBytes(file)
+    );
+    if (unreadLidarFiles.length) {
+      files = files.filter(file => !unreadLidarFiles.includes(file));
     }
     // Convert File objects to data format expected by shared function
     const fileData = await Promise.all(
@@ -858,7 +890,11 @@ export async function handleBrowserFiles(
     const conventionalFiles = remainingFiles.filter(
       file => !/\.(las|laz|e57)$/i.test(file.name) && !SPLAT_CONTAINER_REGEX.test(file.name)
     );
-    for (const file of lidarFiles) {
+    const lidarSources: Array<{ name: string; data: Uint8Array | Blob }> = [
+      ...lidarFiles,
+      ...unreadLidarFiles.map(file => ({ name: file.name, data: file })),
+    ];
+    for (const file of lidarSources) {
       try {
         const extension = file.name.split('.').pop()!.toLowerCase() as 'las' | 'laz' | 'e57';
         spatialDataArray.push(...(await parseLidarFile(file.data, extension, file.name)));
@@ -912,6 +948,13 @@ export async function handleBrowserFiles(
     // Handle depth files using the unified flow
     for (const depthFile of depthFiles) {
       console.log(`🖼️ Depth image detected: ${depthFile.name}`);
+      // Before the camera form: a file that cannot be this format is not
+      // worth anyone's intrinsics.
+      const problem = depthImageProblem(depthFile.name, depthFile.data);
+      if (problem) {
+        host.showError(problem);
+        continue;
+      }
       try {
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
@@ -1045,12 +1088,7 @@ export async function handleBrowserFiles(
     // displaying is what normally ends the loading row or spinner.
     host.endImmediateLoading();
     if (emptyNames.length) {
-      // After the batch: a file that did load clears earlier errors.
-      const other = uiState.isErrorVisible ? `${uiState.errorMessage}\n\n` : '';
-      host.showError(
-        `${other}${emptyNames.join(', ')} ${emptyNames.length === 1 ? 'is' : 'are'} empty (0 bytes). ` +
-          'Check that the file was saved or copied completely.'
-      );
+      host.showError(emptyFileMessage(emptyNames));
     }
   }
 }

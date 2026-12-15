@@ -431,30 +431,51 @@ enum GpsOffset {
 
 /// Per-point decoded arrays, shared by the whole-file and the ranged parse so
 /// both do exactly the same arithmetic.
+///
+/// Attributes are kept at the width the file stores them in. As floats they
+/// cost 32 bytes a point - more than the positions and colours together - and
+/// every one of those bytes is then copied out of wasm memory, across a
+/// worker boundary and into the joined cloud.
 struct LasPoints {
     origin: [f64; 3],
     has_colors: bool,
     has_gps: bool,
-    /// Formats 0-5 store overlap points as classification 12, which the `las`
-    /// crate turns into "unclassified" plus an overlap flag; formats 6-10 have
-    /// a real overlap bit beside the class.
-    overlap_is_class_12: bool,
     gps: GpsOffset,
     positions: Vec<f32>,
-    colors16: Vec<u16>,
+    /// Each 16-bit colour channel as a byte, both ways it can be meant: the
+    /// high byte of a true 16-bit value, and an 8-bit value stored in 16 bits.
+    /// Which one a file means is decided over all its points
+    /// ([`las_color_is_16_bit`]), so each range carries both until then.
+    colors_high: Vec<u8>,
+    colors_low: Vec<u8>,
     max_color: u16,
     color_channels_above_byte: usize,
-    intensity: Vec<f32>,
-    classification: Vec<f32>,
-    return_number: Vec<f32>,
-    number_of_returns: Vec<f32>,
+    intensity: Vec<u16>,
+    classification: Vec<u8>,
+    return_number: Vec<u8>,
+    number_of_returns: Vec<u8>,
     scan_angle: Vec<f32>,
     gps_time: Vec<f32>,
-    user_data: Vec<f32>,
-    point_source_id: Vec<f32>,
+    user_data: Vec<u8>,
+    point_source_id: Vec<u16>,
     min: [f32; 3],
     max: [f32; 3],
 }
+
+/// Little-endian fields of one point record. The record length is checked
+/// once per block, so these never read out of bounds.
+#[inline]
+fn le_i32(record: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]])
+}
+
+#[inline]
+fn le_u16(record: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([record[at], record[at + 1]])
+}
+
+/// The scan angle of formats 6-10 is stored in steps of 0.006 degrees.
+const EXTENDED_SCAN_ANGLE_STEP: f32 = 0.006;
 
 impl LasPoints {
     fn new(header: &las::Header, origin: [f64; 3], gps: GpsOffset, count: usize) -> Self {
@@ -464,14 +485,18 @@ impl LasPoints {
             origin,
             has_colors,
             has_gps,
-            overlap_is_class_12: !header.point_format().is_extended,
             gps,
             positions: Vec::with_capacity(count.saturating_mul(3)),
-            colors16: if has_colors {
-                Vec::with_capacity(count.saturating_mul(3))
+            colors_high: Vec::with_capacity(if has_colors {
+                count.saturating_mul(3)
             } else {
-                Vec::new()
-            },
+                0
+            }),
+            colors_low: Vec::with_capacity(if has_colors {
+                count.saturating_mul(3)
+            } else {
+                0
+            }),
             max_color: 0,
             color_channels_above_byte: 0,
             intensity: Vec::with_capacity(count),
@@ -491,54 +516,135 @@ impl LasPoints {
         }
     }
 
+    /// Decode a block of packed point records straight from their bytes.
+    ///
+    /// The `las` crate's own iterator builds a `las::Point` per record - every
+    /// field widened, wrapped in options and enums - which cost about four
+    /// times the decode itself. This reads the same fields at their fixed
+    /// offsets and does the same arithmetic in the same order, so the values
+    /// are bit-identical (`fast_records_match_the_las_crate_reader`).
     // Positions and GPS times are narrowed on purpose: relative to the origin
     // and the offset they fit float32, which is what the GPU buffers hold.
     #[allow(clippy::cast_possible_truncation)]
-    fn push(&mut self, point: &las::Point) {
-        let origin = self.origin;
-        let xyz = [
-            (point.x - origin[0]) as f32,
-            (point.y - origin[1]) as f32,
-            (point.z - origin[2]) as f32,
-        ];
-        self.positions.extend_from_slice(&xyz);
-        update_bounds(&mut self.min, &mut self.max, xyz[0], xyz[1], xyz[2]);
-        if self.has_colors {
-            let color = point.color.unwrap_or_default();
-            let rgb = [color.red, color.green, color.blue];
-            self.max_color = self.max_color.max(rgb[0]).max(rgb[1]).max(rgb[2]);
-            self.color_channels_above_byte += rgb.into_iter().filter(|value| *value > 255).count();
-            self.colors16.extend_from_slice(&rgb);
-        }
-        self.intensity.push(f32::from(point.intensity));
-        // Report the stored class: legacy overlap points are class 12, not the
-        // "unclassified" the reader substitutes.
-        let class = if self.overlap_is_class_12 && point.is_overlap {
-            12
+    fn push_records(&mut self, block: &las::PointData) -> Result<(), String> {
+        let format = block.format();
+        let extended = format.is_extended;
+        // Formats 0-5: x y z intensity flags(2) angle(i8) user source [gps] [rgb].
+        // Formats 6-10: x y z intensity flags(3) user angle(i16) source gps [rgb].
+        let gps_at = if extended { 22 } else { 20 };
+        let color_at = if extended || self.has_gps {
+            gps_at + 8
         } else {
-            u8::from(point.classification)
+            gps_at
         };
-        self.classification.push(f32::from(class));
-        self.return_number.push(f32::from(point.return_number));
-        self.number_of_returns
-            .push(f32::from(point.number_of_returns));
-        self.scan_angle.push(point.scan_angle);
-        if self.has_gps {
-            let value = point.gps_time.unwrap_or(f64::NAN);
-            if value.is_finite() {
-                if let GpsOffset::FirstFinite = self.gps {
-                    self.gps = GpsOffset::Fixed(Some(value));
+        let needed = if self.has_colors {
+            color_at + 6
+        } else if self.has_gps {
+            gps_at + 8
+        } else {
+            gps_at
+        };
+        let record_len = block.record_len();
+        if record_len < needed {
+            return Err(format!(
+                "LAS point records are {record_len} bytes, shorter than their format's {needed}"
+            ));
+        }
+        let transforms = block.transforms();
+        let (scale_x, offset_x) = (transforms.x.scale, transforms.x.offset);
+        let (scale_y, offset_y) = (transforms.y.scale, transforms.y.offset);
+        let (scale_z, offset_z) = (transforms.z.scale, transforms.z.offset);
+        let origin = self.origin;
+        let (has_colors, has_gps) = (self.has_colors, self.has_gps);
+        let (mut min, mut max) = (self.min, self.max);
+        let (mut max_color, mut above_byte) = (self.max_color, self.color_channels_above_byte);
+        for record in block.raw_bytes().chunks_exact(record_len) {
+            // The same operations, in the same order, as `las::Transform::direct`
+            // followed by the rebase onto the origin.
+            let xyz = [
+                (scale_x * f64::from(le_i32(record, 0)) + offset_x - origin[0]) as f32,
+                (scale_y * f64::from(le_i32(record, 4)) + offset_y - origin[1]) as f32,
+                (scale_z * f64::from(le_i32(record, 8)) + offset_z - origin[2]) as f32,
+            ];
+            self.positions.extend_from_slice(&xyz);
+            for axis in 0..3 {
+                if xyz[axis] < min[axis] {
+                    min[axis] = xyz[axis];
+                }
+                if xyz[axis] > max[axis] {
+                    max[axis] = xyz[axis];
                 }
             }
-            let offset = match self.gps {
-                GpsOffset::Fixed(offset) => offset,
-                GpsOffset::FirstFinite => None,
-            };
-            self.gps_time
-                .push(offset.map_or(f32::NAN, |offset| (value - offset) as f32));
+            self.intensity.push(le_u16(record, 12));
+            let returns = record[14];
+            let (class, angle, user, source);
+            if extended {
+                self.return_number.push(returns & 15);
+                self.number_of_returns.push(returns >> 4);
+                // Class 12 is the legacy overlap code; the reader reports it as
+                // "unclassified" plus the overlap bit these formats have.
+                class = if record[16] == 12 { 1 } else { record[16] };
+                user = record[17];
+                angle = f32::from(i16::from_le_bytes([record[18], record[19]]))
+                    * EXTENDED_SCAN_ANGLE_STEP;
+                source = le_u16(record, 20);
+            } else {
+                self.return_number.push(returns & 7);
+                self.number_of_returns.push((returns >> 3) & 7);
+                // Formats 0-5 store overlap points as class 12. The reader
+                // tests four bits for that, so 28 reads as overlap too; kept.
+                class = if record[15] & 0b1111 == 12 {
+                    12
+                } else {
+                    record[15] & 0b1_1111
+                };
+                angle = f32::from(i8::from_le_bytes([record[16]]));
+                user = record[17];
+                source = le_u16(record, 18);
+            }
+            self.classification.push(class);
+            self.scan_angle.push(angle);
+            self.user_data.push(user);
+            self.point_source_id.push(source);
+            if has_gps {
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(&record[gps_at..gps_at + 8]);
+                let value = f64::from_le_bytes(raw);
+                if value.is_finite() {
+                    if let GpsOffset::FirstFinite = self.gps {
+                        self.gps = GpsOffset::Fixed(Some(value));
+                    }
+                }
+                let relative = match self.gps {
+                    GpsOffset::Fixed(Some(offset)) => (value - offset) as f32,
+                    GpsOffset::Fixed(None) | GpsOffset::FirstFinite => f32::NAN,
+                };
+                self.gps_time.push(relative);
+            }
+            if has_colors {
+                let rgb = [
+                    le_u16(record, color_at),
+                    le_u16(record, color_at + 2),
+                    le_u16(record, color_at + 4),
+                ];
+                for value in rgb {
+                    if value > max_color {
+                        max_color = value;
+                    }
+                    above_byte += usize::from(value > 255);
+                }
+                // 65535 / 257 is 255, so the quotient always fits.
+                self.colors_high
+                    .extend_from_slice(&rgb.map(|value| (value / 257) as u8));
+                self.colors_low
+                    .extend_from_slice(&rgb.map(|value| value.min(255) as u8));
+            }
         }
-        self.user_data.push(f32::from(point.user_data));
-        self.point_source_id.push(f32::from(point.point_source_id));
+        self.min = min;
+        self.max = max;
+        self.max_color = max_color;
+        self.color_channels_above_byte = above_byte;
+        Ok(())
     }
 
     fn gps_offset(&self) -> Option<f64> {
@@ -549,18 +655,15 @@ impl LasPoints {
     }
 }
 
+/// An integer column as the floats the whole-file result carries.
+fn widen<T: Copy + Into<f32>>(values: Vec<T>) -> Vec<f32> {
+    values.into_iter().map(Into::into).collect()
+}
+
 /// Whether LAS colours use the 16-bit range, from the whole file's colours.
 fn las_color_encoding(points_max: u16, above: usize, channels: usize) -> (bool, &'static str) {
     let sixteen = las_color_is_16_bit(points_max, above, channels);
     (sixteen, if sixteen { "16-bit" } else { "8-bit-in-16-bit" })
-}
-
-fn las_colors_to_u8(colors16: Vec<u16>, color_is_16_bit: bool) -> Vec<u8> {
-    let divisor = if color_is_16_bit { 257u32 } else { 1u32 };
-    colors16
-        .into_iter()
-        .map(|v| u8::try_from((u32::from(v) / divisor).min(255)).unwrap_or(u8::MAX))
-        .collect()
 }
 
 /// Points decoded per buffered read. las decodes a block of records into one
@@ -575,7 +678,9 @@ fn visit_las_points(
     chunk: u64,
     mut visit: impl FnMut(las::Point) -> bool,
 ) -> Result<u64, String> {
-    let mut buffer = las::PointDataBuilder::new().for_header(reader.header()).build();
+    let mut buffer = las::PointDataBuilder::new()
+        .for_header(reader.header())
+        .build();
     let mut visited = 0;
     while visited < limit {
         let read = reader
@@ -590,6 +695,31 @@ fn visit_las_points(
                 return Ok(visited);
             }
         }
+    }
+    Ok(visited)
+}
+
+/// Hand up to `limit` points to `visit` in file order, as blocks of at most
+/// `chunk` packed records. Returns the number of points visited.
+fn visit_las_blocks(
+    reader: &mut LasReader,
+    limit: u64,
+    chunk: u64,
+    mut visit: impl FnMut(&las::PointData) -> Result<(), String>,
+) -> Result<u64, String> {
+    let mut buffer = las::PointDataBuilder::new()
+        .for_header(reader.header())
+        .build();
+    let mut visited = 0;
+    while visited < limit {
+        let read = reader
+            .fill_points(chunk.min(limit - visited), &mut buffer)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        visit(&buffer)?;
+        visited += read;
     }
     Ok(visited)
 }
@@ -618,9 +748,8 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     // corrupt count does not leave a huge reservation behind in wasm memory.
     let reserve = usize::try_from(body_limit).map_or(count, |limit| count.min(limit));
     let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, reserve);
-    visit_las_points(&mut reader, u64::MAX, LAS_READ_CHUNK, |point| {
-        points.push(&point);
-        true
+    visit_las_blocks(&mut reader, u64::MAX, LAS_READ_CHUNK, |block| {
+        points.push_records(block)
     })
     .map_err(|e| JsValue::from_str(&e))?;
     finish_bounds(&mut points.min, &mut points.max);
@@ -628,28 +757,30 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     let (color_is_16_bit, encoding) = las_color_encoding(
         points.max_color,
         points.color_channels_above_byte,
-        points.colors16.len(),
+        points.colors_high.len(),
     );
     metadata.gps_time_offset = points.gps_offset();
     metadata.color_encoding = has_colors.then_some(encoding);
-    let colors = if has_colors {
-        las_colors_to_u8(mem::take(&mut points.colors16), color_is_16_bit)
+    let colors = if color_is_16_bit {
+        mem::take(&mut points.colors_high)
     } else {
-        Vec::new()
+        mem::take(&mut points.colors_low)
     };
+    points.colors_high = Vec::new();
+    points.colors_low = Vec::new();
     let result = LidarScanResult {
         name: file_name.to_owned(),
         source_count: header.number_of_points(),
         positions: points.positions,
         colors,
-        intensity: points.intensity,
-        classification: points.classification,
-        return_number: points.return_number,
-        number_of_returns: points.number_of_returns,
+        intensity: widen(points.intensity),
+        classification: widen(points.classification),
+        return_number: widen(points.return_number),
+        number_of_returns: widen(points.number_of_returns),
         scan_angle: points.scan_angle,
         gps_time: points.gps_time,
-        user_data: points.user_data,
-        point_source_id: points.point_source_id,
+        user_data: widen(points.user_data),
+        point_source_id: widen(points.point_source_id),
         row_index: Vec::new(),
         column_index: Vec::new(),
         has_colors,
@@ -1875,22 +2006,139 @@ struct LasRangePlan {
     ranges: Vec<LasRange>,
 }
 
-fn read_i64_at(data: &[u8], at: u64) -> Option<i64> {
-    let at = usize::try_from(at).ok()?;
-    let bytes: [u8; 8] = data.get(at..at.checked_add(8)?)?.try_into().ok()?;
+/// The bytes of a LAS/LAZ file a plan reads: the whole file, or just its two
+/// ends ([`LasEnds`]). A plan never touches the point data beyond the first
+/// records, so the caller need not hold - or copy to a worker - the rest.
+trait LasBytes {
+    /// The length of the whole file.
+    fn file_len(&self) -> u64;
+    /// How many bytes from the start of the file are present.
+    fn prefix_len(&self) -> u64;
+    /// `count` bytes at `at`, or `None` where they are absent.
+    fn bytes_at(&self, at: u64, count: usize) -> Option<&[u8]>;
+}
+
+impl LasBytes for [u8] {
+    fn file_len(&self) -> u64 {
+        self.len() as u64
+    }
+    fn prefix_len(&self) -> u64 {
+        self.len() as u64
+    }
+    fn bytes_at(&self, at: u64, count: usize) -> Option<&[u8]> {
+        let at = usize::try_from(at).ok()?;
+        self.get(at..at.checked_add(count)?)
+    }
+}
+
+impl LasBytes for Vec<u8> {
+    fn file_len(&self) -> u64 {
+        self.as_slice().file_len()
+    }
+    fn prefix_len(&self) -> u64 {
+        self.as_slice().prefix_len()
+    }
+    fn bytes_at(&self, at: u64, count: usize) -> Option<&[u8]> {
+        self.as_slice().bytes_at(at, count)
+    }
+}
+
+/// The start of a file (`head`, from byte 0) and its end (`tail`, from
+/// `tail_start`), without the point data between them.
+struct LasEnds {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    tail_start: u64,
+    len: u64,
+}
+
+impl LasBytes for LasEnds {
+    fn file_len(&self) -> u64 {
+        self.len
+    }
+    fn prefix_len(&self) -> u64 {
+        self.head.len() as u64
+    }
+    fn bytes_at(&self, at: u64, count: usize) -> Option<&[u8]> {
+        if let Some(found) = self.head.as_slice().bytes_at(at, count) {
+            return Some(found);
+        }
+        self.tail
+            .as_slice()
+            .bytes_at(at.checked_sub(self.tail_start)?, count)
+    }
+}
+
+/// The present prefix of the file, where the header and its VLRs are.
+fn las_prefix<B: LasBytes + ?Sized>(data: &B) -> &[u8] {
+    let len = usize::try_from(data.prefix_len()).unwrap_or(usize::MAX);
+    data.bytes_at(0, len).unwrap_or(&[])
+}
+
+/// A reader over [`LasBytes`], failing where a byte was not provided.
+struct LasBytesReader<'a, B: LasBytes + ?Sized> {
+    data: &'a B,
+    pos: u64,
+}
+
+impl<B: LasBytes + ?Sized> std::io::Read for LasBytesReader<'_, B> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.data.file_len() || buf.is_empty() {
+            return Ok(0);
+        }
+        // Whole reads where possible, then byte by byte up to a gap.
+        let left = usize::try_from(self.data.file_len() - self.pos).unwrap_or(usize::MAX);
+        let want = buf.len().min(left);
+        let (bytes, n) = match self.data.bytes_at(self.pos, want) {
+            Some(bytes) => (bytes, want),
+            None => (
+                self.data.bytes_at(self.pos, 1).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("byte {} of the LAS file was not provided", self.pos),
+                    )
+                })?,
+                1,
+            ),
+        };
+        buf[..n].copy_from_slice(bytes);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<B: LasBytes + ?Sized> std::io::Seek for LasBytesReader<'_, B> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let target = match to {
+            std::io::SeekFrom::Start(at) => i128::from(at),
+            std::io::SeekFrom::End(delta) => i128::from(self.data.file_len()) + i128::from(delta),
+            std::io::SeekFrom::Current(delta) => i128::from(self.pos) + i128::from(delta),
+        };
+        self.pos = u64::try_from(target).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before the file start",
+            )
+        })?;
+        Ok(self.pos)
+    }
+}
+
+fn read_i64_at<B: LasBytes + ?Sized>(data: &B, at: u64) -> Option<i64> {
+    let bytes: [u8; 8] = data.bytes_at(at, 8)?.try_into().ok()?;
     Some(i64::from_le_bytes(bytes))
 }
 
 /// Chunk boundaries of a LAZ file: (first point, point count, byte start) per
 /// chunk.
-fn laz_chunks(
-    data: &[u8],
+fn laz_chunks<B: LasBytes + ?Sized>(
+    data: &B,
     header: &las::Header,
     data_start: u64,
     point_count: u64,
 ) -> Result<Vec<(u64, u64, u64)>, String> {
     let vlr = header.laz_vlr().map_err(|e| e.to_string())?;
-    let mut cursor = Cursor::new(data);
+    let mut cursor = LasBytesReader { data, pos: 0 };
     std::io::Seek::seek(&mut cursor, std::io::SeekFrom::Start(data_start))
         .map_err(|e| e.to_string())?;
     let table = laz::laszip::ChunkTable::read_from(&mut cursor, &vlr).map_err(|e| e.to_string())?;
@@ -1937,15 +2185,15 @@ struct LasLayout {
 /// any of them, so one corrupt count asks for up to 64 GiB and aborts the
 /// WebAssembly instance. Every chunk occupies at least one byte between the
 /// chunk-table pointer and the table itself.
-fn check_laz_chunk_count(data: &[u8], data_start: u64, table: u64) -> Result<(), String> {
+fn check_laz_chunk_count<B: LasBytes + ?Sized>(
+    data: &B,
+    data_start: u64,
+    table: u64,
+) -> Result<(), String> {
     let Some(compressed_bytes) = table.checked_sub(data_start + 8) else {
         return Ok(()); // no usable table; the decompressor reports that itself
     };
-    let count_at = table.saturating_add(4);
-    let Some(bytes) = usize::try_from(count_at)
-        .ok()
-        .and_then(|at| data.get(at..at.checked_add(4)?))
-    else {
+    let Some(bytes) = data.bytes_at(table.saturating_add(4), 4) else {
         return Ok(()); // truncated table; the decompressor reports that itself
     };
     let chunks = u32::from_le_bytes(bytes.try_into().expect("four bytes"));
@@ -2014,8 +2262,9 @@ fn check_laszip_items(data: &[u8], raw: &las::raw::Header) -> Result<(), String>
     Ok(())
 }
 
-fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
-    let raw = las::raw::Header::read_from(data).map_err(|e| e.to_string())?;
+fn las_layout<B: LasBytes + ?Sized>(data: &B) -> Result<LasLayout, String> {
+    let prefix = las_prefix(data);
+    let raw = las::raw::Header::read_from(prefix).map_err(|e| e.to_string())?;
     let data_start = u64::from(raw.offset_to_point_data);
     let compressed = las::point::Format::new(raw.point_data_record_format)
         .map_err(|e| e.to_string())?
@@ -2025,7 +2274,7 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
         .as_ref()
         .filter(|evlr| evlr.number_of_evlrs > 0)
         .map(|evlr| evlr.start_of_first_evlr);
-    let file_len = data.len() as u64;
+    let file_len = data.file_len();
     let table_start = if compressed {
         // The same pointer the decompressor follows: at the start of the point
         // data, or - when the writer could not seek back - at the very end.
@@ -2037,7 +2286,7 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
         }
         let table = u64::try_from(at).map_err(|_| "invalid chunk table offset")?;
         check_laz_chunk_count(data, data_start, table)?;
-        check_laszip_items(data, &raw)?;
+        check_laszip_items(prefix, &raw)?;
         Some(table)
     } else {
         None
@@ -2063,28 +2312,38 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
     })
 }
 
+/// How much point data past the header a plan may read to find the first
+/// finite GPS time. It is almost always the first point's.
+const LAS_GPS_PROBE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The first finite GPS time, read through a partial view of the file (the
 /// header, the start of the point data and the tail), so the whole file is
 /// never copied again for it.
-fn las_header_and_gps_offset(
-    data: &[u8],
+fn las_header_and_gps_offset<B: LasBytes + ?Sized>(
+    data: &B,
     layout: &LasLayout,
 ) -> Result<(las::Header, Option<f64>), String> {
-    let file_len = data.len() as u64;
+    let file_len = data.file_len();
     let slice = |from: u64, to: u64| -> Vec<u8> {
-        let from = usize::try_from(from.min(file_len)).unwrap_or(data.len());
-        let to = usize::try_from(to.min(file_len)).unwrap_or(data.len());
-        data[from..to.max(from)].to_vec()
+        let count = usize::try_from(to.saturating_sub(from)).unwrap_or(0);
+        data.bytes_at(from, count)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default()
     };
+    let head_end = (layout.head_end + LAS_GPS_PROBE_BYTES)
+        .min(data.prefix_len())
+        .min(file_len);
     let probe = SparseFile {
         regions: vec![
-            (0, slice(0, layout.head_end + 16 * 1024 * 1024)),
+            (0, slice(0, head_end)),
             (layout.tail_start, slice(layout.tail_start, file_len)),
         ],
         len: file_len,
         pos: 0,
     };
-    let mut reader = LasReader::new(probe).map_err(|e| e.to_string())?;
+    // Buffered, because the LAZ decoder reads its source a byte at a time.
+    let mut reader = LasReader::new(std::io::BufReader::with_capacity(64 * 1024, probe))
+        .map_err(|e| e.to_string())?;
     let header = reader.header().clone();
     let mut found = None;
     if header.point_format().has_gps_time {
@@ -2102,14 +2361,14 @@ fn las_header_and_gps_offset(
 }
 
 /// About `parts` point ranges of balanced size, chunk-aligned for LAZ.
-fn las_ranges(
-    data: &[u8],
+fn las_ranges<B: LasBytes + ?Sized>(
+    data: &B,
     header: &las::Header,
     layout: &LasLayout,
     parts: u32,
 ) -> Result<Vec<LasRange>, String> {
     let point_count = header.number_of_points();
-    let file_len = data.len() as u64;
+    let file_len = data.file_len();
     let target = point_count.div_ceil(u64::from(parts.max(1))).max(1);
     let mut ranges = Vec::new();
     if layout.compressed {
@@ -2152,7 +2411,57 @@ fn las_ranges(
     Ok(ranges)
 }
 
-fn las_range_plan_inner(data: &[u8], parts: u32) -> Result<String, String> {
+/// Where the two ends a plan needs lie: `[0, headEnd)` and `[tailStart, len)`.
+///
+/// `head` is the start of the file (a megabyte is plenty: the header, the
+/// VLRs and the first bytes of point data) and `last8` its last eight bytes,
+/// where a LAZ writer that could not seek back leaves the chunk-table
+/// pointer. With the answer the caller reads the two ends and calls
+/// [`las_range_plan_from_ends`], and the point data is never read for the plan.
+///
+/// # Errors
+/// Fails on a malformed header, or when `head` stops short of the point data.
+#[wasm_bindgen]
+// A file length is far below 2^53, so it is exact as a float.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn las_plan_ends(head: Vec<u8>, last8: Vec<u8>, file_len: f64) -> Result<Vec<f64>, JsValue> {
+    let len = file_len as u64;
+    let ends = LasEnds {
+        head,
+        tail_start: len.saturating_sub(last8.len() as u64),
+        tail: last8,
+        len,
+    };
+    let layout = las_layout(&ends).map_err(|e| JsValue::from_str(&e))?;
+    #[allow(clippy::cast_precision_loss)]
+    Ok(vec![layout.head_end as f64, layout.tail_start as f64])
+}
+
+/// [`las_range_plan`] from the two ends of the file alone: `head` from byte 0
+/// (at least to `headEnd`, and far enough into the points to meet a finite
+/// GPS time) and `tail` from `tail_start` to the end.
+///
+/// # Errors
+/// As [`las_range_plan`], and when the ends do not hold what the plan reads.
+#[wasm_bindgen]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn las_range_plan_from_ends(
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    tail_start: f64,
+    file_len: f64,
+    parts: u32,
+) -> Result<String, JsValue> {
+    let ends = LasEnds {
+        head,
+        tail,
+        tail_start: tail_start as u64,
+        len: file_len as u64,
+    };
+    las_range_plan_inner(&ends, parts).map_err(|e| JsValue::from_str(&e))
+}
+
+fn las_range_plan_inner<B: LasBytes + ?Sized>(data: &B, parts: u32) -> Result<String, String> {
     let layout = las_layout(data)?;
     let (header, gps_offset) = las_header_and_gps_offset(data, &layout)?;
     let point_count = header.number_of_points();
@@ -2172,7 +2481,7 @@ fn las_range_plan_inner(data: &[u8], parts: u32) -> Result<String, String> {
 
 /// One range of a LAS/LAZ file, decoded. Colours stay 16-bit: whether they
 /// are 8-bit-in-16-bit is a decision over the whole file (see
-/// [`las_colors_to_bytes`]).
+/// [`las_colors_are_16_bit`]).
 #[wasm_bindgen]
 pub struct LasRangeResult {
     points: LasPoints,
@@ -2198,19 +2507,25 @@ impl LasRangeResult {
     pub fn take_positions(&mut self) -> Vec<f32> {
         mem::take(&mut self.points.positions)
     }
-    pub fn take_colors16(&mut self) -> Vec<u16> {
-        mem::take(&mut self.points.colors16)
+    /// The colours read as true 16-bit values, as bytes.
+    pub fn take_colors_high(&mut self) -> Vec<u8> {
+        mem::take(&mut self.points.colors_high)
     }
-    pub fn take_intensity(&mut self) -> Vec<f32> {
+    /// The colours read as 8-bit values in 16-bit fields. Empty when this
+    /// range alone settles that the file's colours are 16-bit.
+    pub fn take_colors_low(&mut self) -> Vec<u8> {
+        mem::take(&mut self.points.colors_low)
+    }
+    pub fn take_intensity(&mut self) -> Vec<u16> {
         mem::take(&mut self.points.intensity)
     }
-    pub fn take_classification(&mut self) -> Vec<f32> {
+    pub fn take_classification(&mut self) -> Vec<u8> {
         mem::take(&mut self.points.classification)
     }
-    pub fn take_return_number(&mut self) -> Vec<f32> {
+    pub fn take_return_number(&mut self) -> Vec<u8> {
         mem::take(&mut self.points.return_number)
     }
-    pub fn take_number_of_returns(&mut self) -> Vec<f32> {
+    pub fn take_number_of_returns(&mut self) -> Vec<u8> {
         mem::take(&mut self.points.number_of_returns)
     }
     pub fn take_scan_angle(&mut self) -> Vec<f32> {
@@ -2219,10 +2534,10 @@ impl LasRangeResult {
     pub fn take_gps_time(&mut self) -> Vec<f32> {
         mem::take(&mut self.points.gps_time)
     }
-    pub fn take_user_data(&mut self) -> Vec<f32> {
+    pub fn take_user_data(&mut self) -> Vec<u8> {
         mem::take(&mut self.points.user_data)
     }
-    pub fn take_point_source_id(&mut self) -> Vec<f32> {
+    pub fn take_point_source_id(&mut self) -> Vec<u16> {
         mem::take(&mut self.points.point_source_id)
     }
 }
@@ -2272,7 +2587,10 @@ fn parse_las_range_inner(
         len: job.file_len,
         pos: 0,
     };
-    let mut reader = LasReader::new(source).map_err(|e| e.to_string())?;
+    // The LAZ decoder asks its source for one byte at a time; buffered, those
+    // are a copy each instead of a search through the regions each.
+    let mut reader = LasReader::new(std::io::BufReader::with_capacity(64 * 1024, source))
+        .map_err(|e| e.to_string())?;
     let header = reader.header().clone();
     let count = usize::try_from(job.count).map_err(|e| e.to_string())?;
     let mut points = LasPoints::new(
@@ -2282,44 +2600,30 @@ fn parse_las_range_inner(
         count,
     );
     reader.seek(job.first).map_err(|e| e.to_string())?;
-    let read = visit_las_points(&mut reader, job.count, LAS_READ_CHUNK, |point| {
-        points.push(&point);
-        true
+    let read = visit_las_blocks(&mut reader, job.count, LAS_READ_CHUNK, |block| {
+        points.push_records(block)
     })?;
     if read < job.count {
         return Err("LAS range ended before its declared point count".into());
     }
+    // A channel this large makes the whole file 16-bit whatever the other
+    // ranges hold, so the 8-bit reading need not travel.
+    if las_color_is_16_bit(points.max_color, 0, 0) {
+        points.colors_low = Vec::new();
+    }
     Ok(LasRangeResult { points })
 }
 
-/// The 8-bit colours of a whole LAS/LAZ file from its ranges' 16-bit ones,
-/// with the encoding decided over every channel as the whole-file parse does.
-#[wasm_bindgen]
-pub struct LasColorBytes {
-    colors: Vec<u8>,
-    encoding: &'static str,
-}
-
-#[wasm_bindgen]
-impl LasColorBytes {
-    #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn encoding(&self) -> String {
-        self.encoding.to_owned()
-    }
-    pub fn take_colors(&mut self) -> Vec<u8> {
-        mem::take(&mut self.colors)
-    }
-}
-
+/// Whether a file's colours are true 16-bit values, from its ranges' joined
+/// statistics: the largest channel, how many channels exceed 255 and how many
+/// there are. The caller keeps each range's matching reading.
 #[wasm_bindgen]
 #[must_use]
-pub fn las_colors_to_bytes(colors16: Vec<u16>, max_color: u16, above_byte: u32) -> LasColorBytes {
-    let (sixteen, encoding) = las_color_encoding(max_color, above_byte as usize, colors16.len());
-    LasColorBytes {
-        colors: las_colors_to_u8(colors16, sixteen),
-        encoding,
-    }
+// Counts beyond 2^53 are not reachable; they arrive as f64 because a u32 from
+// JavaScript would wrap at 1.4 billion points' worth of channels.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn las_colors_are_16_bit(max_color: u16, above_byte: f64, channel_count: f64) -> bool {
+    las_color_is_16_bit(max_color, above_byte as usize, channel_count as usize)
 }
 
 #[cfg(test)]
@@ -2329,12 +2633,21 @@ mod range_tests {
 
     /// Enough points for several LAZ chunks (50 000 points each by default).
     fn fixture(format: u8, compressed: bool, points: u32) -> Vec<u8> {
+        fixture_with_extra_bytes(format, compressed, points, 0)
+    }
+
+    fn fixture_with_extra_bytes(format: u8, compressed: bool, points: u32, extra: u16) -> Vec<u8> {
         let mut builder = Builder::from((1, 4));
         builder.point_format = las::point::Format::new(format).unwrap();
         builder.point_format.is_compressed = compressed;
+        builder.point_format.extra_bytes = extra;
         builder.transforms.x.offset = 4_000_000.0;
+        builder.transforms.y.scale = 0.01;
+        builder.transforms.z.offset = -12.5;
         let has_gps = builder.point_format.has_gps_time;
         let has_color = builder.point_format.has_color;
+        let has_nir = builder.point_format.has_nir;
+        let has_waveform = builder.point_format.has_waveform;
         let header = builder.into_header().unwrap();
         let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
         for i in 0..points {
@@ -2354,6 +2667,9 @@ mod range_tests {
                     // Not finite at first, so the offset is a later point's.
                     gps_time: has_gps.then_some(if i < 3 { f64::NAN } else { 1.0e8 + f * 1e-3 }),
                     color: has_color.then(|| Color::new((i % 300) as u16, 200, (i % 256) as u16)),
+                    nir: has_nir.then_some(7),
+                    waveform: has_waveform.then(Default::default),
+                    extra_bytes: vec![(i % 256) as u8; usize::from(extra)],
                     ..Default::default()
                 })
                 .unwrap();
@@ -2394,7 +2710,7 @@ mod range_tests {
         assert_eq!(plan.gps_offset.is_some(), gps_offset.is_some());
         let len = data.len() as u64;
         let mut columns: Vec<Vec<f32>> = vec![Vec::new(); 9];
-        let mut colors16 = Vec::new();
+        let mut colors: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let (mut max_color, mut above) = (0u16, 0u32);
         for range in &plan.ranges {
             let job = LasRangeJob {
@@ -2414,32 +2730,244 @@ mod range_tests {
             .unwrap();
             max_color = max_color.max(part.max_color());
             above += part.color_channels_above_byte();
-            colors16.extend(part.take_colors16());
+            colors.push((part.take_colors_high(), part.take_colors_low()));
             for (column, values) in columns.iter_mut().zip([
                 part.take_positions(),
-                part.take_intensity(),
-                part.take_classification(),
-                part.take_return_number(),
-                part.take_number_of_returns(),
+                widen(part.take_intensity()),
+                widen(part.take_classification()),
+                widen(part.take_return_number()),
+                widen(part.take_number_of_returns()),
                 part.take_scan_angle(),
                 part.take_gps_time(),
-                part.take_user_data(),
-                part.take_point_source_id(),
+                widen(part.take_user_data()),
+                widen(part.take_point_source_id()),
             ]) {
                 column.extend(values);
             }
         }
-        let colors16_empty = colors16.is_empty();
-        let mut colors = las_colors_to_bytes(colors16, max_color, above);
-        let has_colors = !colors16_empty;
+        // Every range keeps the reading the whole file's statistics choose.
+        #[allow(clippy::cast_precision_loss)]
+        let channels = colors.iter().map(|(high, _)| high.len()).sum::<usize>() as f64;
+        let has_colors = channels > 0.0;
+        let sixteen = las_colors_are_16_bit(max_color, f64::from(above), channels);
+        let encoding = if sixteen { "16-bit" } else { "8-bit-in-16-bit" };
+        let colors: Vec<u8> = colors
+            .into_iter()
+            .flat_map(|(high, low)| {
+                assert!(
+                    sixteen || low.len() == high.len(),
+                    "the 8-bit reading was dropped"
+                );
+                if sixteen {
+                    high
+                } else {
+                    low
+                }
+            })
+            .collect();
         let mut metadata = plan.metadata;
         metadata["colorEncoding"] = if has_colors {
-            serde_json::Value::from(colors.encoding())
+            serde_json::Value::from(encoding)
         } else {
             serde_json::Value::Null
         };
         metadata["gpsTimeOffset"] = serde_json::json!(gps_offset);
-        (columns, colors.take_colors(), metadata)
+        (columns, colors, metadata)
+    }
+
+    /// Every column as the `las` crate's own point iterator gives it: the
+    /// decode this crate used before it read the records directly.
+    fn reference_columns(data: &[u8]) -> (Vec<Vec<f32>>, Vec<u16>, [f32; 6]) {
+        let mut reader = LasReader::new(Cursor::new(data.to_vec())).unwrap();
+        let header = reader.header().clone();
+        let origin = las_origin(&header);
+        let legacy = !header.point_format().is_extended;
+        let mut columns: Vec<Vec<f32>> = vec![Vec::new(); 9];
+        let mut colors16 = Vec::new();
+        let mut gps_offset: Option<f64> = None;
+        let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        visit_las_points(&mut reader, u64::MAX, 1000, |point| {
+            #[allow(clippy::cast_possible_truncation)]
+            let xyz = [
+                (point.x - origin[0]) as f32,
+                (point.y - origin[1]) as f32,
+                (point.z - origin[2]) as f32,
+            ];
+            columns[0].extend_from_slice(&xyz);
+            update_bounds(&mut min, &mut max, xyz[0], xyz[1], xyz[2]);
+            if let Some(color) = point.color {
+                colors16.extend_from_slice(&[color.red, color.green, color.blue]);
+            }
+            columns[1].push(f32::from(point.intensity));
+            let class = if legacy && point.is_overlap {
+                12
+            } else {
+                u8::from(point.classification)
+            };
+            columns[2].push(f32::from(class));
+            columns[3].push(f32::from(point.return_number));
+            columns[4].push(f32::from(point.number_of_returns));
+            columns[5].push(point.scan_angle);
+            if let Some(value) = point.gps_time {
+                if value.is_finite() && gps_offset.is_none() {
+                    gps_offset = Some(value);
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                columns[6].push(gps_offset.map_or(f32::NAN, |offset| (value - offset) as f32));
+            }
+            columns[7].push(f32::from(point.user_data));
+            columns[8].push(f32::from(point.point_source_id));
+            true
+        })
+        .unwrap();
+        finish_bounds(&mut min, &mut max);
+        (
+            columns,
+            colors16,
+            [min[0], min[1], min[2], max[0], max[1], max[2]],
+        )
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn fast_columns(data: &[u8]) -> (Vec<Vec<f32>>, Vec<u8>, Vec<u8>, [f32; 6], LasPoints) {
+        let mut reader = LasReader::new(Cursor::new(data.to_vec())).unwrap();
+        let header = reader.header().clone();
+        let mut points = LasPoints::new(&header, las_origin(&header), GpsOffset::FirstFinite, 0);
+        // An odd block size, so blocks end in the middle of the data.
+        visit_las_blocks(&mut reader, u64::MAX, 777, |block| {
+            points.push_records(block)
+        })
+        .unwrap();
+        finish_bounds(&mut points.min, &mut points.max);
+        let columns = vec![
+            points.positions.clone(),
+            widen(points.intensity.clone()),
+            widen(points.classification.clone()),
+            widen(points.return_number.clone()),
+            widen(points.number_of_returns.clone()),
+            points.scan_angle.clone(),
+            points.gps_time.clone(),
+            widen(points.user_data.clone()),
+            widen(points.point_source_id.clone()),
+        ];
+        let (min, max) = (points.min, points.max);
+        (
+            columns,
+            points.colors_high.clone(),
+            points.colors_low.clone(),
+            [min[0], min[1], min[2], max[0], max[1], max[2]],
+            points,
+        )
+    }
+
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    fn assert_fast_matches_reference(data: &[u8], label: &str) {
+        let (want, want_colors, want_box) = reference_columns(data);
+        let (got, got_high, got_low, got_box, points) = fast_columns(data);
+        for (index, (got, want)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(bits(got), bits(want), "{label} column {index}");
+        }
+        // The two byte readings, as the conversion from 16 bits gave them.
+        let to_bytes = |divisor: u32| -> Vec<u8> {
+            want_colors
+                .iter()
+                .map(|v| u8::try_from((u32::from(*v) / divisor).min(255)).unwrap())
+                .collect()
+        };
+        assert_eq!(got_high, to_bytes(257), "{label} 16-bit colours");
+        assert_eq!(got_low, to_bytes(1), "{label} 8-bit colours");
+        assert_eq!(bits(&got_box), bits(&want_box), "{label} bounds");
+        assert_eq!(
+            points.max_color,
+            want_colors.iter().copied().max().unwrap_or(0),
+            "{label}"
+        );
+        assert_eq!(
+            points.color_channels_above_byte,
+            want_colors.iter().filter(|v| **v > 255).count(),
+            "{label}"
+        );
+    }
+
+    #[test]
+    fn fast_records_match_the_las_crate_reader() {
+        for format in 0..=10u8 {
+            for (compressed, extra) in [(false, 0), (true, 0), (false, 5), (true, 5)] {
+                let data = fixture_with_extra_bytes(format, compressed, 2_500, extra);
+                let label = format!("format {format} laz {compressed} extra bytes {extra}");
+                assert_fast_matches_reference(&data, &label);
+            }
+        }
+    }
+
+    /// Every bit pattern a record can hold: reserved classes, the legacy
+    /// overlap code in four and five bits, class 12 in the extended formats,
+    /// negative scan angles, non-finite GPS times, 16-bit colours.
+    #[test]
+    fn fast_records_match_the_las_crate_reader_on_arbitrary_bytes() {
+        for format in 0..=10u8 {
+            let mut data =
+                fixture_with_extra_bytes(format, false, 4_000, usize::from(format % 2) as u16 * 3);
+            let raw = las::raw::Header::read_from(data.as_slice()).unwrap();
+            let start = usize::try_from(raw.offset_to_point_data).unwrap();
+            let end = start + 4_000 * usize::from(raw.point_data_record_length);
+            // A fixed xorshift stream: the same bytes on every run.
+            let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ u64::from(format);
+            for byte in &mut data[start..end] {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *byte = (state >> 32) as u8;
+            }
+            assert_fast_matches_reference(&data, &format!("format {format} arbitrary bytes"));
+        }
+    }
+
+    /// The plan made from the file's two ends is the plan made from all of it.
+    #[test]
+    fn plan_from_the_ends_equals_the_whole_file_plan() {
+        for (format, compressed) in [(3, true), (3, false), (0, true), (6, true), (7, false)] {
+            let data = fixture(format, compressed, 130_000);
+            let len = data.len();
+            let whole = las_range_plan_inner(data.as_slice(), 5).unwrap();
+            // What the page reads first: a short head and the last eight bytes.
+            let probe = LasEnds {
+                head: data[..4096.min(len)].to_vec(),
+                tail: data[len - 8..].to_vec(),
+                tail_start: (len - 8) as u64,
+                len: len as u64,
+            };
+            let layout = las_layout(&probe).unwrap();
+            let full = las_layout(data.as_slice()).unwrap();
+            assert_eq!(
+                (layout.head_end, layout.tail_start),
+                (full.head_end, full.tail_start),
+                "format {format} compressed {compressed}"
+            );
+            let head_end = usize::try_from(layout.head_end).unwrap();
+            let tail_start = usize::try_from(layout.tail_start).unwrap();
+            // Enough point data past the header to reach the first finite time.
+            let ends = LasEnds {
+                head: data[..(head_end + 600_000).min(len)].to_vec(),
+                tail: data[tail_start..].to_vec(),
+                tail_start: layout.tail_start,
+                len: len as u64,
+            };
+            let from_ends = las_range_plan_inner(&ends, 5).unwrap();
+            assert_eq!(from_ends, whole, "format {format} compressed {compressed}");
+            // A head that stops before a finite time fails; it does not guess.
+            let short = LasEnds {
+                head: data[..head_end].to_vec(),
+                tail: data[tail_start..].to_vec(),
+                tail_start: layout.tail_start,
+                len: len as u64,
+            };
+            // (Format 0 has no GPS times, so its plan needs no point data.)
+            assert_eq!(las_range_plan_inner(&short, 5).is_err(), format != 0);
+        }
     }
 
     #[test]

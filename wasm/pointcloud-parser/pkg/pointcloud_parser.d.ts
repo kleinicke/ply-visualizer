@@ -50,37 +50,33 @@ export class IsosurfaceMesh {
 }
 
 /**
- * The 8-bit colours of a whole LAS/LAZ file from its ranges' 16-bit ones,
- * with the encoding decided over every channel as the whole-file parse does.
- */
-export class LasColorBytes {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    take_colors(): Uint8Array;
-    readonly encoding: string;
-}
-
-/**
  * One range of a LAS/LAZ file, decoded. Colours stay 16-bit: whether they
  * are 8-bit-in-16-bit is a decision over the whole file (see
- * [`las_colors_to_bytes`]).
+ * [`las_colors_are_16_bit`]).
  */
 export class LasRangeResult {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
     bounds(): Float32Array;
-    take_classification(): Float32Array;
-    take_colors16(): Uint16Array;
+    take_classification(): Uint8Array;
+    /**
+     * The colours read as true 16-bit values, as bytes.
+     */
+    take_colors_high(): Uint8Array;
+    /**
+     * The colours read as 8-bit values in 16-bit fields. Empty when this
+     * range alone settles that the file's colours are 16-bit.
+     */
+    take_colors_low(): Uint8Array;
     take_gps_time(): Float32Array;
-    take_intensity(): Float32Array;
-    take_number_of_returns(): Float32Array;
-    take_point_source_id(): Float32Array;
+    take_intensity(): Uint16Array;
+    take_number_of_returns(): Uint8Array;
+    take_point_source_id(): Uint16Array;
     take_positions(): Float32Array;
-    take_return_number(): Float32Array;
+    take_return_number(): Uint8Array;
     take_scan_angle(): Float32Array;
-    take_user_data(): Float32Array;
+    take_user_data(): Uint8Array;
     readonly color_channels_above_byte: number;
     readonly max_color: number;
 }
@@ -795,7 +791,26 @@ export function icp_refine(source: Float32Array | number[], target: Float32Array
 
 export function inspection_fingerprint(points: Float32Array | number[]): string;
 
-export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color: number, above_byte: number): LasColorBytes;
+/**
+ * Whether a file's colours are true 16-bit values, from its ranges' joined
+ * statistics: the largest channel, how many channels exceed 255 and how many
+ * there are. The caller keeps each range's matching reading.
+ */
+export function las_colors_are_16_bit(max_color: number, above_byte: number, channel_count: number): boolean;
+
+/**
+ * Where the two ends a plan needs lie: `[0, headEnd)` and `[tailStart, len)`.
+ *
+ * `head` is the start of the file (a megabyte is plenty: the header, the
+ * VLRs and the first bytes of point data) and `last8` its last eight bytes,
+ * where a LAZ writer that could not seek back leaves the chunk-table
+ * pointer. With the answer the caller reads the two ends and calls
+ * [`las_range_plan_from_ends`], and the point data is never read for the plan.
+ *
+ * # Errors
+ * Fails on a malformed header, or when `head` stops short of the point data.
+ */
+export function las_plan_ends(head: Uint8Array | number[], last8: Uint8Array | number[], file_len: number): Float64Array;
 
 /**
  * Split a LAS/LAZ file into about `parts` ranges a worker each can decode on
@@ -805,6 +820,16 @@ export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color:
  * Fails on a header the sequential reader would also reject.
  */
 export function las_range_plan(data: Uint8Array | number[], parts: number): string;
+
+/**
+ * [`las_range_plan`] from the two ends of the file alone: `head` from byte 0
+ * (at least to `headEnd`, and far enough into the points to meet a finite
+ * GPS time) and `tail` from `tail_start` to the end.
+ *
+ * # Errors
+ * As [`las_range_plan`], and when the ends do not hold what the plan reads.
+ */
+export function las_range_plan_from_ends(head: Uint8Array | number[], tail: Uint8Array | number[], tail_start: number, file_len: number, parts: number): string;
 
 /**
  * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,

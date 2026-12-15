@@ -190,7 +190,13 @@ export async function runParseJobs<T>(
   jobs: Array<{ message: unknown; transfer?: ArrayBuffer[] }>,
   parallelism = jobs.length,
   /** Called as each job finishes, in completion order. */
-  onResult?: (index: number, result: T) => void
+  onResult?: (index: number, result: T) => void,
+  /**
+   * Drop each result once `onResult` has seen it (the returned slots are
+   * then empty), for callers that consume results as they arrive and should
+   * not hold every job's buffers until the last one finishes.
+   */
+  discardResults = false
 ): Promise<T[]> {
   activeRuns++;
   try {
@@ -213,6 +219,9 @@ export async function runParseJobs<T>(
             );
             if (!failure) {
               onResult?.(index, results[index]);
+            }
+            if (discardResults) {
+              delete results[index];
             }
           } catch (error) {
             failure ??= error;

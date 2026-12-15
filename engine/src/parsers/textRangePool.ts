@@ -17,13 +17,21 @@
 import { takeConsumable } from '../utils/consumableBytes';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
-import type { LasRangePart, PcdRangePart, PoolRequest, TextRangeReply } from './textRangeWorker';
+import type { PcdRangePart, PoolRequest, TextRangeReply } from './textRangeWorker';
+import {
+  LAS_GPS_PROBE_BYTES,
+  LAS_HEAD_PROBE_BYTES,
+  LasAssembly,
+  lasHeaderPointCount,
+  lasRangeCount,
+} from './lasAssembly';
 import type {
   MeshDecoder,
   ParallelPcdAsciiParser,
   ParallelPcdParser,
   ParallelRowParser,
   RowPlan,
+  TextTableDecoder,
   WholePcdDecoder,
   RowsOutput,
 } from './pointcloudWasm';
@@ -461,6 +469,31 @@ export const decodePcdOnWorker: WholePcdDecoder = async data => {
 };
 
 /**
+ * Read an imported text table on a pool worker, so its decode memory goes
+ * when the pool is released. A copy is sent: the import dialog keeps the file
+ * to retry with other settings. Null (small file, no pool, any failure) to
+ * read it in the page, which then reports the error the settings give.
+ */
+export const decodeTextTableOnWorker: TextTableDecoder = async (data, options) => {
+  if (data.length < MIN_WORKER_MESH_BYTES) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length === 0) {
+    return null;
+  }
+  const worker = workers[nextMeshWorker++ % workers.length];
+  const reply = await run(worker, {
+    type: 'textTable',
+    id: nextId++,
+    bytes: data.slice(),
+    options,
+  }).finally(releaseWhenIdle);
+  return reply.ok && reply.part ? (reply.part as PcdRangePart) : null;
+};
+
+/**
  * Decode a large `DATA ascii` PCD on the page's workers: the rows are cut at
  * line starts, as the other text clouds are (`parseRowSlices`), and each slice
  * goes through `parse_pcd_ascii_range`, which reads rows as `parse_pcd` does -
@@ -576,66 +609,74 @@ interface LasRangePlan {
   ranges: Array<{ first: number; count: number; byteStart: number; byteEnd: number }>;
 }
 
-/** The point count a LAS/LAZ header declares (the 64-bit field from LAS 1.4), or 0. */
-function lasHeaderPointCount(data: Uint8Array): number {
-  if (data.length < 111 || data[0] !== 0x4c || data[1] !== 0x41 || data[2] !== 0x53) {
-    return 0;
-  }
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const legacy = view.getUint32(107, true);
-  if (data[25] >= 4 && data.length >= 255) {
-    return Math.max(legacy, Number(view.getBigUint64(247, true)));
-  }
-  return legacy;
-}
-
-function concatParts<T extends Float32Array | Uint16Array>(
-  parts: T[],
-  make: (length: number) => T
-): T {
-  const out = make(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}
-
 /**
  * Decode a LAS or LAZ file in chunk-aligned point ranges on the page's
  * workers, as the extension host does on its decoder threads
- * (`parallelLidarParse.ts`): the crate plans the ranges (`las_range_plan`),
- * each worker decodes one from the header, the chunk table and its own bytes
- * (`parse_las_range`), and the ranges are joined in order. Everything that
- * depends on the whole file (the position origin, the GPS time offset, the
- * 16-bit colour decision) is decided once, so the result is what the
- * one-worker `parse_las` gives. LAZ decompression runs at about 2.5 million
- * points a second on one thread, which this divides by the pool size.
+ * (`parallelLidarParse.ts`): the crate plans the ranges from the file's two
+ * ends (`las_plan_ends`, `las_range_plan_from_ends`), each worker decodes one
+ * from the header, the chunk table and its own bytes (`parse_las_range`), and
+ * `LasAssembly` joins them. Everything that depends on the whole file (the
+ * position origin, the GPS time offset, the 16-bit colour decision) is decided
+ * once, so the result is what the one-worker `parse_las` gives.
+ *
+ * The file is cut into more ranges than there are workers and each worker
+ * takes the next when it finishes one: a range's bytes leave the file only
+ * when a worker is free for it, its arrays are copied into the joined cloud
+ * as they arrive, and no worker's wasm memory grows past one small range.
+ *
+ * Given a `Blob` (a dropped or picked file), every worker reads its own
+ * ranges from it, so the page never holds the file: the load peaks near the
+ * size of the cloud instead of the cloud plus two copies of the file.
  *
  * Returns the cloud as `parseLidarFile` would, or null (small file, no
  * workers, any failure) to decode on one worker.
  */
 export async function decodeLasOnWorkers(
-  data: Uint8Array,
+  source: Uint8Array | Blob,
   fileName: string,
   minPoints = MIN_PARALLEL_LAS_POINTS
 ): Promise<SpatialData | null> {
-  // The header's count first, so a small file never starts the pool.
-  if (lasHeaderPointCount(data) < minPoints) {
-    return null;
-  }
-  pool ??= startPool();
-  const workers = await pool;
-  if (!workers || workers.length < 2) {
-    return null;
-  }
+  const file = source instanceof Uint8Array ? null : source;
+  const fileLen = file ? file.size : (source as Uint8Array).byteLength;
+  /** A copy of `[start, end)`, the pool's own to hand to a worker. */
+  const read = async (start: number, end: number): Promise<Uint8Array> =>
+    file
+      ? new Uint8Array(await file.slice(start, end).arrayBuffer())
+      : (source as Uint8Array).slice(start, end);
   try {
+    const startedAt = performance.now();
+    // The header's count first, so a small file never starts the pool.
+    const probe = await read(0, Math.min(fileLen, LAS_HEAD_PROBE_BYTES));
+    const declared = lasHeaderPointCount(probe);
+    if (declared < minPoints) {
+      return null;
+    }
+    pool ??= startPool();
+    const workers = await pool;
+    if (!workers || workers.length < 2) {
+      return null;
+    }
+    const ends = await run(workers[0], {
+      type: 'lasEnds',
+      id: nextId++,
+      head: probe,
+      last8: await read(Math.max(0, fileLen - 8), fileLen),
+      fileLen,
+    }).finally(releaseWhenIdle);
+    if (!ends.ok || !ends.lasEnds) {
+      throw new Error(ends.error ?? 'LAS layout failed');
+    }
+    const [headEnd, tailStart] = ends.lasEnds;
+    const tail = await read(tailStart, fileLen);
     const planned = await run(workers[0], {
       type: 'lasPlan',
       id: nextId++,
-      bytes: data.slice(),
-      parts: workers.length,
+      // Past the header, enough points to meet the first finite GPS time.
+      head: await read(0, Math.min(fileLen, headEnd + LAS_GPS_PROBE_BYTES)),
+      tail: tail.slice(),
+      tailStart,
+      fileLen,
+      parts: lasRangeCount(declared, workers.length),
     }).finally(releaseWhenIdle);
     if (!planned.ok || !planned.plan) {
       throw new Error(planned.error ?? 'LAS plan failed');
@@ -644,86 +685,60 @@ export async function decodeLasOnWorkers(
     if (plan.pointCount < minPoints || plan.ranges.length < 2) {
       return null;
     }
-    const fileLen = data.byteLength;
-    const replies = await Promise.all(
-      plan.ranges.map((range, index) =>
-        run(workers[index % workers.length], {
-          type: 'lasRange',
-          id: nextId++,
-          head: data.slice(0, plan.headEnd),
-          tail: data.slice(plan.tailStart),
-          body: data.slice(range.byteStart, range.byteEnd),
-          job: JSON.stringify({
-            fileLen,
-            tailStart: plan.tailStart,
-            bodyStart: range.byteStart,
-            first: range.first,
-            count: range.count,
-          }),
-          gpsOffset: plan.gpsOffset ?? Number.NaN,
-        })
-      )
+    const plannedAt = performance.now();
+    const head = await read(0, plan.headEnd);
+    const assembly = new LasAssembly(plan.pointCount);
+    let next = 0;
+    let failure: Error | null = null;
+    await Promise.all(
+      workers.map(async worker => {
+        while (next < plan.ranges.length && !failure) {
+          const range = plan.ranges[next++];
+          const reply = await run(worker, {
+            type: 'lasRange',
+            id: nextId++,
+            head: head.slice(),
+            tail: tail.slice(),
+            ...(file
+              ? { file, bodyStart: range.byteStart, bodyEnd: range.byteEnd }
+              : { body: await read(range.byteStart, range.byteEnd) }),
+            job: JSON.stringify({
+              fileLen,
+              tailStart: plan.tailStart,
+              bodyStart: range.byteStart,
+              first: range.first,
+              count: range.count,
+            }),
+            gpsOffset: plan.gpsOffset ?? Number.NaN,
+          });
+          if (!reply.ok || !reply.las) {
+            failure ??= new Error(reply.error ?? 'LAS range failed');
+            return;
+          }
+          try {
+            assembly.add(range.first, reply.las);
+          } catch (error) {
+            failure ??= error instanceof Error ? error : new Error(String(error));
+          }
+        }
+      })
     ).finally(releaseWhenIdle);
-    const failed = replies.find(reply => !reply.ok || !reply.las);
-    if (failed) {
-      throw new Error(failed.error ?? 'LAS range failed');
+    if (failure) {
+      throw failure;
     }
-    const parts = replies.map(reply => reply.las as LasRangePart);
-
-    const floats = (pick: (part: LasRangePart) => Float32Array) =>
-      concatParts(parts.map(pick), n => new Float32Array(n));
-    const positions = floats(part => part.positions);
-    const colors16 = concatParts(
-      parts.map(part => part.colors16),
-      n => new Uint16Array(n)
+    if (file) {
+      // The workers read these bytes themselves; count them towards the
+      // pool's release as bytes handed over are.
+      bytesSinceStart += fileLen;
+    }
+    const cloud = assembly.finish();
+    const { positions, vertexCount, scalarFields } = cloud;
+    console.log(
+      `⏱️ PERF[las/workers ${fileName}] plan ${(plannedAt - startedAt).toFixed(0)}ms · decode ${(performance.now() - plannedAt).toFixed(0)}ms  (${plan.ranges.length} ranges on ${workers.length} workers · ${vertexCount.toLocaleString('en-US')} pts · ${file ? 'read by the workers' : 'from memory'})`
     );
-    const hasColors = colors16.length > 0;
-    let colors: Uint8Array | null = null;
-    let colorEncoding: string | null = null;
-    if (hasColors) {
-      const converted = await run(workers[0], {
-        type: 'lasColors',
-        id: nextId++,
-        colors16,
-        maxColor: Math.max(...parts.map(part => part.maxColor)),
-        aboveByte: parts.reduce((sum, part) => sum + part.colorChannelsAboveByte, 0),
-      }).finally(releaseWhenIdle);
-      if (!converted.ok || !converted.lasColors) {
-        throw new Error(converted.error ?? 'LAS colours failed');
-      }
-      colors = converted.lasColors.colors;
-      colorEncoding = converted.lasColors.encoding;
-    }
-
-    const scalarFields: Record<string, Float32Array> = {};
-    const fields: Array<[string, (part: LasRangePart) => Float32Array]> = [
-      ['intensity', part => part.intensity],
-      ['classification', part => part.classification],
-      ['returnNumber', part => part.returnNumber],
-      ['numberOfReturns', part => part.numberOfReturns],
-      ['scanAngle', part => part.scanAngle],
-      ['gpsTime', part => part.gpsTime],
-      ['userData', part => part.userData],
-      ['pointSourceId', part => part.pointSourceId],
-    ];
-    for (const [name, pick] of fields) {
-      const values = floats(pick);
-      if (values.length > 0) {
-        scalarFields[name] = values;
-      }
-    }
-
-    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    for (const part of parts) {
-      for (let axis = 0; axis < 3; axis++) {
-        box[axis] = Math.min(box[axis], part.bounds[axis]);
-        box[axis + 3] = Math.max(box[axis + 3], part.bounds[axis + 3]);
-      }
-    }
-    const vertexCount = positions.length / 3;
     const metadata: Record<string, unknown> = {
       ...plan.metadata,
-      colorEncoding,
+      colorEncoding: cloud.colorEncoding,
       gpsTimeOffset: plan.gpsOffset,
     };
     return {
@@ -735,16 +750,17 @@ export async function decodeLasOnWorkers(
       vertexCount,
       sourcePointCount: plan.pointCount,
       faceCount: 0,
-      hasColors,
+      hasColors: !!cloud.colors,
       hasNormals: false,
       hasIntensity: !!scalarFields.intensity,
       fileName,
       positionsArray: positions,
       positionBounds:
-        boundsFromDecoder(positions, vertexCount, box) ?? positionBounds(positions, vertexCount),
-      colorsArray: colors,
+        boundsFromDecoder(positions, vertexCount, cloud.bounds) ??
+        positionBounds(positions, vertexCount),
+      colorsArray: cloud.colors,
       normalsArray: null,
-      intensityArray: scalarFields.intensity ?? null,
+      intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
       scalarFields,
       useTypedArrays: true,
       sourceOrigin: [...plan.sourceOrigin],
@@ -924,19 +940,14 @@ export async function decodeE57OnWorkers(
 }
 
 /** The page's `setParallelLidarDecoder`: LAS/LAZ by point range, E57 by scan. */
-export function decodeLidarOnWorkers(
-  data: Uint8Array,
+export async function decodeLidarOnWorkers(
+  data: Uint8Array | Blob,
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<SpatialData[] | null> {
   if (extension === 'e57') {
-    return decodeE57OnWorkers(data, fileName);
-  }
-  // Uncompressed LAS is a memory copy per point: split across the pool it
-  // was slower than the one lidar worker (about 570 ms against 455 ms for 3M
-  // points), so only LAZ, whose decompression is the cost, is split.
-  if (extension === 'las') {
-    return Promise.resolve(null);
+    // E57 scans are planned from the whole file.
+    return data instanceof Uint8Array ? decodeE57OnWorkers(data, fileName) : null;
   }
   return decodeLasOnWorkers(data, fileName).then(cloud => (cloud ? [cloud] : null));
 }

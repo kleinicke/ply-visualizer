@@ -87,6 +87,12 @@ export interface SpatialData {
   shortPath?: string; // parent/grandparent/filename for tooltip display
   fileIndex?: number;
   fileSizeInBytes?: number;
+  /**
+   * Something the reader knows the user should hear although the file loaded,
+   * such as a file that ends before its declared count. Shown once, as a
+   * notice, when the file is displayed.
+   */
+  loadNotice?: string;
   positionsArray?: Float32Array;
   colorsArray?: Uint8Array | null;
   /** Float32, or snorm16 for a point cloud's unit normals once built (utils/normals.ts). */

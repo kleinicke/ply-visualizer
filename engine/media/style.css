@@ -95,7 +95,11 @@ body {
   border: 1px solid var(--vscode-inputValidation-errorBorder);
   border-radius: 4px;
   padding: 20px;
-  max-width: 400px;
+  /* A box centred with left: 50% shrinks to half the viewport, which on a
+     phone left a 140px column. Size it from its content, capped to the screen. */
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(400px, calc(100vw - 24px));
   text-align: center;
   z-index: 1000;
 }
@@ -109,6 +113,39 @@ body {
 #error-message {
   white-space: pre-line;
   overflow-wrap: anywhere;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+/* One paragraph per message; a rule separates the files of a batch. */
+#error-message .error-entry {
+  margin: 0;
+}
+
+#error-message .error-entry + .error-entry {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--vscode-inputValidation-errorBorder);
+}
+
+/* Only notices: nothing failed, so no error colours. */
+.error.notice {
+  background-color: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border-color: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+}
+
+.error.notice h3 {
+  color: var(--vscode-foreground);
+}
+
+.error.notice .error-entry + .error-entry {
+  border-top-color: var(--vscode-editorWidget-border, var(--vscode-panel-border));
+}
+
+/* The overlay sits where the welcome card is; fade the card so its text does
+   not read as part of the message. */
+.welcome-message.behind-message {
+  opacity: 0.12;
 }
 
 .error-header {
@@ -278,6 +315,17 @@ body {
 
 .tab-content.collapsed {
   display: none;
+}
+
+/* The panel is a keyboard stop so its content (the shortcut list) can be
+   scrolled with the arrow keys; show that only for keyboard focus. */
+.tab-content:focus {
+  outline: none;
+}
+
+.tab-content:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
 }
 
 .tab-panel {
@@ -926,6 +974,12 @@ button:focus-visible {
   font-weight: 700;
 }
 
+/* The dark theme's link blue is 3.6:1 on the card; lean it toward the text
+   colour, which lifts it past 4.5:1 in both themes. */
+.welcome-content .welcome-link-button {
+  color: color-mix(in srgb, var(--vscode-textLink-foreground) 70%, var(--vscode-foreground));
+}
+
 .welcome-content .welcome-link-button:focus-visible {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 2px;
@@ -1281,7 +1335,9 @@ button:focus-visible {
 
 .nav-button {
   background-color: transparent;
-  color: var(--vscode-descriptionForeground);
+  /* These sit on the 3D backdrop, whose brightness is the user's and not the
+     theme's; sceneBrightness.ts publishes a colour that reads on it. */
+  color: var(--viewer-backdrop-text, var(--vscode-descriptionForeground));
   border: none;
   padding: 2px 4px;
   border-radius: 2px;
@@ -1290,7 +1346,6 @@ button:focus-visible {
   font-weight: 400;
   transition: all 0.2s ease;
   cursor: pointer;
-  opacity: 0.7;
 }
 
 .nav-button:hover {

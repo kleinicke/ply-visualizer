@@ -38,7 +38,7 @@ test('the target projects into the panel-aware safe area', async ({ page }) => {
   await page.waitForFunction(() => Boolean((window as any).visualizer?.screenAnchor));
 
   // Establish a known collapsed state regardless of the persisted/default tab.
-  if ((await page.locator('[data-tab="files"]').getAttribute('aria-pressed')) === 'true') {
+  if ((await page.locator('[data-tab="files"]').getAttribute('aria-selected')) === 'true') {
     await page.click('[data-tab="files"]');
   }
   await page.click('[data-tab="files"]');

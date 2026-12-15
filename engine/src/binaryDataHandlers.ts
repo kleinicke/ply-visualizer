@@ -1,3 +1,4 @@
+import { loadFailureMessage } from './utils/loadMessages';
 import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
 import { PerfTimer } from './utils/perfLog';
@@ -148,7 +149,7 @@ export async function handleUltimateRawBinaryUri(
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         console.error('[PLY] parsing failed:', error);
-        host.showError(`Failed to load PLY file (${message.fileName}): ${detail}`);
+        host.showError(loadFailureMessage(message.fileName, detail, 'PLY'));
       }
       return;
     }
@@ -184,7 +185,7 @@ export async function handleUltimateRawBinaryUri(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.error('[PLY] parsing failed:', error);
-    host.showError(`Failed to load PLY file (${message.fileName}): ${detail}`);
+    host.showError(loadFailureMessage(message.fileName, detail, 'PLY'));
   }
 }
 

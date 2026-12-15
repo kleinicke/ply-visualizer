@@ -15,6 +15,7 @@
  * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
+import { inspectStl } from './stlContent';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
   decodeMesh,
@@ -343,6 +344,19 @@ let wholePcdDecoder: WholePcdDecoder | null = null;
 /** Let the page decode PCDs with no ranged reader on a worker (`textRangePool.ts`). */
 export function setWholePcdDecoder(decoder: WholePcdDecoder | null): void {
   wholePcdDecoder = decoder;
+}
+
+/** Decodes an imported text table elsewhere, or null to decode it here. */
+export type TextTableDecoder = (
+  data: Uint8Array,
+  options: string
+) => Promise<WasmPointCloudResult | null>;
+
+let textTableDecoder: TextTableDecoder | null = null;
+
+/** Let the page read imported text tables on a worker (`textRangePool.ts`). */
+export function setTextTableDecoder(decoder: TextTableDecoder | null): void {
+  textTableDecoder = decoder;
 }
 
 /** The layout `pcd_ascii_plan` reports for a `DATA ascii` PCD. */
@@ -1866,6 +1880,8 @@ export function toPcdPayload(
     ...toPointCloudPayload(result, header.format, header.comments),
     width: header.width,
     height: header.height,
+    // What the header promises; fewer source rows means the file was cut short.
+    declaredPointCount: header.width * header.height,
     fields: header.fields,
     size: header.size,
     type: header.type,
@@ -2022,6 +2038,12 @@ export async function parseTextTableWasm(
     throw new Error('point-cloud wasm unavailable');
   }
   const json = JSON.stringify(options);
+  // A released worker's memory goes with it; this module's stays at its
+  // high-water mark for the session.
+  const onWorker = await textTableDecoder?.(data, json);
+  if (onWorker) {
+    return onWorker;
+  }
   if (!wasm.TextTableStream) {
     return marshalWasmPointCloud(wasm.parse_text_table(data, json));
   }
@@ -2081,8 +2103,19 @@ async function requirePointcloudWasm(): Promise<PointcloudWasm> {
 }
 
 /** An STL, binary or ASCII, with its corners welded into an indexed mesh. */
-export function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
-  return decodeMeshHere('stl', data);
+export async function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
+  // Read before decoding: a worker may take the bytes.
+  const content = inspectStl(data);
+  const mesh = await decodeMeshHere('stl', data);
+  if (
+    mesh.format === 'binary' &&
+    content.declared !== undefined &&
+    content.held !== undefined &&
+    content.declared > content.held
+  ) {
+    mesh.declaredTriangleCount = content.declared;
+  }
+  return mesh;
 }
 
 export function parseOffWasm(data: Uint8Array): Promise<OffMesh> {

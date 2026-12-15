@@ -4,6 +4,14 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import { decodeNrrd, type NrrdWasm } from '../../engine/src/parsers/volumeDecode';
 import {
+  LAS_GPS_PROBE_BYTES,
+  LAS_HEAD_PROBE_BYTES,
+  lasRangeTransferables,
+  takeLasRange,
+  type LasRangePart,
+  type RawLasRange,
+} from '../../engine/src/parsers/lasAssembly';
+import {
   marshalLidarScan,
   parseLidarWasm,
   takeE57Images,
@@ -92,19 +100,6 @@ export interface PlanJob {
   parts: number;
 }
 
-/** The whole file's 16-bit LAS colours to bytes, with the encoding decided once. */
-export interface LasColorsJob {
-  kind: 'lasColors';
-  colors16: Uint16Array;
-  maxColor: number;
-  aboveByte: number;
-}
-
-export interface LasColorsResult {
-  colors: Uint8Array;
-  encoding: string;
-}
-
 export interface E57PlanResult {
   plan: string;
   images: WasmE57Image[];
@@ -165,22 +160,7 @@ export interface LasRangeJob {
   gpsOffset: number;
 }
 
-export interface LasRangeResult {
-  positions: Float32Array;
-  /** Raw 16-bit RGB; the 8-bit decision is made over the whole file. */
-  colors16: Uint16Array;
-  maxColor: number;
-  colorChannelsAboveByte: number;
-  bounds: Float32Array;
-  intensity: Float32Array;
-  classification: Float32Array;
-  returnNumber: Float32Array;
-  numberOfReturns: Float32Array;
-  scanAngle: Float32Array;
-  gpsTime: Float32Array;
-  userData: Float32Array;
-  pointSourceId: Float32Array;
-}
+export type LasRangeResult = LasRangePart;
 
 /**
  * One E57 scan: the first page `[0, pageSize)`, the XML region from
@@ -205,22 +185,6 @@ export interface E57ScanResult {
 }
 
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
-interface RawLasRange {
-  max_color: number;
-  color_channels_above_byte: number;
-  bounds(): Float32Array;
-  take_positions(): Float32Array;
-  take_colors16(): Uint16Array;
-  take_intensity(): Float32Array;
-  take_classification(): Float32Array;
-  take_return_number(): Float32Array;
-  take_number_of_returns(): Float32Array;
-  take_scan_angle(): Float32Array;
-  take_gps_time(): Float32Array;
-  take_user_data(): Float32Array;
-  take_point_source_id(): Float32Array;
-  free(): void;
-}
 interface RowResult {
   has_colors: boolean;
   has_normals: boolean;
@@ -234,12 +198,14 @@ interface RowResult {
   free(): void;
 }
 interface RowWasm {
-  las_colors_to_bytes(
-    colors16: Uint16Array,
-    maxColor: number,
-    aboveByte: number
-  ): { encoding: string; take_colors(): Uint8Array; free(): void };
-  las_range_plan(data: Uint8Array, parts: number): string;
+  las_plan_ends(head: Uint8Array, last8: Uint8Array, fileLen: number): Float64Array;
+  las_range_plan_from_ends(
+    head: Uint8Array,
+    tail: Uint8Array,
+    tailStart: number,
+    fileLen: number,
+    parts: number
+  ): string;
   parse_pcd_binary_range(head: Uint8Array, body: Uint8Array, firstRow: number): unknown;
   e57_scan_plan(data: Uint8Array, workers: number): string;
   e57_images_only(data: Uint8Array, x: number, y: number, z: number, hasOrigin: boolean): unknown;
@@ -361,25 +327,8 @@ function lasRange(
     job.job,
     job.gpsOffset
   );
-  const result: LasRangeResult = {
-    maxColor: raw.max_color,
-    colorChannelsAboveByte: raw.color_channels_above_byte,
-    bounds: raw.bounds(),
-    positions: raw.take_positions(),
-    colors16: raw.take_colors16(),
-    intensity: raw.take_intensity(),
-    classification: raw.take_classification(),
-    returnNumber: raw.take_return_number(),
-    numberOfReturns: raw.take_number_of_returns(),
-    scanAngle: raw.take_scan_angle(),
-    gpsTime: raw.take_gps_time(),
-    userData: raw.take_user_data(),
-    pointSourceId: raw.take_point_source_id(),
-  };
-  raw.free();
-  const transfer = Object.values(result)
-    .filter((value): value is Float32Array | Uint16Array => ArrayBuffer.isView(value))
-    .map(array => array.buffer as ArrayBuffer);
+  const result = takeLasRange(raw);
+  const transfer = lasRangeTransferables(result);
   return { result, transfer };
 }
 
@@ -456,7 +405,22 @@ async function decode(job: DecodeJob): Promise<unknown> {
 
 function plan(wasm: RowWasm, job: PlanJob): string | E57PlanResult {
   if (job.kind === 'lasPlan') {
-    return wasm.las_range_plan(job.bytes, job.parts);
+    // From the file's two ends: the point data is not copied into wasm
+    // memory for the plan (which would stay at the file's size afterwards).
+    const { bytes } = job;
+    const fileLen = bytes.byteLength;
+    const [headEnd, tailStart] = wasm.las_plan_ends(
+      bytes.subarray(0, Math.min(fileLen, LAS_HEAD_PROBE_BYTES)),
+      bytes.subarray(Math.max(0, fileLen - 8)),
+      fileLen
+    );
+    return wasm.las_range_plan_from_ends(
+      bytes.subarray(0, Math.min(fileLen, headEnd + LAS_GPS_PROBE_BYTES)),
+      bytes.subarray(tailStart),
+      tailStart,
+      fileLen,
+      job.parts
+    );
   }
   const plan = wasm.e57_scan_plan(job.bytes, job.parts);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
@@ -508,7 +472,6 @@ type Job =
   | E57ScanJob
   | DecodeJob
   | PlanJob
-  | LasColorsJob
   | PcdRangeJob
   | StonexColourJob
   | StonexDecodeJob
@@ -574,15 +537,6 @@ async function run(
     case 'nrrd': {
       const result = decodeNrrd(wasm as unknown as NrrdWasm, job.bytes, job.detached, true);
       return { result, transfer: [result.samples.buffer as ArrayBuffer] };
-    }
-    case 'lasColors': {
-      const converted = wasm.las_colors_to_bytes(job.colors16, job.maxColor, job.aboveByte);
-      const result: LasColorsResult = {
-        encoding: converted.encoding,
-        colors: converted.take_colors(),
-      };
-      converted.free();
-      return { result, transfer: [result.colors.buffer as ArrayBuffer] };
     }
     default: {
       const result = plan(wasm, job);

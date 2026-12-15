@@ -5,11 +5,24 @@ import { isIdeHost } from '../hosts/ideEnvironment';
 /** Scroll offset remembered independently for each main-panel tab. */
 const tabScrollPositions = new Map<string, number>();
 
-export function showError(message: string): void {
+/** Most messages one overlay keeps; a failing sequence would otherwise grow it without end. */
+const MAX_ERROR_ENTRIES = 8;
+
+/**
+ * Report a problem in the overlay. Messages collect: a batch of files can
+ * fail one after another, and each failure has to stay readable until the
+ * user closes the overlay or starts another load (`clearError`). A `notice`
+ * is something worth saying that did not stop anything, such as a file with
+ * no geometry; an overlay holding only notices is titled "Notice".
+ */
+export function showError(message: string, kind: 'error' | 'notice' = 'error'): void {
   // Log to console for developer tools visibility
   try {
     console.error(message);
   } catch (_) {}
+  const entries = uiState.isErrorVisible ? uiState.errorEntries : [];
+  const kept = entries.filter(entry => entry.message !== message);
+  uiState.errorEntries = [...kept, { message, kind }].slice(-MAX_ERROR_ENTRIES);
   uiState.errorMessage = message;
   uiState.isErrorVisible = true;
   uiState.loadingVisible = false;
@@ -18,19 +31,22 @@ export function showError(message: string): void {
   // reactively - no DOM manipulation needed here.
 }
 
+export function showNotice(message: string): void {
+  showError(message, 'notice');
+}
+
+/** Close the overlay and forget its messages: the user dismissed it or began a new load. */
 export function clearError(): void {
   uiState.isErrorVisible = false;
+  uiState.errorEntries = [];
 }
 
 export function showStatus(message: string): void {
   const ts = new Date().toISOString();
   console.log(`[${ts}] ${message}`);
   uiState.statusMessage = message;
-
-  // Clear any existing errors when showing a status update
-  clearError();
-
-  // You could also update UI here if needed
+  // A status line never closes the error overlay: progress from one file must
+  // not hide what went wrong with another before anyone has read it.
 }
 
 /**
