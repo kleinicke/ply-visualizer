@@ -36,6 +36,12 @@ interface DepthWorkerBand {
   band: { capacity: number; at: number; vertices: Float32Array };
 }
 
+/** The cloud's point count, ahead of its bands, for the page to allocate. */
+interface DepthWorkerReserve {
+  id: number;
+  reserve: number;
+}
+
 interface DepthWorkerSuccess {
   id: number;
   ok: true;
@@ -195,6 +201,12 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
               const band: DepthWorkerBand = { id: message.id, band: { capacity, at, vertices } };
               (self as any).postMessage(band, [vertices.buffer]);
               return true;
+            }
+          : undefined,
+        onCapacity: message.streamPositions
+          ? capacity => {
+              const reserve: DepthWorkerReserve = { id: message.id, reserve: capacity };
+              (self as any).postMessage(reserve);
             }
           : undefined,
       }

@@ -106,6 +106,8 @@ export interface BandProjectionOptions {
    * (visualization/positionPreupload.ts).
    */
   onBand?(capacity: number, at: number, vertices: Float32Array): boolean;
+  /** Called with `onBand`'s `capacity` as soon as it is known, before any band lands. */
+  onCapacity?(capacity: number): void;
 }
 
 /**
@@ -465,7 +467,7 @@ export async function projectDepthInBands(
   const rowsPerBand = Math.ceil(height / bandCount);
   const glueUrl = (globalThis as any).__TIFF_WASM_GLUE_URL__;
   const wasmUrl = (globalThis as any).__TIFF_WASM_URL__;
-  const { normalization, pixelCoords = true, onBand } = options;
+  const { normalization, pixelCoords = true, onBand, onCapacity } = options;
 
   // Each band goes to the same worker every time, which keeps its rows in
   // wasm after the first projection (`DepthBandSession`): a parameter change
@@ -624,6 +626,8 @@ export async function projectDepthInBands(
       return { response, result: summary };
     })
   );
+  // The page can allocate the cloud's GPU buffer while the bands project.
+  onCapacity?.(valid);
   // While the bands project, this thread would only wait: allocate the joined
   // arrays and write them once, so their pages are mapped before the copies
   // instead of during them (a third of the copying time on 33M points).

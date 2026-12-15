@@ -16,6 +16,8 @@ interface WorkerResponse {
   id: number;
   /** A band's positions, ahead of the result (see `positionSink`). */
   band?: PositionBand;
+  /** The point count the bands will fill, ahead of the first of them. */
+  reserve?: number;
   ok: boolean;
   /** Decoded images the worker dropped; their sources must be sent again. */
   evicted?: string[];
@@ -379,6 +381,10 @@ export class DepthWorkerClient {
         const response = event.data;
         const pending = this.pending.get(response.id);
         if (!pending) {
+          return;
+        }
+        if (response.reserve !== undefined) {
+          this.positionSink?.reserve(response.id, response.reserve);
           return;
         }
         if (response.band) {

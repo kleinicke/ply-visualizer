@@ -178,7 +178,7 @@ export class DepthConverter {
     cameraParams: CameraParams,
     signal?: AbortSignal,
     /** Keep each point's source pixel; only a colour image needs them (default true). */
-    options: Pick<BandProjectionOptions, 'pixelCoords' | 'onBand'> = {}
+    options: Pick<BandProjectionOptions, 'pixelCoords' | 'onBand' | 'onCapacity'> = {}
   ): Promise<DepthConversionResult> {
     signal?.throwIfAborted();
     const { image, meta: baseMeta } = decoded;
@@ -291,6 +291,7 @@ export class DepthConverter {
       normalization: normalization?.params,
       pixelCoords: options.pixelCoords,
       onBand: options.onBand,
+      onCapacity: options.onCapacity,
     });
     signal?.throwIfAborted();
 

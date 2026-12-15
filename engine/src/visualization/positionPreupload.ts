@@ -37,6 +37,8 @@ export interface PositionBand {
 
 /** Receives a conversion's positions as they are projected (DepthWorkerClient). */
 export interface PositionBandSink {
+  /** The bands will fill `capacity` points; sent before the first of them. */
+  reserve(requestId: number, capacity: number): void;
   band(requestId: number, band: PositionBand): void;
   /** The conversion finished with `vertices`, or failed (null). */
   finish(requestId: number, vertices: Float32Array | null): void;
@@ -106,21 +108,23 @@ export class PositionPreupload implements PositionBandSink {
     };
   }
 
+  reserve(requestId: number, capacity: number): void {
+    this.uploadFor(requestId, capacity);
+  }
+
   band(requestId: number, band: PositionBand): void {
-    let upload = this.uploads.get(requestId);
+    const upload = this.uploadFor(requestId, band.capacity);
     if (!upload) {
-      if (this.disposed || band.capacity < MIN_POINTS || !this.usable()) {
-        return;
-      }
-      const created = this.allocate(band.capacity);
-      if (!created) {
-        return;
-      }
-      upload = created;
-      this.uploads.set(requestId, upload);
+      return;
     }
     const count = band.vertices.length / 3;
-    if (upload.failed || band.at < 0 || band.at + count > upload.capacity || !this.usable()) {
+    if (
+      upload.capacity !== band.capacity ||
+      upload.failed ||
+      band.at < 0 ||
+      band.at + count > upload.capacity ||
+      !this.usable()
+    ) {
       upload.failed = true;
       return;
     }
@@ -201,6 +205,17 @@ export class PositionPreupload implements PositionBandSink {
     this.material.dispose();
   }
 
+  private uploadFor(requestId: number, capacity: number): Upload | null {
+    let upload = this.uploads.get(requestId) ?? null;
+    if (!upload && !this.disposed && capacity >= MIN_POINTS && this.usable()) {
+      upload = this.allocate(capacity);
+      if (upload) {
+        this.uploads.set(requestId, upload);
+      }
+    }
+    return upload;
+  }
+
   /**
    * A GPU buffer of `capacity` points that three.js counts as the stand-in
    * attribute's, created by rendering the stand-in, invisible, into 1x1.
@@ -237,6 +252,10 @@ export class PositionPreupload implements PositionBandSink {
       geometry.dispose();
       return null;
     }
+    // Submit the allocation now. Left queued, the GPU process made it - a few
+    // hundred milliseconds for a 33M-point cloud - only once the first band's
+    // upload flushed the queue, after the projection.
+    this.gl.flush();
     return { attribute, geometry, buffer, capacity, written: 0, failed: false };
   }
 
