@@ -3671,6 +3671,9 @@ export class PointCloudVisualizer {
           this.volumeSources.delete(sessionId);
         }
         disposeFileResources(entry, object, data);
+        if (data.depthSource) {
+          this.depthWorkerClient.forget(data.depthSource.originalData);
+        }
       } else {
         disposeObjects([entry.pose?.object, entry.pose?.labelsGroup, entry.camera?.object]);
       }
