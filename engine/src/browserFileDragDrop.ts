@@ -65,6 +65,7 @@ export interface BrowserFileDragDropHost {
   browserFileHandler: BrowserMessageHandler | null;
   vscode: { postMessage(message: any): void };
   spatialFiles: readonly SpatialData[];
+  fileEntries: { readonly all: readonly { readonly id: number }[] };
   filmManager: FilmManager | null;
   defaultDepthSettings: CameraParams;
   showImmediateLoading(message: any): void;
@@ -806,6 +807,80 @@ async function decodeCloudFile(file: File): Promise<SpatialData | null> {
     : null;
 }
 
+function unpairedMtlMessage(files: readonly File[]): string {
+  const names = files.map(file => file.name).join(', ');
+  return `${names} only holds materials for an OBJ model. Open it together with its OBJ, or use Load MTL on an opened OBJ.`;
+}
+
+function baseName(name: string): string {
+  return (name.split(/[\\/]/).pop() ?? name).replace(/\.[^.]*$/, '').toLowerCase();
+}
+
+/**
+ * Colours each OBJ of a batch with the MTL picked beside it: the library its
+ * `mtllib` names, else one with the OBJ's own name, else the only one when the
+ * batch has one OBJ and one MTL. MTLs no OBJ claimed are reported once. A host
+ * that opens one file at a time (JetBrains) reads the same names from the
+ * OBJ's folder instead, as the extension does.
+ */
+async function applyBatchMaterials(
+  host: BrowserFileDragDropHost,
+  displayed: readonly SpatialData[],
+  mtlFiles: readonly File[],
+  readResource?: (relative: string) => Promise<ModelResource>
+): Promise<void> {
+  const objs = displayed.filter(data => (data as any).isObjFile || (data as any).isObjWireframe);
+  const unused = new Set(mtlFiles);
+  for (const data of objs) {
+    const entry = data.fileIndex === undefined ? undefined : host.fileEntries.all[data.fileIndex];
+    if (!entry) {
+      continue;
+    }
+    const referenced: string | undefined =
+      (data as any).objData?.materialFile ?? (data as any).materialFile;
+    const ownName = data.fileName ? `${data.fileName.replace(/\.[^.]*$/, '')}.mtl` : undefined;
+    const wanted = [referenced, ownName].filter((name): name is string => !!name);
+    const picked =
+      wanted
+        .map(name => mtlFiles.find(file => baseName(file.name) === baseName(name)))
+        .find(Boolean) ?? (objs.length === 1 && mtlFiles.length === 1 ? mtlFiles[0] : undefined);
+    let source: { name: string; bytes: Uint8Array } | undefined;
+    if (picked) {
+      unused.delete(picked);
+      source = { name: picked.name, bytes: new Uint8Array(await picked.arrayBuffer()) };
+    } else if (readResource && !mtlFiles.length) {
+      for (const name of new Set(wanted)) {
+        try {
+          source = { name, bytes: (await readResource(name)).bytes };
+          break;
+        } catch {
+          // Not beside the OBJ under this name; an OBJ without materials is common.
+        }
+      }
+    }
+    if (!source) {
+      continue;
+    }
+    try {
+      const parsed = await new MtlParser().parse(source.bytes);
+      await host.deliverBrowserFileReply({
+        type: 'mtlData',
+        entryId: entry.id,
+        fileName: source.name,
+        data: {
+          materials: Object.fromEntries(parsed.materials),
+          materialCount: parsed.materials.size,
+        },
+      });
+    } catch (error) {
+      host.showError(`Failed to load ${source.name}: ${errorText(error)}`);
+    }
+  }
+  if (unused.size) {
+    host.showError(unpairedMtlMessage([...unused]), 'notice');
+  }
+}
+
 /** Meshes whose decode does not read their bytes again (see `markConsumable`). */
 const BYTES_CONSUMED_BY_WORKERS = /\.(stl|obj|off|pcd)$/i;
 
@@ -833,6 +908,7 @@ export async function handleBrowserFiles(
       return;
     }
     const modelFiles = files.filter(file => isSceneModel(file.name));
+    let mtlFiles: File[] = [];
     // Buffers and textures a model actually read. Other .bin, image or .mtl
     // files in the same selection (a KITTI scan, a depth PNG) still open.
     const consumed = new Set<File>();
@@ -858,6 +934,16 @@ export async function handleBrowserFiles(
         file => !isSceneModel(file.name) && !(isModelCompanion(file.name) && consumed.has(file))
       );
       if (!files.length) {
+        return;
+      }
+    }
+    // Material libraries are not scenes: they colour an OBJ of the same batch
+    // once it is displayed, as the extension finds one beside the OBJ.
+    mtlFiles = files.filter(file => /\.mtl$/i.test(file.name));
+    if (mtlFiles.length) {
+      files = files.filter(file => !mtlFiles.includes(file));
+      if (!files.length) {
+        host.showError(unpairedMtlMessage(mtlFiles), 'notice');
         return;
       }
     }
@@ -1190,6 +1276,12 @@ export async function handleBrowserFiles(
         }
       }
       await host.displayFiles(spatialDataArray);
+      await applyBatchMaterials(
+        host,
+        spatialDataArray,
+        mtlFiles,
+        readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined)
+      );
 
       // Attach the source to each newly added depth-derived file.
       // The key is the index addNewFiles() actually assigned, read back off the
