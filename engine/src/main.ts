@@ -3841,6 +3841,10 @@ export class PointCloudVisualizer {
     }
     this.selectionManager?.releaseUnusedPointBuffers(geometries);
     this.webgpuVisibilityRenderer?.retainGeometries(geometries);
+    // The selection context is a snapshot of the derived collections, taken
+    // at the last pick or idle pick preparation; refresh it so it does not
+    // keep the removed file's arrays alive.
+    this.selectionManager?.updateContext(this.getSelectionContext());
 
     // Reassign file indices
     this.fileEntries.ofKind('spatial').forEach((entry, index) => {
