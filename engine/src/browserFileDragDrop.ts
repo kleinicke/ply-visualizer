@@ -732,6 +732,15 @@ function takeHeldBytes(file: File): ArrayBuffer | Uint8Array<ArrayBuffer> | unde
   return held.bytes;
 }
 
+/** Whether `takeHeldBytes` has bytes for `file`, without taking them. */
+function holdsFileBytes(file: File): boolean {
+  if (heldFileBytes.has(file)) {
+    return true;
+  }
+  const held = (globalThis as { __plyHeldFileBytes?: { key: string } }).__plyHeldFileBytes;
+  return held?.key === `${file.name}\0${file.size}\0${file.lastModified}`;
+}
+
 async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
   const held = takeHeldBytes(file);
   return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
@@ -765,6 +774,15 @@ export async function handleBrowserFiles(
       if (!files.length) {
         return;
       }
+    }
+    // LAS and LAZ files are not read here: the decode workers read their own
+    // point ranges from the file (`decodeLasOnWorkers`), so the page never
+    // holds it. Bytes a host already delivered are used as they are.
+    const unreadLidarFiles = files.filter(
+      file => /\.(las|laz)$/i.test(file.name) && !holdsFileBytes(file)
+    );
+    if (unreadLidarFiles.length) {
+      files = files.filter(file => !unreadLidarFiles.includes(file));
     }
     // Convert File objects to data format expected by shared function
     const fileData = await Promise.all(
@@ -836,7 +854,11 @@ export async function handleBrowserFiles(
     const conventionalFiles = remainingFiles.filter(
       file => !/\.(las|laz|e57)$/i.test(file.name) && !SPLAT_CONTAINER_REGEX.test(file.name)
     );
-    for (const file of lidarFiles) {
+    const lidarSources: Array<{ name: string; data: Uint8Array | Blob }> = [
+      ...lidarFiles,
+      ...unreadLidarFiles.map(file => ({ name: file.name, data: file })),
+    ];
+    for (const file of lidarSources) {
       try {
         const extension = file.name.split('.').pop()!.toLowerCase() as 'las' | 'laz' | 'e57';
         spatialDataArray.push(...(await parseLidarFile(file.data, extension, file.name)));

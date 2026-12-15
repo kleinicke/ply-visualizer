@@ -15,14 +15,17 @@ import type {
   E57PlanResult,
   E57ScanJob,
   E57ScanResult,
-  LasColorsJob,
-  LasColorsResult,
   LasRangeJob,
   LasRangeResult,
   PlanJob,
 } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { compactScalarFields } from '../../engine/src/utils/scalarFields';
+import {
+  LasAssembly,
+  lasHeaderPointCount,
+  lasRangeCount,
+} from '../../engine/src/parsers/lasAssembly';
 import type { ScalarArray } from '../../engine/src/interfaces';
 
 /**
@@ -157,16 +160,6 @@ export interface ParallelLidarOptions {
   minPoints?: number;
 }
 
-function concat<T extends Float32Array | Uint16Array>(parts: T[], make: (length: number) => T): T {
-  const out = make(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}
-
 /**
  * The bytes in shared memory, so every job of the file reads the same copy
  * (posting an ordinary view would clone its whole buffer per job).
@@ -196,15 +189,23 @@ export async function parallelParseLas(
       return null;
     }
     const shared = sharedBytes(bytes);
+    const workers = options.workers ?? defaultParallelism();
     const plan = JSON.parse(
-      await planInWorker<string>('lasPlan', shared, options.workers ?? defaultParallelism())
+      await planInWorker<string>(
+        'lasPlan',
+        shared,
+        lasRangeCount(lasHeaderPointCount(bytes), workers)
+      )
     ) as RangePlan;
     if (plan.pointCount < (options.minPoints ?? MIN_PARALLEL_POINTS) || plan.ranges.length < 2) {
       return null;
     }
     const fileLen = bytes.byteLength;
     const gpsOffset = plan.gpsOffset ?? Number.NaN;
-    const parts = await runParseJobs<LasRangeResult>(
+    // Each range is copied into the joined cloud as it finishes and dropped.
+    const assembly = new LasAssembly(plan.pointCount);
+    let assemblyError: unknown = null;
+    await runParseJobs<LasRangeResult>(
       plan.ranges.map(range => {
         const message: LasRangeJob = {
           kind: 'las',
@@ -223,79 +224,43 @@ export async function parallelParseLas(
           gpsOffset,
         };
         return { message };
-      })
+      }),
+      workers,
+      (index, part) => {
+        try {
+          if (!assemblyError) {
+            assembly.add(plan.ranges[index].first, part);
+          }
+        } catch (error) {
+          assemblyError = error;
+        }
+      },
+      true
     );
-
-    const floats = (pick: (part: LasRangeResult) => Float32Array) =>
-      concat(parts.map(pick), n => new Float32Array(n));
-    const positions = floats(part => part.positions);
-    const colors16 = concat(
-      parts.map(part => part.colors16),
-      n => new Uint16Array(n)
-    );
-    const hasColors = colors16.length > 0;
-    let colors: Uint8Array | null = null;
-    let colorEncoding: string | null = null;
-    if (hasColors) {
-      const [converted] = await runParseJobs<LasColorsResult>([
-        {
-          message: {
-            kind: 'lasColors',
-            colors16,
-            maxColor: Math.max(...parts.map(part => part.maxColor)),
-            aboveByte: parts.reduce((sum, part) => sum + part.colorChannelsAboveByte, 0),
-          } satisfies LasColorsJob,
-          transfer: [colors16.buffer as ArrayBuffer],
-        },
-      ]);
-      colorEncoding = converted.encoding;
-      colors = converted.colors;
+    if (assemblyError) {
+      throw assemblyError;
     }
-
-    const scalarFields: Record<string, Float32Array> = {};
-    const fields: Array<[string, (part: LasRangeResult) => Float32Array]> = [
-      ['intensity', part => part.intensity],
-      ['classification', part => part.classification],
-      ['returnNumber', part => part.returnNumber],
-      ['numberOfReturns', part => part.numberOfReturns],
-      ['scanAngle', part => part.scanAngle],
-      ['gpsTime', part => part.gpsTime],
-      ['userData', part => part.userData],
-      ['pointSourceId', part => part.pointSourceId],
-    ];
-    for (const [name, pick] of fields) {
-      const values = floats(pick);
-      if (values.length > 0) {
-        scalarFields[name] = values;
-      }
-    }
-
-    const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-    for (const part of parts) {
-      for (let axis = 0; axis < 3; axis++) {
-        bbox[axis] = Math.min(bbox[axis], part.bounds[axis]);
-        bbox[axis + 3] = Math.max(bbox[axis + 3], part.bounds[axis + 3]);
-      }
-    }
-    if (!Number.isFinite(bbox[0])) {
-      bbox.fill(0);
-    }
+    const cloud = assembly.finish();
 
     return {
       name: fileName,
-      vertexCount: positions.length / 3,
+      vertexCount: cloud.vertexCount,
       sourcePointCount: plan.pointCount,
-      hasColors,
+      hasColors: !!cloud.colors,
       hasNormals: false,
-      hasIntensity: !!scalarFields.intensity,
-      positionsArray: positions,
-      colorsArray: colors,
+      hasIntensity: !!cloud.scalarFields.intensity,
+      positionsArray: cloud.positions,
+      colorsArray: cloud.colors,
       normalsArray: null,
-      intensityArray: scalarFields.intensity ?? null,
-      scalarFields,
-      metadata: { ...plan.metadata, colorEncoding, gpsTimeOffset: plan.gpsOffset },
+      intensityArray: (cloud.scalarFields.intensity as Float32Array | undefined) ?? null,
+      scalarFields: cloud.scalarFields,
+      metadata: {
+        ...plan.metadata,
+        colorEncoding: cloud.colorEncoding,
+        gpsTimeOffset: plan.gpsOffset,
+      },
       sourceOrigin: Float64Array.from(plan.sourceOrigin),
-      bbox,
+      bbox: cloud.bounds,
     };
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel LAS decode failed, using the sequential one:', error);

@@ -2272,6 +2272,39 @@ Implementation sketch:
 6. Start with representative fixtures for several LAS point formats and both
    compressed and uncompressed data before advertising general support.
 
+**Load path (December 2026).** Measured on a 10M-point file (format 3: RGB, GPS
+time; 340 MB LAS, 84 MB LAZ), standalone page in headless Chromium on a 4-core
+Linux container, three warm runs, time from file pick to geometry:
+
+| File | Before | After  | Peak memory before | After   |
+| ---- | ------ | ------ | ------------------ | ------- |
+| LAS  | 2.7 s  | 0.75 s | 1.6 GB             | 0.76 GB |
+| LAZ  | 3.45 s | 2.2 s  | 2.0 GB             | 0.76 GB |
+
+The extension host's decode of the same files (Node, `decodeLidar`) went from
+1.8 s to 0.5 s (LAS) and 3.0 s to 1.95 s (LAZ). What changed, in order of
+effect:
+
+1. Point records are decoded straight from their bytes
+   (`LasPoints:: push_records`) instead of through a `las::Point` per record:
+   1340 ms to 330 ms per 10M points on one thread, bit-identical on every point
+   format and on arbitrary record bytes
+   (`fast_records_match_the_las_crate_reader*`).
+2. The split is planned from the file's two ends (`las_plan_ends`,
+   `las_range_plan_from_ends`). The plan used to copy the whole file to a worker
+   and into its wasm memory: 550 ms of a 340 MB LAS load.
+3. On the website the workers read their own byte ranges from the dropped
+   `File`; the page never reads it. Uncompressed LAS is split too now.
+4. Ranges carry attributes at their stored width and both byte readings of the
+   colours, are joined as they arrive (`LasAssembly`) and freed at once. Several
+   small ranges per worker keep every worker busy to the end.
+5. The range reader is buffered: the LAZ decoder asks for one byte at a time.
+
+LAZ is now bound by the `laz` crate's arithmetic decoder (about 2.7M points a
+second natively on that machine, 25% slower in wasm), so it scales with workers.
+A faster decoder would mean patching that crate to read from a slice instead of
+`io::Read`; not attempted.
+
 Georeferenced map tiles are a possible follow-up, not part of initial LAS/LAZ
 support. Correct CRS preservation and large-coordinate rendering come first.
 
