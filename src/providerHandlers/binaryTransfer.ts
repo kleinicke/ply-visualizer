@@ -1,5 +1,5 @@
 import { sendToWebview } from './webviewTransport';
-import { scalarArrayTypes } from '../../engine/src/utils/scalarFields';
+import { constantScalarBits, scalarArrayTypes } from '../../engine/src/utils/scalarFields';
 import { compactPointNormals } from '../../engine/src/utils/normals';
 import type { ScalarArray } from '../../engine/src/interfaces';
 import {
@@ -643,14 +643,19 @@ export async function sendLargeFileInChunksOptimized(
         typed && spatialData.normalsArray
           ? spatialData.normalsArray.slice(startIdx * 3, endIdx * 3).buffer
           : undefined;
-      const scalarFieldBuffers = typed
-        ? Object.fromEntries(
-            Object.entries(scalarFields).map(([name, values]) => [
-              name,
-              values.slice(startIdx, endIdx).buffer,
-            ])
-          )
-        : undefined;
+      // A field holding one value over the chunk goes as that value's bits.
+      const scalarFieldBuffers: Record<string, ArrayBuffer> | undefined = typed ? {} : undefined;
+      const scalarFieldConstants: Record<string, number> | undefined = typed ? {} : undefined;
+      if (typed) {
+        for (const [name, values] of Object.entries(scalarFields)) {
+          const bits = constantScalarBits(values, startIdx, endIdx);
+          if (bits === null) {
+            scalarFieldBuffers![name] = values.slice(startIdx, endIdx).buffer;
+          } else {
+            scalarFieldConstants![name] = bits;
+          }
+        }
+      }
       const chunkColors = !typed && colors ? colors.slice(startIdx, endIdx) : undefined;
       const chunkNormals = !typed && normals ? normals.slice(startIdx, endIdx) : undefined;
 
@@ -670,6 +675,7 @@ export async function sendLargeFileInChunksOptimized(
         colorBuffer,
         normalBuffer,
         scalarFieldBuffers,
+        scalarFieldConstants,
       }).then(delivered => {
         if (!delivered) {
           throw new Error(
