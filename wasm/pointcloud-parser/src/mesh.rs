@@ -697,8 +697,9 @@ impl StlStream {
 /// One facet range of a binary STL split for welding on several threads: push
 /// its `facets` facets (`50 * facets` bytes, in pieces of any size), then
 /// `finish`. `head` is the file's first 84 bytes, whose header may name a
-/// Magics default colour. The part welds as a file of only its facets would,
-/// and [`StlMerge`] joins the parts into the mesh of the whole file.
+/// Magics default colour. The part welds as a file of only its facets would;
+/// [`StlVertexRange`] and [`StlFirstsMerge`] join the parts into the mesh of
+/// the whole file.
 #[wasm_bindgen]
 #[must_use]
 pub fn stl_part_stream(head: &[u8], facets: u32) -> StlStream {
@@ -721,156 +722,6 @@ pub fn stl_part_stream(head: &[u8], facets: u32) -> StlStream {
     }
 }
 
-/// Joins the parts of a binary STL welded by [`stl_part_stream`], in file
-/// order, into exactly the mesh [`parse_stl`] makes of the whole file.
-///
-/// Welding a part numbers its vertices in first-seen order, and keeps the
-/// actual coordinates, normal and colour of each vertex's first corner in
-/// the part. The whole file's vertices are first seen in the first part that
-/// has them, in that part's order, so welding each part's vertex list in turn
-/// - as if each vertex were a corner - reproduces the whole file's vertex
-/// list, and the vertex each one welds to is its part's local-to-global
-/// renumbering.
-///
-/// Colours: the sequential welder greys the vertices before its first
-/// coloured facet and every vertex an uncoloured facet introduces. A
-/// coloured part already holds that grey for such vertices, and an
-/// uncoloured part's vertices weld uncoloured, so they turn grey in the same
-/// places.
-#[wasm_bindgen]
-pub struct StlMerge {
-    welder: BinaryWelder,
-    header: String,
-    count: usize,
-    /// Facets of the parts added so far.
-    merged: usize,
-    has_colors: bool,
-}
-
-/// A merge of a binary STL with `facets` facets whose first 80 bytes `head`
-/// holds. `vertices` sizes the buffers: the parts' vertex count between them
-/// when all are welded, or 0 to merge parts as they finish, sizing for the
-/// whole file from the vertices per facet so far.
-#[wasm_bindgen]
-#[must_use]
-pub fn stl_merge(head: &[u8], facets: u32, vertices: u32) -> StlMerge {
-    let (count, vertices) = (facets as usize, vertices as usize);
-    StlMerge {
-        welder: StlWelder {
-            map: IndexTable32::for_vertices(vertices),
-            key: std::marker::PhantomData,
-            positions: Vec::with_capacity(vertices * 3),
-            normals: Vec::with_capacity(vertices * 3),
-            colors: Vec::new(),
-            colored: false,
-            indices: Vec::with_capacity(count * 3),
-            // Sized from the parts' vertex counts: no sampled resizing.
-            corners: 0,
-            pushed: 0,
-            trust_sample: false,
-        },
-        header: stl_header_text(head),
-        count,
-        merged: 0,
-        has_colors: false,
-    }
-}
-
-#[wasm_bindgen]
-impl StlMerge {
-    /// The next part's welded buffers; `colors` is empty for a part without
-    /// a coloured facet.
-    pub fn add_part(
-        &mut self,
-        positions: &[f32],
-        normals: &[f32],
-        colors: &[u8],
-        indices: &[u32],
-    ) -> Result<(), JsValue> {
-        self.add_part_native(positions, normals, colors, indices)
-            .map_err(|message| JsValue::from_str(&message))
-    }
-
-    /// The welded mesh of the whole file.
-    #[must_use]
-    pub fn finish(self) -> MeshResult {
-        self.welder.finish(stl_metadata(
-            "binary",
-            &self.header,
-            self.count,
-            self.has_colors,
-        ))
-    }
-}
-
-impl StlMerge {
-    /// Room for a part of `vertices` vertices. Growing by doubling would hold
-    /// the old and new buffers at once in wasm memory, which never shrinks,
-    /// so a merge that outgrows its buffers sizes them for the whole file in
-    /// one step: the vertices per facet so far (this part's counted as all
-    /// new), over every facet, plus 2%.
-    fn reserve_for(&mut self, vertices: usize) {
-        let welder = &mut self.welder;
-        let have = welder.positions.len() / 3;
-        let need = have + vertices;
-        if need <= welder.positions.capacity() / 3 {
-            return;
-        }
-        let projected = need as f64 * self.count as f64 / self.merged.max(1) as f64 * 1.02;
-        let more = (projected as usize).max(need) - have;
-        welder.map.reserve(more, &welder.positions);
-        welder.positions.reserve_exact(more * 3);
-        welder.normals.reserve_exact(more * 3);
-        if welder.colored {
-            welder.colors.reserve_exact(more * 3);
-        }
-    }
-
-    fn add_part_native(
-        &mut self,
-        positions: &[f32],
-        normals: &[f32],
-        colors: &[u8],
-        indices: &[u32],
-    ) -> Result<(), String> {
-        let colored = !colors.is_empty();
-        if !positions.len().is_multiple_of(3)
-            || normals.len() != positions.len()
-            || (colored && colors.len() != positions.len())
-        {
-            return Err("STL part buffers disagree in length".to_string());
-        }
-        // A part with a facet has a vertex, so a part's colours are empty
-        // exactly when none of its facets is coloured.
-        self.has_colors |= colored;
-        self.merged += indices.len() / 3;
-        self.reserve_for(positions.len() / 3);
-        let remap: Vec<u32> = (0..positions.len() / 3)
-            .map(|vertex| {
-                let at = vertex * 3;
-                let xyz = [positions[at], positions[at + 1], positions[at + 2]];
-                let key = Key32([
-                    weld_bits32(xyz[0]),
-                    weld_bits32(xyz[1]),
-                    weld_bits32(xyz[2]),
-                ]);
-                let normal = [normals[at], normals[at + 1], normals[at + 2]];
-                let color = colored.then(|| [colors[at], colors[at + 1], colors[at + 2]]);
-                self.welder.weld(key, xyz, normal, color)
-            })
-            .collect();
-        let global = &mut self.welder.indices;
-        global.reserve(indices.len());
-        for &local in indices {
-            let Some(&vertex) = remap.get(local as usize) else {
-                return Err(format!("STL part index {local} out of range"));
-            };
-            global.push(vertex);
-        }
-        Ok(())
-    }
-}
-
 /// The hash range of a weld key, out of `buckets`. The welding table indexes
 /// by the low bits of the same hash; the range takes the top ones.
 #[inline]
@@ -879,9 +730,10 @@ fn weld_bucket(key: Key32, buckets: u32) -> u32 {
 }
 
 /// One hash range of the vertices of a binary STL's welded parts, deduplicated
-/// across the parts: [`StlMerge`]'s re-weld, split by key so that several
-/// threads share it. A part's vertices are already unique within the part, so
-/// a vertex repeats one in an earlier part or none.
+/// across the parts: re-welding the parts' vertex lists in file order (see
+/// [`StlFirstsMerge`]), split by key so that several threads share it. A
+/// part's vertices are already unique within the part, so a vertex repeats
+/// one in an earlier part or none.
 ///
 /// Every range scans the parts' vertices in file order - part by part, each
 /// part in its own order - and keeps only the keys in its range. The flat
@@ -929,32 +781,114 @@ impl StlVertexRange {
         for xyz in positions.chunks_exact(3) {
             let flat = self.scanned;
             self.scanned += 1;
-            let key = Key32([
-                weld_bits32(xyz[0]),
-                weld_bits32(xyz[1]),
-                weld_bits32(xyz[2]),
-            ]);
-            if weld_bucket(key, self.buckets) != self.bucket {
-                continue;
-            }
-            let next = self.flat.len() as u32;
-            let local = self.map.index_of(key, next, &self.positions);
-            if local == next {
-                self.positions.extend_from_slice(xyz);
-                self.flat.push(flat);
-            } else {
-                repeats.push(flat);
-                repeats.push(self.flat[local as usize] + 1);
+            let key = weld_key32(xyz);
+            if weld_bucket(key, self.buckets) == self.bucket {
+                self.visit(key, xyz, flat, &mut repeats);
             }
         }
         repeats
     }
+
+    /// `scan` for vertices known to be in this range, each with its flat
+    /// number (`flats`, rising in file order across calls), as
+    /// [`stl_vertex_buckets`] hands a part's range of them over: the other
+    /// ranges' vertices are not read at all. Not to be mixed with `scan`.
+    pub fn scan_numbered(&mut self, positions: &[f32], flats: &[u32]) -> Result<Vec<u32>, JsValue> {
+        self.scan_numbered_native(positions, flats)
+            .map_err(|message| JsValue::from_str(&message))
+    }
 }
 
-/// [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
-/// found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
-/// new or the flat number plus one of the vertex it repeats. No key is hashed;
-/// the mesh is the same, buffer for buffer.
+impl StlVertexRange {
+    fn scan_numbered_native(
+        &mut self,
+        positions: &[f32],
+        flats: &[u32],
+    ) -> Result<Vec<u32>, String> {
+        if positions.len() != flats.len() * 3 {
+            return Err("STL vertex range buffers disagree in length".to_string());
+        }
+        let mut repeats = Vec::new();
+        for (xyz, &flat) in positions.chunks_exact(3).zip(flats) {
+            self.visit(weld_key32(xyz), xyz, flat, &mut repeats);
+        }
+        Ok(repeats)
+    }
+
+    /// Weld one vertex of this range into the table, or answer its repeat.
+    #[inline]
+    fn visit(&mut self, key: Key32, xyz: &[f32], flat: u32, repeats: &mut Vec<u32>) {
+        let next = self.flat.len() as u32;
+        let local = self.map.index_of(key, next, &self.positions);
+        if local == next {
+            self.positions.extend_from_slice(xyz);
+            self.flat.push(flat);
+        } else {
+            repeats.push(flat);
+            repeats.push(self.flat[local as usize] + 1);
+        }
+    }
+}
+
+/// The weld key of one xyz triple.
+#[inline]
+fn weld_key32(xyz: &[f32]) -> Key32 {
+    Key32([
+        weld_bits32(xyz[0]),
+        weld_bits32(xyz[1]),
+        weld_bits32(xyz[2]),
+    ])
+}
+
+/// A welded part's vertices grouped by the hash range of their weld keys, so
+/// that each range's [`StlVertexRange`] is handed its own vertices only
+/// (`scan_numbered`) instead of reading every part whole: `buckets + 1`
+/// offsets into the rest, then the part's vertex numbers, range by range,
+/// each range in the part's order.
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_vertex_buckets(positions: &[f32], buckets: u32) -> Vec<u32> {
+    let buckets = buckets.max(1);
+    let of: Vec<u32> = positions
+        .chunks_exact(3)
+        .map(|xyz| weld_bucket(weld_key32(xyz), buckets))
+        .collect();
+    let head = buckets as usize + 1;
+    let mut out = vec![0u32; head + of.len()];
+    for &bucket in &of {
+        out[bucket as usize + 1] += 1;
+    }
+    for bucket in 1..head {
+        out[bucket] += out[bucket - 1];
+    }
+    let mut next: Vec<u32> = out[..buckets as usize].to_vec();
+    for (vertex, &bucket) in of.iter().enumerate() {
+        let at = &mut next[bucket as usize];
+        out[head + *at as usize] = vertex as u32;
+        *at += 1;
+    }
+    out
+}
+
+/// Joins the parts of a binary STL welded by [`stl_part_stream`], in file
+/// order, into exactly the mesh [`parse_stl`] makes of the whole file, once
+/// [`StlVertexRange`] has found their repeated vertices: `firsts` gives each
+/// vertex of the parts, in flat order, 0 when it is new or the flat number
+/// plus one of the vertex it repeats. No key is hashed here.
+///
+/// Welding a part numbers its vertices in first-seen order, and keeps the
+/// actual coordinates, normal and colour of each vertex's first corner in
+/// the part. The whole file's vertices are first seen in the first part that
+/// has them, in that part's order, so re-welding each part's vertex list in
+/// turn - as if each vertex were a corner - reproduces the whole file's
+/// vertex list, and the vertex each one welds to is its part's
+/// local-to-global renumbering.
+///
+/// Colours: the sequential welder greys the vertices before its first
+/// coloured facet and every vertex an uncoloured facet introduces. A
+/// coloured part already holds that grey for such vertices, and an
+/// uncoloured part's vertices weld uncoloured, so they turn grey in the same
+/// places.
 #[wasm_bindgen]
 pub struct StlFirstsMerge {
     positions: Vec<f32>,
@@ -2410,36 +2344,18 @@ mod tests {
         Some((welded, facets))
     }
 
-    /// The page's parallel path: the welded parts merged in order.
-    fn parse_stl_split(data: &[u8], parts: usize, piece: usize) -> Option<MeshResult> {
-        let head = &data[..data.len().min(1024)];
-        let (welded, facets) = weld_stl_parts(data, parts, piece)?;
-        // Odd splits merge as parts finish: no vertex count up front.
-        let vertices = if parts % 2 == 1 {
-            0
-        } else {
-            welded.iter().map(|part| part.0.len() / 3).sum::<usize>()
-        };
-        let mut merge = stl_merge(head, facets as u32, vertices as u32);
-        for (positions, normals, colors, indices) in &welded {
-            merge
-                .add_part_native(positions, normals, colors, indices)
-                .unwrap();
-        }
-        Some(merge.finish())
-    }
-
     /// The extension's parallel path: the welded parts' repeats found in
     /// `buckets` hash ranges, handed `scan` vertices at a time, then the
-    /// parts joined with them.
+    /// parts joined with them. The parts are welded from pieces of `piece`
+    /// bytes.
     fn parse_stl_by_ranges(
         data: &[u8],
         parts: usize,
         buckets: u32,
-        scan: usize,
+        (scan, piece): (usize, usize),
     ) -> Option<MeshResult> {
         let head = &data[..data.len().min(1024)];
-        let (welded, facets) = weld_stl_parts(data, parts, 4096)?;
+        let (welded, facets) = weld_stl_parts(data, parts, piece)?;
         let vertices: usize = welded.iter().map(|part| part.0.len() / 3).sum();
         let mut firsts = vec![0u32; vertices];
         let mut repeats = 0;
@@ -2453,6 +2369,67 @@ mod tests {
                         repeats += 1;
                     }
                 }
+            }
+        }
+        let mut merge = stl_firsts_merge(
+            head,
+            facets as u32,
+            vertices as u32,
+            (vertices - repeats) as u32,
+        );
+        let mut flat = 0;
+        for (positions, normals, colors, indices) in &welded {
+            let end = flat + positions.len() / 3;
+            merge
+                .add_part_native(positions, normals, colors, indices, &firsts[flat..end])
+                .unwrap();
+            flat = end;
+        }
+        Some(merge.finish())
+    }
+
+    /// The page's parallel path: each part's vertices split by hash range
+    /// (`stl_vertex_buckets`), each range scanning its own vertices of every
+    /// part in file order, then the parts joined as in `parse_stl_by_ranges`.
+    fn parse_stl_by_split_ranges(
+        data: &[u8],
+        parts: usize,
+        buckets: u32,
+        piece: usize,
+    ) -> Option<MeshResult> {
+        let head = &data[..data.len().min(1024)];
+        let (welded, facets) = weld_stl_parts(data, parts, piece)?;
+        let vertices: usize = welded.iter().map(|part| part.0.len() / 3).sum();
+        let splits: Vec<Vec<u32>> = welded
+            .iter()
+            .map(|part| stl_vertex_buckets(&part.0, buckets))
+            .collect();
+        let mut firsts = vec![0u32; vertices];
+        let mut repeats = 0;
+        for bucket in 0..buckets as usize {
+            let mut range = stl_vertex_range(bucket as u32, buckets, vertices as u32);
+            let mut base = 0;
+            for (part, split) in welded.iter().zip(&splits) {
+                let head = buckets as usize + 1;
+                let numbers =
+                    &split[head + split[bucket] as usize..head + split[bucket + 1] as usize];
+                let positions: Vec<f32> = numbers
+                    .iter()
+                    .flat_map(|&vertex| {
+                        part.0[vertex as usize * 3..vertex as usize * 3 + 3].to_vec()
+                    })
+                    .collect();
+                let flats: Vec<u32> = numbers.iter().map(|&vertex| vertex + base).collect();
+                for pair in range
+                    .scan_numbered_native(&positions, &flats)
+                    .unwrap()
+                    .chunks_exact(2)
+                {
+                    assert_eq!(firsts[pair[0] as usize], 0, "one range per vertex");
+                    firsts[pair[0] as usize] = pair[1];
+                    repeats += 1;
+                }
+                base += part.0.len() as u32 / 3;
             }
         }
         let mut merge = stl_firsts_merge(
@@ -2603,20 +2580,18 @@ mod tests {
 
         for (name, data) in &files {
             for parts in 1..=8 {
-                for piece in [37, 50, 4096] {
-                    let split = parse_stl_split(data, parts, piece).unwrap();
+                for (buckets, scan, piece) in [(1, 1000, 37), (3, 7, 50), (8, 64, 4096)] {
+                    let split = parse_stl_by_ranges(data, parts, buckets, (scan, piece)).unwrap();
                     assert_same_mesh(
                         split,
                         parse_stl(data),
-                        &format!("{name}, {parts} parts, pieces of {piece}"),
+                        &format!("{name}, {parts} parts, {buckets} hash ranges, pieces of {piece}"),
                     );
-                }
-                for (buckets, scan) in [(1, 1000), (3, 7), (8, 64)] {
-                    let split = parse_stl_by_ranges(data, parts, buckets, scan).unwrap();
+                    let split = parse_stl_by_split_ranges(data, parts, buckets, piece).unwrap();
                     assert_same_mesh(
                         split,
                         parse_stl(data),
-                        &format!("{name}, {parts} parts, {buckets} hash ranges"),
+                        &format!("{name}, {parts} parts, {buckets} split hash ranges"),
                     );
                 }
             }

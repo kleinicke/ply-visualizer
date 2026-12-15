@@ -492,10 +492,25 @@ export class RegistrationResult {
 }
 
 /**
- * [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
- * found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
- * new or the flat number plus one of the vertex it repeats. No key is hashed;
- * the mesh is the same, buffer for buffer.
+ * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
+ * order, into exactly the mesh [`parse_stl`] makes of the whole file, once
+ * [`StlVertexRange`] has found their repeated vertices: `firsts` gives each
+ * vertex of the parts, in flat order, 0 when it is new or the flat number
+ * plus one of the vertex it repeats. No key is hashed here.
+ *
+ * Welding a part numbers its vertices in first-seen order, and keeps the
+ * actual coordinates, normal and colour of each vertex's first corner in
+ * the part. The whole file's vertices are first seen in the first part that
+ * has them, in that part's order, so re-welding each part's vertex list in
+ * turn - as if each vertex were a corner - reproduces the whole file's
+ * vertex list, and the vertex each one welds to is its part's
+ * local-to-global renumbering.
+ *
+ * Colours: the sequential welder greys the vertices before its first
+ * coloured facet and every vertex an uncoloured facet introduces. A
+ * coloured part already holds that grey for such vertices, and an
+ * uncoloured part's vertices weld uncoloured, so they turn grey in the same
+ * places.
  */
 export class StlFirstsMerge {
     private constructor();
@@ -506,39 +521,6 @@ export class StlFirstsMerge {
      * is empty for a part without a coloured facet.
      */
     add_part(positions: Float32Array | number[], normals: Float32Array | number[], colors: Uint8Array | number[], indices: Uint32Array | number[], firsts: Uint32Array | number[]): void;
-    /**
-     * The welded mesh of the whole file.
-     */
-    finish(): MeshResult;
-}
-
-/**
- * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
- * order, into exactly the mesh [`parse_stl`] makes of the whole file.
- *
- * Welding a part numbers its vertices in first-seen order, and keeps the
- * actual coordinates, normal and colour of each vertex's first corner in
- * the part. The whole file's vertices are first seen in the first part that
- * has them, in that part's order, so welding each part's vertex list in turn
- * - as if each vertex were a corner - reproduces the whole file's vertex
- * list, and the vertex each one welds to is its part's local-to-global
- * renumbering.
- *
- * Colours: the sequential welder greys the vertices before its first
- * coloured facet and every vertex an uncoloured facet introduces. A
- * coloured part already holds that grey for such vertices, and an
- * uncoloured part's vertices weld uncoloured, so they turn grey in the same
- * places.
- */
-export class StlMerge {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    /**
-     * The next part's welded buffers; `colors` is empty for a part without
-     * a coloured facet.
-     */
-    add_part(positions: Float32Array | number[], normals: Float32Array | number[], colors: Uint8Array | number[], indices: Uint32Array | number[]): void;
     /**
      * The welded mesh of the whole file.
      */
@@ -566,9 +548,10 @@ export class StlStream {
 
 /**
  * One hash range of the vertices of a binary STL's welded parts, deduplicated
- * across the parts: [`StlMerge`]'s re-weld, split by key so that several
- * threads share it. A part's vertices are already unique within the part, so
- * a vertex repeats one in an earlier part or none.
+ * across the parts: re-welding the parts' vertex lists in file order (see
+ * [`StlFirstsMerge`]), split by key so that several threads share it. A
+ * part's vertices are already unique within the part, so a vertex repeats
+ * one in an earlier part or none.
  *
  * Every range scans the parts' vertices in file order - part by part, each
  * part in its own order - and keeps only the keys in its range. The flat
@@ -588,6 +571,13 @@ export class StlVertexRange {
      * vertex's flat number plus one.
      */
     scan(positions: Float32Array | number[]): Uint32Array;
+    /**
+     * `scan` for vertices known to be in this range, each with its flat
+     * number (`flats`, rising in file order across calls), as
+     * [`stl_vertex_buckets`] hands a part's range of them over: the other
+     * ranges' vertices are not read at all. Not to be mixed with `scan`.
+     */
+    scan_numbered(positions: Float32Array | number[], flats: Uint32Array | number[]): Uint32Array;
 }
 
 export class StonexColourResult {
@@ -1332,19 +1322,12 @@ export function select_point_indices(positions: Float32Array | number[], values:
 export function stl_firsts_merge(head: Uint8Array | number[], facets: number, vertices: number, unique: number): StlFirstsMerge;
 
 /**
- * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
- * holds. `vertices` sizes the buffers: the parts' vertex count between them
- * when all are welded, or 0 to merge parts as they finish, sizing for the
- * whole file from the vertices per facet so far.
- */
-export function stl_merge(head: Uint8Array | number[], facets: number, vertices: number): StlMerge;
-
-/**
  * One facet range of a binary STL split for welding on several threads: push
  * its `facets` facets (`50 * facets` bytes, in pieces of any size), then
  * `finish`. `head` is the file's first 84 bytes, whose header may name a
- * Magics default colour. The part welds as a file of only its facets would,
- * and [`StlMerge`] joins the parts into the mesh of the whole file.
+ * Magics default colour. The part welds as a file of only its facets would;
+ * [`StlVertexRange`] and [`StlFirstsMerge`] join the parts into the mesh of
+ * the whole file.
  */
 export function stl_part_stream(head: Uint8Array | number[], facets: number): StlStream;
 
@@ -1355,6 +1338,15 @@ export function stl_part_stream(head: Uint8Array | number[], facets: number): St
  * one too short to hold a header.
  */
 export function stl_stream(head: Uint8Array | number[], total_len: number): StlStream | undefined;
+
+/**
+ * A welded part's vertices grouped by the hash range of their weld keys, so
+ * that each range's [`StlVertexRange`] is handed its own vertices only
+ * (`scan_numbered`) instead of reading every part whole: `buckets + 1`
+ * offsets into the rest, then the part's vertex numbers, range by range,
+ * each range in the part's order.
+ */
+export function stl_vertex_buckets(positions: Float32Array | number[], buckets: number): Uint32Array;
 
 /**
  * Range `bucket` of `buckets` of the vertices of a binary STL's parts, of

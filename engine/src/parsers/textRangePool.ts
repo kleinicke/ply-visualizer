@@ -929,65 +929,103 @@ export const decodeMeshOnWorker: MeshDecoder = async <K extends MeshKind>(
 const MIN_PARALLEL_STL_BYTES = 16 * 1024 * 1024;
 
 /**
- * The welded ranges of a binary STL joined on `worker` as they finish, in
- * file order (`StlMergeOpenRequest`): range i is handed over once every range
- * before it is, and its arrays are let go there once copied in, so the
- * ranges are never all held at once beside the merged mesh. `add` takes each
- * range's reply in any order; the first failed one gives the merge up.
+ * The welded ranges of a binary STL (`replies`, in file order, from
+ * `stlPart` requests split into one hash range per worker) joined into
+ * exactly `parse_stl`'s mesh, as the extension host joins them
+ * (`parallelStlParse.ts`): each worker finds which vertices of its hash range
+ * repeat an earlier one across all ranges (`stlRepeats`), and the first then
+ * numbers the vertices and joins the ranges with nothing left to hash
+ * (`stlFirstsMerge`). The page is not cross-origin isolated (nor a JetBrains
+ * viewer), so the ranges' positions cannot be shared between the workers:
+ * each welder splits its vertices by hash range instead, and each range's
+ * share moves to the worker scanning it. With `retire`, the workers end as
+ * soon as their last request is answered (`retirePool`).
  */
-function mergeInOrder(worker: Worker, head: Uint8Array, facets: number, ranges: number) {
-  const id = nextId++;
-  const result = run(worker, { type: 'stlMergeOpen', id, head: head.slice(), facets });
-  const ready: (StlPart | undefined)[] = [];
-  let next = 0;
-  let failed = false;
-  const post = (request: PoolRequest, transfer: Transferable[] = []) => {
-    clearTimeout(idleTimer);
-    worker.postMessage(request, transfer);
-  };
-  return {
-    add(index: number, reply: TextRangeReply) {
-      if (failed) {
-        return;
-      }
-      if (!reply.ok || !reply.stlPart) {
-        failed = true;
-        post({ type: 'stlMergeAdd', id, abort: true });
-        return;
-      }
-      ready[index] = reply.stlPart;
-      while (ready[next]) {
-        const part = ready[next]!;
-        ready[next++] = undefined;
-        post(
-          { type: 'stlMergeAdd', id, part, end: next === ranges },
-          [part.positions, part.normals, part.colors, part.indices].map(array => array.buffer)
-        );
-      }
-    },
-    /** Resolves to the merged mesh, or rejects with the first failure. */
-    async mesh(rangeReplies: Promise<TextRangeReply>[]): Promise<StlMesh> {
-      const replies = await Promise.all(rangeReplies);
-      const merged = await result;
-      const failure = replies.find(reply => !reply.ok || !reply.stlPart);
-      if (failure) {
-        throw new Error(failure.error ?? 'STL range failed');
-      }
-      if (!merged.ok || !merged.mesh) {
-        throw new Error(merged.error ?? 'STL merge failed');
-      }
-      return merged.mesh as StlMesh;
-    },
-  };
+async function joinStlParts(
+  workers: Worker[],
+  head: Uint8Array,
+  facets: number,
+  replies: Promise<TextRangeReply>[],
+  retire: boolean
+): Promise<StlMesh> {
+  try {
+    return await joinWeldedStl(workers, head, facets, await Promise.all(replies), retire);
+  } finally {
+    if (retire) {
+      void retirePool(workers);
+    }
+  }
+}
+
+async function joinWeldedStl(
+  workers: Worker[],
+  head: Uint8Array,
+  facets: number,
+  welded: TextRangeReply[],
+  retire: boolean
+): Promise<StlMesh> {
+  const failure = welded.find(reply => !reply.ok || !reply.stlPart || !reply.stlShares);
+  if (failure) {
+    throw new Error(failure.error ?? 'STL range failed');
+  }
+  const bases: number[] = [];
+  let vertices = 0;
+  for (const reply of welded) {
+    bases.push(vertices);
+    vertices += reply.stlPart!.positions.length / 3;
+  }
+  const buckets = workers.length;
+  const scans = await Promise.all(
+    workers.map((worker, bucket) => {
+      const shares = welded.map((reply, part) => ({
+        ...reply.stlShares![bucket],
+        base: bases[part],
+      }));
+      return run(
+        worker,
+        { type: 'stlRepeats', id: nextId++, bucket, buckets, vertices, shares },
+        shares.flatMap(share => [share.positions.buffer, share.vertices.buffer])
+      );
+    })
+  );
+  const failedScan = scans.find(reply => !reply.ok || !reply.repeats);
+  if (failedScan) {
+    throw new Error(failedScan.error ?? 'STL hash range failed');
+  }
+  const firsts = new Uint32Array(vertices);
+  let repeats = 0;
+  for (const { repeats: pairs } of scans) {
+    for (let pair = 0; pair < pairs!.length; pair += 2) {
+      firsts[pairs![pair]] = pairs![pair + 1];
+    }
+    repeats += pairs!.length / 2;
+  }
+  const parts = welded.map(reply => reply.stlPart!);
+  const merged = run(
+    workers[0],
+    { type: 'stlFirstsMerge', id: nextId++, head: head.slice(), facets, parts, firsts, repeats },
+    parts.flatMap(part =>
+      [part.positions, part.normals, part.colors, part.indices].map(array => array.buffer)
+    )
+  );
+  if (retire) {
+    // Released after this anyway (`LARGE_WORK_BYTES`): the other workers end
+    // now rather than after the merge.
+    void retirePool(workers);
+  }
+  const reply = await merged;
+  if (!reply.ok || !reply.mesh) {
+    throw new Error(reply.error ?? 'STL merge failed');
+  }
+  return reply.mesh as StlMesh;
 }
 
 /**
  * Weld a large binary STL on all the pool's workers, as the extension host
  * does (`parallelStlParse.ts`): each welds one facet range from its own copy
- * of those bytes, and the first joins the ranges in file order as they
- * finish (`mergeInOrder`), which gives exactly `parse_stl`'s mesh. Null
- * (ASCII, small, too few workers or any failure) to decode the whole file on
- * one worker. Bytes their owner is done with (`markConsumable`) are let go
+ * of those bytes, and the ranges are joined into exactly `parse_stl`'s mesh
+ * (`joinStlParts`). Null (ASCII, small, too few workers or any failure) to
+ * decode the whole file on one worker. Bytes their owner is done with (`markConsumable`) are let go
  * once the ranges are copied out, so the page does not hold the file while it
  * is welded; a failure then throws, as nothing is left to decode.
  */
@@ -1009,25 +1047,18 @@ async function weldStlOnWorkers(workers: Worker[], data: Uint8Array): Promise<St
     (data.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
   }
   try {
-    const merge = mergeInOrder(workers[0], head, plan.facets, plan.ranges.length);
-    const replies = plan.ranges.map(({ count }, index) => {
-      const reply = run(workers[index], {
+    const replies = plan.ranges.map(({ count }, index) =>
+      run(workers[index], {
         type: 'stlPart',
         id: nextId++,
         head: head.slice(),
         bytes: ranges[index],
         count,
-      });
-      void reply.then(answer => merge.add(index, answer));
-      return reply;
-    });
+        buckets: workers.length,
+      })
+    );
     ranges.length = 0;
-    if (data.length >= LARGE_WORK_BYTES) {
-      // Released after this anyway (`LARGE_WORK_BYTES`): end each worker as
-      // its range is done rather than after the merge.
-      void retirePool(workers);
-    }
-    return await merge.mesh(replies);
+    return await joinStlParts(workers, head, plan.facets, replies, data.length >= LARGE_WORK_BYTES);
   } catch (error) {
     if (moved) {
       throw new Error(`STL decode failed: ${error instanceof Error ? error.message : error}`);
@@ -1061,8 +1092,8 @@ const DOWNLOAD_PIECE_BYTES = 4 * 1024 * 1024;
  * the decode overlaps the transfer, as the extension host's decode overlaps
  * the webview's start. An OBJ is pushed in pieces through `ObjStream` on one
  * worker; a binary STL's facet ranges (`planStlParts`) are welded as each
- * arrives and joined as `weldStlOnWorkers` joins them. Either gives exactly
- * the ordinary decode's mesh. Null for a small file.
+ * arrives and joined as `weldStlOnWorkers` joins them (`joinStlParts`).
+ * Either gives exactly the ordinary decode's mesh. Null for a small file.
  */
 export function decodeMeshWhileDownloading(
   kind: 'stl' | 'obj',
@@ -1157,9 +1188,7 @@ export function decodeMeshWhileDownloading(
       return null;
     }
     const head = whole.slice(0, 84);
-    const merge = mergeInOrder(workers[0], head, plan.facets, plan.ranges.length);
-    // Every range is opened now, so each worker has its request before the
-    // pool is retired; its bytes follow in pieces as they arrive.
+    // Every range is opened now; its bytes follow in pieces as they arrive.
     const ranges = plan.ranges.map(({ first, count }, index) => {
       const id = nextId++;
       const worker = workers[index];
@@ -1167,16 +1196,10 @@ export function decodeMeshWhileDownloading(
         type: 'meshPiecesOpen',
         id,
         totalLength: count * 50,
-        stlPart: { head: head.slice(), count },
+        stlPart: { head: head.slice(), count, buckets: workers.length },
       });
-      void reply.then(answer => merge.add(index, answer));
       return { id, worker, reply, sent: 84 + first * 50, end: 84 + (first + count) * 50 };
     });
-    if (whole.length >= LARGE_WORK_BYTES) {
-      // Released after this anyway (`LARGE_WORK_BYTES`): end each worker as
-      // its range is done rather than after the merge.
-      void retirePool(workers);
-    }
     const send = (range: (typeof ranges)[number], request: PoolRequest, bytes?: Uint8Array) => {
       clearTimeout(idleTimer);
       if (bytes && whole.length < LARGE_WORK_BYTES) {
@@ -1222,10 +1245,18 @@ export function decodeMeshWhileDownloading(
     const replies = ranges.map(range => range.reply);
     if (aborted) {
       await Promise.all(replies);
-      await merge.mesh(replies).catch(() => undefined);
+      if (whole.length >= LARGE_WORK_BYTES) {
+        void retirePool(workers);
+      }
       return null;
     }
-    const mesh = await merge.mesh(replies);
+    const mesh = await joinStlParts(
+      workers,
+      head,
+      plan.facets,
+      replies,
+      whole.length >= LARGE_WORK_BYTES
+    );
     console.log(
       `⏱️ PERF[stl/workers] weld and merge ${(performance.now() - arrivedAt).toFixed(0)}ms after the last byte  (${plan.ranges.length} ranges welded and merged while downloading · ${plan.facets.toLocaleString('en-US')} facets)`
     );

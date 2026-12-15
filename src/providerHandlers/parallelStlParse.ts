@@ -12,8 +12,8 @@ import { sharedBytes } from './parallelLidarParse';
  * file spent most of a second there. Its facets are fixed-size records, so
  * each worker welds one facet range on its own. Joining the ranges in file
  * order re-welds each range's vertices - not its three corners per facet -
- * and renumbers its indices (`StlMerge` in mesh.rs); on one thread that was
- * the largest remaining cost. So the workers first split the re-weld by key
+ * and renumbers its indices (`StlFirstsMerge` in mesh.rs says why); on one
+ * thread that was the largest remaining cost. So the workers first split the re-weld by key
  * hash: each finds, across all ranges, which vertices of its hash range
  * repeat an earlier one (`StlVertexRange`). One job then numbers the
  * vertices and joins the ranges with nothing left to hash
