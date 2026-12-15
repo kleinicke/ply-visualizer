@@ -4554,6 +4554,10 @@ export class PointCloudVisualizer {
     plyExport.savePlyFile(this, fileIndex);
   }
 
+  measurementSceneOrigin(): readonly number[] | null {
+    return this.spatialFiles.find(data => data.sourceOrigin)?.sourceOrigin ?? null;
+  }
+
   private generatePlyFileContent(spatialData: SpatialData, fileIndex: number): string {
     return plyExport.generatePlyFileContent(this, spatialData, fileIndex);
   }
