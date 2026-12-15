@@ -354,6 +354,9 @@ export class PointCloudVisualizer {
   // crashes the webview. This is the safety net for the multi-window
   // out-of-VRAM case (each window is a separate context sharing one GPU).
   private contextLost = false;
+  private viewHidden = false;
+  /** Read by the pick benchmark, which waits for it like a person would. */
+  pointPickingPreparationPending = false;
   /** Releases the WebGL context while the viewer is hidden; see contextRecovery.ts. */
   gpuResidency: ContextResidency | null = null;
   controls!:
@@ -989,6 +992,7 @@ export class PointCloudVisualizer {
           ? visibility.value.unavailableReason
           : String(visibility.reason);
       this.publishWebGPUCapabilities();
+      this.preparePointPickingWhenIdle();
     });
 
     // Initialize video mode (camera keyframes / recording)
@@ -1286,7 +1290,7 @@ export class PointCloudVisualizer {
     this.disposeAxesVisibility();
     this.adaptivePointRenderer.dispose();
     this.smallViewAffordance.hide();
-    rotationCenterFeature.removeRotationCenterFeedback(this);
+    rotationCenterFeature.disposeRotationCenterFeedback(this);
     this.gpuTimer.dispose();
     sequencePlayback.disposeSequence(this);
     this.depthWorkerClient.dispose();
@@ -1579,6 +1583,11 @@ export class PointCloudVisualizer {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
         axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
+        rotationCenterFeature.precompileRotationCenterFeedback(
+          this.webglRenderer,
+          this,
+          this.edlPass ?? null
+        );
       }
     };
     if (typeof requestIdleCallback === 'function') {
@@ -1590,10 +1599,49 @@ export class PointCloudVisualizer {
   }
 
   /**
+   * Upload the visible clouds' positions to the WebGPU picker in idle time,
+   * 4 MB at a time, so the first double-click on a cloud does not
+   * wait for it (50-130 ms for 4-8M points). Idle callbacks only run between
+   * frames with time to spare, so opening and orbiting are not slowed. The
+   * picker would upload the same buffers on the first pick anyway; nothing is
+   * prepared while the view is hidden or its context is released, and the
+   * release drops these buffers as before.
+   */
+  private preparePointPickingWhenIdle(): void {
+    if (this.pointPickingPreparationPending || !this.selectionManager) {
+      return;
+    }
+    this.pointPickingPreparationPending = true;
+    const step = (deadline?: IdleDeadline) => {
+      this.pointPickingPreparationPending = false;
+      const selection = this.selectionManager;
+      if (this.lifetime.disposed || !selection || this.contextLost || this.viewHidden) {
+        return;
+      }
+      selection.updateContext(this.getSelectionContext());
+      // Without requestIdleCallback each step uploads a single slice.
+      let budget = 1;
+      const done = selection.preparePointPicking(() =>
+        deadline ? deadline.timeRemaining() > 4 : budget-- > 0
+      );
+      if (!done) {
+        this.preparePointPickingWhenIdle();
+      }
+    };
+    // No cancel on disposal: the step checks it.
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(step);
+    } else {
+      setTimeout(step, 50);
+    }
+  }
+
+  /**
    * Called for each new cloud: compile its point-spread programs in an idle
    * moment, so the first zoom-out that spreads it does not compile them.
    */
   prewarmPointSpread(source: THREE.Points): void {
+    this.preparePointPickingWhenIdle();
     const pending = this.pendingSpreadPrewarms;
     pending.add(source);
     if (pending.size > 1) {
@@ -1648,6 +1696,7 @@ export class PointCloudVisualizer {
         this.gpuTimer = createGpuTimer(this.renderer);
         this.contextLost = false;
         this.requestRender();
+        this.preparePointPickingWhenIdle();
       },
       {
         canRelease: () =>
@@ -1956,6 +2005,7 @@ export class PointCloudVisualizer {
     this.pointPickingImplementation =
       this.selectionManager?.getPointPickingImplementation() ?? 'cpu';
     viewerState.pointPickingImplementation = this.pointPickingImplementation;
+    this.preparePointPickingWhenIdle();
     this.showStatus(
       this.pointPickingImplementation === 'webgpu'
         ? 'Using WebGPU point picking'
@@ -2617,7 +2667,11 @@ export class PointCloudVisualizer {
           await runBenchmarkScenario(this, message.step, message.anchorIndex ?? 0);
         },
         viewVisibility: async message => {
+          this.viewHidden = !message.visible;
           this.gpuResidency?.setHidden(!message.visible);
+          if (message.visible) {
+            this.preparePointPickingWhenIdle();
+          }
         },
         timing: async message => {
           this.handleTimingMessage(message);

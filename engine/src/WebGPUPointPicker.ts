@@ -21,6 +21,8 @@ interface CachedPositionBuffers {
   chunks: CachedPositionChunk[];
   version: number;
   count: number;
+  /** Points written so far; preparation fills a cloud in slices. */
+  uploaded: number;
 }
 
 interface PickDispatch {
@@ -48,6 +50,9 @@ export class WebGPUPointPicker {
   private readonly positionBuffers = new Map<object, CachedPositionBuffers>();
   private readonly ownedPositionBuffers = new Set<GPUBufferLike>();
   private readonly maxChunkPoints: number;
+  // Idle-time preparation writes a quarter chunk (4 MB, ~2 ms of copying) per
+  // step, so one step cannot overrun an idle period by much and delay a frame.
+  private readonly prepareSlicePoints: number;
   private disposed = false;
 
   private constructor(
@@ -69,6 +74,7 @@ export class WebGPUPointPicker {
         maxDispatchPoints
       )
     );
+    this.prepareSlicePoints = Math.ceil(this.maxChunkPoints / 4);
   }
 
   static async create(): Promise<WebGPUPointPickerCreation> {
@@ -321,43 +327,147 @@ export class WebGPUPointPicker {
     }
   }
 
+  /** Resolves when the GPU has finished everything submitted so far. */
+  async whenIdle(): Promise<void> {
+    if (!this.disposed) {
+      await this.device.queue.onSubmittedWorkDone();
+    }
+  }
+
+  /** True when a pick on this attribute would upload nothing. */
+  hasPositionBuffers(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): boolean {
+    const cached = this.positionBuffers.get(attribute);
+    return (
+      this.disposed ||
+      attribute.count === 0 ||
+      (!!cached &&
+        cached.version === this.attributeVersion(attribute) &&
+        cached.count === attribute.count &&
+        cached.uploaded >= attribute.count)
+    );
+  }
+
+  /**
+   * Upload the next 4 MB of a cloud's positions ahead of its first pick, which
+   * would otherwise pay for the whole upload at once. Idle-time callers stop
+   * between slices when their idle time runs out; a pick reuses what is
+   * uploaded and writes only the rest.
+   */
+  preparePositionSlice(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
+    if (this.hasPositionBuffers(attribute)) {
+      return;
+    }
+    const cached = this.uploadPositions(attribute, this.prepareSlicePoints);
+    if (this.hasPositionBuffers(attribute)) {
+      this.warmUp(cached);
+    }
+  }
+
+  /**
+   * Run both passes once over a freshly uploaded cloud with an all-zero
+   * transform, which rejects every point. A queued writeBuffer is only copied
+   * at the next submit, and the first dispatch on a new device also finishes
+   * setting up its pipelines: without this the first real pick still waited
+   * ~40 ms on the GPU. Nothing is read back and no result changes.
+   */
+  private warmUp(cached: CachedPositionBuffers): void {
+    const usage = gpuBufferUsage();
+    const uniformBytes = 64 * 2 + 16 * 4 + 16 * MAX_CLIPPING_PLANES;
+    const resultBuffer = this.device.createBuffer({ size: 8, usage: usage.STORAGE });
+    const uniformBuffers: GPUBufferLike[] = [];
+    const bindGroups: any[] = [];
+    for (const chunk of cached.chunks) {
+      const data = new Uint32Array(uniformBytes / 4);
+      data[40] = chunk.count;
+      const uniformBuffer = this.device.createBuffer({
+        size: uniformBytes,
+        usage: usage.UNIFORM | usage.COPY_DST,
+      });
+      this.device.queue.writeBuffer(uniformBuffer, 0, data);
+      uniformBuffers.push(uniformBuffer);
+      bindGroups.push(
+        this.device.createBindGroup({
+          layout: this.bindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: chunk.buffer } },
+            { binding: 1, resource: { buffer: uniformBuffer } },
+            { binding: 2, resource: { buffer: resultBuffer } },
+          ],
+        })
+      );
+    }
+    const encoder = this.device.createCommandEncoder();
+    for (const pipeline of [this.firstPassPipeline, this.secondPassPipeline]) {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      cached.chunks.forEach((chunk, index) => {
+        pass.setBindGroup(0, bindGroups[index]);
+        pass.dispatchWorkgroups(Math.ceil(chunk.count / 256));
+      });
+      pass.end();
+    }
+    this.device.queue.submit([encoder.finish()]);
+    // Destruction waits for the submitted work.
+    for (const buffer of uniformBuffers) {
+      buffer.destroy();
+    }
+    resultBuffer.destroy();
+  }
+
   private getPositionBuffers(
     attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute
   ): CachedPositionBuffers {
+    return this.uploadPositions(attribute, Infinity);
+  }
+
+  /** Write up to `maxPoints` more points, creating chunk buffers as reached. */
+  private uploadPositions(
+    attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+    maxPoints: number
+  ): CachedPositionBuffers {
     const version = this.attributeVersion(attribute);
-    const existing = this.positionBuffers.get(attribute);
-    if (existing && existing.version === version && existing.count === attribute.count) {
-      return existing;
-    }
-    if (existing) {
-      for (const chunk of existing.chunks) {
+    let cached = this.positionBuffers.get(attribute);
+    if (cached && (cached.version !== version || cached.count !== attribute.count)) {
+      for (const chunk of cached.chunks) {
         chunk.buffer.destroy();
         this.ownedPositionBuffers.delete(chunk.buffer);
       }
+      cached = undefined;
+    }
+    if (!cached) {
+      cached = { chunks: [], version, count: attribute.count, uploaded: 0 };
+      this.positionBuffers.set(attribute, cached);
     }
 
     const sourceArray =
       (attribute as any).isInterleavedBufferAttribute === true
         ? undefined
         : (attribute as THREE.BufferAttribute).array;
+    const direct =
+      attribute.itemSize === 3 && !attribute.normalized && sourceArray instanceof Float32Array;
     const usage = gpuBufferUsage();
-    const chunks: CachedPositionChunk[] = [];
-    for (let pointOffset = 0; pointOffset < attribute.count; pointOffset += this.maxChunkPoints) {
-      const count = Math.min(this.maxChunkPoints, attribute.count - pointOffset);
-      const packed =
-        attribute.itemSize === 3 && !attribute.normalized && sourceArray instanceof Float32Array
-          ? sourceArray.subarray(pointOffset * 3, (pointOffset + count) * 3)
-          : this.packPositions(attribute, pointOffset, count);
-      const buffer = this.device.createBuffer({
-        size: Math.max(4, packed.byteLength),
-        usage: usage.STORAGE | usage.COPY_DST,
-      });
-      this.device.queue.writeBuffer(buffer, 0, packed);
-      chunks.push({ buffer, pointOffset, count });
-      this.ownedPositionBuffers.add(buffer);
+    const end = Math.min(attribute.count, cached.uploaded + maxPoints);
+    while (cached.uploaded < end) {
+      const chunkIndex = Math.floor(cached.uploaded / this.maxChunkPoints);
+      if (chunkIndex === cached.chunks.length) {
+        const pointOffset = chunkIndex * this.maxChunkPoints;
+        const count = Math.min(this.maxChunkPoints, attribute.count - pointOffset);
+        const buffer = this.device.createBuffer({
+          size: Math.max(4, count * 12),
+          usage: usage.STORAGE | usage.COPY_DST,
+        });
+        cached.chunks.push({ buffer, pointOffset, count });
+        this.ownedPositionBuffers.add(buffer);
+      }
+      const chunk = cached.chunks[chunkIndex];
+      const start = cached.uploaded;
+      const stop = Math.min(end, chunk.pointOffset + chunk.count);
+      const packed = direct
+        ? (sourceArray as Float32Array).subarray(start * 3, stop * 3)
+        : this.packPositions(attribute, start, stop - start);
+      this.device.queue.writeBuffer(chunk.buffer, (start - chunk.pointOffset) * 12, packed);
+      cached.uploaded = stop;
     }
-    const cached = { chunks, version, count: attribute.count };
-    this.positionBuffers.set(attribute, cached);
     return cached;
   }
 

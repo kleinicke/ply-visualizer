@@ -306,6 +306,75 @@ test.describe('Double-click point picking', () => {
     expect(result.mismatches).toEqual([]);
     expect(result.hits).toBeGreaterThan(20);
   });
+  test('WebGPU picks on an idle-prepared cloud match picks that upload it', async ({ page }) => {
+    test.setTimeout(180000);
+    // 1500 x 1000 points: two 16 MB position buffers, filled in 4 MB slices.
+    await loadPly(page, buildGridPly(1500, 1000), 'picking_prepared.ply');
+
+    const result = await page.evaluate(async () => {
+      const viewer: any = (window as any).visualizer;
+      await viewer.webgpuReady;
+      const selection = viewer.selectionManager;
+      const picker = selection.webgpuPicker;
+      if (!picker) {
+        return null;
+      }
+      const canvas = viewer.renderer.domElement as HTMLCanvasElement;
+      const clouds = viewer.meshes.filter((mesh: any) => mesh.isPoints);
+      const position = clouds[0].geometry.getAttribute('position');
+      const context = selection.context;
+      const key = (hit: any) => (hit ? `${hit.pointIndex}@${hit.viewDepth}` : 'miss');
+      const pickAll = async (points: number[][]) => {
+        const keys: string[] = [];
+        for (const [x, y] of points) {
+          keys.push(key(await picker.pick(x, y, canvas, clouds, context)));
+        }
+        return keys;
+      };
+      let seed = 7;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      // Near projected cloud points, so most clicks hit, plus some anywhere.
+      const vertex = new viewer.camera.position.constructor();
+      const points = Array.from({ length: 24 }, (_, i) => {
+        if (i % 4 === 3) {
+          return [random() * canvas.clientWidth, random() * canvas.clientHeight];
+        }
+        vertex
+          .fromBufferAttribute(position, Math.floor(random() * position.count))
+          .applyMatrix4(clouds[0].matrixWorld)
+          .project(viewer.camera);
+        return [
+          (vertex.x * 0.5 + 0.5) * canvas.clientWidth + random() * 4 - 2,
+          (vertex.y * -0.5 + 0.5) * canvas.clientHeight + random() * 4 - 2,
+        ];
+      });
+
+      // Reference: no preparation, the first pick uploads everything.
+      picker.retainPositionBuffers(new Set());
+      const uploadedByPick = await pickAll(points);
+
+      // Fully prepared in idle-sized slices, with the warm-up dispatch.
+      picker.retainPositionBuffers(new Set());
+      let slices = 0;
+      while (!picker.hasPositionBuffers(position) && slices < 100) {
+        picker.preparePositionSlice(position);
+        slices++;
+      }
+      const prepared = await pickAll(points);
+
+      // Interrupted after one slice: the pick writes the rest.
+      picker.retainPositionBuffers(new Set());
+      picker.preparePositionSlice(position);
+      const partial = await pickAll(points);
+
+      return { uploadedByPick, prepared, partial, slices };
+    });
+    test.skip(result === null, 'WebGPU picking is unavailable in this browser');
+    expect(result!.slices).toBe(5);
+    expect(result!.prepared).toEqual(result!.uploadedByPick);
+    expect(result!.partial).toEqual(result!.uploadedByPick);
+    expect(result!.uploadedByPick.filter(value => value !== 'miss').length).toBeGreaterThan(12);
+  });
   test('the Rust pick kernel returns exactly what the TypeScript loop returns', async ({
     page,
   }) => {

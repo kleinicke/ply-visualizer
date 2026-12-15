@@ -11,7 +11,9 @@
  * `pick` restores the camera after every double-click, so all nine picks see
  * the same view. `measure` is a Shift + double-click on five of the positions
  * and leaves the path on screen, so a following `orbit` step measures frames
- * with measurement labels displayed. Each line also names what was picked (the
+ * with measurement labels displayed. Before the first gesture both wait (up to
+ * 2 s, reported as `settle`) for the idle-time WebGPU pick upload that a person
+ * would never notice. Each line also names what was picked (the
  * point indices, or the measured length) so a change can be checked for an
  * identical result as well as for speed.
  */
@@ -84,6 +86,17 @@ export async function runPickBenchmark(host: any, step: 'pick' | 'measure'): Pro
   const startTarget = host.controls.target.clone();
   const positions = step === 'pick' ? RING : RING.slice(1, 1 + MEASURE_POINTS);
 
+  // A person double-clicks well after the cloud appears; the viewer uses that
+  // idle time to upload the cloud for WebGPU picking. Wait for it (bounded),
+  // so the first pick measures what they would see.
+  const settleStarted = performance.now();
+  await host.webgpuReady;
+  while (host.pointPickingPreparationPending && performance.now() - settleStarted < 2000) {
+    await frame();
+  }
+  await selection.whenPointPickingIdle();
+  const settleMs = performance.now() - settleStarted;
+
   const gestures: number[] = [];
   const selects: number[] = [];
   const picked: string[] = [];
@@ -143,7 +156,7 @@ export async function runPickBenchmark(host: any, step: 'pick' | 'measure'): Pro
     `⏱️ PERF[benchmark/${step}] picks ${gestures.length} · hits ${hits} · first ${(gestures[0] ?? 0).toFixed(1)}ms · ` +
       `median ${median(gestures.slice(1)).toFixed(1)}ms · max ${Math.max(0, ...gestures).toFixed(1)}ms · ` +
       `select first ${(selects[0] ?? 0).toFixed(1)}ms median ${median(selects.slice(1)).toFixed(1)}ms · ` +
-      `${selection.getPointPickingImplementation()} | total ${total.toFixed(1)}ms  ` +
+      `${selection.getPointPickingImplementation()} · settle ${settleMs.toFixed(0)}ms | total ${total.toFixed(1)}ms  ` +
       `(${points.toLocaleString('en-US')} pts · ${result})`
   );
 }
