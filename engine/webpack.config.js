@@ -5,6 +5,7 @@ const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const svelteConfig = require('./svelte.config.js');
 const { PrerenderWelcomePlugin } = require('./scripts/prerender-welcome.cjs');
 const { MinifyCssPlugin } = require('./scripts/minify-css-plugin.cjs');
+const { InlineStylesPlugin } = require('./scripts/inline-styles-plugin.cjs');
 
 module.exports = {
   mode: 'development',
@@ -108,6 +109,8 @@ module.exports = {
   },
   plugins: [
     new PrerenderWelcomePlugin(),
+    // After the prerender: both rewrite dist/index.html once emitted.
+    new InlineStylesPlugin(),
     new MinifyCssPlugin(),
     new MiniCssExtractPlugin({
       filename: 'bundle.css',
