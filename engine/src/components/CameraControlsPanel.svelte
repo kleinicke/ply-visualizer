@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { parseUserNumber } from '../utils/userNumber';
   import { viewerState } from '../state/viewer.svelte';
   import { captureScreenshot, copyCameraStateToClipboard } from '../utils/viewCapture';
 
@@ -23,7 +24,7 @@
 
   function onFovInputCommit(e: Event) {
     const input = e.target as HTMLInputElement;
-    const newFov = parseFloat(input.value);
+    const newFov = parseUserNumber(input.value);
     if (!isNaN(newFov) && newFov > 0) {
       setFov(newFov);
     } else {
@@ -44,7 +45,7 @@
 
   function onClipPlaneCommit(which: 'near' | 'far', e: Event) {
     const input = e.target as HTMLInputElement;
-    const value = parseFloat(input.value);
+    const value = parseUserNumber(input.value);
     const valid =
       !isNaN(value) &&
       value > 0 &&
