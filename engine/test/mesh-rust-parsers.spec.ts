@@ -195,6 +195,50 @@ test('OBJ: material groups, polylines and relative indices', async ({ page }) =>
   ]);
 });
 
+test('OBJ: one material builds its id lists only when read', async ({ page }) => {
+  await load(
+    page,
+    'single.obj',
+    Buffer.from(
+      [
+        'v 0 0 0',
+        'v 1 0 0',
+        'v 1 1 0',
+        'v 0 1 0',
+        'usemtl red',
+        'f 1 2 3',
+        'f 1 3 4',
+        'l 1 2',
+        '',
+      ].join('\n')
+    )
+  );
+  const state = await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    const [group, ...rest] = viewer.spatialFiles[0].objData.materialGroups;
+    // Not yet built: the single group keeps no list until something reads it.
+    const builtUpFront = Object.getOwnPropertyDescriptor(group, 'faces')?.value !== undefined;
+    return {
+      rest: rest.length,
+      builtUpFront,
+      material: group.material,
+      faces: Array.from(group.faces),
+      lines: Array.from(group.lines),
+      points: Array.from(group.points),
+      sameList: group.faces === group.faces,
+    };
+  });
+  expect(state).toEqual({
+    rest: 0,
+    builtUpFront: false,
+    material: 'red',
+    faces: [0, 1],
+    lines: [0],
+    points: [],
+    sameList: true,
+  });
+});
+
 test('PLY export writes the faces of a packed mesh', async ({ page }) => {
   await load(page, 'tri.off', Buffer.from('OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n'));
   const exported = await page.evaluate(() => {
