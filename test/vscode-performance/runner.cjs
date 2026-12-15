@@ -47,6 +47,7 @@ const STEP_COMPLETION = {
   recolorAll: tag => tag.startsWith('x3a/recolour-all') || tag.startsWith('benchmark/skipped'),
   reapplyDepth: tag => tag.startsWith('depth/reapply') || tag.startsWith('benchmark/skipped'),
   orbit: tag => tag.startsWith('benchmark/orbit') || tag.startsWith('benchmark/skipped'),
+  zoom: tag => tag.startsWith('benchmark/zoom') || tag.startsWith('benchmark/skipped'),
   registerAndRecolorAll: tag =>
     tag.startsWith('x3a/auto-match+recolour-all') || tag.startsWith('benchmark/skipped'),
 };
@@ -169,7 +170,9 @@ async function run() {
   // On a fresh profile, openWith can wait indefinitely for a provider that
   // has not activated yet. Match the integration runner before starting timing.
   const extension = vscode.extensions.getExtension('kleinicke.ply-visualizer');
-  if (!extension) { throw new Error('PLY Visualizer extension is not installed'); }
+  if (!extension) {
+    throw new Error('PLY Visualizer extension is not installed');
+  }
   await extension.activate();
 
   const results = [];

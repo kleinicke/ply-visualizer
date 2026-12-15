@@ -72,7 +72,8 @@ export async function runBenchmarkScenario(
       return;
     }
     case 'orbit':
-      await runOrbitBenchmark(host);
+    case 'zoom':
+      await runOrbitBenchmark(host, step);
       return;
     default:
       perfLog(`⏱️ PERF[benchmark/skipped] unknown step "${step}"`);

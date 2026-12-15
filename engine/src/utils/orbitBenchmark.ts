@@ -12,6 +12,10 @@
  * rendered, which waits for the rasterizer: a software renderer returns from
  * the draw call long before the pixels exist. The interval between animation
  * frames is reported beside it.
+ *
+ * The `zoom` step instead dollies the camera out to four times its distance
+ * from the rotation centre and back, crossing the size bands where the disc
+ * and spread passes switch on.
  */
 import * as THREE from 'three';
 import { describeGraphicsRenderer } from '../rendering/graphicsRenderer';
@@ -30,6 +34,7 @@ const FRAMES = 40;
 /** A slow rasterizer gets this long rather than all forty frames. */
 const BUDGET_MS = 8000;
 const STEP_RADIANS = 0.02;
+const ZOOM_STEP = Math.pow(4, 2 / FRAMES);
 
 function median(sorted: number[]): number {
   if (!sorted.length) {
@@ -38,10 +43,13 @@ function median(sorted: number[]): number {
   return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
 }
 
-export async function runOrbitBenchmark(host: OrbitBenchmarkHost): Promise<void> {
+export async function runOrbitBenchmark(
+  host: OrbitBenchmarkHost,
+  motion: 'orbit' | 'zoom' = 'orbit'
+): Promise<void> {
   const gl = host.rendererBackend === 'webgl' ? host.webglRenderer?.getContext() : null;
   if (!gl) {
-    perfLog('⏱️ PERF[benchmark/skipped] orbit: needs the WebGL renderer');
+    perfLog(`⏱️ PERF[benchmark/skipped] ${motion}: needs the WebGL renderer`);
     return;
   }
   const pixel = new Uint8Array(4);
@@ -66,7 +74,13 @@ export async function runOrbitBenchmark(host: OrbitBenchmarkHost): Promise<void>
         resolve();
         return;
       }
-      offset.copy(camera.position).sub(target).applyAxisAngle(camera.up, STEP_RADIANS);
+      offset.copy(camera.position).sub(target);
+      if (motion === 'orbit') {
+        offset.applyAxisAngle(camera.up, STEP_RADIANS);
+      } else {
+        // Out for the first half, back in for the second: 4x at the middle.
+        offset.multiplyScalar(frames.length < FRAMES / 2 ? ZOOM_STEP : 1 / ZOOM_STEP);
+      }
       camera.position.copy(target).add(offset);
       camera.lookAt(target);
       host.requestRender();
@@ -97,7 +111,7 @@ export async function runOrbitBenchmark(host: OrbitBenchmarkHost): Promise<void>
     0
   );
   perfLog(
-    `⏱️ PERF[benchmark/orbit] frames ${frames.length} · median ${median(sortedFrames).toFixed(1)}ms · ` +
+    `⏱️ PERF[benchmark/${motion}] frames ${frames.length} · median ${median(sortedFrames).toFixed(1)}ms · ` +
       `p95 ${(p95 ?? 0).toFixed(1)}ms · max ${(sortedFrames.at(-1) ?? 0).toFixed(1)}ms · interval ${median(sortedIntervals).toFixed(1)}ms | ` +
       `total ${total.toFixed(1)}ms  (${points.toLocaleString('en-US')} pts · ${describeGraphicsRenderer(gl)})`
   );

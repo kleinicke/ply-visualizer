@@ -12,6 +12,7 @@
  *   STEPS=open,alignAll,recolorAll node scripts/benchmark-vscode.mjs
  *   ITER=4 node scripts/benchmark-vscode.mjs
  *   STEPS=open,orbit node scripts/benchmark-vscode.mjs         # + frame time while turning
+ *   STEPS=open,zoom node scripts/benchmark-vscode.mjs          # + frame time while zooming
  *
  * Without a GPU (cloud machine, VM, remote desktop) Electron draws WebGL with a
  * software rasterizer. To measure that on any machine:
@@ -242,7 +243,7 @@ async function main() {
  */
 function stepValue(run, step) {
   const measurement = run.measurements.find(candidate => candidate.step === step);
-  if (step === 'orbit') {
+  if (step === 'orbit' || step === 'zoom') {
     return Number(measurement?.line.match(/median ([0-9.]+)ms/)?.[1] ?? 0);
   }
   return measurement?.totalMs ?? 0;
