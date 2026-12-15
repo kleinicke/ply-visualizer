@@ -2028,6 +2028,52 @@ let wasm_bindgen = (function(exports) {
     exports.tiff_page_count = tiff_page_count;
 
     /**
+     * TIFF depth samples (interleaved f32) to one depth channel. `divisor` brings
+     * an integer sample to 8 bits for RGB24 packing (1 for 8-bit, 256 for 16-bit);
+     * 0 means the samples are not packable (float or wider than 16 bits), so
+     * channel 0 is the depth. Values equal to `nodata` (GDAL_NODATA, NaN for
+     * none) become NaN, which projection drops.
+     * @param {Float32Array | number[]} data
+     * @param {number} width
+     * @param {number} height
+     * @param {number} channels
+     * @param {number} divisor
+     * @param {string} rgb_mode
+     * @param {number} rgb_scale
+     * @param {number} rgb_invalid
+     * @param {number} nodata
+     * @returns {Float32Array}
+     */
+    function tiff_samples_depth(data, width, height, channels, divisor, rgb_mode, rgb_scale, rgb_invalid, nodata) {
+        const val3 = +width;
+        const val4 = +height;
+        const val5 = +channels;
+        const val6 = +divisor;
+        const val7 = +rgb_scale;
+        const val8 = +rgb_invalid;
+        const val9 = +nodata;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(rgb_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.tiff_samples_depth(ptr0, len0, val3, val4, val5, val6, ptr1, len1, val7, val8, val9);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v10 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v10;
+    }
+    exports.tiff_samples_depth = tiff_samples_depth;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {TiffStripPlan | undefined}
      */

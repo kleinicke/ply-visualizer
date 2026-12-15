@@ -67,6 +67,97 @@ fn looks_rgb(rgb: impl Iterator<Item = [u32; 3]>, pixels: usize) -> bool {
     colored as f64 > sampled as f64 * 0.1
 }
 
+/// RGB24 settings: how channels combine, the divisor, and the raw value that
+/// marks a missing pixel (NaN for none).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rgb24 {
+    mode: Rgb24Mode,
+    scale: f64,
+    invalid: f64,
+}
+
+/// Depth from interleaved samples: 24-bit RGB packing when `packable` and the
+/// sampled pixels have unequal channels (`byte` brings a sample to the 8 bits
+/// the packing is defined on), otherwise `first` of each pixel's channel 0.
+pub(crate) fn packed_or_first_channel<T: Copy>(
+    samples: &[T],
+    pixels: usize,
+    channels: usize,
+    packable: bool,
+    byte: impl Fn(T) -> u32,
+    first: impl Fn(T) -> f32,
+    rgb: Rgb24,
+) -> Vec<f32> {
+    let pixel_samples = || samples.chunks_exact(channels).take(pixels);
+    let to_rgb = |px: &[T]| -> [u32; 3] { [byte(px[0]), byte(px[1]), byte(px[2])] };
+    if packable && channels >= 3 && looks_rgb(pixel_samples().map(to_rgb), pixels) {
+        pixel_samples()
+            .map(|px| {
+                let raw = rgb.mode.combine(to_rgb(px));
+                if raw == rgb.invalid {
+                    0.0
+                } else {
+                    (raw / rgb.scale) as f32
+                }
+            })
+            .collect()
+    } else {
+        pixel_samples().map(|px| first(px[0])).collect()
+    }
+}
+
+/// TIFF depth samples (interleaved f32) to one depth channel. `divisor` brings
+/// an integer sample to 8 bits for RGB24 packing (1 for 8-bit, 256 for 16-bit);
+/// 0 means the samples are not packable (float or wider than 16 bits), so
+/// channel 0 is the depth. Values equal to `nodata` (GDAL_NODATA, NaN for
+/// none) become NaN, which projection drops.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn tiff_samples_depth(
+    data: &[f32],
+    width: u32,
+    height: u32,
+    channels: u32,
+    divisor: f64,
+    rgb_mode: &str,
+    rgb_scale: f64,
+    rgb_invalid: f64,
+    nodata: f64,
+) -> Result<Vec<f32>, JsValue> {
+    let pixels = width as usize * height as usize;
+    let channels = (channels as usize).max(1);
+    if data.len() < pixels * channels {
+        return Err(JsValue::from_str(
+            "TIFF decoded fewer samples than its size",
+        ));
+    }
+    let rgb = Rgb24 {
+        mode: Rgb24Mode::parse(rgb_mode),
+        scale: rgb_scale,
+        invalid: rgb_invalid,
+    };
+    let byte = |v: f32| -> u32 {
+        // Math.floor then a Uint8ClampedArray store, as the TS reader did.
+        let v = (f64::from(v) / divisor).floor();
+        if v.is_nan() {
+            0
+        } else {
+            v.clamp(0.0, 255.0) as u32
+        }
+    };
+    let mut depth =
+        packed_or_first_channel(data, pixels, channels, divisor > 0.0, byte, |v| v, rgb);
+    if !nodata.is_nan() {
+        let sentinel = nodata as f32;
+        for value in &mut depth {
+            if *value == sentinel {
+                *value = f32::NAN;
+            }
+        }
+    }
+    Ok(depth)
+}
+
 fn ihdr(bytes: &[u8]) -> Result<(u8, u8), String> {
     const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     if bytes.len() < 26 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
@@ -110,39 +201,27 @@ pub(crate) fn png_depth(bytes: &[u8], options: PngDepthOptions<'_>) -> Result<De
     if samples.len() < pixels * channels {
         return Err("PNG decoded fewer samples than its size".into());
     }
-    let pixel_samples = || samples.chunks_exact(channels).take(pixels);
-    let rgb = |px: &[u16]| -> [u32; 3] {
-        [
-            u32::from(px[0] >> shift),
-            u32::from(px[1] >> shift),
-            u32::from(px[2] >> shift),
-        ]
+    let rgb = Rgb24 {
+        mode: Rgb24Mode::parse(options.rgb_mode),
+        scale: options.rgb_scale,
+        invalid: options.rgb_invalid,
     };
-
-    let depth: Vec<f32> = if channels >= 3 && looks_rgb(pixel_samples().map(rgb), pixels) {
-        let mode = Rgb24Mode::parse(options.rgb_mode);
-        pixel_samples()
-            .map(|px| {
-                let raw = mode.combine(rgb(px));
-                if raw == options.rgb_invalid {
-                    0.0
-                } else {
-                    (raw / options.rgb_scale) as f32
-                }
-            })
-            .collect()
-    } else {
-        pixel_samples()
-            .map(|px| {
-                let raw = f64::from(px[0]);
-                if raw == options.invalid {
-                    0.0
-                } else {
-                    (raw / options.scale) as f32
-                }
-            })
-            .collect()
-    };
+    let depth = packed_or_first_channel(
+        &samples,
+        pixels,
+        channels,
+        channels >= 3,
+        |v| u32::from(v >> shift),
+        |v| {
+            let raw = f64::from(v);
+            if raw == options.invalid {
+                0.0
+            } else {
+                (raw / options.scale) as f32
+            }
+        },
+        rgb,
+    );
     Ok(DepthRaster::single(width, height, depth))
 }
 
@@ -277,6 +356,21 @@ mod tests {
             Some(&palette),
         );
         assert_eq!(depth(&png, unit), vec![40.0, 20.0]);
+    }
+
+    #[test]
+    fn tiff_samples_pack_16_bit_high_bytes_and_mark_nodata() {
+        // R 0, G 1, B 2 in the high bytes of 16-bit samples: 258 / 1000.
+        let data = [0x0012 as f32, 0x01ff as f32, 0x0280 as f32];
+        let depth =
+            tiff_samples_depth(&data, 1, 1, 3, 256.0, "shift", 1000.0, f64::NAN, f64::NAN).unwrap();
+        assert_eq!(depth, vec![0.258]);
+        // Float RGB is not packed: channel 0, and the nodata value is NaN.
+        let data = [5.0f32, 1.0, 2.0, 9999.0, 1.0, 2.0];
+        let depth =
+            tiff_samples_depth(&data, 2, 1, 3, 0.0, "shift", 1000.0, f64::NAN, 9999.0).unwrap();
+        assert_eq!(depth[0], 5.0);
+        assert!(depth[1].is_nan());
     }
 
     #[test]

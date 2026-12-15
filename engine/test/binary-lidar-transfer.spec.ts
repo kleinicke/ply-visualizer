@@ -65,12 +65,12 @@ test('extension binary transfer preserves typed LiDAR arrays and metadata', asyn
   expect(received?.metadata?.format).toBe('LAS');
 });
 
-test('a host decoder box becomes the geometry bounds, and a NaN point falls back', async () => {
+test('a host decoder box becomes the geometry bounds, also past a NaN point', async () => {
   Object.defineProperty(globalThis, 'window', {
     value: { loadingStartTime: performance.now(), absoluteStartTime: performance.now() },
     configurable: true,
   });
-  const receive = async (positions: Float32Array) => {
+  const receive = async (positions: Float32Array, positionBox = [1, 2, 3, 4, 5, 6]) => {
     let received: SpatialData | undefined;
     await handleBinarySpatialData(
       {
@@ -93,7 +93,7 @@ test('a host decoder box becomes the geometry bounds, and a NaN point falls back
         hasNormals: false,
         positionBuffer: positions.buffer,
         // As toPointCloudPayload sends it: the decoder's box over finite points.
-        positionBox: [1, 2, 3, 4, 5, 6],
+        positionBox,
       }
     );
     return received;
@@ -103,6 +103,11 @@ test('a host decoder box becomes the geometry bounds, and a NaN point falls back
   expect(bounds?.max).toEqual([4, 5, 6]);
   expect(bounds?.center).toEqual([2.5, 3.5, 4.5]);
   expect(bounds?.count).toBe(2);
-  const nan = await receive(new Float32Array([1, NaN, 3, 4, 5, 6]));
-  expect(nan?.positionBounds).toBeUndefined();
+  // The decoder's box skips the NaN on its axis, and so do the bounds: the
+  // point is not drawn, so its radius does not count either.
+  const nan = (await receive(new Float32Array([1, NaN, 3, 4, 5, 6]), [1, 5, 3, 4, 5, 6]))
+    ?.positionBounds;
+  expect(nan?.min).toEqual([1, 5, 3]);
+  expect(nan?.center).toEqual([2.5, 5, 4.5]);
+  expect(nan?.radius).toBeCloseTo(Math.hypot(1.5, 0, 1.5), 12);
 });

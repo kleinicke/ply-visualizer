@@ -17,6 +17,9 @@ export interface PositionBounds {
  * The bounds of `count` xyz points, with three.js's arithmetic (see above).
  * Free of three.js so a worker can compute them next to the data - the depth
  * worker does, which takes two passes over every point off the main thread.
+ * Unlike three.js, NaN and infinite coordinates are skipped (per axis for the
+ * box, per point for the radius), so one bad row cannot make the whole cloud
+ * unframable; for finite data the result is unchanged.
  */
 export function positionBounds(values: Float32Array, count: number): PositionBounds {
   const end = count * 3;
@@ -37,7 +40,36 @@ export function positionBounds(values: Float32Array, count: number): PositionBou
     maxY = Math.max(maxY, y);
     maxZ = Math.max(maxZ, z);
   }
+  // NaN sticks to Math.min/max and an infinity reaches the box, so this tells
+  // whether any coordinate was not finite; only then take the slower pass.
+  if (
+    !(minX > -Infinity && minY > -Infinity && minZ > -Infinity) ||
+    !(maxX < Infinity && maxY < Infinity && maxZ < Infinity)
+  ) {
+    if (count > 0) {
+      [minX, minY, minZ, maxX, maxY, maxZ] = finiteBox(values, end);
+    }
+  }
   return boundsAroundBox(values, count, [minX, minY, minZ], [maxX, maxY, maxZ]);
+}
+
+/**
+ * The box over finite coordinates only, each axis skipping its own NaN and
+ * infinite values as the decoders' boxes do. One NaN used to turn the box,
+ * sphere and fitted camera into NaN and leave the whole view blank.
+ */
+function finiteBox(values: Float32Array, end: number): number[] {
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < end; i++) {
+    const v = values[i];
+    // v - v is 0 only for finite v.
+    if (v - v === 0) {
+      const axis = i % 3;
+      box[axis] = Math.min(box[axis], v);
+      box[axis + 3] = Math.max(box[axis + 3], v);
+    }
+  }
+  return box;
 }
 
 /**
@@ -45,6 +77,7 @@ export function positionBounds(values: Float32Array, count: number): PositionBou
  * pass runs. `min`/`max` must be exactly what the box pass would produce -
  * `Math.min`/`Math.max` over the same values - or the result is not
  * bit-identical; `decoderBox` is the guard for boxes from another source.
+ * Points with a non-finite coordinate are not drawn and do not count.
  */
 export function boundsAroundBox(
   values: Float32Array,
@@ -64,6 +97,20 @@ export function boundsAroundBox(
     const dy = cy - values[i + 1];
     const dz = cz - values[i + 2];
     maxRadiusSq = Math.max(maxRadiusSq, dx * dx + dy * dy + dz * dz);
+  }
+  // As in positionBounds: only a non-finite coordinate (or centre) can make
+  // the radius non-finite, so the skipping pass runs only then.
+  if (!(maxRadiusSq < Infinity)) {
+    maxRadiusSq = 0;
+    for (let i = 0; i < end; i += 3) {
+      const dx = cx - values[i];
+      const dy = cy - values[i + 1];
+      const dz = cz - values[i + 2];
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < Infinity) {
+        maxRadiusSq = Math.max(maxRadiusSq, d);
+      }
+    }
   }
   return {
     min: [minX, minY, minZ],
@@ -100,9 +147,8 @@ export function decoderBox(
 /**
  * Bounds from a decoder's box when it is usable (`decoderBox`), so the
  * geometry builder runs only the radius pass; undefined otherwise, and the
- * builder takes both passes as before. A NaN coordinate also falls back: a
- * decoder's box skips it where `Math.min`/`Math.max` would not, and the
- * radius pass reveals one by coming out NaN.
+ * builder takes both passes as before. A decoder's box skips NaN per axis,
+ * as `positionBounds` does, so the results still agree.
  */
 export function boundsFromDecoder(
   values: Float32Array,
@@ -113,6 +159,5 @@ export function boundsFromDecoder(
   if (!usable) {
     return undefined;
   }
-  const bounds = boundsAroundBox(values, count, usable.min, usable.max);
-  return Number.isNaN(bounds.radius) ? undefined : bounds;
+  return boundsAroundBox(values, count, usable.min, usable.max);
 }
