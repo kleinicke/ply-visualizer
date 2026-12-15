@@ -87,10 +87,13 @@ pub struct TiffPageInfo {
 /// every open. A file whose chain cannot be walked yields what was read before
 /// the failure rather than an error: a partial directory still beats none.
 pub fn page_directory(data: &[u8]) -> Vec<TiffPageInfo> {
+    if super::ifd_guard::check_ifd_value_counts(data).is_err() {
+        return Vec::new();
+    }
     let cfa_patched = crate::cfa_safe_bytes(data);
     let raw: &[u8] = cfa_patched.as_ref();
     let mut decoder = match Decoder::new(Cursor::new(raw)) {
-        Ok(decoder) => decoder.with_limits(tiff::decoder::Limits::unlimited()),
+        Ok(decoder) => decoder.with_limits(super::decoder_limits()),
         Err(_) => return Vec::new(),
     };
 

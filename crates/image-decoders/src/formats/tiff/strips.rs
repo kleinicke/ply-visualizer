@@ -1292,7 +1292,20 @@ pub(crate) fn try_decode_general_strips_tiles(
     let samples_per_row = (block_width as usize) * (channels_per_block as usize);
     #[allow(clippy::manual_div_ceil)] // Packed-row multiplication and addition may overflow usize.
     let row_bytes = (samples_per_row * bits_per_sample as usize + 7) / 8;
-    let mut out: Vec<u64> = vec![0u64; (width as usize) * (height as usize) * (channels as usize)];
+    // Eight bytes per sample: allocate fallibly, so an image too large for
+    // memory fails here rather than aborting.
+    let sample_count = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels as usize))
+        .ok_or_else(|| DecodeError::new(format!("{}: image size overflows", CTX)))?;
+    let mut out: Vec<u64> = Vec::new();
+    out.try_reserve_exact(sample_count).map_err(|_| {
+        DecodeError::new(format!(
+            "{}: {}x{} image with {} samples per pixel does not fit in memory",
+            CTX, width, height, channels
+        ))
+    })?;
+    out.resize(sample_count, 0);
 
     // Scratch buffers for the floating-point predictor, reused across rows.
     let mut fp_planes: Vec<u8> = Vec::new();
@@ -1547,7 +1560,7 @@ pub(crate) fn decode_zstd(
     // limits exceeded" while the same pixels decoded fine tiled.
     let mut d = Decoder::new(Cursor::new(rebuilt.as_slice()))
         .map_err(|e| DecodeError::new(format!("ZSTD: rebuilt decoder: {}", e)))?
-        .with_limits(tiff::decoder::Limits::unlimited());
+        .with_limits(super::decoder_limits());
     d.read_image()
         .map_err(|e| DecodeError::new(format!("ZSTD: rebuilt read_image: {}", e)))
 }

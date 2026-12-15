@@ -3,6 +3,7 @@ mod cmyk;
 mod codecs;
 pub(crate) mod fax;
 pub(crate) mod geokeys;
+pub(crate) mod ifd_guard;
 mod orientation;
 pub(crate) mod pages;
 pub(crate) mod region;
@@ -99,12 +100,70 @@ pub(crate) fn finalize_decode_bytes(
     (oriented, w, h, channels)
 }
 
+/// Refuse a page whose whole-image buffer could not exist in wasm32 memory.
+/// Every path below allocates at least one byte per sample of the full page
+/// (several fast paths allocate it themselves, outside the `tiff` crate's
+/// limits), so a damaged header declaring a 100-gigapixel image would abort
+/// instead of failing.
+fn check_decoded_size(
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+    width: u32,
+    height: u32,
+) -> Result<(), DecodeError> {
+    use tiff::tags::Tag;
+    let samples = decoder
+        .get_tag_u32(Tag::SamplesPerPixel)
+        .unwrap_or(1)
+        .max(1);
+    let photometric = decoder
+        .get_tag_u32(Tag::PhotometricInterpretation)
+        .unwrap_or(1);
+    // Palette indices expand to RGB.
+    let samples = if photometric == 3 {
+        samples.max(3)
+    } else {
+        samples
+    };
+    let bits = decoder
+        .get_tag_u32_vec(Tag::BitsPerSample)
+        .ok()
+        .and_then(|bits| bits.into_iter().max())
+        .unwrap_or(8);
+    let bytes = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(u64::from(samples))
+        .saturating_mul(u64::from(bits.div_ceil(8).max(1)));
+    if bytes > decoder_limits().decoding_buffer_size as u64 {
+        return Err(DecodeError::new(format!(
+            "TIFF page is {width}x{height} with {samples} samples per pixel, more than one decode can hold; the header may be damaged"
+        )));
+    }
+    Ok(())
+}
+
+/// The `tiff` crate's limits for every decoder this crate builds.
+///
+/// The crate's defaults (256 MiB) refuse ordinary large scientific images, so
+/// they are lifted, but only to what a wasm32 `Vec` can hold anyway: anything
+/// above `isize::MAX` there is a capacity-overflow abort. Capping it here makes
+/// a damaged header that declares a gigantic image fail with "limits exceeded"
+/// on every target, instead of aborting the WASM instance (or, natively,
+/// trying to allocate tens of gigabytes).
+pub(crate) fn decoder_limits() -> tiff::decoder::Limits {
+    const WASM32_MAX_ALLOCATION: usize = i32::MAX as usize;
+    let mut limits = tiff::decoder::Limits::unlimited();
+    limits.decoding_buffer_size = WASM32_MAX_ALLOCATION;
+    limits.intermediate_buffer_size = WASM32_MAX_ALLOCATION;
+    limits
+}
+
 pub(crate) fn decode_tiff_impl(
     data: &[u8],
     compute_stats: bool,
     page_index: u32,
 ) -> Result<TiffResult, DecodeError> {
     let start_time = crate::time::now_ms();
+    ifd_guard::check_ifd_value_counts(data)?;
 
     // FillOrder=2 reverses every byte of the ENCODED strip/tile, including a
     // codec's control bytes. Reversing the decoded samples is therefore too
@@ -157,7 +216,7 @@ pub(crate) fn decode_tiff_impl(
             if patch_photometric_to_grayscale(&mut patched, page_index) {
                 let mut sgi_decoder = Decoder::new(Cursor::new(patched.as_slice()))
                     .map_err(|e| DecodeError::new(format!("SGI Log TIFF: decoder init: {}", e)))?
-                    .with_limits(tiff::decoder::Limits::unlimited());
+                    .with_limits(decoder_limits());
                 for _ in 0..page_index {
                     sgi_decoder.next_image().map_err(|e| {
                         DecodeError::new(format!("SGI Log TIFF: page select: {}", e))
@@ -199,7 +258,7 @@ pub(crate) fn decode_tiff_impl(
     // as a normal allocation error rather than a security problem.
     let mut decoder = Decoder::new(cursor)
         .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
-        .with_limits(tiff::decoder::Limits::unlimited());
+        .with_limits(decoder_limits());
 
     for current in 0..page_index {
         if !decoder.more_images() {
@@ -217,6 +276,7 @@ pub(crate) fn decode_tiff_impl(
     let (width, height) = decoder
         .dimensions()
         .map_err(|e| DecodeError::new(format!("Failed to get dimensions: {}", e)))?;
+    check_decoded_size(&mut decoder, width, height)?;
 
     // Palette (RGBPalette, PhotometricInterpretation 3) images are rejected by
     // the tiff crate's colortype()/read_image(), so handle them via a dedicated
@@ -1008,7 +1068,7 @@ fn white_is_zero_as_stored(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
     }
     let mut decoder = Decoder::new(Cursor::new(data))
         .ok()?
-        .with_limits(tiff::decoder::Limits::unlimited());
+        .with_limits(decoder_limits());
     for _ in 0..page_index {
         decoder.next_image().ok()?;
     }
@@ -1034,7 +1094,7 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
 
     let mut decoder = Decoder::new(Cursor::new(data))
         .ok()?
-        .with_limits(tiff::decoder::Limits::unlimited());
+        .with_limits(decoder_limits());
     for _ in 0..page_index {
         decoder.next_image().ok()?;
     }
@@ -1259,11 +1319,12 @@ pub(crate) struct StripMetadata {
 }
 
 pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeError> {
+    ifd_guard::check_ifd_value_counts(data)?;
     let cfa_patched = demosaic::neutralize_cfa_photometric(data);
     let raw: &[u8] = cfa_patched.as_deref().unwrap_or(data);
     let mut decoder = Decoder::new(Cursor::new(raw))
         .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
-        .with_limits(tiff::decoder::Limits::unlimited());
+        .with_limits(decoder_limits());
     // Read the first page's tags before advancing the decoder. Reopening
     // the same IFD to get these values also reparses large tile directories.
     let rows_per_strip = decoder
@@ -1293,6 +1354,37 @@ pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeErr
 #[cfg(test)]
 mod tests {
     use super::decode_tiff_impl;
+
+    /// A damaged header declaring a 100-gigapixel image fails instead of
+    /// asking for a 100 GB buffer.
+    #[test]
+    fn gigantic_declared_images_fail_without_allocating() {
+        const TAGS: u16 = 9;
+        let data_offset = 8 + 2 + u32::from(TAGS) * 12 + 4;
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        tiff.extend_from_slice(&TAGS.to_le_bytes());
+        for (tag, kind, value) in [
+            (256u16, 4u16, 1_000_000u32), // ImageWidth
+            (257, 4, 100_000),            // ImageLength
+            (258, 3, 8),                  // BitsPerSample
+            (259, 3, 8),                  // Deflate
+            (262, 3, 1),                  // BlackIsZero
+            (273, 4, data_offset),        // StripOffsets
+            (277, 3, 1),                  // SamplesPerPixel
+            (278, 4, 100_000),            // RowsPerStrip
+            (279, 4, 8),                  // StripByteCounts
+        ] {
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&kind.to_le_bytes());
+            tiff.extend_from_slice(&1u32.to_le_bytes());
+            tiff.extend_from_slice(&value.to_le_bytes());
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(&[0x78, 0x9c, 0x03, 0, 0, 0, 0, 1]);
+        let started = std::time::Instant::now();
+        assert!(decode_tiff_impl(&tiff, false, 0).is_err());
+        assert!(started.elapsed().as_secs() < 2);
+    }
 
     #[test]
     fn packbits_fill_order_two_reverses_encoded_bytes_before_decode() {
