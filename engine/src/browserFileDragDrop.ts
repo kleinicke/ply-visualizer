@@ -763,6 +763,14 @@ async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
   return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
 }
 
+/**
+ * Large files whose type the name alone decides and that need no companion
+ * file: read one at a time, just before each decode, so a drop of several
+ * holds one file's bytes at a time rather than all of them at once.
+ */
+const READ_WHEN_DECODED = /\.(stl|off|pcd|xyz|xyzn|xyzrgb|pts)$/i;
+const READ_WHEN_DECODED_MIN_BYTES = 16 * 1024 * 1024;
+
 /** Meshes whose decode does not read their bytes again (see `markConsumable`). */
 const BYTES_CONSUMED_BY_WORKERS = /\.(stl|obj|off|pcd)$/i;
 
@@ -835,16 +843,30 @@ export async function handleBrowserFiles(
         diskFiles.set(file.name, diskFiles.has(file.name) ? null : file);
       }
     }
+    const readWhenDecoded = files.filter(
+      file =>
+        READ_WHEN_DECODED.test(file.name) &&
+        file.size >= READ_WHEN_DECODED_MIN_BYTES &&
+        !holdsFileBytes(file)
+    );
+    // In the order picked, for the conventional decodes below.
+    const pickedOrder = new Map(files.map((file, index) => [file, index]));
     // Convert File objects to data format expected by shared function
     const fileData = await Promise.all(
-      files.map(async file => ({
-        name: file.name,
-        data: await readFileBytes(file),
-      }))
+      files
+        .filter(file => !readWhenDecoded.includes(file))
+        .map(async file => ({
+          name: file.name,
+          data: await readFileBytes(file),
+          file,
+        }))
     );
 
     // Sizes for the Info tab, read now: decode workers may take the bytes.
-    const sourceSizes = new Map(fileData.map(file => [file.name, file.data.byteLength]));
+    const sourceSizes = new Map([
+      ...fileData.map(file => [file.name, file.data.byteLength] as const),
+      ...readWhenDecoded.map(file => [file.name, file.size] as const),
+    ]);
 
     // Separate depth files and JSON files for special handling
     const depthFiles: typeof fileData = [];
@@ -935,32 +957,58 @@ export async function handleBrowserFiles(
     }
 
     // Process conventional files using shared functionality
-    if (conventionalFiles.length > 0) {
-      // These bytes were read for this load alone, and a decoded mesh or
-      // cloud owns its own buffers: let a decode worker take them instead of
-      // a copy.
-      for (const file of conventionalFiles) {
-        if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
-          markConsumable(file.data);
-        }
+    const processOptions = {
+      timingCallback: (message: string) => {
+        console.log(`⏱️ ${message}`);
+      },
+      progressCallback: (current: number, total: number, fileName: string) => {
+        console.log(`📁 Processing ${fileName} (${current}/${total})`);
+      },
+      errorCallback: (error: FileError) => {
+        console.error(`❌ Error processing ${error.fileName}:`, error.error);
+        host.showError(error.error);
+      },
+    };
+    // These bytes were read for this load alone, and a decoded mesh or
+    // cloud owns its own buffers: let a decode worker take them instead of
+    // a copy.
+    const consumable = (file: { name: string; data: Uint8Array }) => {
+      if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
+        markConsumable(file.data);
       }
-      const parseResults = await processFiles(conventionalFiles, {
-        timingCallback: (message: string) => {
-          console.log(`⏱️ ${message}`);
-        },
-        progressCallback: (current: number, total: number, fileName: string) => {
-          console.log(`📁 Processing ${fileName} (${current}/${total})`);
-        },
-        errorCallback: (error: FileError) => {
-          console.error(`❌ Error processing ${error.fileName}:`, error.error);
-          host.showError(error.error);
-        },
-      });
-
-      // Convert parse results to SpatialData format
-      parseResults.forEach(result => {
-        spatialDataArray.push(result.data as SpatialData);
-      });
+      return file;
+    };
+    if (readWhenDecoded.length === 0) {
+      if (conventionalFiles.length > 0) {
+        conventionalFiles.forEach(consumable);
+        const parseResults = await processFiles(conventionalFiles, processOptions);
+        // Convert parse results to SpatialData format
+        parseResults.forEach(result => {
+          spatialDataArray.push(result.data as SpatialData);
+        });
+      }
+    } else {
+      // One file at a time, in the order picked: a file read only now is
+      // let go once decoded, before the next is read.
+      const queue = [
+        ...conventionalFiles.map(entry => ({ file: entry.file, entry })),
+        ...readWhenDecoded.map(file => ({ file, entry: undefined })),
+      ].sort((a, b) => (pickedOrder.get(a.file) ?? 0) - (pickedOrder.get(b.file) ?? 0));
+      for (const item of queue) {
+        let entry = item.entry;
+        if (!entry) {
+          try {
+            entry = { name: item.file.name, data: await readFileBytes(item.file), file: item.file };
+          } catch (error) {
+            host.showError(`Failed to load ${item.file.name}: ${errorText(error)}`);
+            continue;
+          }
+        }
+        const parseResults = await processFiles([consumable(entry)], processOptions);
+        parseResults.forEach(result => {
+          spatialDataArray.push(result.data as SpatialData);
+        });
+      }
     }
 
     // Handle depth files using the unified flow
