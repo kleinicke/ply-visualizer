@@ -308,7 +308,10 @@ struct StlWelder<K, M> {
     key: std::marker::PhantomData<K>,
     positions: Vec<f32>,
     normals: Vec<f32>,
+    /// Empty until the first coloured facet: most STL files colour none, and
+    /// their grey would be a third buffer nobody reads.
     colors: Vec<u8>,
+    colored: bool,
     indices: Vec<u32>,
     /// Every corner the file declares, and how many have been pushed.
     corners: usize,
@@ -325,7 +328,8 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             key: std::marker::PhantomData,
             positions: Vec::with_capacity(vertices * 3),
             normals: Vec::with_capacity(vertices * 3),
-            colors: Vec::with_capacity(vertices * 3),
+            colors: Vec::new(),
+            colored: false,
             indices: Vec::with_capacity(triangles * 3),
             corners: triangles * 3,
             pushed: 0,
@@ -354,11 +358,24 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
         self.map.reserve(more, &self.positions);
         self.positions.reserve_exact(more * 3);
         self.normals.reserve_exact(more * 3);
-        self.colors.reserve_exact(more * 3);
+        if self.colored {
+            self.colors.reserve_exact(more * 3);
+        }
+    }
+
+    /// The first coloured facet: earlier vertices were grey.
+    #[cold]
+    fn start_colors(&mut self) {
+        self.colored = true;
+        self.colors.reserve_exact(self.positions.capacity());
+        self.colors.resize(self.positions.len(), STL_GREY);
     }
 
     #[inline]
-    fn push_corner(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: [u8; 3]) {
+    fn push_corner(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: Option<[u8; 3]>) {
+        if color.is_some() && !self.colored {
+            self.start_colors();
+        }
         self.pushed += 1;
         if self.pushed == WELD_PROBE_CORNERS && self.corners > WELD_PROBE_CORNERS {
             self.reserve_for_sample();
@@ -368,7 +385,9 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
         if index == next {
             self.positions.extend(xyz);
             self.normals.extend(normal);
-            self.colors.extend(color);
+            if self.colored {
+                self.colors.extend(color.unwrap_or([STL_GREY; 3]));
+            }
         }
         self.indices.push(index);
     }
@@ -380,7 +399,7 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             colors: self.colors,
             indices: self.indices,
             has_normals: true,
-            has_colors: true,
+            has_colors: self.colored,
             metadata,
         }
     }
@@ -526,12 +545,10 @@ fn push_binary_facet(
         |at: usize| f32::from_le_bytes([facet[at], facet[at + 1], facet[at + 2], facet[at + 3]]);
     let normal = [f32_at(0), f32_at(4), f32_at(8)];
     let attribute = u16::from_le_bytes([facet[48], facet[49]]);
-    let color = if let Some(rgb) = facet_color(attribute, magics) {
+    let color = facet_color(attribute, magics);
+    if color.is_some() {
         *has_colors = true;
-        rgb
-    } else {
-        [STL_GREY; 3]
-    };
+    }
     for corner in 0..3 {
         let base = 12 + corner * 12;
         let xyz = [f32_at(base), f32_at(base + 4), f32_at(base + 8)];
@@ -730,7 +747,7 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
                         weld_bits(corner[2]),
                     ]);
                     let xyz = [corner[0] as f32, corner[1] as f32, corner[2] as f32];
-                    welder.push_corner(key, xyz, normal, [STL_GREY; 3]);
+                    welder.push_corner(key, xyz, normal, None);
                 }
                 count += 1;
                 cursor += 7;
@@ -1550,7 +1567,9 @@ mod tests {
         let normals = mesh.take_normals();
         assert_eq!(&normals[9..12], &[0.0, 0.0, -1.0]);
         assert_eq!(&normals[3..6], &[0.0, 0.0, 1.0]);
-        assert_eq!(mesh.take_colors(), vec![STL_GREY; 12]);
+        // No facet is coloured, so no colour buffer is built.
+        assert!(!mesh.has_colors());
+        assert!(mesh.take_colors().is_empty());
     }
 
     #[test]
@@ -1707,7 +1726,22 @@ mod tests {
         // other values there).
         let mut plain = parse_stl(&binary_stl(&[([0.0; 3], tri, 31 << 10)]));
         assert!(plain.metadata_json().contains("\"sourceHasColors\":false"));
-        assert_eq!(&plain.take_colors()[..3], &[STL_GREY; 3]);
+        assert!(!plain.has_colors());
+        assert!(plain.take_colors().is_empty());
+    }
+
+    #[test]
+    fn binary_stl_greys_vertices_welded_before_the_first_coloured_facet() {
+        let red = 0x8000_u16 | (31 << 10);
+        let (a, b, c, d) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        let mut mesh = parse_stl(&binary_stl(&[
+            ([0.0; 3], [a, b, c], 0),
+            ([0.0; 3], [b, d, c], red),
+        ]));
+        assert!(mesh.has_colors());
+        let mut expected = vec![STL_GREY; 9];
+        expected.extend([255, 0, 0]);
+        assert_eq!(mesh.take_colors(), expected);
     }
 
     #[test]

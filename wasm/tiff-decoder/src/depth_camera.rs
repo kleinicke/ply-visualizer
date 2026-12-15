@@ -740,6 +740,53 @@ pub fn camera_project_points_indexed(
     .map_err(|error| JsValue::from_str(&error))
 }
 
+/// Colour points from one E57 photograph, keeping per point the sample seen
+/// closest to an image's centre (see `camera_models::colour_points_from_image`).
+/// `colors` and `best` carry the state across the file's images and are
+/// written back; returns how many points were coloured for the first time.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // Preserve the JavaScript calling convention.
+pub fn camera_colour_points_from_image(
+    camera_model: &str,
+    fx: f64,
+    fy: f64,
+    cx: f64,
+    cy: f64,
+    transform: &[f64],
+    positions: &[f32],
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    scale_x: f64,
+    scale_y: f64,
+    spherical: bool,
+    colors: &mut [u8],
+    best: &mut [f32],
+) -> Result<u32, JsValue> {
+    camera_models::colour_points_from_image(
+        &camera_models::ColourCamera {
+            model: camera_model,
+            fx,
+            fy,
+            cx,
+            cy,
+            transform,
+        },
+        &camera_models::ColourImage {
+            rgba,
+            width,
+            height,
+            scale_x,
+            scale_y,
+            spherical,
+        },
+        positions,
+        colors,
+        best,
+    )
+    .map_err(|error| JsValue::from_str(&error))
+}
+
 /// Unproject one pixel to a unit OpenCV-coordinate ray. Returns
 /// `[valid, converged, iterations, x, y, z]`.
 #[wasm_bindgen]

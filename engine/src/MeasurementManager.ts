@@ -9,6 +9,16 @@ const isVSCode = typeof acquireVsCodeApi !== 'undefined';
 interface MeasurementPersistenceHost {
   vscode: { postMessage(message: any): void };
   showStatus(message: string): void;
+  /** Source coordinates of the scene origin when georeferenced clouds were moved near it. */
+  measurementSceneOrigin?(): readonly number[] | null;
+}
+
+function validOrigin(value: unknown): number[] | null {
+  return Array.isArray(value) &&
+    value.length === 3 &&
+    value.every(item => typeof item === 'number' && Number.isFinite(item))
+    ? value
+    : null;
 }
 
 /**
@@ -260,12 +270,16 @@ export class MeasurementManager {
           totalLength: segmentLengths.reduce((sum, length) => sum + length, 0),
         };
       });
+    // Georeferenced clouds are drawn near the origin; without it the points of
+    // a path over UTM data could not be placed back in source coordinates.
+    const sceneOrigin = this.persistenceHost.measurementSceneOrigin?.() ?? null;
     return JSON.stringify(
       {
         version: 1,
         type: 'measurement-paths',
         coordinateSpace: 'world',
         units: 'scene-units',
+        ...(sceneOrigin ? { sceneOrigin: [...sceneOrigin] } : {}),
         paths,
       },
       null,
@@ -288,6 +302,12 @@ export class MeasurementManager {
       return false;
     }
 
+    // A file saved over another scene origin is moved into this scene's.
+    const fileOrigin = validOrigin((parsed as any)?.sceneOrigin);
+    const currentOrigin = this.persistenceHost.measurementSceneOrigin?.() ?? null;
+    const shift = fileOrigin
+      ? fileOrigin.map((value, axis) => value - (currentOrigin?.[axis] ?? 0))
+      : [0, 0, 0];
     const loadedPaths: MeasurementPath[] = [];
     for (const sourcePath of sourcePaths) {
       if (!Array.isArray(sourcePath?.points) || sourcePath.points.length === 0) {
@@ -304,7 +324,9 @@ export class MeasurementManager {
           this.persistenceHost.showStatus('Measurement path file contains an invalid point');
           return false;
         }
-        points.push(new THREE.Vector3(point[0], point[1], point[2]));
+        points.push(
+          new THREE.Vector3(point[0] + shift[0], point[1] + shift[1], point[2] + shift[2])
+        );
       }
       loadedPaths.push({
         ...this.createPath(),
