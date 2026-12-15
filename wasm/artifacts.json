@@ -114,7 +114,7 @@
     "wasm/pointcloud-parser/src/colmap.rs": "89fbb461c8ec91eb54a90f4fe05b7d20024d2c458248d557659dc6314c5a3f4b",
     "wasm/pointcloud-parser/src/e57_fast.rs": "28c610d55de5a1f135c06a1d09d363b25c1fcc5229bffd3e9b267d100bddf4d2",
     "wasm/pointcloud-parser/src/float_records.rs": "64f73bcc0190f4492f2f446d63ccc5057908387467abc2ef0a5f70b4d60f7a1b",
-    "wasm/pointcloud-parser/src/gltf.rs": "11b81a9db4d70f3916f00f73c90392dd00b03c39cb9c503674a76d8033f9b61a",
+    "wasm/pointcloud-parser/src/gltf.rs": "d66fed9711dbe8d6f3686df350277ae2a08c651fc5861d3b32561c4b99bbfa3e",
     "wasm/pointcloud-parser/src/inspection.rs": "5bdfe59d7060a6956d4470eccf720adaa1426cec690ad06c08557e164703aade",
     "wasm/pointcloud-parser/src/lib.rs": "5b33fb3aeddcaf60e3f6114301cd1c92c4368e3d0770e046b6fee9c979dea4d3",
     "wasm/pointcloud-parser/src/lidar.rs": "c0dfa878b74c7818999b37082b1810d88b0c956c090585e467626a2cb0b92dc3",
@@ -161,11 +161,11 @@
     "engine/media/wasm/tiff_wasm_bg.wasm": "302269ac873db27898eeccc462b59d53b3e7665a939f4551a539c96c90921402",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "f95b58adcf82b41d84fe27d2b8f0a842c1f1d0200539d2e705344b1373c6203f",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "536eb1b23e2ed8b7abb6b925c7dac2f24be26c69045748e41e1d515aec2b78dc",
-    "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "017d5ffbb6ce9f6ac9bcf5f62c0da9b2cd77ec597c835897d6c16f07235158cc",
+    "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "5042c904db614b8e68ccce2022ced2c3db62d1bf9922f416eca82c28b84f9cd1",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm.d.ts": "626f928648b65a329f2d733996e0ba750a03ad9d605a257c2c00249793faba0c",
     "wasm/pointcloud-parser/pkg/pointcloud_parser.d.ts": "542a9c4c45cb94249075ffa8e5ac381ce88592c4294cfe8940b4e1ad4b116179",
     "wasm/pointcloud-parser/pkg/pointcloud_parser.js": "48f75ee5fcb4c0647aa7337164a5c610b6071b0e06f62a9d854bf07e67d17e56",
-    "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm": "017d5ffbb6ce9f6ac9bcf5f62c0da9b2cd77ec597c835897d6c16f07235158cc",
+    "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm": "5042c904db614b8e68ccce2022ced2c3db62d1bf9922f416eca82c28b84f9cd1",
     "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm.d.ts": "626f928648b65a329f2d733996e0ba750a03ad9d605a257c2c00249793faba0c"
   }
 }
