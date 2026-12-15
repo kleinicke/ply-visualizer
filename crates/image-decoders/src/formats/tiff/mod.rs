@@ -639,7 +639,8 @@ pub(crate) fn decode_tiff_impl(
     // Determine sample format and convert data to bytes
     let (mut data_bytes, mut data_f32, sample_format, min_val, max_val) = match decode_result {
         DecodingResult::U8(data) => {
-            if bits_per_sample == 1 {
+            // Multi-sample 1-bit pages arrive already unpacked to 0/1.
+            if bits_per_sample == 1 && channels == 1 {
                 // Uncompressed (or LZW/PackBits/Deflate) bilevel images are
                 // returned as MSB-first packed bits with each row padded to a
                 // byte boundary. Expand to one byte per pixel so they render

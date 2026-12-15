@@ -13,11 +13,17 @@ export function suggestTextOptions(sample: string): TextImportOptions {
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .slice(0, 30);
+  // A comma inside a whitespace-separated token is a decimal comma
+  // ("1,5 -2,25 3"), not a separator: comma-separated cells never contain
+  // inner whitespace once trimmed.
+  const commaSeparated =
+    lines.some(l => l.includes(',')) &&
+    !lines.some(l => l.split(',').some(cell => /\S\s+\S/.test(cell.trim())));
   const delimiter = lines.some(l => l.includes('\t'))
     ? 'tab'
     : lines.some(l => l.includes(';'))
       ? 'semicolon'
-      : lines.some(l => l.includes(','))
+      : commaSeparated
         ? 'comma'
         : 'whitespace';
   const split = (line: string) =>
@@ -42,7 +48,14 @@ export function suggestTextOptions(sample: string): TextImportOptions {
   const firstNumeric = lines.findIndex(
     l =>
       l.trim().length > 0 &&
-      split(l).every(v => v === '' || Number.isFinite(Number(v)) || /^(nan|na)$/i.test(v))
+      split(l).every(
+        v =>
+          v === '' ||
+          Number.isFinite(
+            Number(delimiter === 'comma' ? v : v.replace(/^([^.,]*),([^.,]*)$/, '$1.$2'))
+          ) ||
+          /^(nan|na)$/i.test(v)
+      )
   );
   const columns =
     header >= 0
