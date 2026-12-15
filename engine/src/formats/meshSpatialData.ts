@@ -35,7 +35,7 @@ export function stlSpatialData(stl: StlMesh, facts: FileFacts): SpatialData {
       faceCount: 0,
       hasColors: false,
       hasNormals: false,
-      fileName: facts.fileName.replace(/\.stl$/i, '_empty.ply'),
+      fileName: facts.fileName,
       shortPath: facts.shortPath,
       fileSizeInBytes: facts.fileSizeInBytes,
     };
