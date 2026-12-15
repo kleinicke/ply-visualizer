@@ -176,7 +176,130 @@ async function hostMemory() {
   return { heap: mb(usage.heapUsed), arrayBuffers: mb(usage.arrayBuffers), rss: mb(usage.rss) };
 }
 
+function openEditor(file) {
+  return vscode.commands.executeCommand(
+    'vscode.openWith',
+    vscode.Uri.file(file),
+    file.toLowerCase().endsWith('.bin') ? 'plyViewer.kittiBin' : 'plyViewer.plyEditor',
+    { preview: false, viewColumn: vscode.ViewColumn.One }
+  );
+}
+
+/** A load line names its file in the tag (`ply a.ply`, `x3a/all b.x3a`, `depth c.tif`). */
+const belongsToFile = (entry, id) => entry.tag.includes(id);
+
+/**
+ * Several editors at once (PLY_PERF_SCENARIO=multi): opens every file in quick
+ * succession, as clicking through them in the explorer does (the last one is
+ * the visible editor), waits until each has logged its load line, shows each
+ * editor that did not load while hidden and waits for it, closes them all and
+ * repeats. A hidden editor that never loads is therefore a measured reveal,
+ * not a missing number.
+ *
+ * Every line is stamped with when the harness first saw it (`seenMs`, from the
+ * first open), so the order in which editors became ready is in the result.
+ * The restored-window scenario cannot run in an extension-test window (it
+ * keeps no editor state); scripts/benchmark-vscode.mjs launches that one.
+ */
+async function runMulti(files, logRoot, resultFile, timeoutMs) {
+  const scenario = 'multi';
+  const iterations = Number(process.env.PLY_PERF_ITER || 3);
+  const runs = [];
+  const seen = new Map();
+  const watch = (origin, before) => {
+    for (const entry of scrape(logRoot).slice(before)) {
+      if (!seen.has(entry.line)) {
+        seen.set(entry.line, Date.now() - origin);
+      }
+    }
+  };
+  /**
+   * Wait until every file in `ids` has a load line and the log has gone quiet,
+   * or - once `required` has loaded - until it has been quiet for QUIET_MS
+   * anyway: VS Code itself does not start the page of an editor that was
+   * hidden before it was first laid out, so such an editor only loads when it
+   * is shown (the caller then shows it).
+   */
+  const waitForFiles = async (ids, origin, before, required = ids) => {
+    const deadline = Date.now() + timeoutMs;
+    let count = -1;
+    let lastChange = Date.now();
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      watch(origin, before);
+      const fresh = scrape(logRoot).slice(before);
+      if (fresh.length !== count) {
+        count = fresh.length;
+        lastChange = Date.now();
+      }
+      const has = id => fresh.some(entry => belongsToFile(entry, id));
+      const quiet = Date.now() - lastChange >= QUIET_MS;
+      if (quiet && (ids.every(has) || required.every(has))) {
+        break;
+      }
+    }
+  };
+  /** Show each editor that has not loaded yet, one at a time, and wait for it. */
+  const revealMissing = async (ids, before) => {
+    const revealed = [];
+    for (const file of files) {
+      const fresh = scrape(logRoot).slice(before);
+      if (!ids.includes(file.id) || fresh.some(entry => belongsToFile(entry, file.id))) {
+        continue;
+      }
+      const start = scrape(logRoot).length;
+      const shownAt = Date.now();
+      await openEditor(file.file);
+      await waitForFiles([file.id], shownAt, start);
+      revealed.push(...summarize([file.id], start, shownAt));
+    }
+    return revealed;
+  };
+  const summarize = (ids, before, origin, openedAt) => {
+    const fresh = scrape(logRoot).slice(before);
+    return ids.map(id => {
+      const lines = fresh.filter(entry => belongsToFile(entry, id));
+      const containers = lines.filter(entry => isContainerSummary(entry.tag));
+      const load =
+        containers[containers.length - 1] ??
+        lines.reduce((best, entry) => (!best || entry.totalMs > best.totalMs ? entry : best), null);
+      return {
+        id,
+        openedMs: openedAt?.get(id) ?? null,
+        totalMs: load ? load.totalMs : 0,
+        seenMs: load ? (seen.get(load.line) ?? null) : null,
+        line: load ? load.line : '',
+        lines: lines.map(entry => ({ line: entry.line, seenMs: seen.get(entry.line) ?? null })),
+      };
+    });
+  };
+
+  const ids = files.map(file => file.id);
+  for (let iteration = 0; iteration < iterations; iteration++) {
+    const before = scrape(logRoot).length;
+    const origin = Date.now();
+    const openedAt = new Map();
+    for (const file of files) {
+      await openEditor(file.file);
+      openedAt.set(file.id, Date.now() - origin);
+    }
+    await waitForFiles(ids, origin, before, [ids[ids.length - 1]]);
+    const rows = summarize(ids, before, origin, openedAt);
+    const revealed = await revealMissing(ids, before);
+    runs.push({ scenario, iteration, visible: ids[ids.length - 1], rows, revealed });
+    for (const row of rows) {
+      console.log(
+        `[${scenario} ${iteration}] ${row.id} opened ${row.openedMs}ms seen ${row.seenMs}ms total ${row.totalMs}ms`
+      );
+    }
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await new Promise(resolve => setTimeout(resolve, 3000));
+  }
+  fs.writeFileSync(resultFile, JSON.stringify({ scenario, runs }, null, 2));
+}
+
 async function run() {
+  const scenario = process.env.PLY_PERF_SCENARIO || 'sequential';
   const inputs = JSON.parse(process.env.PLY_PERF_FILES || '[]');
   const logRoot = process.env.PLY_PERF_LOG_ROOT;
   const resultFile = process.env.PLY_PERF_RESULT;
@@ -193,6 +316,11 @@ async function run() {
     throw new Error('PLY Visualizer extension is not installed');
   }
   await extension.activate();
+
+  if (scenario !== 'sequential') {
+    await runMulti(inputs, logRoot, resultFile, timeoutMs);
+    return;
+  }
 
   const results = [];
   const baseline = await hostMemory();

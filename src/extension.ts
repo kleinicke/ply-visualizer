@@ -13,6 +13,9 @@ import {
 import { useVolumeDecodePool } from './providerHandlers/volumeDecodePool';
 
 export function activate(context: vscode.ExtensionContext) {
+  // performance.now() counts from the extension host's start, so this is how
+  // long the host took to reach the extension (bundle load included).
+  const activateStartedAt = performance.now();
   // NRRD volumes (open, add, drop, DICOM folders) decode on the worker pool.
   useVolumeDecodePool();
   context.subscriptions.push(registerRemoteFileCommand(context));
@@ -262,6 +265,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   console.log('3D Visualizer extension is now active!');
+  provider.logActivation(activateStartedAt);
 }
 
 async function handleDepthToPointCloudConversion(

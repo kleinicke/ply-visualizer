@@ -38,7 +38,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,6 +57,14 @@ const steps = String(process.env.STEPS || 'open')
 // than one cloud in the file) and one plain point cloud for a load-only
 // baseline. Override with FILES=a,b,c.
 const DEFAULT_FILES = ['testfiles/lidar/Abschnitt_A.x3a', 'testfiles/ply/test_pc2.ply'];
+
+/**
+ * SCENARIO=multi opens every file in quick succession (the last one is the
+ * visible editor) and repeats ITER times; SCENARIO=restore opens them, quits,
+ * and launches again on the same profile so VS Code restores the editors.
+ * Both sample the resident memory of the whole VS Code process tree.
+ */
+const scenario = process.env.SCENARIO || 'sequential';
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -118,7 +126,8 @@ async function main() {
   const resultFile = path.join(tempRoot, 'result.json');
   fs.mkdirSync(userData, { recursive: true });
   Object.assign(process.env, {
-    PLY_PERF_FILES: JSON.stringify(inputs),
+    PLY_PERF_FILES: JSON.stringify(scenario === 'sequential' ? inputs : base),
+    PLY_PERF_ITER: String(iterations),
     PLY_PERF_LOG_ROOT: userData,
     PLY_PERF_RESULT: resultFile,
     PLY_PERF_STEPS: JSON.stringify(steps),
@@ -159,22 +168,50 @@ async function main() {
     );
   }
 
+  const launchArgs = [
+    stage,
+    `--user-data-dir=${userData}`,
+    '--disable-workspace-trust',
+    '--skip-welcome',
+    '--disable-extensions',
+    ...extraArgs,
+  ];
+  const memory = scenario === 'sequential' ? null : sampleMemory(userData);
+  const phases = [];
   try {
-    await runTests({
-      vscodeExecutablePath: executable,
-      extensionDevelopmentPath: root,
-      extensionTestsPath: path.join(root, 'test/vscode-performance/runner.cjs'),
-      launchArgs: [
-        stage,
-        `--user-data-dir=${userData}`,
-        '--disable-workspace-trust',
-        '--skip-welcome',
-        '--disable-extensions',
-        ...extraArgs,
-      ],
-    });
+    if (scenario === 'restore') {
+      phases.push(await runRestore(executable, launchArgs, userData, base, memory));
+    } else {
+      process.env.PLY_PERF_SCENARIO = scenario;
+      await runTests({
+        vscodeExecutablePath: executable,
+        extensionDevelopmentPath: root,
+        extensionTestsPath: path.join(root, 'test/vscode-performance/runner.cjs'),
+        launchArgs,
+      });
+      if (scenario !== 'sequential') {
+        phases.push(JSON.parse(fs.readFileSync(resultFile, 'utf8')));
+      }
+    }
   } finally {
     Object.assign(process.env, parentVsCode);
+    memory?.stop();
+  }
+
+  if (scenario !== 'sequential') {
+    try {
+      if (process.env.PERF_LOG_GREP) {
+        printLogLines(tempRoot, new RegExp(process.env.PERF_LOG_GREP));
+      }
+    } finally {
+      if (process.env.KEEP_PERF_PROFILE === '1') {
+        console.log(`Profile kept at ${tempRoot}`);
+      } else {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    }
+    reportMulti(phases, memory.peak(), load, cores);
+    return;
   }
 
   let results;
@@ -256,6 +293,279 @@ function stepValue(run, step) {
   return measurement?.totalMs ?? 0;
 }
 
+const PERF_LINE = /PERF\[([^\]]+)\][^\r\n]*?total ([0-9.]+)\s*ms/g;
+
+function perfLines(directory, result = []) {
+  if (!fs.existsSync(directory)) {
+    return result;
+  }
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      perfLines(file, result);
+    } else if (entry.name.endsWith('.log')) {
+      for (const match of fs.readFileSync(file, 'utf8').matchAll(PERF_LINE)) {
+        result.push({ line: match[0], tag: match[1], totalMs: Number(match[2]) });
+      }
+    }
+  }
+  return result;
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * SCENARIO=restore. An extension-test window keeps no editor state, so this
+ * launches VS Code itself (with the extension under development) twice on one
+ * profile: first with the files on the command line, then - after a graceful
+ * quit - with nothing, so the window restores its editors. The second launch is
+ * timed from process start from the log lines it writes. Editors the window
+ * did not load on its own are then shown one at a time (a second `code`
+ * invocation forwards the open to the running window) and timed from there.
+ */
+async function runRestore(executable, launchArgs, userData, files, memory) {
+  const { spawn } = await import('node:child_process');
+  const quietMs = Number(process.env.PLY_PERF_QUIET_MS || 6000);
+  const timeoutMs = Number(process.env.PLY_PERF_TIMEOUT_MS || 120000);
+  const sessions = path.join(userData, 'logs');
+  const args = [...launchArgs, `--extensionDevelopmentPath=${root}`];
+  const start = extra => spawn(executable, [...args, ...extra], { stdio: 'ignore' });
+  const stop = async child => {
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    if ((await Promise.race([exited, pause(20000).then(() => 'timeout')])) === 'timeout') {
+      child.kill('SIGKILL');
+      await exited;
+    }
+  };
+  const latestSession = () =>
+    fs.existsSync(sessions) ? path.join(sessions, fs.readdirSync(sessions).sort().pop()) : null;
+  /** Lines of this launch, stamped with when they were first seen. */
+  const watch = async (session, origin, seen, done) => {
+    const deadline = Date.now() + timeoutMs;
+    let count = -1;
+    let lastChange = Date.now();
+    while (Date.now() < deadline) {
+      await pause(100);
+      const lines = perfLines(session());
+      for (const entry of lines) {
+        if (!seen.has(entry.line)) {
+          seen.set(entry.line, { ...entry, seenMs: Date.now() - origin });
+        }
+      }
+      if (lines.length !== count) {
+        count = lines.length;
+        lastChange = Date.now();
+      }
+      if (Date.now() - lastChange >= quietMs && done(lines)) {
+        return;
+      }
+    }
+  };
+  const loadOf = (seen, id) => {
+    const lines = [...seen.values()].filter(entry => entry.tag.includes(id));
+    const containers = lines.filter(entry => /^[^/]+\/all\b/.test(entry.tag));
+    return (
+      containers[containers.length - 1] ??
+      lines.reduce((best, entry) => (!best || entry.totalMs > best.totalMs ? entry : best), null)
+    );
+  };
+  const ids = files.map(file => file.id);
+  /** A second `code` invocation hands the file to the running window. */
+  const openInWindow = async file => {
+    const opener = spawn(executable, [`--user-data-dir=${userData}`, '--reuse-window', file], {
+      stdio: 'ignore',
+    });
+    await new Promise(resolve => opener.once('exit', resolve));
+  };
+
+  memory?.pause();
+  const before = new Set(fs.existsSync(sessions) ? fs.readdirSync(sessions) : []);
+  const primeSeen = new Map();
+  // Files named on the first launch's command line open before the extension
+  // under development is registered, as plain file editors; opened into the
+  // running window they get the custom editor, as a user's would.
+  const prime = start([]);
+  await pause(8000);
+  for (const file of files) {
+    await openInWindow(file.file);
+  }
+  // Every `code` invocation writes its own log session; the window's is the
+  // first one created after its launch.
+  const primeSession = () => {
+    const fresh = fs.existsSync(sessions)
+      ? fs.readdirSync(sessions).filter(name => !before.has(name))
+      : [];
+    return fresh.length ? path.join(sessions, fresh.sort()[0]) : sessions + '/none';
+  };
+  await watch(primeSession, Date.now(), primeSeen, lines => lines.length > 0);
+  await stop(prime);
+  memory?.resume();
+
+  const restoredBefore = new Set(fs.readdirSync(sessions));
+  const seen = new Map();
+  const origin = Date.now();
+  const window = start([]);
+  const session = () => {
+    const fresh = fs.readdirSync(sessions).filter(name => !restoredBefore.has(name));
+    return fresh.length ? path.join(sessions, fresh.sort()[0]) : sessions + '/none';
+  };
+  await watch(session, origin, seen, lines =>
+    lines.some(entry => ids.some(id => entry.tag.includes(id)))
+  );
+  const restored = ids.map(id => {
+    const load = loadOf(seen, id);
+    return {
+      id,
+      seenMs: load?.seenMs ?? null,
+      totalMs: load?.totalMs ?? 0,
+      line: load?.line ?? '',
+    };
+  });
+  const activation = { line: '' };
+  printLogLines(session(), /PERF\[ext\/activate\]/, line => (activation.line ||= line));
+  const revealed = [];
+  for (const file of files) {
+    if (loadOf(seen, file.id)) {
+      continue;
+    }
+    const shownAt = Date.now();
+    const shown = new Map();
+    for (const [line, entry] of seen) {
+      shown.set(line, entry);
+    }
+    await openInWindow(file.file);
+    const fresh = new Map();
+    await watch(session, shownAt, fresh, () => loadOf(fresh, file.id) !== null);
+    for (const [line, entry] of fresh) {
+      if (!shown.has(line)) {
+        seen.set(line, entry);
+      }
+    }
+    const load = loadOf(new Map([...fresh].filter(([line]) => !shown.has(line))), file.id);
+    revealed.push({
+      id: file.id,
+      seenMs: load?.seenMs ?? null,
+      totalMs: load?.totalMs ?? 0,
+      line: load?.line ?? '',
+    });
+  }
+  await stop(window);
+  return {
+    scenario: 'restore',
+    runs: [{ scenario: 'restore', restored, revealed, activation: activation?.line ?? '' }],
+  };
+}
+
+/**
+ * Resident memory of every process started with this profile (main, renderer,
+ * GPU, extension host, utility processes), sampled every 250 ms.
+ */
+function sampleMemory(userData) {
+  let peak = { totalMb: 0, byKind: {} };
+  let paused = false;
+  let busy = false;
+  const kind = command =>
+    /--type=renderer/.test(command)
+      ? 'renderer'
+      : /--type=gpu-process/.test(command)
+        ? 'gpu'
+        : /extensionHost|--utility-sub-type=node.mojom.NodeService/.test(command)
+          ? 'node'
+          : /--type=/.test(command)
+            ? 'other'
+            : 'main';
+  const timer = setInterval(() => {
+    if (paused || busy) {
+      return;
+    }
+    busy = true;
+    execFile('ps', ['-axww', '-o', 'rss=,command='], { maxBuffer: 64 << 20 }, (error, stdout) => {
+      busy = false;
+      if (error) {
+        return;
+      }
+      const byKind = {};
+      let totalMb = 0;
+      for (const line of stdout.split('\n')) {
+        if (!line.includes(userData)) {
+          continue;
+        }
+        const match = line.trim().match(/^(\d+)\s+(.*)$/);
+        if (!match) {
+          continue;
+        }
+        const mb = Number(match[1]) / 1024;
+        const name = kind(match[2]);
+        byKind[name] = (byKind[name] || 0) + mb;
+        totalMb += mb;
+      }
+      if (totalMb > peak.totalMb) {
+        peak = { totalMb, byKind };
+      }
+    });
+  }, 250);
+  return {
+    pause: () => (paused = true),
+    resume: () => (paused = false),
+    stop: () => clearInterval(timer),
+    peak: () => peak,
+  };
+}
+
+function reportMulti(phases, peak, load, cores) {
+  const out = path.join(root, 'benchmark-vscode-result.json');
+  fs.writeFileSync(out, JSON.stringify({ scenario, load, cores, peak, phases }, null, 2));
+  const fmt = value => (value == null ? '-' : `${Math.round(value)}`);
+  for (const phase of phases) {
+    for (const run of phase.runs) {
+      if (run.rows) {
+        const label = `${run.scenario} #${run.iteration}${run.iteration === 0 ? ' (cold)' : ''}`;
+        console.log(`\n${label}  visible: ${run.visible}`);
+        console.log(
+          'file'.padEnd(30) + 'opened'.padStart(9) + 'ready'.padStart(9) + 'total'.padStart(9)
+        );
+        for (const row of run.rows) {
+          console.log(
+            row.id.slice(0, 29).padEnd(30) +
+              fmt(row.openedMs).padStart(9) +
+              fmt(row.seenMs).padStart(9) +
+              fmt(row.totalMs).padStart(9)
+          );
+        }
+        const loaded = run.rows.filter(row => row.seenMs != null);
+        const all = Math.max(...loaded.map(row => row.seenMs));
+        console.log(
+          `${loaded.length}/${run.rows.length} loaded without being shown; last ${fmt(all)} ms after the first open`
+        );
+        for (const row of run.revealed ?? []) {
+          console.log(
+            `  shown later: ${row.id.slice(0, 29).padEnd(30)} ready ${fmt(row.seenMs)} ms after showing it  total ${fmt(row.totalMs)}`
+          );
+        }
+      } else {
+        console.log(`\nrestore: ready = ms after VS Code was started. ${run.activation}`);
+        for (const row of run.restored) {
+          console.log(
+            `  ${row.id.slice(0, 29).padEnd(30)} ready ${fmt(row.seenMs)}  total ${fmt(row.totalMs)}`
+          );
+        }
+        console.log('revealed afterwards: ready = ms after showing it');
+        for (const row of run.revealed) {
+          console.log(
+            `  ${row.id.slice(0, 29).padEnd(30)} ready ${fmt(row.seenMs)}  total ${fmt(row.totalMs)}`
+          );
+        }
+      }
+    }
+  }
+  const kinds = Object.entries(peak.byKind)
+    .map(([name, mb]) => `${name} ${mb.toFixed(0)}`)
+    .join(' · ');
+  console.log(`\npeak resident memory ${peak.totalMb.toFixed(0)} MB (${kinds})`);
+  console.log(`Load average at start: ${load.toFixed(1)} on ${cores} cores. Full detail: ${out}`);
+}
+
 main().catch(error => {
   console.error(error);
   process.exit(1);
@@ -266,15 +576,15 @@ main().catch(error => {
  * (the extension's own phase lines, which the runner does not collect) before
  * the profile is deleted.
  */
-function printLogLines(directory, pattern) {
+function printLogLines(directory, pattern, print = line => console.log(line)) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      printLogLines(file, pattern);
+      printLogLines(file, pattern, print);
     } else if (entry.name.endsWith('.log')) {
       for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
         if (pattern.test(line)) {
-          console.log(line);
+          print(line);
         }
       }
     }
