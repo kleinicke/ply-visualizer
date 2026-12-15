@@ -3,6 +3,7 @@ import initWasm, {
   parse_las,
 } from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { E57EmbeddedImage, SpatialData } from '../interfaces';
+import { compactScalarFields } from '../utils/scalarFields';
 
 let initPromise: Promise<unknown> | null = null;
 let worker: Worker | null = null;
@@ -204,9 +205,13 @@ function associateE57Images(scans: SpatialData[], images: E57EmbeddedImage[]): v
   }
 }
 
-/** Decodes a large LAS/LAZ or multi-scan E57 on several workers, or resolves null to use the one below. */
+/**
+ * Decodes a large LAS/LAZ or multi-scan E57 on several workers, or resolves
+ * null to use the one below. A LAS/LAZ `Blob` is read by the workers, range
+ * by range, and never held whole.
+ */
 export type ParallelLidarDecoder = (
-  data: Uint8Array,
+  data: Uint8Array | Blob,
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ) => Promise<SpatialData[] | null>;
@@ -218,17 +223,26 @@ export function setParallelLidarDecoder(decoder: ParallelLidarDecoder | null): v
   parallelLidarDecoder = decoder;
 }
 
+/**
+ * `source` is the file's bytes, or - for a file the page has not read - the
+ * `Blob` itself, which is read here only if the one-worker decoder needs it.
+ */
 export async function parseLidarFile(
-  data: Uint8Array,
+  source: Uint8Array | Blob,
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<SpatialData[]> {
+  const readAll = async () =>
+    source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
+  // An E57 is planned from the whole file; LAS and LAZ from their two ends.
+  const input = extension === 'e57' ? await readAll() : source;
   if (parallelLidarDecoder) {
-    const scans = await parallelLidarDecoder(data, extension, fileName);
+    const scans = await parallelLidarDecoder(input, extension, fileName);
     if (scans) {
       return scans;
     }
   }
+  const data = input instanceof Uint8Array ? input : await readAll();
   // Compiled once in the page and handed to each worker, so restarting one
   // after an idle release (WORKER_IDLE_MS) does not compile the crate again.
   const module = await (
@@ -261,7 +275,9 @@ export async function parseLidarFile(
     }
     const scans: SpatialData[] = [];
     for (let i = 0; i < collection.scan_count; i++) {
-      scans.push(marshalScan(collection.take_scan(i), fileName));
+      const scan = marshalScan(collection.take_scan(i), fileName);
+      compactScalarFields(scan.scalarFields);
+      scans.push(scan);
     }
     associateE57Images(scans, takeE57Images(collection));
     return scans;

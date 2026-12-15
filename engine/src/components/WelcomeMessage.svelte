@@ -23,7 +23,12 @@
   }
 </script>
 
-<div id="welcome-message" class="welcome-message" class:hidden={!uiState.showWelcomeMessage}>
+<div
+  id="welcome-message"
+  class="welcome-message"
+  class:hidden={!uiState.showWelcomeMessage}
+  class:behind-message={uiState.isErrorVisible}
+>
   <div class="welcome-content">
     <h2>Welcome to the 3D Point Cloud and Mesh Visualizer</h2>
     <p>Load a point cloud file, mesh or depth image and convert it to a point cloud on the fly.</p>

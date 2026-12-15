@@ -1,6 +1,8 @@
 import { fetchInRanges, RANGED_FETCH_MIN_BYTES } from '../utils/rangedFetch';
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
+import { depthImageProblem } from './depthSignature';
+import { emptyFileMessage } from '../utils/loadMessages';
 import { PerfTimer } from '../utils/perfLog';
 import { colorsToUint8 } from './depthResultArrays';
 import {
@@ -108,6 +110,7 @@ export async function handleDepthData(
   host: DepthConversionPipelineHost,
   message: any
 ): Promise<void> {
+  let firstBytes: Uint8Array | null = null;
   if (!message.data && typeof message.fileUri === 'string') {
     const bytes = await fetchDepthBytes(message.fileUri);
     if (!bytes) {
@@ -115,6 +118,7 @@ export async function handleDepthData(
       host.vscode.postMessage({ type: 'depthFetchFailed', fileName: message.fileName });
       return;
     }
+    firstBytes = new Uint8Array(bytes);
     // Opened from a file the webview can read again: keep a way to read it
     // rather than the bytes (see depthBytes.ts).
     message = {
@@ -122,6 +126,24 @@ export async function handleDepthData(
       data: depthBytesFromUri(message.fileUri, bytes),
       byteLength: bytes.byteLength,
     };
+  }
+  if (!firstBytes && message.data instanceof ArrayBuffer) {
+    firstBytes = new Uint8Array(message.data);
+  } else if (!firstBytes && ArrayBuffer.isView(message.data)) {
+    const view = message.data as ArrayBufferView;
+    firstBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
+  if (firstBytes) {
+    // Before any camera-parameter request: an empty file, or one that cannot
+    // be the format its extension names, is reported at once.
+    const problem =
+      firstBytes.length === 0
+        ? emptyFileMessage([message.fileName])
+        : depthImageProblem(message.fileName, firstBytes);
+    if (problem) {
+      host.showError(problem);
+      return;
+    }
   }
   try {
     console.log('Received depth data for processing:', message.fileName);

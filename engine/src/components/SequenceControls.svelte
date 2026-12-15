@@ -13,6 +13,11 @@
     onSeek: (index: number) => void;
   } = $props();
 
+  // Skip-to-bar glyphs for stepping one frame, so Next is not the Play
+  // triangle again. U+FE0E asks for the text form rather than an emoji.
+  const STEP_BACK = '\u23EE\uFE0E';
+  const STEP_FORWARD = '\u23ED\uFE0E';
+
   function handleSliderInput(e: Event) {
     const value = parseInt((e.target as HTMLInputElement).value, 10) || 0;
     onSeek(value);
@@ -39,14 +44,14 @@
     class="control-button"
     title="Previous frame"
     aria-label="Previous frame"
-    onclick={onPrev}>◀</button
+    onclick={onPrev}>{STEP_BACK}</button
   >
   <button
     id="seq-next"
     class="control-button"
     title="Next frame"
     aria-label="Next frame"
-    onclick={onNext}>▶</button
+    onclick={onNext}>{STEP_FORWARD}</button
   >
   <input
     id="seq-slider"
