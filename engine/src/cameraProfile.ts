@@ -26,6 +26,15 @@ export interface CameraProfileHost {
 }
 
 /** The `cameras.<name>.local_extrinsics` profile this viewer has always read. */
+/** An array whose first `count` entries are finite numbers. */
+function finiteNumbers(value: unknown, count: number): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= count &&
+    value.slice(0, count).every(entry => typeof entry === 'number' && Number.isFinite(entry))
+  );
+}
+
 function isLegacyProfile(data: any): boolean {
   return (
     !!data &&
@@ -62,28 +71,37 @@ export function handleCameraProfile(host: CameraProfileHost, data: any, fileName
     // Frustum size comes from how far apart the cameras are, so a profile in
     // millimetres and one in metres both read sensibly. A fixed size only ever
     // suited one of them.
-    const locations: number[][] = cameraNames
-      .map(name => cameras[name]?.local_extrinsics?.params?.location)
-      .filter((location: unknown): location is number[] => Array.isArray(location));
+    // A camera whose location or rotation is not numbers (hand-edited or
+    // partly written files) would put NaN into the scene bounds and leave the
+    // view blank, so it is skipped and the rest are drawn.
+    const posed = cameraNames.filter(name => {
+      const params = cameras[name]?.local_extrinsics?.params;
+      return finiteNumbers(params?.location, 3) && finiteNumbers(params?.rotation_quaternion, 4);
+    });
+    const locations: number[][] = posed.map(name => cameras[name].local_extrinsics.params.location);
     const frustumDepth = frustumDepthForExtent(spreadOf(locations));
 
     let cameraCount = 0;
-    for (const cameraName of cameraNames) {
+    for (const cameraName of posed) {
       const camera = cameras[cameraName];
-      if (camera.local_extrinsics && camera.local_extrinsics.params) {
-        const params = camera.local_extrinsics.params;
-        if (params.location && params.rotation_quaternion) {
-          const cameraViz = createCameraVisualization(
-            cameraName,
-            params.location,
-            params.rotation_quaternion,
-            camera.local_extrinsics.type,
-            frustumDepth
-          );
-          cameraProfileGroup.add(cameraViz);
-          cameraCount++;
-        }
-      }
+      const params = camera.local_extrinsics.params;
+      const cameraViz = createCameraVisualization(
+        cameraName,
+        params.location,
+        params.rotation_quaternion,
+        camera.local_extrinsics.type,
+        frustumDepth
+      );
+      cameraProfileGroup.add(cameraViz);
+      cameraCount++;
+    }
+    const unreadable = cameraNames.filter(
+      name => cameras[name]?.local_extrinsics && !posed.includes(name)
+    );
+    if (unreadable.length > 0) {
+      console.warn(
+        `Skipped ${unreadable.length} camera(s) without a numeric location and rotation: ${unreadable.join(', ')}`
+      );
     }
 
     if (cameraCount > 0) {

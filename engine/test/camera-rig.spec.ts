@@ -77,3 +77,38 @@ test('a camera rig JSON loads as cameras looking at the subject', async ({ page 
   await expect(details).toContainText('1280×1024');
   expect(errors.filter(text => /parse error/i.test(text))).toEqual([]);
 });
+
+test('a legacy camera profile skips cameras without a numeric pose', async ({ page }) => {
+  // One camera lost its location and one has text in its rotation; drawing
+  // them put NaN into the scene bounds and left the view blank.
+  const pose = (location: unknown[], rotation: unknown[]) => ({
+    local_extrinsics: {
+      type: 'blender_quaternion',
+      params: { location, rotation_quaternion: rotation },
+    },
+  });
+  const cameras = {
+    good: pose([0, 0, 2], [1, 0, 0, 0]),
+    other: pose([1, 0, 2], [1, 0, 0, 0]),
+    noLocation: pose([null, 0, 0], [1, 0, 0, 0]),
+    textRotation: pose([0, 1, 0], ['1', 0, 0, 0]),
+    broken: null,
+  };
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'profile.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ cameras })),
+  });
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  const drawn = await page.evaluate(() => {
+    const visualizer = (window as any).visualizer;
+    const names = visualizer.cameraGroups[0].children
+      .filter((child: any) => child.name.startsWith('camera_'))
+      .map((group: any) => group.name);
+    return { names, camera: visualizer.camera.position.toArray() };
+  });
+  expect(drawn.names).toEqual(['camera_good', 'camera_other']);
+  expect(drawn.camera.every(Number.isFinite)).toBe(true);
+});
