@@ -35,7 +35,11 @@ export interface TextRangeInit {
 export interface TextRangeRequest {
   type: 'parse';
   id: number;
-  bytes: Uint8Array;
+  /** The slice; or, given `file`, read here from `[start, end)` of it. */
+  bytes?: Uint8Array;
+  file?: Blob;
+  start?: number;
+  end?: number;
   layout: number[];
   color: number;
   rowsHint: number;
@@ -558,8 +562,19 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     );
     let result: wasm.PointCloudResult;
     try {
-      for (let at = 0; at < message.bytes.length; at += CHUNK_BYTES) {
-        stream.push(message.bytes.subarray(at, at + CHUNK_BYTES));
+      const push = (bytes: Uint8Array) => {
+        for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {
+          stream.push(bytes.subarray(at, at + CHUNK_BYTES));
+        }
+      };
+      if (message.file) {
+        // Read in pieces, the next while this one is parsed.
+        const reader = blobPieceReader(message.file.slice(message.start, message.end));
+        for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
+          push(piece.value);
+        }
+      } else {
+        push(message.bytes!);
       }
       result = stream.finish();
     } finally {
@@ -567,7 +582,9 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     }
     // The slice is in the result now; free it before the result is copied
     // out, rather than whenever this worker next collects.
-    releaseBytes(message.bytes);
+    if (message.bytes) {
+      releaseBytes(message.bytes);
+    }
     try {
       const reply: TextRangeReply = {
         id: message.id,

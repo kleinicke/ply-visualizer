@@ -219,6 +219,7 @@ import {
   setPcdFileDecoder,
   setPlyFileDecoder,
   parsePcdFromBlob,
+  parseTextRowsFromBlob,
   setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
@@ -4667,6 +4668,7 @@ export class PointCloudVisualizer {
   parsePcdFromBlob,
   decodePcdFileOnWorkers,
   usePcdFile: setPcdFileDecoder,
+  parseTextRowsFromBlob,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
   usePcdAscii: setParallelPcdAsciiParser,
