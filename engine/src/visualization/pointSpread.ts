@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { EDLPass } from '../postprocessing/EDLPass';
 import { denseCore, lowerBound, type DenseCore } from './denseCore';
 
 /**
@@ -616,6 +617,52 @@ export class PointSpreadPass {
   }
 
   /**
+   * The first spread draw of a cloud compiled two programs (the composite and
+   * the draw around the rectangle) in the middle of a zoom-out or orbit. The
+   * owner calls this in an idle moment after a cloud is added; it
+   * starts those compiles for both targets the spread can draw into (the
+   * canvas, and EDL's target under EDL's depth convention). compile() draws
+   * nothing, so the image is unchanged.
+   */
+  prewarm(
+    renderer: THREE.WebGLRenderer,
+    source: THREE.Points,
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    edl: Pick<EDLPass, 'sceneRenderTarget' | 'asScene'> | null
+  ): void {
+    const material = source.material as THREE.PointsMaterial;
+    if (!(material instanceof THREE.PointsMaterial) || !qualifies(source, material, false)) {
+      return;
+    }
+    // Attached with no size: the hooks draw normally until the cloud spreads.
+    const entry = this.sources.get(source) ?? this.attach(source);
+    const hole = this.holeDraw(source, entry, material);
+    shareChunkAttributes(hole.points.geometry, source.geometry);
+    hole.scene.fog = scene.fog;
+    const previous = renderer.getRenderTarget();
+    const compile = (target: THREE.WebGLRenderTarget | null) => {
+      renderer.setRenderTarget(target);
+      // Its own scene, without the main scene's lights, as drawSpread renders it.
+      renderer.compile(hole.scene, camera);
+      renderer.compile(this.compositeScene, this.compositeCamera);
+    };
+    try {
+      if (!renderer.getContext().getContextAttributes()?.antialias) {
+        compile(null);
+      }
+      if (edl && plainTarget(edl.sceneRenderTarget)) {
+        edl.asScene(renderer, () => compile(edl.sceneRenderTarget));
+      }
+    } catch (error) {
+      // Purely an optimisation: the first spread draw compiles them as before.
+      console.warn('Point spread precompile failed:', error);
+    } finally {
+      renderer.setRenderTarget(previous);
+    }
+  }
+
+  /**
    * The dense core of a cloud drawn whole and unindexed; null until it is
    * known, and for any other draw.
    */
@@ -675,7 +722,7 @@ if (all(greaterThanEqual(gl_FragCoord.xy, uSpreadHole.xy)) && all(lessThan(gl_Fr
           );
       };
       clone.customProgramCacheKey = () => `${material.customProgramCacheKey()}|spread-hole`;
-      const points = new THREE.Points(new THREE.BufferGeometry(), clone);
+      const points = new THREE.Points(unsortedGeometry(), clone);
       points.name = 'point-spread-rest';
       points.frustumCulled = false;
       points.matrixAutoUpdate = false;
@@ -708,7 +755,7 @@ if (all(greaterThanEqual(gl_FragCoord.xy, uSpreadHole.xy)) && all(lessThan(gl_Fr
     scene: THREE.Scene
   ): void {
     while (entry.proxies.length < count) {
-      const geometry = new THREE.BufferGeometry();
+      const geometry = unsortedGeometry();
       const proxy = new THREE.Points(geometry, source.material);
       proxy.name = 'point-spread-chunk';
       proxy.frustumCulled = false;
@@ -904,10 +951,10 @@ function releaseSharedGeometry(geometry: THREE.BufferGeometry, ownsIndex = false
  * blending, alpha tests, coverage tricks or a non-default depth test would
  * make the result depend on more than the winning fragment.
  */
-function qualifies(source: THREE.Points, material: THREE.PointsMaterial): boolean {
+function qualifies(source: THREE.Points, material: THREE.PointsMaterial, drawn = true): boolean {
   const colour = source.geometry.getAttribute('color');
   return (
-    material.visible &&
+    (material.visible || !drawn) &&
     !material.transparent &&
     material.opacity === 1 &&
     material.blending === THREE.NormalBlending &&
@@ -996,6 +1043,18 @@ function projectFootprint(
     return null;
   }
   return [x, y];
+}
+
+/**
+ * A geometry for a draw that is alone in its scene. three sorts a scene's
+ * objects by their bounding sphere and computes a missing one from every
+ * position: ~100 ms per proxy on a 7M-point cloud, paid on the first spread
+ * draw. Nothing is sorted against it, so an empty sphere stands in.
+ */
+function unsortedGeometry(): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.boundingSphere = new THREE.Sphere();
+  return geometry;
 }
 
 /** Point `target` at the source's attribute objects (and `index`); no data is copied. */
