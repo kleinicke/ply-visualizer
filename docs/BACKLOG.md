@@ -693,6 +693,14 @@ Remaining ideas, roughly by expected value:
    fits a byte below 255 frames, together ~3 B/pt (~125 MB on OHP_FRONT) without
    losing anything.
 
+   **Done for geometry (Dec 2026):** X3A scans now cross as raw range (`i32`)
+   plus row and pulse width (`u32`), 8 B/pt instead of 16, and the webview
+   multiplies the floats back out (`engine/src/parsers/stonexCompact.ts`). The
+   sines and cosines come from Rust (`stonex_scan_trig`), so positions and
+   intensity are bit-identical (unit test on both archives, and the webview's
+   hashes checked in real VS Code). OHP_FRONT, interleaved A/B under heavy load:
+   summed sends median ~3.6 s to ~2.2 s. The frame id as a byte is still open.
+
 Per the general bar: reliable wins ≥ ~50 ms are worth shipping.
 
 ### Depth-image loading speedups from tiff-visualizer after v1.10.0

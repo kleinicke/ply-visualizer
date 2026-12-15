@@ -2,6 +2,13 @@ import { sendToWebview } from './webviewTransport';
 import { scalarArrayTypes } from '../../engine/src/utils/scalarFields';
 import { compactPointNormals } from '../../engine/src/utils/normals';
 import type { ScalarArray } from '../../engine/src/interfaces';
+import {
+  encodeStonexColumns,
+  planStonexChunks,
+  stonexCompactSource,
+  stonexRowTrig,
+  type StonexCompactSource,
+} from '../../engine/src/parsers/stonexCompact';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 
@@ -306,7 +313,12 @@ export async function sendSpatialDataToWebview(
         scalarBytes;
       // Avoid one enormous structured clone. Smaller packed chunks also let
       // postMessage provide useful backpressure and a precise failure point.
-      if (spatialData.useTypedArrays && packedBytes > 64 * 1024 * 1024) {
+      const compact = compactSourceFor(spatialData);
+      if (compact) {
+        // An X3A scan: its raw ranges are half the bytes (stonexCompact.ts).
+        usedChunking = true;
+        await sendLargeFileInChunksOptimized(webviewPanel, spatialData, messageType, compact);
+      } else if (spatialData.useTypedArrays && packedBytes > 64 * 1024 * 1024) {
         usedChunking = true;
         await sendLargeFileInChunksOptimized(webviewPanel, spatialData, messageType);
       } else {
@@ -479,13 +491,36 @@ export async function sendBinaryData(
   }
 }
 
+/**
+ * The scan's compact source, when it can stand in for everything the scan
+ * would send: float positions and an intensity field, nothing else.
+ */
+function compactSourceFor(spatialData: any): StonexCompactSource | undefined {
+  const source = stonexCompactSource(spatialData);
+  const fields = Object.keys(spatialData.scalarFields || {});
+  return source &&
+    spatialData.useTypedArrays &&
+    spatialData.positionsArray instanceof Float32Array &&
+    !spatialData.colorsArray &&
+    !spatialData.normalsArray &&
+    !spatialData.vertices?.length &&
+    fields.length === 1 &&
+    spatialData.scalarFields.intensity instanceof Float32Array &&
+    spatialData.scalarFields.intensity.length === spatialData.vertexCount
+    ? source
+    : undefined;
+}
+
 export async function sendLargeFileInChunksOptimized(
   webviewPanel: vscode.WebviewPanel,
   spatialData: any,
-  messageType: string
+  messageType: string,
+  compact?: StonexCompactSource
 ): Promise<void> {
   const totalVertices = spatialData.vertexCount;
   const typed = !!spatialData.useTypedArrays && spatialData.positionsArray instanceof Float32Array;
+  // Compact chunks hold whole columns, so their boundaries come from the scan.
+  const compactPlan = compact && typed ? planStonexChunks(compact.counts, 1_000_000) : null;
   // Packed typed arrays are cheap to clone at this size: xyz + one scalar is
   // about 16 MB per million points. The old 250k size made a 42M-point X3A
   // issue ~169 sequential postMessages and repeat the same amount of event-loop
@@ -497,7 +532,7 @@ export async function sendLargeFileInChunksOptimized(
   const normals = spatialData.normals;
   const indices = triangleIndices(spatialData);
 
-  const totalChunks = Math.ceil(totalVertices / CHUNK_SIZE);
+  const totalChunks = compactPlan ? compactPlan.length : Math.ceil(totalVertices / CHUNK_SIZE);
   console.log(
     `🚀 Ultra-fast chunking: ${spatialData.fileName} (${totalVertices} vertices, ${totalChunks} chunks)`
   );
@@ -538,6 +573,7 @@ export async function sendLargeFileInChunksOptimized(
     splatSource: spatialData.splatSource,
     // Container identity (E57/X3A scans) so the webview can total the whole file.
     container: spatialData.container,
+    compactRowTrig: compactPlan ? stonexRowTrig(compact!).slice().buffer : undefined,
   });
   if (!started) {
     throw new Error(`The webview rejected the chunked-transfer header for ${spatialData.fileName}`);
@@ -554,9 +590,44 @@ export async function sendLargeFileInChunksOptimized(
       if (inFlight.length >= MAX_IN_FLIGHT) {
         await inFlight.shift();
       }
-      const startIdx = i * CHUNK_SIZE;
-      const endIdx = Math.min(startIdx + CHUNK_SIZE, totalVertices);
+      const plan = compactPlan?.[i];
+      const startIdx = plan ? plan.pointStart : i * CHUNK_SIZE;
+      const endIdx = plan
+        ? startIdx + plan.pointCount
+        : Math.min(startIdx + CHUNK_SIZE, totalVertices);
       const chunkSize = endIdx - startIdx;
+      // Null if the record disagrees with the decode; that chunk then goes as floats.
+      const packed = plan
+        ? encodeStonexColumns(compact!, plan.columnStart, plan.columnEnd, plan.pointCount)
+        : null;
+      if (packed) {
+        const chunkIndex = i;
+        const sent = sendToWebview(webviewPanel, {
+          type: 'largeFileChunk',
+          transferId,
+          fileName: spatialData.fileName,
+          chunkIndex: i,
+          startIndex: startIdx,
+          vertexCount: chunkSize,
+          totalChunks,
+          compactRanges: packed.ranges.buffer,
+          compactRowPulse: packed.rowPulse.buffer,
+          compactCounts: packed.counts.buffer,
+          compactAzimuthTrig: packed.azimuthTrig.buffer,
+        }).then(delivered => {
+          if (!delivered) {
+            throw new Error(
+              `The webview rejected chunk ${chunkIndex + 1}/${totalChunks} for ${spatialData.fileName}`
+            );
+          }
+          if (chunkIndex === 0) {
+            firstChunkTime = performance.now();
+          }
+        });
+        sent.catch(() => {});
+        inFlight.push(sent);
+        continue;
+      }
 
       // Typed LiDAR clouds never materialize millions of JS vertex objects.
       // Slice their packed arrays directly and retain every scalar field.
