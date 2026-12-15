@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { decodeCad } from './cadDecoder';
 import type { CadMesh, CadNode, CadDecoder, CadFormat } from './cadTypes';
+import { computeVertexNormals } from '../visualization/vertexNormals';
 
 function materialFor(color?: number[]): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
@@ -19,7 +20,7 @@ function createMesh(source: CadMesh): THREE.Mesh {
   if (source.attributes.normal) {
     geometry.setAttribute('normal', new THREE.BufferAttribute(source.attributes.normal.array, 3));
   } else {
-    geometry.computeVertexNormals();
+    computeVertexNormals(geometry);
   }
   const materials = [materialFor(source.color)];
   let cursor = 0;

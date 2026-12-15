@@ -9,6 +9,7 @@ import {
 } from '../formats/meshSpatialData';
 
 import { createOptimizedPointCloud } from './PointCloudRenderer';
+import { computeVertexNormals } from './vertexNormals';
 
 export type FileObject = THREE.Mesh | THREE.Points | THREE.LineSegments;
 export interface FileObjectHost {
@@ -136,7 +137,7 @@ export function buildFileObject(
             const g = own(new THREE.BufferGeometry());
             g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
             g.setIndex(indices);
-            g.computeVertexNormals();
+            computeVertexNormals(g);
             // Lit like every other mesh unless the unlit toggle chose a basic material.
             const m = own(
               material instanceof THREE.MeshLambertMaterial

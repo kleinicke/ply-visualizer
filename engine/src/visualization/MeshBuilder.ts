@@ -5,6 +5,7 @@ import type { FileEntryRegistry } from '../state/fileEntries';
 import * as THREE from 'three';
 import { SpatialData } from '../interfaces';
 import { compactScalarFields } from '../utils/scalarFields';
+import { computeVertexNormals } from './vertexNormals';
 
 export interface MeshBuilderHost {
   convertSrgbToLinear: boolean;
@@ -167,7 +168,7 @@ export function createGeometryFromSpatialData(
     // Ensure normals are available for proper lighting after indices are set.
     // Typed meshes carry their faces in the index, not in `data.faces`.
     if (!geometry.getAttribute('normal') && (data.faces.length > 0 || geometry.getIndex())) {
-      geometry.computeVertexNormals();
+      computeVertexNormals(geometry);
     }
 
     // Bounds the depth worker already computed are used once, then dropped,
