@@ -2022,6 +2022,77 @@ if (Symbol.dispose) RegistrationResult.prototype[Symbol.dispose] = RegistrationR
 exports.RegistrationResult = RegistrationResult;
 
 /**
+ * [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
+ * found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
+ * new or the flat number plus one of the vertex it repeats. No key is hashed;
+ * the mesh is the same, buffer for buffer.
+ */
+class StlFirstsMerge {
+    static __wrap(ptr) {
+        const obj = Object.create(StlFirstsMerge.prototype);
+        obj.__wbg_ptr = ptr;
+        StlFirstsMergeFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        StlFirstsMergeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_stlfirstsmerge_free(ptr, 0);
+    }
+    /**
+     * The next part's welded buffers and its stretch of `firsts`; `colors`
+     * is empty for a part without a coloured facet.
+     * @param {Float32Array | number[]} positions
+     * @param {Float32Array | number[]} normals
+     * @param {Uint8Array | number[]} colors
+     * @param {Uint32Array | number[]} indices
+     * @param {Uint32Array | number[]} firsts
+     */
+    add_part(positions, normals, colors, indices, firsts) {
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArray32ToWasm0(firsts, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.stlfirstsmerge_add_part(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * The welded mesh of the whole file.
+     * @returns {MeshResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.stlfirstsmerge_finish(ptr);
+        return MeshResult.__wrap(ret);
+    }
+}
+if (Symbol.dispose) StlFirstsMerge.prototype[Symbol.dispose] = StlFirstsMerge.prototype.free;
+exports.StlFirstsMerge = StlFirstsMerge;
+
+/**
  * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
  * order, into exactly the mesh [`parse_stl`] makes of the whole file.
  *
@@ -2143,6 +2214,56 @@ class StlStream {
 }
 if (Symbol.dispose) StlStream.prototype[Symbol.dispose] = StlStream.prototype.free;
 exports.StlStream = StlStream;
+
+/**
+ * One hash range of the vertices of a binary STL's welded parts, deduplicated
+ * across the parts: [`StlMerge`]'s re-weld, split by key so that several
+ * threads share it. A part's vertices are already unique within the part, so
+ * a vertex repeats one in an earlier part or none.
+ *
+ * Every range scans the parts' vertices in file order - part by part, each
+ * part in its own order - and keeps only the keys in its range. The flat
+ * numbering of that order is what [`StlFirstsMerge`] reads: a vertex that
+ * repeats an earlier one is answered with the earlier one's flat number, so
+ * its first occurrence, which is the vertex the sequential merge would give
+ * it, is known without a shared table.
+ */
+class StlVertexRange {
+    static __wrap(ptr) {
+        const obj = Object.create(StlVertexRange.prototype);
+        obj.__wbg_ptr = ptr;
+        StlVertexRangeFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        StlVertexRangeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_stlvertexrange_free(ptr, 0);
+    }
+    /**
+     * The next vertices in file order, as xyz triples (any number of whole
+     * vertices at a time). Returns a pair for each of them in this range
+     * that repeats an earlier vertex: its flat number, and the earlier
+     * vertex's flat number plus one.
+     * @param {Float32Array | number[]} positions
+     * @returns {Uint32Array}
+     */
+    scan(positions) {
+        const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.stlvertexrange_scan(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v2;
+    }
+}
+if (Symbol.dispose) StlVertexRange.prototype[Symbol.dispose] = StlVertexRange.prototype.free;
+exports.StlVertexRange = StlVertexRange;
 
 class StonexColourResult {
     static __wrap(ptr) {
@@ -4861,6 +4982,27 @@ exports.select_point_indices = select_point_indices;
 
 /**
  * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+ * holds; its parts have `vertices` vertices between them, `unique` of them
+ * new.
+ * @param {Uint8Array | number[]} head
+ * @param {number} facets
+ * @param {number} vertices
+ * @param {number} unique
+ * @returns {StlFirstsMerge}
+ */
+function stl_firsts_merge(head, facets, vertices, unique) {
+    const val2 = +facets;
+    const val3 = +vertices;
+    const val4 = +unique;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.stl_firsts_merge(ptr0, len0, val2, val3, val4);
+    return StlFirstsMerge.__wrap(ret);
+}
+exports.stl_firsts_merge = stl_firsts_merge;
+
+/**
+ * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
  * holds. `vertices` sizes the buffers: the parts' vertex count between them
  * when all are welded, or 0 to merge parts as they finish, sizing for the
  * whole file from the vertices per facet so far.
@@ -4915,6 +5057,20 @@ function stl_stream(head, total_len) {
     return ret === 0 ? undefined : StlStream.__wrap(ret);
 }
 exports.stl_stream = stl_stream;
+
+/**
+ * Range `bucket` of `buckets` of the vertices of a binary STL's parts, of
+ * which there are `vertices` between them (to size the range's table).
+ * @param {number} bucket
+ * @param {number} buckets
+ * @param {number} vertices
+ * @returns {StlVertexRange}
+ */
+function stl_vertex_range(bucket, buckets, vertices) {
+    const ret = wasm.stl_vertex_range(bucket, buckets, vertices);
+    return StlVertexRange.__wrap(ret);
+}
+exports.stl_vertex_range = stl_vertex_range;
 
 /**
  * Demosaics one X3I frame.
@@ -5100,12 +5256,18 @@ const PointCloudResultFinalization = (typeof FinalizationRegistry === 'undefined
 const RegistrationResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_registrationresult_free(ptr, 1));
+const StlFirstsMergeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_stlfirstsmerge_free(ptr, 1));
 const StlMergeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stlmerge_free(ptr, 1));
 const StlStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stlstream_free(ptr, 1));
+const StlVertexRangeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_stlvertexrange_free(ptr, 1));
 const StonexColourResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stonexcolourresult_free(ptr, 1));

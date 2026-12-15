@@ -30,8 +30,9 @@ import {
 } from '../../engine/src/parsers/pointcloudWasm';
 import {
   countOffRows,
+  findStlRepeats,
   mergeOffParts,
-  mergeStlParts,
+  mergeStlPartsWithFirsts,
   parseOffRange,
   weldStlPart,
   type MeshWasm,
@@ -65,8 +66,10 @@ import {
  * - `text`: a byte range of a text point cloud (parallelTextParse.ts).
  * - `lasPlan`/`las`: the plan and one point range of a LAS/LAZ file, and
  *   `e57Plan`/`e57`: the plan and one scan of an E57 (parallelLidarParse.ts).
- * - `stlPart`/`stlMerge`: one facet range of a binary STL welded on its own,
- *   and the ranges joined into the whole file's mesh (parallelStlParse.ts).
+ * - `stlPart`/`stlRepeats`/`stlMerge`: one facet range of a binary STL welded
+ *   on its own, one hash range of the welded ranges' vertices deduplicated
+ *   across them, and the ranges joined into the whole file's mesh
+ *   (parallelStlParse.ts).
  * - `offCount`/`offRange`/`offMerge`: the rows of a text OFF counted and
  *   parsed in byte ranges, and the ranges joined (parallelOffParse.ts).
  * - `stonexColour`: one group of X3A scans coloured from their photographs,
@@ -478,6 +481,22 @@ export interface StlPartJob {
   bytes: Uint8Array;
   first: number;
   count: number;
+  /** Answer with the positions in shared memory, for the `stlRepeats` jobs to read. */
+  sharePositions?: boolean;
+}
+
+/**
+ * Hash range `bucket` of `buckets` of the welded ranges' vertices: its
+ * repeats written to the shared `firsts` (`findStlRepeats`). Answered with
+ * their count.
+ */
+export interface StlRepeatsJob {
+  kind: 'stlRepeats';
+  /** Every welded range's positions, in file order, in shared memory. */
+  positions: Float32Array[];
+  bucket: number;
+  buckets: number;
+  firsts: Uint32Array;
 }
 
 /** The welded ranges of a binary STL, in file order, to join. */
@@ -487,6 +506,9 @@ export interface StlMergeJob {
   head: Uint8Array;
   facets: number;
   parts: StlPart[];
+  /** Filled by every `stlRepeats` job of the parts, with their repeat count between them. */
+  firsts: Uint32Array;
+  repeats: number;
 }
 
 /** Rows in bytes `[start, end)` of the text OFF in the shared `bytes`. */
@@ -536,6 +558,7 @@ type Job =
   | PlanJob
   | PcdRangeJob
   | StlPartJob
+  | StlRepeatsJob
   | StlMergeJob
   | OffCountJob
   | OffRangeJob
@@ -572,10 +595,32 @@ async function run(
     }
     case 'stlPart': {
       const result = weldStlPart(wasm as unknown as MeshWasm, job.bytes, job.first, job.count);
+      if (job.sharePositions) {
+        const shared = new Float32Array(new SharedArrayBuffer(result.positions.byteLength));
+        shared.set(result.positions);
+        result.positions = shared;
+      }
       return { result, transfer: transferables(result) };
     }
+    case 'stlRepeats': {
+      const repeats = findStlRepeats(
+        wasm as unknown as MeshWasm,
+        job.positions,
+        job.bucket,
+        job.buckets,
+        job.firsts
+      );
+      return { result: repeats, transfer: [] };
+    }
     case 'stlMerge': {
-      const result = mergeStlParts(wasm as unknown as MeshWasm, job.head, job.facets, job.parts);
+      const result = mergeStlPartsWithFirsts(
+        wasm as unknown as MeshWasm,
+        job.head,
+        job.facets,
+        job.parts,
+        job.firsts,
+        job.repeats
+      );
       return { result, transfer: transferables(result) };
     }
     case 'offCount': {

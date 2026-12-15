@@ -476,6 +476,27 @@ export class RegistrationResult {
 }
 
 /**
+ * [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
+ * found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
+ * new or the flat number plus one of the vertex it repeats. No key is hashed;
+ * the mesh is the same, buffer for buffer.
+ */
+export class StlFirstsMerge {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next part's welded buffers and its stretch of `firsts`; `colors`
+     * is empty for a part without a coloured facet.
+     */
+    add_part(positions: Float32Array | number[], normals: Float32Array | number[], colors: Uint8Array | number[], indices: Uint32Array | number[], firsts: Uint32Array | number[]): void;
+    /**
+     * The welded mesh of the whole file.
+     */
+    finish(): MeshResult;
+}
+
+/**
  * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
  * order, into exactly the mesh [`parse_stl`] makes of the whole file.
  *
@@ -525,6 +546,32 @@ export class StlStream {
      * The next bytes of the file after its header.
      */
     push(bytes: Uint8Array | number[]): void;
+}
+
+/**
+ * One hash range of the vertices of a binary STL's welded parts, deduplicated
+ * across the parts: [`StlMerge`]'s re-weld, split by key so that several
+ * threads share it. A part's vertices are already unique within the part, so
+ * a vertex repeats one in an earlier part or none.
+ *
+ * Every range scans the parts' vertices in file order - part by part, each
+ * part in its own order - and keeps only the keys in its range. The flat
+ * numbering of that order is what [`StlFirstsMerge`] reads: a vertex that
+ * repeats an earlier one is answered with the earlier one's flat number, so
+ * its first occurrence, which is the vertex the sequential merge would give
+ * it, is known without a shared table.
+ */
+export class StlVertexRange {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next vertices in file order, as xyz triples (any number of whole
+     * vertices at a time). Returns a pair for each of them in this range
+     * that repeats an earlier vertex: its flat number, and the earlier
+     * vertex's flat number plus one.
+     */
+    scan(positions: Float32Array | number[]): Uint32Array;
 }
 
 export class StonexColourResult {
@@ -1263,6 +1310,13 @@ export function select_point_indices(positions: Float32Array | number[], values:
 
 /**
  * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+ * holds; its parts have `vertices` vertices between them, `unique` of them
+ * new.
+ */
+export function stl_firsts_merge(head: Uint8Array | number[], facets: number, vertices: number, unique: number): StlFirstsMerge;
+
+/**
+ * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
  * holds. `vertices` sizes the buffers: the parts' vertex count between them
  * when all are welded, or 0 to merge parts as they finish, sizing for the
  * whole file from the vertices per facet so far.
@@ -1285,6 +1339,12 @@ export function stl_part_stream(head: Uint8Array | number[], facets: number): St
  * one too short to hold a header.
  */
 export function stl_stream(head: Uint8Array | number[], total_len: number): StlStream | undefined;
+
+/**
+ * Range `bucket` of `buckets` of the vertices of a binary STL's parts, of
+ * which there are `vertices` between them (to size the range's table).
+ */
+export function stl_vertex_range(bucket: number, buckets: number, vertices: number): StlVertexRange;
 
 /**
  * Demosaics one X3I frame.

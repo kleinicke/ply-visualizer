@@ -37,6 +37,25 @@ export interface RawStlMerge {
   free?(): void;
 }
 
+/** `StlVertexRange`: one hash range of the welded parts' vertices. */
+export interface RawStlVertexRange {
+  scan(positions: Float32Array): Uint32Array;
+  free?(): void;
+}
+
+/** `StlFirstsMerge`: welded parts joined with their repeated vertices already found. */
+export interface RawStlFirstsMerge {
+  add_part(
+    positions: Float32Array,
+    normals: Float32Array,
+    colors: Uint8Array,
+    indices: Uint32Array,
+    firsts: Uint32Array
+  ): void;
+  finish(): RawMeshResult;
+  free?(): void;
+}
+
 /** One facet range of a binary STL, welded on its own. */
 export interface StlPart {
   positions: Float32Array;
@@ -181,6 +200,14 @@ export interface MeshWasm {
   /** One facet range of a binary STL split across threads (see `weldStlPart`). */
   stl_part_stream?(head: Uint8Array, facets: number): RawStlStream;
   stl_merge?(head: Uint8Array, facets: number, vertices: number): RawStlMerge;
+  /** The parts' repeated vertices, one hash range at a time (see `findStlRepeats`). */
+  stl_vertex_range?(bucket: number, buckets: number, vertices: number): RawStlVertexRange;
+  stl_firsts_merge?(
+    head: Uint8Array,
+    facets: number,
+    vertices: number,
+    unique: number
+  ): RawStlFirstsMerge;
   parse_off(data: Uint8Array): RawMeshResult;
   /** A text OFF in row ranges (see `parseOffRange`). Absent from older builds. */
   off_text_plan?(head: Uint8Array): number;
@@ -294,8 +321,9 @@ function streamBinaryStl(wasm: MeshWasm, data: Uint8Array): RawMeshResult | null
 
 /**
  * Facets `[first, first + count)` of a binary STL welded on their own, for
- * `mergeStlParts`. `data` is the whole file (only the range and the header
- * are copied into wasm memory, a piece at a time).
+ * `openStlMerge` or `mergeStlPartsWithFirsts`. `data` is the whole file
+ * (only the range and the header are copied into wasm memory, a piece at a
+ * time).
  */
 export function weldStlPart(
   wasm: MeshWasm,
@@ -396,36 +424,14 @@ export function planStlParts(data: Uint8Array, parts: number): StlPartPlan | nul
 }
 
 /**
- * The parts of a binary STL, in file order, joined into exactly the mesh
- * `parse_stl` makes of the whole file (`StlMerge` in mesh.rs says why).
- * `head` is the file's first 80 bytes or more; `facets` the whole file's count.
- * Each part's arrays are let go once copied in (when they own their buffers),
- * so the parts and the merged mesh are not all held at once.
- */
-export function mergeStlParts(
-  wasm: MeshWasm,
-  head: Uint8Array,
-  facets: number,
-  parts: StlPart[]
-): StlMesh {
-  const vertices = parts.reduce((sum, part) => sum + part.positions.length / 3, 0);
-  const merge = openStlMerge(wasm, head, facets, vertices);
-  try {
-    for (const part of parts) {
-      merge.add(part);
-    }
-  } catch (error) {
-    merge.free();
-    throw error;
-  }
-  return merge.finish();
-}
-
-/**
- * `mergeStlParts` a part at a time, for parts handed over as they finish (in
- * file order). `vertices` sizes the merge (the parts' vertex count between
- * them), or 0 when it is not known yet. `add` lets each part's arrays go once
- * copied in (when they own their buffers); `free` gives the merge up.
+ * The parts of a binary STL joined, a part at a time as they finish (in file
+ * order), into exactly the mesh `parse_stl` makes of the whole file
+ * (`StlMerge` in mesh.rs says why). `head` is the file's first 80 bytes or
+ * more; `facets` the whole file's count. `vertices` sizes the merge (the
+ * parts' vertex count between them), or 0 when it is not known yet. `add`
+ * lets each part's arrays go once copied in (when they own their buffers),
+ * so the parts and the merged mesh are not all held at once; `free` gives the
+ * merge up.
  */
 export function openStlMerge(
   wasm: MeshWasm,
@@ -441,21 +447,101 @@ export function openStlMerge(
       } catch (error) {
         throw error instanceof Error ? error : new Error(String(error));
       }
-      for (const array of [part.positions, part.normals, part.colors, part.indices]) {
-        const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
-        if (
-          typeof buffer.transfer === 'function' &&
-          array.byteOffset === 0 &&
-          array.byteLength === buffer.byteLength
-        ) {
-          buffer.transfer(0);
-        }
-      }
+      releaseStlPart(part);
     },
     // `finish` consumes the merge.
     finish: () => stlMeshOf(merge.finish()),
     free: () => merge.free?.(),
   };
+}
+
+/** Vertices handed to one `StlVertexRange.scan` call: a few MB of wasm memory. */
+const SCAN_VERTICES = 262_144;
+
+/**
+ * The parallel half of joining a binary STL's welded parts when all of them
+ * are in (`mergeStlPartsWithFirsts` is the rest): one of `buckets` hash ranges
+ * of the welded parts' vertices (`positions`, in file order), deduplicated
+ * across the parts (`StlVertexRange` in mesh.rs). Each vertex in the range
+ * that repeats an earlier one gets the earlier one's flat number plus one in
+ * `firsts`, which holds every part's vertices in file order and starts all
+ * zero; the ranges write disjoint entries, so all of them can fill one shared
+ * array at once. Returns how many repeats the range found.
+ */
+export function findStlRepeats(
+  wasm: MeshWasm,
+  positions: Float32Array[],
+  bucket: number,
+  buckets: number,
+  firsts: Uint32Array
+): number {
+  const range = wasm.stl_vertex_range!(bucket, buckets, firsts.length);
+  let repeats = 0;
+  try {
+    for (const part of positions) {
+      for (let at = 0; at < part.length; at += SCAN_VERTICES * 3) {
+        const pairs = range.scan(part.subarray(at, Math.min(part.length, at + SCAN_VERTICES * 3)));
+        for (let pair = 0; pair < pairs.length; pair += 2) {
+          firsts[pairs[pair]] = pairs[pair + 1];
+        }
+        repeats += pairs.length / 2;
+      }
+    }
+  } finally {
+    range.free?.();
+  }
+  return repeats;
+}
+
+/**
+ * The parts of a binary STL, in file order, joined into exactly the mesh
+ * `openStlMerge` makes of them, once every hash range has filled `firsts`
+ * (`findStlRepeats`): no vertex is hashed again here. `repeats` is the
+ * ranges' count between them. Each part's arrays are let go once copied in
+ * (when they own their buffers).
+ */
+export function mergeStlPartsWithFirsts(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  facets: number,
+  parts: StlPart[],
+  firsts: Uint32Array,
+  repeats: number
+): StlMesh {
+  const merge = wasm.stl_firsts_merge!(head, facets, firsts.length, firsts.length - repeats);
+  let flat = 0;
+  try {
+    for (const part of parts) {
+      const vertices = part.positions.length / 3;
+      merge.add_part(
+        part.positions,
+        part.normals,
+        part.colors,
+        part.indices,
+        firsts.subarray(flat, flat + vertices)
+      );
+      flat += vertices;
+      releaseStlPart(part);
+    }
+  } catch (error) {
+    merge.free?.();
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  return stlMeshOf(merge.finish());
+}
+
+/** Let a merged part's arrays go now, where they own their (unshared) buffers. */
+function releaseStlPart(part: StlPart): void {
+  for (const array of [part.positions, part.normals, part.colors, part.indices]) {
+    const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+    if (
+      typeof buffer.transfer === 'function' &&
+      array.byteOffset === 0 &&
+      array.byteLength === buffer.byteLength
+    ) {
+      buffer.transfer(0);
+    }
+  }
 }
 
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
