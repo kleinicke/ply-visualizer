@@ -120,7 +120,7 @@ const schemas = {
   largeFileChunk: { chunkIndex: index, startIndex: index },
   largeFileComplete: { fileName: string },
   cancelLargeFile: { fileName: string },
-  // Either the bytes, or the URI the page has been prefetching them from.
+  // The bytes (with the URI to read the file again), or only a URI to fetch.
   depthData: { data: optional(binary), fileUri: optional(string), fileName: string },
   objData: { data: object },
   stlData: { data: object },

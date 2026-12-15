@@ -1,4 +1,6 @@
 import { readViewerMessage, type ViewerMessage, type MessageOf } from './viewerProtocol';
+import { takeInbox } from './viewerInbox';
+import { receiveTransportMessage } from './transportPieces';
 import type { FileEntryRegistry } from '../state/fileEntries';
 import { uiState } from '../state/ui.svelte';
 export type ViewerRoutes = {
@@ -74,11 +76,23 @@ export function listenForViewerMessages(
   routes: ViewerRoutes,
   onError: (message: string) => void
 ): () => void {
-  const listener = (event: MessageEvent<unknown>) => {
-    void dispatchViewerMessage(registry, routes, event.data).catch(error =>
+  const dispatch = (data: unknown) => {
+    // Pieces of a large buffer are assembled here, before routing.
+    const received = receiveTransportMessage(data);
+    if (!received) {
+      return;
+    }
+    void dispatchViewerMessage(registry, routes, received.message).catch(error =>
       onError(error instanceof Error ? error.message : String(error))
     );
   };
+  const listener = (event: MessageEvent<unknown>) => dispatch(event.data);
+  // Messages the host posted while the viewer booted, in order, before any
+  // that arrive from here on (see viewerInbox.ts).
+  const early = takeInbox();
   window.addEventListener('message', listener);
+  for (const data of early) {
+    dispatch(data);
+  }
   return () => window.removeEventListener('message', listener);
 }

@@ -58,7 +58,7 @@ export async function readFileFast(uri: vscode.Uri): Promise<Uint8Array> {
  * from a whole buffer, so a view into a larger one would arrive as the wrong
  * data; it is copied, and an array that owns its buffer is sent as is.
  */
-function ownBuffer(view: ArrayBufferView): ArrayBuffer {
+export function ownBuffer(view: ArrayBufferView): ArrayBuffer {
   const shared =
     typeof SharedArrayBuffer !== 'undefined' && view.buffer instanceof SharedArrayBuffer;
   return view.byteOffset === 0 && view.byteLength === view.buffer.byteLength && !shared
