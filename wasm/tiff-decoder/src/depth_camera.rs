@@ -1429,7 +1429,10 @@ mod tests {
             let expected = &whole.data[(first * width) as usize..((first + rows) * width) as usize];
             assert_eq!(bits(&session.data), bits(expected), "{kind} {unit}");
             let (min, max) = positive_depth_range(expected);
-            let count = expected.iter().filter(|v| v.is_finite() && **v > 0.0).count();
+            let count = expected
+                .iter()
+                .filter(|v| v.is_finite() && **v > 0.0)
+                .count();
             assert_eq!(
                 session.depth_range(),
                 vec![f64::from(min), f64::from(max), count as f64],

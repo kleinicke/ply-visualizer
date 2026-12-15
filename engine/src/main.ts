@@ -1,4 +1,5 @@
 import './utils/absoluteDecoderUrls';
+import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
@@ -2376,7 +2377,7 @@ export class PointCloudVisualizer {
     if (!box.isEmpty()) {
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z);
+      const maxDim = fitExtent(size, center);
       this.screenAnchor?.refreshAutomatic();
       const safeFraction = this.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
       const vFov = this.camera.fov * (Math.PI / 180);
@@ -3196,7 +3197,7 @@ export class PointCloudVisualizer {
 
     const size = fitBox.getSize(new THREE.Vector3());
     const center = fitBox.getCenter(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z, 1e-6);
+    const maxDim = fitExtent(size, center);
 
     // Fit against the unobstructed region selected by ScreenAnchorController,
     // not the full canvas hidden partly beneath the top-right menu.
