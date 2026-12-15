@@ -84,3 +84,21 @@ test('an entirely missing grid row keeps its Y position', async ({ page }) => {
   await page.getByRole('button', { name: 'Import', exact: true }).click();
   expect(await positions(page)).toEqual([0, 1, 1, 1, 1, 2, 2, 1, 3, 3, 1, 4]);
 });
+
+test('a removed import is not kept alive by the import queue', async ({ page }) => {
+  await open(page, 'points.csv', 'X,Y,Z\n1,2,3\n4,5,6');
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await page.evaluate(() => {
+    const host = (window as any).visualizer;
+    (window as any).removedPositions = new WeakRef(host.spatialFiles[0].positionsArray);
+    host.removeFileByIndex(0);
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await expect
+    .poll(async () => {
+      await cdp.send('HeapProfiler.collectGarbage');
+      return page.evaluate(() => (window as any).removedPositions.deref() === undefined);
+    })
+    .toBe(true);
+});

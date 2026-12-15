@@ -105,6 +105,12 @@ body {
   color: var(--vscode-errorForeground);
 }
 
+/* Messages list formats and reasons on their own lines. */
+#error-message {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .error-header {
   display: flex;
   justify-content: space-between;
@@ -908,6 +914,21 @@ button:focus-visible {
 .clickable-text:hover {
   color: var(--vscode-textLink-activeForeground);
   border-bottom-style: solid;
+}
+
+/* The welcome text's "+ Add Point Cloud" is a real button, so it can be
+   reached and pressed from the keyboard, but reads as part of the sentence. */
+.welcome-link-button {
+  background: none;
+  border-width: 0 0 1px;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+}
+
+.welcome-content .welcome-link-button:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
 }
 
 .welcome-content .example-prompt {
