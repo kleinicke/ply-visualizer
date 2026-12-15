@@ -88,15 +88,36 @@ function scheduleIdleClose(): void {
 }
 
 /** `createImageBitmap(blob, options)`, run in a worker when one is available. */
-export async function createImageBitmapOffThread(
+export function createImageBitmapOffThread(
   blob: Blob,
   options?: ImageBitmapOptions
+): Promise<ImageBitmap> {
+  return decodeOffThread({ blob, options }, () => createImageBitmap(blob, options));
+}
+
+/**
+ * The image decoded and, in a worker, already scaled to fit within `maxEdge`
+ * pixels by a canvas `drawImage` - the pixels a page canvas would draw.
+ * Without a worker (or if it fails) the page decodes it at full size: callers
+ * still draw the result to their target size, which is then the scaling step
+ * itself, as before, or a same-size copy.
+ */
+export function createImageBitmapWithinOffThread(
+  blob: Blob,
+  maxEdge: number
+): Promise<ImageBitmap> {
+  return decodeOffThread({ blob, maxEdge }, () => createImageBitmap(blob));
+}
+
+async function decodeOffThread(
+  request: { blob: Blob; options?: ImageBitmapOptions; maxEdge?: number },
+  onPage: () => Promise<ImageBitmap>
 ): Promise<ImageBitmap> {
   worker ??= startWorker();
   const current = await worker;
   if (!current) {
     // Remembered: no worker on this page, so do not try to start one again.
-    return createImageBitmap(blob, options);
+    return onPage();
   }
   if (idleTimer !== null) {
     clearTimeout(idleTimer);
@@ -106,12 +127,12 @@ export async function createImageBitmapOffThread(
   try {
     return await new Promise<ImageBitmap>((resolve, reject) => {
       pending.set(id, { resolve, reject });
-      current.postMessage({ id, blob, options });
+      current.postMessage({ id, ...request });
     });
   } catch (error) {
     // Decoding failed in the worker (or the worker died): give the page's own
     // decoder the final word, so a worker problem never loses an image.
     console.warn('Off-thread image decode failed; decoding on the page:', error);
-    return createImageBitmap(blob, options);
+    return onPage();
   }
 }

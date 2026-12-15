@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { isImageFile, MAX_TEXTURES } from './colmapFiles';
 import { withoutExifOrientation } from '../../depth/readers/tiffWasm';
+import { createImageBitmapWithinOffThread } from '../../utils/imageBitmapDecoder';
 
 /**
  * Photographs for COLMAP camera frames.
@@ -38,6 +39,16 @@ export function matchesImageName(modelName: string, fileName: string): boolean {
   return file === model || file.endsWith(`/${model}`);
 }
 
+/**
+ * The photograph fitted within `MAX_TEXTURE_EDGE`, as a canvas texture.
+ *
+ * The downscale used to be a canvas `drawImage` on the page's main thread for
+ * every photograph, up to eight at a time while the frames filled in. It now
+ * runs in a worker, on an OffscreenCanvas with the same filter, so the canvas
+ * here only receives a same-size, byte-identical copy. (`createImageBitmap`'s
+ * resizeQuality "low" is one level off in about half the bytes in Chromium.)
+ * Without a worker the page decodes at full size and scales here, as before.
+ */
 async function decodeScaled(data: Uint8Array): Promise<THREE.CanvasTexture | null> {
   try {
     const copy = new Uint8Array(data.byteLength);
@@ -45,7 +56,11 @@ async function decodeScaled(data: Uint8Array): Promise<THREE.CanvasTexture | nul
     // As stored, like COLMAP itself, which ignores Exif orientation: the
     // camera's width, height and intrinsics describe the stored pixels.
     const upright = await withoutExifOrientation(copy);
-    const bitmap = await createImageBitmap(new Blob([upright as Uint8Array<ArrayBuffer>]));
+    const bitmap = await createImageBitmapWithinOffThread(
+      new Blob([upright as Uint8Array<ArrayBuffer>]),
+      MAX_TEXTURE_EDGE
+    );
+    // Already this size when the worker scaled it.
     const scale = Math.min(1, MAX_TEXTURE_EDGE / Math.max(bitmap.width, bitmap.height));
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));
