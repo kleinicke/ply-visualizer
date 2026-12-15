@@ -33,6 +33,33 @@ import type { StonexColourScans, StonexDecodeScans } from '../parsers/stonexWasm
 import { gltfSpatialData, objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
 
 /**
+ * A decoded PCD as the viewer's file data, whether its bytes were decoded
+ * (the `pcd` format below) or its file was read by the workers
+ * (`parsePcdFromBlob`).
+ */
+export function pcdSpatialData(
+  parsed: Awaited<ReturnType<typeof parsePcdWasm>>,
+  fileName: string,
+  convertToUnifiedFormat: UnifiedConverter,
+  timingCallback?: (message: string) => void
+) {
+  timingCallback?.(
+    `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
+      `fields: ${parsed.header.fields.join(' ')})`
+  );
+  const unified = convertToUnifiedFormat(withDecoderBounds(toPcdPayload(parsed), parsed), fileName);
+  const notice = pcdCutShortNotice(
+    fileName,
+    parsed.header.width * parsed.header.height,
+    parsed.sourcePointCount ?? parsed.vertexCount
+  );
+  if (notice) {
+    unified.loadNotice = notice;
+  }
+  return unified;
+}
+
+/**
  * A point-cloud payload plus bounds built from the decoder's box, so the
  * geometry builder runs only its radius pass. The browser hosts parse here;
  * the extension host posts the bare payload and the webview takes both passes.
@@ -158,23 +185,10 @@ export function registerBuiltinFormats(
     async parse({ data, fileName, timingCallback }) {
       timingCallback?.('🔍 PCD: parsing in Rust...');
       const parsed = await parsePcdWasm(data);
-      timingCallback?.(
-        `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
-          `fields: ${parsed.header.fields.join(' ')})`
-      );
-      const unified = convertToUnifiedFormat(
-        withDecoderBounds(toPcdPayload(parsed), parsed),
-        fileName
-      );
-      const notice = pcdCutShortNotice(
-        fileName,
-        parsed.header.width * parsed.header.height,
-        parsed.sourcePointCount ?? parsed.vertexCount
-      );
-      if (notice) {
-        unified.loadNotice = notice;
-      }
-      return { data: unified, type: 'pcdData' };
+      return {
+        data: pcdSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
+        type: 'pcdData',
+      };
     },
   });
 

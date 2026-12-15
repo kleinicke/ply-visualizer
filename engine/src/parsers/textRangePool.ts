@@ -29,6 +29,8 @@ import type {
   MeshDecoder,
   ParallelPcdAsciiParser,
   ParallelPcdParser,
+  PcdFileDecoder,
+  PlyFileDecoder,
   ParallelRowParser,
   RowPlan,
   TextTableDecoder,
@@ -369,6 +371,100 @@ export const parseRowSlices: ParallelRowParser = async (
   }
 };
 
+/** Below this many vertices a binary PLY decodes on the page: the pool would cost more. */
+const MIN_PARALLEL_PLY_RECORDS = 2_000_000;
+/** Records per worker job: several jobs per worker, so they finish together. */
+const PLY_RECORDS_PER_JOB = 2_000_000;
+
+/**
+ * A binary PLY's vertex records decoded on the page's workers, each reading
+ * its own record ranges from the user's file (`PlyRangeRequest`), so neither
+ * the page nor any worker holds the file whole. Jobs are taken in turn by
+ * whichever worker is free and copied into `out` as they arrive, their
+ * buffers released at once. Null (small file, no pool, any failure) to decode
+ * on the page.
+ */
+export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, out) => {
+  if (count < MIN_PARALLEL_PLY_RECORDS) {
+    return null;
+  }
+  try {
+    pool ??= startPool();
+    const workers = await pool;
+    if (!workers || workers.length < 2) {
+      return null;
+    }
+    const startedAt = performance.now();
+    const jobs = Math.max(workers.length * 2, Math.ceil(count / PLY_RECORDS_PER_JOB));
+    const perJob = Math.ceil(count / jobs);
+    const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    let nonFinite = false;
+    let next = 0;
+    let failure: Error | null = null;
+    await Promise.all(
+      workers.map(async worker => {
+        while (next * perJob < count && !failure) {
+          const firstRecord = next++ * perJob;
+          const records = Math.min(perJob, count - firstRecord);
+          const reply = await run(worker, {
+            type: 'plyRange',
+            id: nextId++,
+            head: head.slice(),
+            file,
+            firstRecord,
+            records,
+          });
+          const part = reply.ply;
+          if (!reply.ok || !part || part.decoded !== records) {
+            failure ??= new Error(
+              reply.error ??
+                `PLY vertex data is truncated: header declares ${count} vertices, but only ${firstRecord + (part?.decoded ?? 0)} complete records are present`
+            );
+            return;
+          }
+          out.positions.set(part.positions, firstRecord * 3);
+          out.colors?.set(part.colors!, firstRecord * 3);
+          out.normals?.set(part.normals!, firstRecord * 3);
+          out.intensity?.set(part.intensity!, firstRecord);
+          out.scalars.forEach((array, index) => array.set(part.scalars[index], firstRecord));
+          for (const array of [
+            part.positions,
+            part.colors,
+            part.normals,
+            part.intensity,
+            ...part.scalars,
+          ]) {
+            if (array) {
+              release(array);
+            }
+          }
+          for (let axis = 0; axis < 3; axis++) {
+            box[axis] = Math.min(box[axis], part.bbox[axis]);
+            box[axis + 3] = Math.max(box[axis + 3], part.bbox[axis + 3]);
+          }
+          nonFinite ||= part.nonFinite;
+        }
+      })
+    ).finally(releaseWhenIdle);
+    if (failure) {
+      throw failure;
+    }
+    // The workers read these bytes themselves; count them towards the pool's
+    // release as bytes handed over are.
+    bytesSinceStart += file.size;
+    console.log(
+      `⏱️ PERF[ply/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${count.toLocaleString('en-US')} pts · read by the workers)`
+    );
+    return { box, nonFinite };
+  } catch (error) {
+    if (/truncated/.test(String(error))) {
+      throw error;
+    }
+    console.warn('[pointcloud-wasm] parallel PLY decode failed, decoding on the page:', error);
+    return null;
+  }
+};
+
 /** Below this many records, one thread finishes before a pool would help (as the extension host). */
 const MIN_PARALLEL_PCD_ROWS = 1_000_000;
 
@@ -425,6 +521,94 @@ export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
     return null;
   }
 };
+
+/** Records per PCD worker job when the workers read the file themselves. */
+const PCD_ROWS_PER_JOB = 1_000_000;
+
+/**
+ * A `DATA binary` PCD decoded on the page's workers, each reading its own row
+ * ranges from the user's file, so neither the page nor a worker holds the
+ * file whole. Jobs are taken in turn by whichever worker is free; each range
+ * is added to `assembly` as soon as every range before it has been, and its
+ * buffers are released then. False (small file, no pool, any failure) to
+ * read the file whole.
+ */
+export const decodePcdFileOnWorkers: PcdFileDecoder = async (file, head, plan, rows, assembly) => {
+  if (rows < MIN_PARALLEL_PCD_ROWS) {
+    return false;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length < 2) {
+    return false;
+  }
+  const startedAt = performance.now();
+  const jobs = Math.max(workers.length * 2, Math.ceil(rows / PCD_ROWS_PER_JOB));
+  const perJob = Math.ceil(rows / jobs);
+  const waiting = new Map<number, { part: PcdRangePart; count: number }>();
+  let added = 0;
+  let next = 0;
+  let failure: Error | null = null;
+  await Promise.all(
+    workers.map(async worker => {
+      while (next * perJob < rows && !failure) {
+        const index = next++;
+        const firstRow = index * perJob;
+        const count = Math.min(perJob, rows - firstRow);
+        const bodyStart = plan.dataStart + firstRow * plan.stride;
+        const reply = await run(worker, {
+          type: 'pcdRange',
+          id: nextId++,
+          head: head.slice(),
+          file,
+          bodyStart,
+          bodyEnd: bodyStart + count * plan.stride,
+          firstRow,
+        });
+        if (!reply.ok || !reply.part) {
+          failure ??= new Error(reply.error ?? 'PCD range failed');
+          return;
+        }
+        waiting.set(index, { part: reply.part, count });
+        // In row order: dropped rows move every later range's place.
+        for (let ready = waiting.get(added); ready; ready = waiting.get(added)) {
+          waiting.delete(added++);
+          assembly.add(ready.part, ready.count);
+          releaseParts(ready.part);
+        }
+      }
+    })
+  ).finally(releaseWhenIdle);
+  if (failure) {
+    // The caller drops the half-filled assembly and decodes the file's
+    // bytes on the page, which reports a damaged file in its own words.
+    console.warn('[pointcloud-wasm] parallel PCD decode failed, reading the file whole:', failure);
+    return false;
+  }
+  // The workers read these bytes themselves; count them towards the pool's
+  // release as bytes handed over are.
+  bytesSinceStart += file.size;
+  console.log(
+    `⏱️ PERF[pcd/workers] decode ${(performance.now() - startedAt).toFixed(0)}ms  (${jobs} ranges on ${workers.length} workers · ${rows.toLocaleString('en-US')} rows · read by the workers)`
+  );
+  return true;
+};
+
+/** A joined range's arrays, freed now rather than at the next collection. */
+function releaseParts(part: PcdRangePart): void {
+  for (const array of [
+    part.positionsArray,
+    part.colorsArray,
+    part.normalsArray,
+    part.intensityArray,
+    part.sourcePointIndices,
+    ...Object.values(part.scalarFields ?? {}),
+  ]) {
+    if (array) {
+      release(array as Float32Array);
+    }
+  }
+}
 
 /**
  * A whole PCD on one worker, as `parse_pcd` reads it: for the encodings with

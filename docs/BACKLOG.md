@@ -2354,6 +2354,18 @@ second natively on that machine, 25% slower in wasm), so it scales with workers.
 A faster decoder would mean patching that crate to read from a slice instead of
 `io::Read`; not attempted.
 
+Binary PLY and PCD point clouds of 32 MB or more, dropped or picked on the
+website (or delivered by the JetBrains bridge), are no longer read whole by the
+page either (`decodeCloudFile` in `browserFileDragDrop.ts`): the workers read
+their own record ranges from the `File` (`decodePlyFileOnWorkers`,
+`decodePcdFileOnWorkers`) and the page copies each range into the final arrays
+as it arrives. Reading a 600 MB file whole cost about as long as decoding it.
+Time to geometry and peak memory, same machine: PLY 40M 1.63 s to 1.04 s and
+1.96 GB to 1.52 GB, 10M 435 ms to 345 ms; PCD 40M 2.3 s to 1.25 s and 2.3 GB to
+1.5 GB, 10M 576 ms to 512 ms. Arrays hash identically. ASCII files, meshes and
+`binary_compressed` PCD take the old path. The VS Code webview already fetches
+PLY in ranges and is unchanged.
+
 Georeferenced map tiles are a possible follow-up, not part of initial LAS/LAZ
 support. Correct CRS preservation and large-coordinate rendering come first.
 
