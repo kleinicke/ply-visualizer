@@ -100,8 +100,6 @@ export class WebPointCloudEditorProvider
         panel.webview,
         this.context.extensionUri,
         undefined,
-        undefined,
-        undefined,
         true
       );
     } catch (error) {

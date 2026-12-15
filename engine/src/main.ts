@@ -296,10 +296,6 @@ binaryDataHandlers.startPlyPrefetch(
 );
 // The JetBrains host's file: a binary PLY decodes while it downloads.
 claimJetBrainsSource();
-depthConversionPipeline.startDepthPrefetch(
-  (window as any).__DEPTH_PREFETCH__,
-  (window as any).__DEPTH_PREFETCH_SIZE__
-);
 
 /**
  * Modern point cloud visualizer with unified file management and Depth image processing

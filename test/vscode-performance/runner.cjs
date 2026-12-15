@@ -251,6 +251,11 @@ async function run() {
       });
     }
     results.push({ id: input.id, file: input.file, measurements });
+    // PLY_PERF_KEEP_OPEN=1 leaves each viewer open, so every later open is a
+    // second editor beside the first rather than a fresh one.
+    if (process.env.PLY_PERF_KEEP_OPEN === '1') {
+      continue;
+    }
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     // Let the closed editor release its webview (and its GPU memory) before
     // the next open.
