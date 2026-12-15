@@ -12,7 +12,7 @@
  *   node scripts/no-gpu-benchmark.mjs ../path/a.ply    # your own files
  *   ITER=5 ONLY=2m node scripts/no-gpu-benchmark.mjs
  *   RENDERER=default node scripts/no-gpu-benchmark.mjs # whatever the machine has
- *   AUTOMATED=1 node scripts/no-gpu-benchmark.mjs      # complete clouds in every frame
+ *   AUTOMATED=1 node scripts/no-gpu-benchmark.mjs      # keep navigator.webdriver set
  *   node scripts/no-gpu-benchmark.mjs --fixtures       # only generate the corpus, print its folder
  *
  * Per file it reports
@@ -47,17 +47,15 @@ const only = String(process.env.ONLY || '')
   .filter(Boolean);
 // Not under test-results/: Playwright empties that folder on every test run.
 const fixtureDir = process.env.NO_GPU_FIXTURES || path.join(os.tmpdir(), 'viz3d-no-gpu-fixtures');
-const resultFile =
-  process.env.RESULT || path.resolve(HERE, '..', 'no-gpu-benchmark-result.json');
+const resultFile = process.env.RESULT || path.resolve(HERE, '..', 'no-gpu-benchmark-result.json');
 const ORBIT_FRAMES = Number(process.env.FRAMES || 40);
 const ORBIT_BUDGET_MS = Number(process.env.ORBIT_BUDGET_MS || 8000);
 
 // `--disable-gpu` is what a machine without a usable graphics card ends up
 // with: software compositing, and WebGL through SwiftShader.
 const SOFTWARE_ARGS = ['--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
-// The viewer thins clouds while the camera moves on a software rasterizer, but
-// not for automated browsers (specs read the canvas right after a camera move).
-// Hide the automation flag to measure what a person gets; AUTOMATED=1 keeps it.
+// Hide the automation flag, so the page behaves as it does for a person;
+// AUTOMATED=1 keeps it.
 const PERSON_ARGS =
   process.env.AUTOMATED === '1' ? [] : ['--disable-blink-features=AutomationControlled'];
 

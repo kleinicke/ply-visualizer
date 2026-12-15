@@ -308,11 +308,8 @@ Read these numbers differently from GPU ones:
   script wait for the pixels with a one-pixel `readPixels`.
 - Frame time follows the vertex count, about 150 ns per point on four cores.
   Half the render resolution bought only 15 to 30 percent.
-- Because of that, the viewer thins point clouds while the camera moves on a
-  software rasterizer (`visualization/motionDetail.ts`): 2M points turned at 52
-  ms a frame instead of 308 ms, 8M at 65 ms instead of 1115 ms. Automated
-  browsers are exempt, so `bench:no-gpu` hides the automation flag to measure
-  what a person gets; `AUTOMATED=1` measures complete frames. Meshes are not
-  thinned and stay vertex-bound (2M triangles: about 135 ms a frame).
+- Speedups must still draw every point, in every frame: thinning a cloud while
+  the camera moves was tried (2M points: 308 to 52 ms a frame) and removed,
+  because the cloud visibly changes while it turns.
 - Software rendering uses every core, and in VS Code it also composites the
   whole workbench. Check `uptime` and run one benchmark at a time.
