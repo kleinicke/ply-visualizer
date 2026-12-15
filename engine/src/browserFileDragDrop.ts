@@ -452,7 +452,17 @@ export async function handleDropEvent(
 
   let files = Array.from(event.dataTransfer?.files || []);
   if (!isVSCode) {
+    const dropped = files.length;
     files = await expandDroppedFolders(event.dataTransfer, files);
+    if (dropped > 0 && files.length === 0) {
+      // Only folders were dropped and none held anything that opens here.
+      // Depth images are left out of folder drops: each needs its own camera.
+      host.showError(
+        'The dropped folder holds no point clouds, meshes or scene models. Depth images open when dropped as files.',
+        'notice'
+      );
+      return;
+    }
   }
   if (files.length > 0) {
     await handleDroppedFiles(host, files);
