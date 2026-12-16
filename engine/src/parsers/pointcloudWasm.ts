@@ -289,7 +289,7 @@ export interface RowPlan {
   start: number;
   /** Declared point count (PLY, PCD); 0 when the format has none. */
   expected: number;
-  /** Drop rows with a non-finite position (PLY), counting them as read. */
+  /** Drop rows with a non-finite position, counting them as read. */
   skipNonFinite?: boolean;
 }
 
@@ -661,12 +661,7 @@ function parseRowsInChunks(
   if (!planJson) {
     return null;
   }
-  const plan = JSON.parse(planJson) as {
-    layout: number[];
-    color: number;
-    start: number;
-    expected: number;
-  };
+  const plan = JSON.parse(planJson) as RowPlan;
   if (plan.start !== 0 || plan.expected !== 0) {
     return null;
   }
@@ -681,7 +676,8 @@ function parseRowsInChunks(
   const stream = wasm.row_stream(
     Uint8Array.from(plan.layout),
     plan.color,
-    Math.min(rowsHint, 2 ** 32 - 1)
+    Math.min(rowsHint, 2 ** 32 - 1),
+    plan.skipNonFinite
   );
   let raw: RawResult;
   try {
