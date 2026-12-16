@@ -814,6 +814,24 @@ level is the worker and its projection pool, not yet broken down. Detaching the
 file's bytes in the worker after the decode was measured and changed nothing
 (PFM 1315-1344 MB either way), so it was not kept.
 
+Broken down for the deflate TIFF (8 bands, ~1300 MB plateau, 730-750 after
+parking): **the projection pool holds ~335 MB**, the depth worker ~230 MB. Each
+band worker's wasm memory is 25 MB (its 16.6 MB of kept rows plus one row run's
+output), 200 MB for eight; the rest of the pool is eight worker heaps. The depth
+worker's wasm is 2 MB; its share is its heap (the received file's bytes until it
+ends, ~110 MB, and the worker itself). The decoded image it caches moves to the
+page on parking, so it counts on both sides. Releasing the pool right after each
+projection (`IDLE_RELEASE_MS = 0`) lowered the plateau to ~965 MB with identical
+output, but a depth change made within the 15 s then starts eight workers and
+sends the rows again: range+split 150-230 ms instead of 0, reapply 1025-1580 ms
+against 510-1370 warm (load 9-13, so only the phase counts are firm). That
+trade-off was not shipped; a short idle (1-2 s, enough to keep slider drags
+warm) is the candidate if the held memory matters more than a reapply a few
+seconds after the open. Detaching each position band on the page after its GPU
+upload changed nothing measurable. Not yet explained: after a warm reapply the
+webview sits at ~1880 MB (old and new cloud?) until parking, and ~1145 MB
+afterwards, 400 MB above the open.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —
