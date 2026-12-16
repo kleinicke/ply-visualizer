@@ -89,6 +89,8 @@ use formats::netpbm::decode_ppm_impl;
 use formats::npy::{decode_npy_display_impl, decode_npy_impl};
 #[cfg(feature = "pfm")]
 use formats::pfm::decode_pfm_impl;
+#[cfg(feature = "pfm")]
+pub use formats::pfm::{parse_pfm_header, PfmHeader};
 #[cfg(feature = "png")]
 use formats::png::decode_png16_impl;
 #[cfg(feature = "sdt")]

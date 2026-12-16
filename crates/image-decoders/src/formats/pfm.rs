@@ -125,11 +125,20 @@ fn read_f32(bytes: &[u8], byte_offset: usize, little_endian: bool) -> Result<f32
     })
 }
 
-pub(crate) fn decode_pfm_impl(
-    data: &[u8],
-    top_down: bool,
-    compute_stats: bool,
-) -> Result<DecodedArray, DecodeError> {
+/// A PFM header: the raster's shape, byte order and where its samples start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PfmHeader {
+    pub width: usize,
+    pub height: usize,
+    /// 3 for `PF`, 1 for `Pf`.
+    pub channels: usize,
+    pub little_endian: bool,
+    /// Byte offset of the first sample (the bottom row's first value).
+    pub data_offset: usize,
+}
+
+/// Parse the header the way [`decode_pfm_impl`] does, without reading samples.
+pub fn parse_pfm_header(data: &[u8]) -> Result<PfmHeader, DecodeError> {
     let mut offset = 0usize;
 
     let mut magic = read_line(data, &mut offset);
@@ -200,6 +209,28 @@ pub(crate) fn decode_pfm_impl(
     let little_endian = scale < 0.0;
 
     let channels: usize = if magic == "PF" { 3 } else { 1 };
+    Ok(PfmHeader {
+        width,
+        height,
+        channels,
+        little_endian,
+        data_offset: offset,
+    })
+}
+
+pub(crate) fn decode_pfm_impl(
+    data: &[u8],
+    top_down: bool,
+    compute_stats: bool,
+) -> Result<DecodedArray, DecodeError> {
+    let PfmHeader {
+        width,
+        height,
+        channels,
+        little_endian,
+        data_offset: offset,
+    } = parse_pfm_header(data)?;
+    let invalid_dimensions = || DecodeError::new("Invalid PFM dimensions");
     let values_per_row = width.checked_mul(channels).ok_or_else(invalid_dimensions)?;
     let samples = values_per_row
         .checked_mul(height)

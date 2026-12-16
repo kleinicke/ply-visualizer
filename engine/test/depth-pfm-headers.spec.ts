@@ -76,3 +76,45 @@ test('a PFM claiming an impossible size fails without breaking the next file', a
   await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 15000 });
   expect(await distances(page, 0)).toEqual([1, 2, 3, 4]);
 });
+
+test('a large big-endian PFM decodes in row runs to the same pixels', async ({ page }) => {
+  await openViewer(page);
+  // 17 MB: past the size where the decoder works run by run. Each pixel's
+  // depth names its row (top-down) and column, so a run placed or flipped
+  // wrongly moves a value.
+  const width = 2048;
+  const height = 2100;
+  const depthAt = (row: number, col: number) => Math.fround(1 + row * 0.001 + (col % 7) * 0.1);
+  await page.evaluate(
+    ({ width, height }) => {
+      const header = new TextEncoder().encode(`Pf\n# big-endian\n${width} ${height}\n1.0\n`);
+      const bytes = new Uint8Array(header.length + width * height * 4);
+      bytes.set(header);
+      const view = new DataView(bytes.buffer, header.length);
+      for (let stored = 0; stored < height; stored++) {
+        const row = height - 1 - stored; // stored bottom row first
+        for (let col = 0; col < width; col++) {
+          view.setFloat32((stored * width + col) * 4, 1 + row * 0.001 + (col % 7) * 0.1, false);
+        }
+      }
+      window.postMessage({ type: 'depthData', data: bytes.buffer, fileName: 'large.pfm' }, '*');
+    },
+    { width, height }
+  );
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 30000 });
+  const pixels = [0, width - 1, 700 * width + 3, 1499 * width + 2047, width * height - 1];
+  const measured = await page.evaluate(pixels => {
+    const positions: Float32Array = (window as any).visualizer.spatialFiles[0].positionsArray;
+    return {
+      count: positions.length / 3,
+      distances: pixels.map(i =>
+        Math.hypot(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2])
+      ),
+    };
+  }, pixels);
+  expect(measured.count).toBe(width * height);
+  pixels.forEach((pixel, index) => {
+    const expected = depthAt(Math.floor(pixel / width), pixel % width);
+    expect(measured.distances[index]).toBeCloseTo(expected, 4);
+  });
+});

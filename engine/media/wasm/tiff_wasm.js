@@ -790,6 +790,99 @@ let wasm_bindgen = (function(exports) {
     exports.NormalizeDepthResult = NormalizeDepthResult;
 
     /**
+     * A PFM header, for decoding the samples in row runs (`decode_pfm_rows`):
+     * decoding the whole file at once leaves this module's memory, which never
+     * shrinks, at the file plus its raster for as long as the worker lives.
+     */
+    class PfmLayout {
+        static __wrap(ptr) {
+            const obj = Object.create(PfmLayout.prototype);
+            obj.__wbg_ptr = ptr;
+            PfmLayoutFinalization.register(obj, obj.__wbg_ptr, obj);
+            return obj;
+        }
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            PfmLayoutFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_pfmlayout_free(ptr, 0);
+        }
+        /**
+         * @returns {number}
+         */
+        get channels() {
+            const ret = wasm.__wbg_get_pfmlayout_channels(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * Byte offset of the first sample.
+         * @returns {number}
+         */
+        get data_offset() {
+            const ret = wasm.__wbg_get_pfmlayout_data_offset(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @returns {number}
+         */
+        get height() {
+            const ret = wasm.__wbg_get_pfmlayout_height(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @returns {boolean}
+         */
+        get little_endian() {
+            const ret = wasm.__wbg_get_pfmlayout_little_endian(this.__wbg_ptr);
+            return ret !== 0;
+        }
+        /**
+         * @returns {number}
+         */
+        get width() {
+            const ret = wasm.__wbg_get_pfmlayout_width(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @param {number} arg0
+         */
+        set channels(arg0) {
+            wasm.__wbg_set_pfmlayout_channels(this.__wbg_ptr, arg0);
+        }
+        /**
+         * Byte offset of the first sample.
+         * @param {number} arg0
+         */
+        set data_offset(arg0) {
+            wasm.__wbg_set_pfmlayout_data_offset(this.__wbg_ptr, arg0);
+        }
+        /**
+         * @param {number} arg0
+         */
+        set height(arg0) {
+            wasm.__wbg_set_pfmlayout_height(this.__wbg_ptr, arg0);
+        }
+        /**
+         * @param {boolean} arg0
+         */
+        set little_endian(arg0) {
+            wasm.__wbg_set_pfmlayout_little_endian(this.__wbg_ptr, arg0);
+        }
+        /**
+         * @param {number} arg0
+         */
+        set width(arg0) {
+            wasm.__wbg_set_pfmlayout_width(this.__wbg_ptr, arg0);
+        }
+    }
+    if (Symbol.dispose) PfmLayout.prototype[Symbol.dispose] = PfmLayout.prototype.free;
+    exports.PfmLayout = PfmLayout;
+
+    /**
      * A 1/2/4-bit PNG with its stored values: greyscale keeps the sample itself
      * (0..=15 for 4 bits, not a 0..=255 rescale), a palette expands to its 8-bit
      * RGB(A) entries, and tRNS becomes an alpha channel at the same scale.
@@ -1656,6 +1749,33 @@ let wasm_bindgen = (function(exports) {
     exports.decode_netpbm_rgba = decode_netpbm_rgba;
 
     /**
+     * Consecutive PFM rows as stored (bottom row first) to samples in top-down
+     * order: the last of `rows` comes first. The same values `decode_depth_pfm`
+     * puts at those rows.
+     *
+     * # Errors
+     * When `rows` is not a whole number of rows.
+     * @param {Uint8Array | number[]} rows
+     * @param {number} values_per_row
+     * @param {boolean} little_endian
+     * @returns {Float32Array}
+     */
+    function decode_pfm_rows(rows, values_per_row, little_endian) {
+        const val2 = +values_per_row;
+        const val3 = +little_endian;
+        const ptr0 = passArray8ToWasm0(rows, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_pfm_rows(ptr0, len0, val2, val3);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v4;
+    }
+    exports.decode_pfm_rows = decode_pfm_rows;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {PngResult}
      */
@@ -1955,6 +2075,27 @@ let wasm_bindgen = (function(exports) {
         return NormalizeDepthResult.__wrap(ret[0]);
     }
     exports.normalize_depth_fast = normalize_depth_fast;
+
+    /**
+     * Parse a PFM header exactly as `decode_depth_pfm` does. `header` may be a
+     * prefix of the file: the header was wholly inside it if `data_offset` is
+     * less than its length.
+     *
+     * # Errors
+     * The header's own errors, as `decode_depth_pfm` reports them.
+     * @param {Uint8Array | number[]} header
+     * @returns {PfmLayout}
+     */
+    function pfm_layout(header) {
+        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.pfm_layout(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return PfmLayout.__wrap(ret[0]);
+    }
+    exports.pfm_layout = pfm_layout;
 
     /**
      * One horizontal band of an image, projected with the *whole* image's depth
@@ -2309,6 +2450,9 @@ let wasm_bindgen = (function(exports) {
     const NormalizeDepthResultFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_normalizedepthresult_free(ptr, 1));
+    const PfmLayoutFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_pfmlayout_free(ptr, 1));
     const PngLowResultFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_pnglowresult_free(ptr, 1));
