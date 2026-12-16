@@ -156,6 +156,32 @@ export class DepthWorkerClient {
     colorImageData?: ImageData,
     signal?: AbortSignal
   ): Promise<DepthConversionResult> {
+    return this.enqueue(signal, combined =>
+      this.process(depthData, fileName, cameraParams, colorImageData, combined)
+    );
+  }
+
+  /**
+   * Project an image decoded elsewhere on the same worker and bands as a file
+   * opened in the editor, keeping each point's source pixel (`pixelCoords`).
+   * The agent tools decode, filter and keep the raster themselves; their image
+   * is copied to the worker, used once and not cached there.
+   */
+  async projectDecodedDepth(
+    decoded: DecodedDepthImage,
+    fileName: string,
+    cameraParams: CameraParams,
+    signal?: AbortSignal
+  ): Promise<DepthConversionResult> {
+    return this.enqueue(signal, combined =>
+      this.process(null, fileName, cameraParams, undefined, combined, decoded)
+    );
+  }
+
+  private enqueue(
+    signal: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<DepthConversionResult>
+  ): Promise<DepthConversionResult> {
     const combined = AbortSignal.any([this.lifetime.signal, ...(signal ? [signal] : [])]);
     combined.throwIfAborted();
     this.active++;
@@ -164,7 +190,7 @@ export class DepthWorkerClient {
     // without terminating another file's conversion. Queued jobs copy no bytes.
     const job = this.tail.then(async () => {
       combined.throwIfAborted();
-      return this.process(depthData, fileName, cameraParams, colorImageData, combined);
+      return run(combined);
     });
     // Settled with nothing: a tail resolved with the result pinned the last
     // conversion's arrays, even after its file was removed.
@@ -244,16 +270,18 @@ export class DepthWorkerClient {
   }
 
   private async process(
-    depthData: ArrayBuffer | DepthBytes,
+    depthData: ArrayBuffer | DepthBytes | null,
     fileName: string,
     cameraParams: CameraParams,
     colorImageData: ImageData | undefined,
-    signal: AbortSignal
+    signal: AbortSignal,
+    /** Set instead of `depthData`: project this image once, keeping source pixels. */
+    given?: DecodedDepthImage
   ): Promise<DepthConversionResult> {
     await this.parking;
     // NumPy files are read with the point-cloud crate, which a blob worker
     // cannot fetch for itself either (see registration/wasmLoader.browser.ts).
-    const needsPointcloudWasm = /\.np[yz]$/i.test(fileName);
+    const needsPointcloudWasm = !given && /\.np[yz]$/i.test(fileName);
     const pointcloudModule = needsPointcloudWasm
       ? (
           globalThis as { __plyPointcloudWasmModule?: () => Promise<WebAssembly.Module | null> }
@@ -268,15 +296,32 @@ export class DepthWorkerClient {
     // A worker that failed while it was starting (its script did not load or
     // did not parse) is dead: a request posted to it would never be answered.
     if (!worker || this.brokenWorkers.has(worker)) {
-      return this.processOnMainThread(depthData, fileName, cameraParams, colorImageData, signal);
+      return given
+        ? this.projectOnMainThread(given, fileName, cameraParams, signal)
+        : this.processOnMainThread(depthData!, fileName, cameraParams, colorImageData, signal);
     }
 
     const id = this.nextRequestId++;
+    if (given) {
+      return this.post(worker, id, `given:${id}`, signal, {
+        message: {
+          decoded: given,
+          transient: true,
+          pixelCoords: true,
+          fileName,
+          cameraParams: { ...cameraParams },
+          tiffWasm,
+        },
+        transfers: [],
+        fallback: () => this.projectOnMainThread(given, fileName, cameraParams, signal),
+      });
+    }
+    const source = depthData!;
     const configKey = decodeConfigKey(fileName, cameraParams);
-    let sourceId = this.sourceIds.get(depthData);
+    let sourceId = this.sourceIds.get(source);
     if (sourceId === undefined) {
       sourceId = this.nextSourceId++;
-      this.sourceIds.set(depthData, sourceId);
+      this.sourceIds.set(source, sourceId);
     }
     const cacheKey = `${sourceId}:${configKey}`;
     // An image the worker parked goes back instead of the source: no decode.
@@ -294,11 +339,43 @@ export class DepthWorkerClient {
     // to transfer. Either way, nothing is read when the worker has the image.
     const copiedDepthData = !shouldSendDepthData
       ? undefined
-      : depthData instanceof ArrayBuffer
-        ? depthData.slice(0)
-        : await depthData.load();
+      : source instanceof ArrayBuffer
+        ? source.slice(0)
+        : await source.load();
     signal.throwIfAborted();
 
+    return this.post(worker, id, cacheKey, signal, {
+      message: {
+        depthData: copiedDepthData,
+        decoded: parkedImage,
+        fileName,
+        cameraParams: { ...cameraParams },
+        colorImageData,
+        pointcloudWasmModule: pointcloudWasm ?? undefined,
+        tiffWasm,
+      },
+      transfers: [
+        ...(copiedDepthData ? [copiedDepthData] : []),
+        ...(transferParked ? [parkedImage.image.data.buffer] : []),
+      ],
+      fallback: () =>
+        this.processOnMainThread(source, fileName, cameraParams, colorImageData, signal),
+    });
+  }
+
+  /** One request to the worker; `fallback` runs on this thread if the worker fails. */
+  private post(
+    worker: Worker,
+    id: number,
+    cacheKey: string,
+    signal: AbortSignal,
+    request: {
+      message: Record<string, unknown> & { tiffWasm: WebAssembly.Module | null };
+      transfers: Transferable[];
+      fallback: () => Promise<DepthConversionResult>;
+    }
+  ): Promise<DepthConversionResult> {
+    const { tiffWasm, ...message } = request.message;
     let onAbort: () => void;
     return new Promise<DepthConversionResult>((resolve, reject) => {
       onAbort = () => {
@@ -311,7 +388,9 @@ export class DepthWorkerClient {
       const sink = this.positionSink;
       this.pending.set(id, {
         resolve: result => {
-          this.primedCacheKeys.add(cacheKey);
+          if (!message.transient) {
+            this.primedCacheKeys.add(cacheKey);
+          }
           sink?.finish(id, result.vertices);
           if (result.robustExtents !== undefined) {
             rememberRobustExtents(result.vertices, result.robustExtents);
@@ -328,21 +407,13 @@ export class DepthWorkerClient {
           {
             id,
             cacheKey,
-            depthData: copiedDepthData,
-            decoded: parkedImage,
-            fileName,
-            cameraParams: { ...cameraParams },
-            colorImageData,
+            ...message,
             tiffWasmGlueUrl: (globalThis as any).__TIFF_WASM_GLUE_URL__,
             tiffWasmUrl: (globalThis as any).__TIFF_WASM_URL__,
             tiffWasmModule: tiffWasm ?? undefined,
-            pointcloudWasmModule: pointcloudWasm ?? undefined,
             streamPositions: !!this.positionSink,
           },
-          [
-            ...(copiedDepthData ? [copiedDepthData] : []),
-            ...(transferParked ? [parkedImage.image.data.buffer] : []),
-          ]
+          request.transfers
         );
       } catch (error) {
         this.pending.delete(id);
@@ -355,7 +426,7 @@ export class DepthWorkerClient {
         signal.throwIfAborted();
         this.resetWorker();
         console.warn('[DepthWorker] failed, using main-thread fallback:', error);
-        return this.processOnMainThread(depthData, fileName, cameraParams, colorImageData, signal);
+        return request.fallback();
       });
   }
 
@@ -414,6 +485,25 @@ export class DepthWorkerClient {
       console.warn('[DepthWorker] unavailable, using main-thread processing:', error);
       return null;
     }
+  }
+
+  private async projectOnMainThread(
+    decoded: DecodedDepthImage,
+    fileName: string,
+    cameraParams: CameraParams,
+    signal: AbortSignal
+  ): Promise<DepthConversionResult> {
+    if (!(await initTiffWasm())) {
+      throw new Error(`${cameraParams.cameraModel} requires the Rust/WASM camera-model kernel`);
+    }
+    signal.throwIfAborted();
+    return this.fallbackConverter.projectDecodedDepthImage(
+      decoded,
+      fileName,
+      { ...cameraParams },
+      signal,
+      { pixelCoords: true }
+    );
   }
 
   private async processOnMainThread(

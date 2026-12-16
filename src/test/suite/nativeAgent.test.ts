@@ -25,8 +25,11 @@ suite('Native VS Code agent tools — real webview', function () {
     ) as vscode.LanguageModelTextPart;
     const data = JSON.parse(text.value);
     assert.ok(data.ok, JSON.stringify(data));
-    if (name === 'close_3d_scene') {scenes.delete(input.scene_id);}
-    else if (data.scene_id) {scenes.add(data.scene_id);}
+    if (name === 'close_3d_scene') {
+      scenes.delete(input.scene_id);
+    } else if (data.scene_id) {
+      scenes.add(data.scene_id);
+    }
     return { data, content: result.content };
   }
   suiteSetup(async () => {
@@ -252,6 +255,46 @@ suite('Native VS Code agent tools — real webview', function () {
       assert.ok(png && png.data.length > 100);
       await fs.writeFile('/tmp/viz3d-native-preview.png', png.data);
     } finally {
+      await fs.rm(file, { force: true });
+    }
+  });
+  test('a depth image above the transport piece size opens as binary through the bands', async () => {
+    // 2600 x 2600 float32 is 27 MB: posted in pieces (24 MiB and up) and
+    // projected in bands (a million pixels and up). Its bytes used to cross as
+    // base64 text, which ran the page out of array length at 8K (133 MB).
+    const width = 2600,
+      height = 2600;
+    let header = `{'descr': '<f4', 'fortran_order': False, 'shape': (${height}, ${width}), }`;
+    header = header.padEnd(Math.ceil((header.length + 11) / 64) * 64 - 11, ' ') + '\n';
+    const preamble = Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, 0, 0]);
+    preamble.writeUInt16LE(header.length, 8);
+    const samples = new Float32Array(width * height);
+    let valid = 0;
+    for (let i = 0; i < samples.length; i++) {
+      samples[i] = i % 7 === 0 ? 0 : 1 + (i % width) / width;
+      valid += samples[i] > 0 ? 1 : 0;
+    }
+    const file = path.join(fixtureRoot, `.native-depth-${Date.now()}.npy`);
+    await fs.writeFile(
+      file,
+      Buffer.concat([preamble, Buffer.from(header, 'latin1'), Buffer.from(samples.buffer)])
+    );
+    let sceneId: string | undefined;
+    try {
+      const result = (
+        await call('open_depth_image', {
+          path: file,
+          calibration: { width, height, fx: 2000, fy: 2000, cx: 1300, cy: 1300, kind: 'z' },
+        })
+      ).data;
+      sceneId = result.scene_id;
+      const cloud = result.objects.at(-1);
+      assert.strictEqual(cloud.vertices, valid);
+      assert.ok(cloud.scalar_fields.includes('raw_depth_value'));
+    } finally {
+      if (sceneId) {
+        await call('close_3d_scene', { scene_id: sceneId });
+      }
       await fs.rm(file, { force: true });
     }
   });

@@ -185,7 +185,7 @@ import { acceptVolumeResponse, setVolumeError, updateVolumeProgress } from './st
 import { flushSync } from 'svelte';
 import { formatFileSize } from './utils/format';
 import { ColorProcessor } from './colorProcessor';
-import { DepthConverter } from './depth/DepthConverter';
+import { DepthConverter, type DecodedDepthImage } from './depth/DepthConverter';
 import { DepthWorkerClient } from './depth/DepthWorkerClient';
 import { alignSourceOrigin } from './utils/sourceOrigin';
 import { SectionPlaneManager } from './visualization/sectionPlanes';
@@ -4101,6 +4101,15 @@ export class PointCloudVisualizer {
         ? this.webglRenderer?.getContext()
         : null
     );
+  }
+
+  /** An already decoded depth image through the editor's worker and bands (agent tools). */
+  projectDecodedDepth(
+    decoded: DecodedDepthImage,
+    fileName: string,
+    cameraParams: CameraParams
+  ): Promise<DepthConversionResult> {
+    return this.depthWorkerClient.projectDecodedDepth(decoded, fileName, cameraParams);
   }
 
   prepareDepthConversion(fileName: string): void {
