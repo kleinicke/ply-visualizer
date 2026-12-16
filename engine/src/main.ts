@@ -1629,7 +1629,14 @@ export class PointCloudVisualizer {
       const done = selection.preparePointPicking(() =>
         deadline ? deadline.timeRemaining() > 4 : budget-- > 0
       );
-      if (!done) {
+      if (done instanceof Promise) {
+        // The next slice waits until the GPU has copied this one.
+        this.pointPickingPreparationPending = true;
+        void done.then(() => {
+          this.pointPickingPreparationPending = false;
+          this.preparePointPickingWhenIdle();
+        });
+      } else if (!done) {
         this.preparePointPickingWhenIdle();
       }
     };

@@ -54,6 +54,7 @@ export class WebGPUPointPicker {
   // step, so one step cannot overrun an idle period by much and delay a frame.
   private readonly prepareSlicePoints: number;
   private disposed = false;
+  private sliceInFlight: Promise<void> | null = null;
 
   private constructor(
     private readonly device: GPUDeviceLike,
@@ -354,13 +355,28 @@ export class WebGPUPointPicker {
    * uploaded and writes only the rest.
    */
   preparePositionSlice(attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): void {
-    if (this.hasPositionBuffers(attribute)) {
+    if (this.sliceInFlight || this.hasPositionBuffers(attribute)) {
       return;
     }
     const cached = this.uploadPositions(attribute, this.prepareSlicePoints);
     if (this.hasPositionBuffers(attribute)) {
       this.warmUp(cached);
     }
+    const done = () => {
+      this.sliceInFlight = null;
+    };
+    this.sliceInFlight = this.device.queue.onSubmittedWorkDone().then(done, done);
+  }
+
+  /**
+   * The slice being copied, if any. Each writeBuffer stages its bytes in
+   * shared memory that the renderer keeps for reuse once the copy is done;
+   * slices written back to back each claim a new block (84 MB held for good
+   * for a 7M-point cloud), so preparation writes the next slice only after
+   * the GPU has taken the previous one, and one block is reused throughout.
+   */
+  get pendingSlice(): Promise<void> | null {
+    return this.sliceInFlight;
   }
 
   /**

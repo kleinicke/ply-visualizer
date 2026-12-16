@@ -160,9 +160,10 @@ export class SelectionManager {
   /**
    * Upload the visible clouds' positions for WebGPU picking one slice at a
    * time while `hasTime()` allows, so the first pick on a cloud does not pay
-   * for it. Returns true when nothing is left to upload.
+   * for it. Returns true when nothing is left to upload, otherwise the slice
+   * still being copied to wait for, or false when idle time ran out.
    */
-  preparePointPicking(hasTime: () => boolean): boolean {
+  preparePointPicking(hasTime: () => boolean): true | false | Promise<void> {
     const picker = this.webgpuPicker;
     if (!picker || this.pointPickingImplementation !== 'webgpu') {
       return true;
@@ -173,6 +174,10 @@ export class SelectionManager {
         continue;
       }
       while (!picker.hasPositionBuffers(position)) {
+        const pending = picker.pendingSlice;
+        if (pending) {
+          return pending;
+        }
         if (!hasTime()) {
           return false;
         }

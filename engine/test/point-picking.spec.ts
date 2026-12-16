@@ -357,6 +357,8 @@ test.describe('Double-click point picking', () => {
       picker.retainPositionBuffers(new Set());
       let slices = 0;
       while (!picker.hasPositionBuffers(position) && slices < 100) {
+        // Each slice is written once the GPU has copied the previous one.
+        await picker.pendingSlice;
         picker.preparePositionSlice(position);
         slices++;
       }
@@ -364,6 +366,7 @@ test.describe('Double-click point picking', () => {
 
       // Interrupted after one slice: the pick writes the rest.
       picker.retainPositionBuffers(new Set());
+      await picker.pendingSlice;
       picker.preparePositionSlice(position);
       const partial = await pickAll(points);
 
