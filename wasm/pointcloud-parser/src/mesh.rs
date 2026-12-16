@@ -13,7 +13,10 @@
 //!
 //! * STL vertices are welded by exact coordinate, in first-seen order. A
 //!   welded vertex keeps the facet normal and colour of the triangle that
-//!   introduced it. Uncoloured vertices are grey 180.
+//!   introduced it. Uncoloured vertices are grey 180. In a file that colours
+//!   its facets, a corner whose facet colour differs from its vertex's gets
+//!   a vertex of its own (see [`stl_split_key`]), so colours stay flat per
+//!   facet instead of blending across the facets that share a corner.
 //! * OFF polygons are fan-triangulated, and malformed files are rejected with
 //!   the messages the TypeScript parser used.
 
@@ -313,6 +316,28 @@ impl WeldIndex<Key32> for IndexTable32 {
 
 const STL_GREY: u8 = 180;
 
+/// The key of the copy of welded vertex `vertex` that a facet of colour
+/// `rgb` uses instead, in a coloured STL whose facets of several colours
+/// meet at that corner. A file's colour splits are made in first-seen
+/// order: the welded vertex keeps the colour of the facet that introduced
+/// it, and each other colour a corner there needs is a new vertex, with
+/// that corner's coordinates and facet normal, the first time it is seen.
+/// [`StlWelder`] and [`StlFirstsMerge`] both split this way, so the
+/// parallel parse still matches the whole-file one. An uncoloured file is
+/// never split: its colours are all the same grey.
+///
+/// The vertex is in the low bits: `FxHasher`'s multiply carries only low
+/// bits upwards, and the map indexes by the low bits of the hash, so a key
+/// whose low bits were the few colours of a file put every copy in a
+/// handful of probe runs (six times slower to load).
+#[inline]
+fn stl_split_key(vertex: u32, rgb: [u8; 3]) -> u64 {
+    u64::from(vertex)
+        | (u64::from(rgb[0]) << 32)
+        | (u64::from(rgb[1]) << 40)
+        | (u64::from(rgb[2]) << 48)
+}
+
 type BinaryWelder = StlWelder<Key32, IndexTable32>;
 
 /// Corners welded before [`StlWelder`] checks its guess of the vertex count.
@@ -328,6 +353,9 @@ struct StlWelder<K, M> {
     /// their grey would be a third buffer nobody reads.
     colors: Vec<u8>,
     colored: bool,
+    /// The colour copies of welded vertices (see [`stl_split_key`]); empty,
+    /// and never allocated, in an uncoloured file.
+    splits: FxMap<u64, u32>,
     indices: Vec<u32>,
     /// Every corner the file declares, and how many have been pushed.
     corners: usize,
@@ -349,6 +377,7 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             normals: Vec::with_capacity(vertices * 3),
             colors: Vec::new(),
             colored: false,
+            splits: FxMap::default(),
             indices: Vec::with_capacity(triangles * 3),
             corners: triangles * 3,
             pushed: 0,
@@ -416,8 +445,36 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             if self.colored {
                 self.colors.extend(color.unwrap_or([STL_GREY; 3]));
             }
+            return index;
+        }
+        if self.colored {
+            let rgb = color.unwrap_or([STL_GREY; 3]);
+            let at = index as usize * 3;
+            if self.colors[at..at + 3] != rgb {
+                return self.color_copy(index, xyz, normal, rgb);
+            }
         }
         index
+    }
+
+    /// The copy of colour `rgb` of welded vertex `vertex`, which has another
+    /// colour, added with this corner's coordinates and normal if new.
+    ///
+    /// Kept out of line: inlined, it slowed the uncoloured weld loop, which
+    /// never calls it, by about 3%.
+    #[inline(never)]
+    fn color_copy(&mut self, vertex: u32, xyz: [f32; 3], normal: [f32; 3], rgb: [u8; 3]) -> u32 {
+        let next = (self.positions.len() / 3) as u32;
+        let copy = *self
+            .splits
+            .entry(stl_split_key(vertex, rgb))
+            .or_insert(next);
+        if copy == next {
+            self.positions.extend(xyz);
+            self.normals.extend(normal);
+            self.colors.extend(rgb);
+        }
+        copy
     }
 
     fn finish(self, metadata: String) -> MeshResult {
@@ -750,7 +807,9 @@ fn weld_bucket(key: Key32, buckets: u32) -> u32 {
 /// across the parts: re-welding the parts' vertex lists in file order (see
 /// [`StlFirstsMerge`]), split by key so that several threads share it. A
 /// part's vertices are already unique within the part, so a vertex repeats
-/// one in an earlier part or none.
+/// one in an earlier part or none - except a coloured part's colour copies
+/// of a corner (see [`stl_split_key`]), which repeat the part's first vertex
+/// there, and which the merge tells apart by colour.
 ///
 /// Every range scans the parts' vertices in file order - part by part, each
 /// part in its own order - and keeps only the keys in its range. The flat
@@ -906,12 +965,21 @@ pub fn stl_vertex_buckets(positions: &[f32], buckets: u32) -> Vec<u32> {
 /// coloured part already holds that grey for such vertices, and an
 /// uncoloured part's vertices weld uncoloured, so they turn grey in the same
 /// places.
+///
+/// Colour splits (see [`stl_split_key`]): a coloured part holds one vertex
+/// per colour at a shared corner, all with one weld key, so the hash ranges
+/// answer each of them with the corner's first vertex in the file. Where
+/// that vertex's colour differs, the part's vertex becomes the merged
+/// vertex's copy of its colour, the first time that colour is seen there -
+/// the split the sequential welder makes at the same corner.
 #[wasm_bindgen]
 pub struct StlFirstsMerge {
     positions: Vec<f32>,
     normals: Vec<f32>,
     colors: Vec<u8>,
     colored: bool,
+    /// The colour copies of merged vertices; empty in an uncoloured file.
+    splits: FxMap<u64, u32>,
     indices: Vec<u32>,
     /// The merged vertex of every flat vertex added so far.
     merged_of: Vec<u32>,
@@ -932,6 +1000,7 @@ pub fn stl_firsts_merge(head: &[u8], facets: u32, vertices: u32, unique: u32) ->
         normals: Vec::with_capacity(unique * 3),
         colors: Vec::new(),
         colored: false,
+        splits: FxMap::default(),
         indices: Vec::with_capacity(facets * 3),
         merged_of: Vec::with_capacity(vertices),
         header: stl_header_text(head),
@@ -998,6 +1067,9 @@ impl StlFirstsMerge {
             self.colors.resize(self.positions.len(), STL_GREY);
         }
         let base = self.merged_of.len();
+        if self.colored {
+            self.reserve_for_part(colored.then_some(colors), firsts, base);
+        }
         for (vertex, &first) in firsts.iter().enumerate() {
             let merged = if first == 0 {
                 let at = vertex * 3;
@@ -1013,9 +1085,20 @@ impl StlFirstsMerge {
                 }
                 merged
             } else {
-                match self.merged_of.get(first as usize - 1) {
-                    Some(&merged) => merged,
-                    None => return Err(format!("STL vertex {first} repeats a later one")),
+                let Some(&merged) = self.merged_of.get(first as usize - 1) else {
+                    return Err(format!("STL vertex {first} repeats a later one"));
+                };
+                let at = vertex * 3;
+                let rgb = if colored {
+                    [colors[at], colors[at + 1], colors[at + 2]]
+                } else {
+                    [STL_GREY; 3]
+                };
+                let had = merged as usize * 3;
+                if self.colored && self.colors[had..had + 3] != rgb {
+                    self.color_copy(merged, rgb, &positions[at..at + 3], &normals[at..at + 3])
+                } else {
+                    merged
                 }
             };
             self.merged_of.push(merged);
@@ -1029,6 +1112,60 @@ impl StlFirstsMerge {
             self.indices.push(vertex);
         }
         Ok(())
+    }
+
+    /// Room for exactly the vertices a part of a coloured file adds. The
+    /// buffers start sized for the vertices the hash ranges found unique,
+    /// which counts no colour copies, and growing them by doubling held
+    /// three times the mesh's vertex buffers at once in the merging worker's
+    /// wasm memory, which never shrinks.
+    fn reserve_for_part(&mut self, colors: Option<&[u8]>, firsts: &[u32], base: usize) {
+        let mut adds = 0;
+        for (vertex, &first) in firsts.iter().enumerate() {
+            let Some(earlier) = (first as usize).checked_sub(1) else {
+                adds += 1;
+                continue;
+            };
+            // A repeat within the part is a colour copy of a vertex the
+            // part adds; `add_part_native` reports one that points ahead.
+            let Some(&merged) = self.merged_of.get(earlier) else {
+                adds += usize::from(earlier >= base);
+                continue;
+            };
+            let at = vertex * 3;
+            let rgb = colors.map_or([STL_GREY; 3], |colors| {
+                [colors[at], colors[at + 1], colors[at + 2]]
+            });
+            let had = merged as usize * 3;
+            if self.colors[had..had + 3] != rgb
+                && !self.splits.contains_key(&stl_split_key(merged, rgb))
+            {
+                adds += 1;
+            }
+        }
+        if self.positions.len() + adds * 3 > self.positions.capacity() {
+            self.positions.reserve_exact(adds * 3);
+            self.normals.reserve_exact(adds * 3);
+            self.colors.reserve_exact(adds * 3);
+        }
+    }
+
+    /// The copy of colour `rgb` of merged vertex `merged`, which has another
+    /// colour, added with the part vertex's coordinates and normal if new.
+    /// Out of line, as [`StlWelder::color_copy`].
+    #[inline(never)]
+    fn color_copy(&mut self, merged: u32, rgb: [u8; 3], xyz: &[f32], normal: &[f32]) -> u32 {
+        let next = (self.positions.len() / 3) as u32;
+        let copy = *self
+            .splits
+            .entry(stl_split_key(merged, rgb))
+            .or_insert(next);
+        if copy == next {
+            self.positions.extend_from_slice(xyz);
+            self.normals.extend_from_slice(normal);
+            self.colors.extend(rgb);
+        }
+        copy
     }
 }
 
@@ -2409,7 +2546,12 @@ mod tests {
                 .unwrap();
             flat = end;
         }
-        Some(merge.finish())
+        let mesh = merge.finish();
+        // Colour copies are reserved exactly, not by doubling.
+        let unique = (vertices - repeats) * 3;
+        assert!(mesh.positions.capacity() <= unique.max(mesh.positions.len()));
+        assert!(mesh.normals.capacity() <= unique.max(mesh.normals.len()));
+        Some(mesh)
     }
 
     /// The page's parallel path: each part's vertices split by hash range
@@ -2507,6 +2649,16 @@ mod tests {
         }
     }
 
+    /// Every facet in red, blue or no colour, so most corners need copies.
+    fn patchwork(facets: &[Facet]) -> Vec<Facet> {
+        let words = [0x8000 | (31 << 10), 0x8000 | 31, 0x7fff];
+        let mut out = facets.to_vec();
+        for (i, facet) in out.iter_mut().enumerate() {
+            facet.2 = words[(i * 7 + i / 5) % 3];
+        }
+        out
+    }
+
     #[test]
     fn a_binary_stl_welded_in_parts_matches_the_whole_file_parse() {
         let mut rng = Lcg(7);
@@ -2585,6 +2737,7 @@ mod tests {
 
         let mut files = vec![
             ("grid", binary_stl(&grid)),
+            ("patchwork grid", binary_stl(&patchwork(&grid))),
             ("shuffled grid", binary_stl(&shuffled)),
             ("soup", binary_stl(&soup)),
             ("tangled", binary_stl(&plain)),
@@ -2723,8 +2876,68 @@ mod tests {
             ([0.0; 3], [b, d, c], red),
         ]));
         assert!(mesh.has_colors());
+        // The red facet gets red copies of b and c rather than painting the
+        // grey facet's corners.
         let mut expected = vec![STL_GREY; 9];
-        expected.extend([255, 0, 0]);
+        expected.extend([255, 0, 0].repeat(3));
+        assert_eq!(mesh.take_colors(), expected);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn binary_stl_facet_colours_stay_flat_where_facets_meet() {
+        let red = 0x8000_u16 | (31 << 10);
+        let blue = 0x8000_u16 | 31;
+        let (a, b, c, d) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        let far = [2.0, 1.0, 0.0];
+        let mut mesh = parse_stl(&binary_stl(&[
+            ([0.0, 0.0, 1.0], [a, b, c], red),
+            ([0.0, 0.0, -1.0], [b, d, c], blue),
+            // Valid bit clear: no colour of its own, so the default grey.
+            ([0.0, 1.0, 0.0], [d, far, b], blue & 0x7fff),
+            // Blue again: shares the blue copies, and d, which blue introduced.
+            ([1.0, 0.0, 0.0], [c, b, d], blue),
+        ]));
+        assert!(mesh.metadata_json().contains("\"sourceHasColors\":true"));
+        // a b c (red), then copies b' d c' (blue), then d'' far b'' (grey).
+        assert_eq!(mesh.vertex_count(), 9);
+        assert_eq!(
+            mesh.take_indices(),
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 3, 4]
+        );
+        let colors = mesh.take_colors();
+        let of = |vertex: usize| &colors[vertex * 3..vertex * 3 + 3];
+        for vertex in 0..3 {
+            assert_eq!(of(vertex), [255, 0, 0], "vertex {vertex}");
+        }
+        for vertex in 3..6 {
+            assert_eq!(of(vertex), [0, 0, 255], "vertex {vertex}");
+        }
+        for vertex in 6..9 {
+            assert_eq!(of(vertex), [STL_GREY; 3], "vertex {vertex}");
+        }
+        // A copy keeps its own corner's facet normal.
+        let normals = mesh.take_normals();
+        assert_eq!(&normals[9..12], &[0.0, 0.0, -1.0]);
+        assert_eq!(&normals[18..21], &[0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn magics_facet_colours_stay_flat_where_facets_meet() {
+        let (a, b, c, d) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        // Bit 15 clear: the facet's own colour, red in bits 0-4. Set: the
+        // header's default, whatever the other bits say.
+        let mut data = binary_stl(&[
+            ([0.0; 3], [a, b, c], 31),
+            ([0.0; 3], [b, d, c], 0x8000 | 31),
+            ([0.0; 3], [c, b, a], 31),
+        ]);
+        data[..10].copy_from_slice(b"COLOR=\x10\x20\x30\xff");
+        let mut mesh = parse_stl(&data);
+        assert_eq!(mesh.vertex_count(), 6);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2, 3, 4, 5, 2, 1, 0]);
+        let mut expected = [255, 0, 0].repeat(3);
+        expected.extend([0x10, 0x20, 0x30].repeat(3));
         assert_eq!(mesh.take_colors(), expected);
     }
 

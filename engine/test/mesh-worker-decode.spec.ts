@@ -33,6 +33,8 @@ test('STL, OFF and OBJ decode the same on the worker as on the page', async ({ p
     view.setUint32(80, triangles, true);
     let t = 0;
     const corner = (i: number) => at(i % side, Math.floor(i / side));
+    // Facet colours stay flat: a corner is one vertex per colour around it.
+    const stlCorners = new Set<string>();
     for (const [a, b, c, d] of quads) {
       for (const tri of [
         [a, b, c],
@@ -45,6 +47,7 @@ test('STL, OFF and OBJ decode the same on the worker as on the page', async ({ p
           )
         );
         view.setUint16(o + 48, t % 7 === 0 ? 0xf81f : 0, true);
+        tri.forEach(index => stlCorners.add(`${index}:${t % 7 === 0}`));
         t++;
       }
     }
@@ -142,7 +145,7 @@ test('STL, OFF and OBJ decode the same on the worker as on the page', async ({ p
     const offVertices = new Set(
       quads.flatMap((quad, face) => quad.map(index => `${index}:${face % 256}`))
     ).size;
-    return { results, errors: [onWorker, onPage], offVertices };
+    return { results, errors: [onWorker, onPage], offVertices, stlVertices: stlCorners.size };
   });
   for (const entry of result.results) {
     expect(entry.bytes, entry.name).toBeGreaterThan(8 * 1024 * 1024);
@@ -150,7 +153,7 @@ test('STL, OFF and OBJ decode the same on the worker as on the page', async ({ p
     expect(entry.keys, entry.name).toBe(true);
     expect(entry.differing, entry.name).toEqual([]);
     expect(entry.vertexCount, entry.name).toBe(
-      entry.name === 'off' ? result.offVertices : 400 * 400
+      { stl: result.stlVertices, off: result.offVertices }[entry.name] ?? 400 * 400
     );
   }
   expect(result.errors[0]).not.toBe('resolved');

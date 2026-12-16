@@ -74,13 +74,99 @@ test('binary STL: shared corners are welded and keep their first facet normal', 
   // The standalone page lists an STL under its own name (the extension
   // renames it to `quad_mesh.ply`).
   expect(file.fileName).toBe('quad.stl');
-  expect(file.vertexCount).toBe(4);
+  // The red facet gets red copies of b and c, so neither facet's colour
+  // blends into the other's; an uncoloured file welds them (below).
+  expect(file.vertexCount).toBe(6);
   expect(file.faceCount).toBe(2);
-  expect(file.indices).toEqual([0, 1, 2, 1, 3, 2]);
-  // d is the only corner the second facet introduces.
+  expect(file.indices).toEqual([0, 1, 2, 3, 4, 5]);
+  // Each copy keeps the normal of the facet that introduced it.
   expect(file.normals.slice(9, 12)).toEqual([0, 0, -1]);
-  expect(file.colors).toEqual([180, 180, 180, 180, 180, 180, 180, 180, 180, 255, 0, 0]);
+  expect(file.colors).toEqual([...Array(9).fill(180), 255, 0, 0, 255, 0, 0, 255, 0, 0]);
   expect(file.geometryHasNormals).toBe(true);
+
+  await load(
+    page,
+    'plain-quad.stl',
+    binaryStl([
+      { normal: [0, 0, 1], corners: [a, b, c] },
+      { normal: [0, 0, -1], corners: [b, d, c] },
+    ])
+  );
+  const plain = await loaded(page);
+  expect(plain.vertexCount).toBe(4);
+  expect(plain.indices).toEqual([0, 1, 2, 1, 3, 2]);
+  expect(plain.normals.slice(9, 12)).toEqual([0, 0, -1]);
+  expect(plain.hasColors).toBe(false);
+});
+
+test('binary STL: facet colours stay flat where differently coloured facets meet', async ({
+  page,
+}) => {
+  // A generated 4x4-quad patchwork: every quad a different colour from its
+  // neighbours, in both attribute-word conventions.
+  const quads = 4;
+  const corner = (r: number, c: number) => [r, c, 0];
+  const colourOf = (r: number, c: number) => (r + 2 * c) % 3;
+  const facets = (word: (colour: number) => number) =>
+    Array.from({ length: quads * quads }, (_, q) => {
+      const [r, c] = [Math.floor(q / quads), q % quads];
+      const attribute = word(colourOf(r, c));
+      return [
+        {
+          normal: [0, 0, 1],
+          corners: [corner(r, c), corner(r + 1, c), corner(r, c + 1)],
+          attribute,
+        },
+        {
+          normal: [0, 0, 1],
+          corners: [corner(r + 1, c), corner(r + 1, c + 1), corner(r, c + 1)],
+          attribute,
+        },
+      ];
+    }).flat();
+  // VisCAM: valid bit 15, red in bits 10-14, blue in 0-4; colour 2 leaves
+  // the valid bit clear, which means the default grey.
+  const viscam = [0x8000 | (31 << 10), 0x8000 | 31, 31 << 10];
+  // Materialise: `COLOR=` header, red in bits 0-4; bit 15 means the
+  // header's default colour.
+  const magics = [31, 31 << 10, 0x8000 | 31];
+  const expected = {
+    viscam: [
+      [255, 0, 0],
+      [0, 0, 255],
+      [180, 180, 180],
+    ],
+    magics: [
+      [255, 0, 0],
+      [0, 0, 255],
+      [16, 32, 48],
+    ],
+  };
+  for (const convention of ['viscam', 'magics'] as const) {
+    const data = binaryStl(facets(colour => (convention === 'viscam' ? viscam : magics)[colour]));
+    if (convention === 'magics') {
+      data.write('COLOR=', 0, 'latin1');
+      Buffer.from([16, 32, 48, 255]).copy(data, 6);
+    }
+    await load(page, `${convention}.stl`, data);
+    const file = await loaded(page);
+    expect(file.hasColors, convention).toBe(true);
+    expect(file.faceCount, convention).toBe(quads * quads * 2);
+    // Every corner of every facet shows that facet's colour.
+    for (let triangle = 0; triangle < file.faceCount; triangle++) {
+      const q = Math.floor(triangle / 2);
+      const want = expected[convention][colourOf(Math.floor(q / quads), q % quads)];
+      for (const vertex of file.indices.slice(triangle * 3, triangle * 3 + 3)) {
+        expect(file.colors.slice(vertex * 3, vertex * 3 + 3), `${convention} ${triangle}`).toEqual(
+          want
+        );
+      }
+    }
+    // Corners shared by same-coloured facets stay welded: fewer vertices
+    // than corners, more than the 25 grid points.
+    expect(file.vertexCount, convention).toBeGreaterThan(25);
+    expect(file.vertexCount, convention).toBeLessThan(file.faceCount * 3);
+  }
 });
 
 test('ASCII STL: facets parse and an empty solid loads as an empty mesh', async ({ page }) => {
