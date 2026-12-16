@@ -1496,7 +1496,13 @@ mod tests {
         let size = items + 2 + 2;
         let first = u16::from_le_bytes([longer[size], longer[size + 1]]);
         longer[size..size + 2].copy_from_slice(&(first + 40).to_le_bytes());
-        for corrupt in [none, longer] {
+        // The right total, but the GPS time item relabelled as a 20-byte
+        // point: `laz` trusted the stated size and split out of bounds.
+        let mut relabelled = laz.clone();
+        let second = items + 2 + 6;
+        assert_eq!(u16::from_le_bytes([laz[second], laz[second + 1]]), 7);
+        relabelled[second..second + 2].copy_from_slice(&6u16.to_le_bytes());
+        for corrupt in [none, longer, relabelled] {
             let error = las_layout(&corrupt).err().unwrap();
             assert!(error.contains("LASzip items"), "{error}");
         }
@@ -2526,6 +2532,27 @@ fn check_laszip_items(data: &[u8], raw: &las::raw::Header) -> Result<(), String>
             let sizes = body
                 .get(34..34 + items * 6)
                 .ok_or("the LASzip description is truncated")?;
+            // The decompressors work at each type's fixed size whatever
+            // the file says, so a size that disagrees made `laz` split its
+            // buffer out of bounds (a panic, an abort in wasm).
+            for item in sizes.chunks_exact(6) {
+                let kind = u16::from_le_bytes([item[0], item[1]]);
+                let size = u16::from_le_bytes([item[2], item[3]]);
+                let fixed = match kind {
+                    0 | 14 => Some(size),
+                    6 => Some(20),
+                    7 | 12 => Some(8),
+                    8 | 11 => Some(6),
+                    9 | 13 => Some(29),
+                    10 => Some(30),
+                    _ => None,
+                };
+                if fixed != Some(size) {
+                    return Err(format!(
+                        "corrupt LAZ: the LASzip items give a type {kind} field {size} bytes"
+                    ));
+                }
+            }
             let total: usize = sizes
                 .chunks_exact(6)
                 .map(|item| usize::from(u16::from_le_bytes([item[2], item[3]])))
