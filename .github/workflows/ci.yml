@@ -220,10 +220,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
+      # Installs the compiler, components and targets pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
       - run: npm ci
       - run: npm run format:rust:image:check
       - run: npm run lint:rust:image

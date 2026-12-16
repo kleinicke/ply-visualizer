@@ -1,0 +1,8 @@
+# One compiler for local builds and CI: the committed WASM modules in
+# engine/media/wasm and wasm/pointcloud-parser/pkg* were built with it, and
+# Clippy runs with warnings as errors. Kept at the repository root so it does
+# not count as a WASM source in wasm/artifacts.json.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]
