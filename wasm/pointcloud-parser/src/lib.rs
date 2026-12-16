@@ -740,7 +740,8 @@ pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResu
         cap,
         0,
         color_mode_from_str(color_mode),
-        false,
+        // A non-finite position cannot be drawn; drop it as PLY and PCD do.
+        true,
     )
 }
 
@@ -794,8 +795,9 @@ pub fn parse_pts(data: &[u8]) -> PointCloudResult {
         4 => vec![Col::X, Col::Y, Col::Z, Col::Intensity],
         _ => vec![Col::X, Col::Y, Col::Z],
     };
+    // A non-finite position cannot be drawn; drop it as PLY and PCD do.
     let cap = data.len() / 40; // ~bytes per pts row
-    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, false)
+    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, true)
 }
 
 /// Parse an ASCII PLY: read the header to learn the vertex count + property
@@ -2099,6 +2101,12 @@ impl StreamParser {
             )),
             _ => None, // plain xyz: detect from first row; ply/pcd: after header
         };
+        // Every format drops rows with a non-finite position, as `parse_ply`,
+        // `parse_pcd` and `parse_xyz` do.
+        let builder = builder.map(|mut b| {
+            b.skip_nan = true;
+            b
+        });
         StreamParser {
             format: fmt,
             builder,
@@ -2144,9 +2152,7 @@ impl StreamParser {
                 HeaderState::Ready(layout, count, data_start, color_mode) => {
                     self.expected = count;
                     let mut builder = Builder::new(layout, count.max(1024), color_mode);
-                    // PLY and PCD drop non-finite points, as `parse_ply`
-                    // and `parse_pcd` do.
-                    builder.skip_nan = self.format != 0;
+                    builder.skip_nan = true;
                     self.builder = Some(builder);
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
@@ -2238,7 +2244,9 @@ impl StreamParser {
                 4 => vec![Col::X, Col::Y, Col::Z, Col::Intensity],
                 _ => vec![Col::X, Col::Y, Col::Z],
             };
-            self.builder = Some(Builder::new(layout, 1 << 20, ColorMode::Auto));
+            let mut builder = Builder::new(layout, 1 << 20, ColorMode::Auto);
+            builder.skip_nan = true;
+            self.builder = Some(builder);
         }
         let expected = self.expected;
         if let Some(b) = self.builder.as_mut() {
@@ -2398,6 +2406,36 @@ mod tests {
     fn pts_skips_the_count_line_and_comments() {
         let result = parse_pts(b"2\n# a comment\n0 0 0\n1 1 1\n");
         assert_eq!(result.vertex_count, 2);
+    }
+
+    /// XYZ and PTS exports of organised clouds carry NaN rows too; every text
+    /// path drops them as PLY and PCD do, rather than drawing nothing for them
+    /// while counting them as points.
+    #[test]
+    fn xyz_and_pts_drop_non_finite_rows_on_every_path() {
+        let text = b"0 0 0\n1 1 1\nnan 2 2\n3 inf 3\n2 2 2\n";
+        let expected = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+        let xyz = parse_xyz(text, "xyz", "auto");
+        assert_eq!(xyz.positions, expected);
+        let delimited = parse_xyz(b"0,0,0\n1,1,1\nnan,2,2\n2,2,2\n", "xyz", "auto");
+        assert_eq!(delimited.vertex_count, 3);
+        let pts = parse_pts(text);
+        assert_eq!(pts.positions, expected);
+        for format in ["xyz", "xyzn"] {
+            let mut stream = StreamParser::new(format, "auto");
+            let rows: &[u8] = if format == "xyz" {
+                text
+            } else {
+                b"0 0 0 0 0 1\nnan 2 2 0 0 1\n2 2 2 0 0 1\n"
+            };
+            stream.push(rows);
+            let result = stream.finish();
+            assert!(
+                result.positions.iter().all(|v| v.is_finite()),
+                "{format}: {:?}",
+                result.positions
+            );
+        }
     }
 
     /// PCL marks an invalid range pixel with NaN coordinates instead of leaving

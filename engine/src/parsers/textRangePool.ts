@@ -442,7 +442,7 @@ export const parseRowSlices: ParallelRowParser = async (
       throw new Error(failed.error ?? 'row slice failed');
     }
     const parsed = replies.reduce((sum, reply) => sum + reply.positions!.length / 3, 0);
-    // Rows dropped for a non-finite position (PLY) still count as read.
+    // Rows dropped for a non-finite position still count as read.
     const skipped = replies.reduce((sum, reply) => sum + (reply.skippedRows ?? 0), 0);
     // A declared count (PLY, PCD) ends the cloud there; rows past it are
     // dropped, as the one-thread parse drops them.
