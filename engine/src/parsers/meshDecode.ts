@@ -15,6 +15,8 @@ export interface RawMeshResult {
   take_normals(): Float32Array;
   take_colors(): Uint8Array;
   take_indices(): Uint32Array;
+  /** glTF: vertices of POINTS primitives beside triangles. */
+  take_point_indices?(): Uint32Array;
   free?(): void;
 }
 
@@ -110,6 +112,7 @@ function marshalMesh(raw: RawMeshResult): WasmMesh & { metadata: Record<string, 
     normalsArray: raw.has_normals ? raw.take_normals() : null,
     colorsArray: raw.has_colors ? raw.take_colors() : null,
     indicesArray: raw.take_indices(),
+    pointIndicesArray: raw.take_point_indices?.() ?? new Uint32Array(0),
   };
   raw.free?.();
   return mesh;
@@ -134,10 +137,14 @@ export interface OffMesh extends WasmMesh {
 /**
  * A glTF or GLB flattened into one mesh: the default scene's node transforms
  * applied, strips and fans triangulated, `COLOR_0` converted to sRGB bytes.
- * Point and line primitives contribute vertices without triangles. See
+ * Point and line primitives contribute vertices without triangles; beside
+ * triangles, the POINTS primitives' vertices are listed in
+ * `pointIndicesArray` so they can be drawn. See
  * `wasm/pointcloud-parser/src/gltf.rs`.
  */
 export interface GltfMesh extends WasmMesh {
+  /** Vertices to draw as points beside the triangles; empty for most files. */
+  pointIndicesArray: Uint32Array;
   format: 'gltf' | 'glb';
   /** Asset generator, version and copyright. */
   comments: string[];

@@ -141,6 +141,9 @@ export function gltfSpatialData(gltf: GltfMesh, facts: FileFacts): SpatialData {
     normalsArray: gltf.normalsArray,
     colorsArray: gltf.colorsArray,
     indicesArray: gltf.indicesArray,
+    ...(gltf.pointIndicesArray?.length && gltf.triangleCount > 0
+      ? { pointIndicesArray: gltf.pointIndicesArray }
+      : {}),
   };
 }
 

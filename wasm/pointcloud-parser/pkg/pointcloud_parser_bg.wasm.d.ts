@@ -119,6 +119,7 @@ export const meshresult_metadata_json: (a: number) => [number, number];
 export const meshresult_take_colors: (a: number) => [number, number];
 export const meshresult_take_indices: (a: number) => [number, number];
 export const meshresult_take_normals: (a: number) => [number, number];
+export const meshresult_take_point_indices: (a: number) => [number, number];
 export const meshresult_take_positions: (a: number) => [number, number];
 export const meshresult_triangle_count: (a: number) => number;
 export const meshresult_vertex_count: (a: number) => number;

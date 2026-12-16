@@ -147,6 +147,10 @@ export class MeshResult {
     take_colors(): Uint8Array;
     take_indices(): Uint32Array;
     take_normals(): Float32Array;
+    /**
+     * Vertices to draw as points beside the triangles.
+     */
+    take_point_indices(): Uint32Array;
     take_positions(): Float32Array;
     readonly has_colors: boolean;
     readonly has_normals: boolean;

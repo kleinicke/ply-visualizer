@@ -105,6 +105,11 @@ export interface SpatialData {
    * and `faceCount` carries the count.
    */
   indicesArray?: Uint32Array | null;
+  /**
+   * Vertices of a mesh to draw as points as well, because no triangle uses
+   * them (glTF POINTS primitives beside triangles).
+   */
+  pointIndicesArray?: Uint32Array | null;
   intensityArray?: Float32Array | null;
   /**
    * Extra per-point fields. Float32, or - for fields whose values are all
