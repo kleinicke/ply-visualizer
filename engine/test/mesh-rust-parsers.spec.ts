@@ -239,6 +239,44 @@ test('OBJ: one material builds its id lists only when read', async ({ page }) =>
   });
 });
 
+test('OBJ without vertex colours draws its grey as the material colour', async ({ page }) => {
+  await load(page, 'plain.obj', Buffer.from('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'));
+  const state = () =>
+    page.evaluate(() => {
+      const viewer = (window as any).visualizer;
+      const mesh = viewer.meshes[0];
+      return {
+        mode: viewer.fileEntries.require(0).state.colorMode,
+        colorAttribute: !!mesh.geometry.getAttribute('color'),
+        vertexColors: mesh.material.vertexColors,
+        color: mesh.material.color.toArray(),
+      };
+    });
+  // The levels the per-vertex path uploaded: 16-bit sRGB->linear of 128.
+  const linear = Math.trunc(((128 / 255 + 0.055) / 1.055) ** 2.4 * 65535 + 0.5) / 65535;
+  const lit = await state();
+  expect(lit).toMatchObject({ mode: 'original', colorAttribute: false, vertexColors: false });
+  lit.color.forEach((value: number) => expect(value).toBeCloseTo(linear, 6));
+  await page.evaluate(() => (window as any).visualizer.toggleGammaCorrection());
+  (await state()).color.forEach((value: number) => expect(value).toBeCloseTo(128 / 255, 6));
+
+  // The file's own grey is still what a save writes.
+  const exported = await page.evaluate(
+    () =>
+      new Promise<string>(resolve => {
+        const viewer = (window as any).visualizer;
+        viewer.vscode.postMessage = (message: any) => {
+          if (message.type === 'savePlyFile') {
+            resolve(message.content);
+          }
+        };
+        viewer.savePlyFile(0);
+      })
+  );
+  expect(exported).toContain('property uchar red');
+  expect(exported).toMatch(/^0 0 0 128 128 128$/m);
+});
+
 test('PLY export writes the faces of a packed mesh', async ({ page }) => {
   await load(page, 'tri.off', Buffer.from('OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n'));
   // Saving is asynchronous since the vertex lines come from the Rust writer.

@@ -96,6 +96,12 @@ export interface SpatialData {
   loadNotice?: string;
   positionsArray?: Float32Array;
   colorsArray?: Uint8Array | null;
+  /**
+   * Set when every vertex's `colorsArray` entry is this one sRGB triple (an
+   * OBJ without vertex colours is mid grey). A mesh in "original" colour mode
+   * then draws it as its material colour instead of a per-vertex buffer.
+   */
+  uniformColor?: readonly [number, number, number];
   /** Float32, or snorm16 for a point cloud's unit normals once built (utils/normals.ts). */
   normalsArray?: Float32Array | Int16Array | null;
   /**

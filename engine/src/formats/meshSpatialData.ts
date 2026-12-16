@@ -16,6 +16,9 @@ interface FileFacts {
   fileSizeInBytes?: number;
 }
 
+/** sRGB level of an OBJ vertex without a colour of its own. */
+const OBJ_GREY = 128;
+
 /** Uniform grey for formats that have no colour of their own (OBJ). */
 function greyColors(vertexCount: number, level: number): Uint8Array {
   return new Uint8Array(vertexCount * 3).fill(level);
@@ -313,7 +316,8 @@ export function objSpatialData(obj: ObjMesh, facts: FileFacts): SpatialData {
       fileSizeInBytes: facts.fileSizeInBytes,
       useTypedArrays: true,
       positionsArray: obj.positionsArray,
-      colorsArray: obj.colorsArray ?? greyColors(obj.vertexCount, 128),
+      colorsArray: obj.colorsArray ?? greyColors(obj.vertexCount, OBJ_GREY),
+      ...(obj.colorsArray ? {} : { uniformColor: [OBJ_GREY, OBJ_GREY, OBJ_GREY] as const }),
       normalsArray: null,
       indicesArray: hasFaces ? obj.indicesArray : null,
     } satisfies SpatialData,

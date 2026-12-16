@@ -1,6 +1,7 @@
 import type { FileEntryRegistry } from './state/fileEntries';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
+import { uniformMeshColorLevels, uniformOriginalMeshColor } from './colorMode';
 import type { ViewerRenderer } from './rendering/viewerRenderer';
 
 export interface SceneBrightnessHost {
@@ -21,6 +22,7 @@ export interface SceneBrightnessHost {
   shouldUseVertexColors(data: SpatialData, colorMode: string): boolean;
   setupPointSrgbDecode(material: THREE.PointsMaterial): void;
   pointColorsNeedSrgbDecode(data: SpatialData, colorMode: string): boolean;
+  colorProcessor: { ensureSrgbLUT(): Float32Array };
   fileEntries: FileEntryRegistry;
 }
 
@@ -122,6 +124,12 @@ export function rebuildAllColorAttributesForCurrentGammaSetting(host: SceneBrigh
       const colorMode = entry.state.colorMode || 'assigned';
 
       host.applyColorModeToGeometry(spatialData, geometry, colorMode);
+
+      // A uniform file colour lives on the material, not in a vertex buffer.
+      const uniformColor = uniformOriginalMeshColor(spatialData, colorMode);
+      if (uniformColor && mesh instanceof THREE.Mesh && 'color' in mesh.material) {
+        (mesh.material.color as THREE.Color).setRGB(...uniformMeshColorLevels(host, uniformColor));
+      }
 
       if (mesh instanceof THREE.Points && mesh.material instanceof THREE.PointsMaterial) {
         mesh.material.vertexColors = host.shouldUseVertexColors(spatialData, colorMode);

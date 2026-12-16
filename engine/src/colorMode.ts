@@ -73,11 +73,44 @@ export interface ColorArrayHost extends SrgbHost {
   colorProcessor: { ensureSrgbLUT(): Float32Array };
 }
 
+/**
+ * The single file colour of a mesh in "original" mode when every vertex has
+ * the same one (`SpatialData.uniformColor`): drawn as the material colour, so
+ * no per-vertex buffer of identical values is built or uploaded. Point clouds
+ * keep their zero-copy 8-bit attribute and with it their EDL Auto eligibility.
+ */
+export function uniformOriginalMeshColor(
+  data: SpatialData,
+  colorMode: string
+): readonly [number, number, number] | null {
+  return colorMode === 'original' && data.hasColors && (data.faceCount || 0) > 0
+    ? (data.uniformColor ?? null)
+    : null;
+}
+
+/**
+ * Linear levels of a uniform mesh colour, exactly what the per-vertex path
+ * uploads: its 16-bit normalized values (see buildOriginalColorArray) over 65535.
+ */
+export function uniformMeshColorLevels(
+  host: ColorArrayHost,
+  srgb: readonly [number, number, number]
+): [number, number, number] {
+  const lut = host.convertSrgbToLinear ? host.colorProcessor.ensureSrgbLUT() : null;
+  // Math.trunc is the Uint16Array store's own rounding of a positive value.
+  const level = (value: number) =>
+    (lut ? Math.trunc(lut[value] * 65535 + 0.5) : value * 257) / 65535;
+  return [level(srgb[0]), level(srgb[1]), level(srgb[2])];
+}
+
 export function buildOriginalColorArray(
   host: ColorArrayHost,
   data: SpatialData
 ): Float32Array | Uint16Array | Uint8Array | null {
   const isMesh = (data.faceCount || 0) > 0;
+  if (uniformOriginalMeshColor(data, 'original')) {
+    return null; // drawn as the material colour
+  }
   const typedColors = (data as any).colorsArray as Uint8Array | null | undefined;
   if (typedColors && data.hasColors) {
     if (!isMesh) {
@@ -220,7 +253,7 @@ export function getRecoloredColors(data: SpatialData): Uint8Array | null {
 export function shouldUseVertexColors(data: SpatialData, colorMode: string): boolean {
   return (
     (colorMode === RECOLORED_MODE && !!getRecoloredColors(data)) ||
-    (colorMode === 'original' && data.hasColors) ||
+    (colorMode === 'original' && data.hasColors && !uniformOriginalMeshColor(data, colorMode)) ||
     (colorMode.startsWith('intensity') && hasIntensityData(data)) ||
     !!getScalarFieldForColorMode(data, colorMode)
   );

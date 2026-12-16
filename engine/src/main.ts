@@ -3158,7 +3158,10 @@ export class PointCloudVisualizer {
         material.flatShading = !data.hasNormals && !objHasVertexNormals(data);
       }
 
-      if (this.shouldUseVertexColors(data, colorMode)) {
+      const uniformColor = colorModeUtils.uniformOriginalMeshColor(data, colorMode);
+      if (uniformColor) {
+        material.color.setRGB(...colorModeUtils.uniformMeshColorLevels(this, uniformColor));
+      } else if (this.shouldUseVertexColors(data, colorMode)) {
         material.vertexColors = true;
         material.color = new THREE.Color(1, 1, 1); // White base color
       } else if (colorMode === 'assigned') {

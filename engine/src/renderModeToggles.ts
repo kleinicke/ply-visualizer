@@ -2,6 +2,7 @@ import type { FileEntryRegistry } from './state/fileEntries';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
 import { hasCpuNormals } from './normalsVisualizer';
+import { uniformOriginalMeshColor } from './colorMode';
 
 /**
  * Per-file solid/wireframe/points/normals render-mode toggles and the mesh
@@ -333,11 +334,21 @@ export function createVertexPointsFromMesh(
   }
 
   // Create point material with current point size
-  const currentPointSize = host.fileEntries.require(fileIndex).state.pointSize || 1.0;
+  const state = host.fileEntries.require(fileIndex).state;
+  const currentPointSize = state.pointSize || 1.0;
+  // A uniform file colour is the mesh material's colour rather than an attribute.
+  const meshMaterial = mesh instanceof THREE.Mesh ? mesh.material : null;
+  const uniformColor =
+    !geometry.attributes.color &&
+    uniformOriginalMeshColor(host.spatialFiles[fileIndex], state.colorMode || 'assigned') &&
+    meshMaterial &&
+    'color' in meshMaterial
+      ? (meshMaterial.color as THREE.Color).clone()
+      : undefined;
   const pointsMaterial = new THREE.PointsMaterial({
     size: currentPointSize,
     vertexColors: geometry.attributes.color ? true : false,
-    color: geometry.attributes.color ? undefined : 0x888888,
+    color: geometry.attributes.color ? undefined : (uniformColor ?? 0x888888),
     sizeAttenuation: true,
     // Apply transparency settings
     transparent: host.allowTransparency,
