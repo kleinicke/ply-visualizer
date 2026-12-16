@@ -16,6 +16,15 @@
  *   STEPS=open,pick node scripts/benchmark-vscode.mjs          # + double-click pick latency
  *   STEPS=open,measure,orbit node scripts/benchmark-vscode.mjs # + measurement picks, then frames with labels
  *   STEPS=open,close node scripts/benchmark-vscode.mjs         # + MB the extension host keeps after closing
+ *   MEMORY=1 node scripts/benchmark-vscode.mjs                 # + per-process memory of each open
+ *
+ * MEMORY=1 samples every VS Code process during each open (resident size every
+ * 100 ms, macOS `footprint` every 500 ms) and reports, per process, the peak
+ * and the settled value above what it held just before the open. The workbench
+ * renderer (the window itself) relays every message between the extension host
+ * and the webview, so it is reported apart from the webview's renderer.
+ * "Settled" is the mean of the last two seconds the editor stays open after
+ * loading (PLY_PERF_SETTLE_MS, default 10 s).
  *
  * Without a GPU (cloud machine, VM, remote desktop) Electron draws WebGL with a
  * software rasterizer. To measure that on any machine:
@@ -65,6 +74,7 @@ const DEFAULT_FILES = ['testfiles/lidar/Abschnitt_A.x3a', 'testfiles/ply/test_pc
  * Both sample the resident memory of the whole VS Code process tree.
  */
 const scenario = process.env.SCENARIO || 'sequential';
+const memoryTimeline = process.env.MEMORY === '1' && scenario === 'sequential';
 
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -131,6 +141,7 @@ async function main() {
     PLY_PERF_LOG_ROOT: userData,
     PLY_PERF_RESULT: resultFile,
     PLY_PERF_STEPS: JSON.stringify(steps),
+    ...(memoryTimeline && !process.env.PLY_PERF_SETTLE_MS ? { PLY_PERF_SETTLE_MS: '10000' } : {}),
   });
 
   // From VS Code's integrated terminal these describe the PARENT extension
@@ -177,6 +188,7 @@ async function main() {
     ...extraArgs,
   ];
   const memory = scenario === 'sequential' ? null : sampleMemory(userData);
+  const timeline = memoryTimeline ? sampleTimeline(userData) : null;
   const phases = [];
   try {
     if (scenario === 'restore') {
@@ -196,6 +208,7 @@ async function main() {
   } finally {
     Object.assign(process.env, parentVsCode);
     memory?.stop();
+    timeline?.stop();
   }
 
   if (scenario !== 'sequential') {
@@ -215,8 +228,9 @@ async function main() {
   }
 
   let results;
+  let hostPid;
   try {
-    ({ results } = JSON.parse(fs.readFileSync(resultFile, 'utf8')));
+    ({ results, hostPid } = JSON.parse(fs.readFileSync(resultFile, 'utf8')));
     if (process.env.PERF_LOG_GREP) {
       printLogLines(tempRoot, new RegExp(process.env.PERF_LOG_GREP));
     }
@@ -271,8 +285,16 @@ async function main() {
     console.log(`\nNo PERF line for: ${misses.join(', ')}`);
   }
 
+  const memoryRows = timeline ? reportTimeline(timeline, results, hostPid) : undefined;
   const out = path.join(root, 'benchmark-vscode-result.json');
-  fs.writeFileSync(out, JSON.stringify({ steps, iterations, load, cores, rows, results }, null, 2));
+  fs.writeFileSync(
+    out,
+    JSON.stringify(
+      { steps, iterations, load, cores, rows, results, hostPid, memory: memoryRows },
+      null,
+      2
+    )
+  );
   console.log(
     `\nMedians of iterations 2..${iterations} (cold first run discarded). ` +
       `Load average at start: ${load.toFixed(1)} on ${cores} cores. Full detail: ${out}`
@@ -511,6 +533,222 @@ function sampleMemory(userData) {
     stop: () => clearInterval(timer),
     peak: () => peak,
   };
+}
+
+/**
+ * MEMORY=1: every process of this profile over time. Resident size (`ps`)
+ * every 100 ms; `footprint` (macOS: the dirty and compressed memory the
+ * system charges the process, which excludes clean shared pages) every 500 ms
+ * for the renderers, node services and GPU process.
+ */
+function sampleTimeline(userData) {
+  const samples = [];
+  const footprints = [];
+  let pids = [];
+  let busy = false;
+  let footBusy = false;
+  const kind = command =>
+    /--type=renderer/.test(command)
+      ? 'renderer'
+      : /--type=gpu-process/.test(command)
+        ? 'gpu'
+        : /--utility-sub-type=node.mojom.NodeService/.test(command)
+          ? 'node'
+          : /--type=/.test(command)
+            ? 'other'
+            : 'main';
+  // Every second the full process list (to find new processes and their
+  // kind); in between only the known ones, which `ps` answers much faster.
+  const known = new Map();
+  let lastScan = 0;
+  const timer = setInterval(() => {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    const full = Date.now() - lastScan >= 1000 || !known.size;
+    const args = full
+      ? ['-axww', '-o', 'pid=,rss=,command=']
+      : ['-o', 'pid=,rss=', '-p', [...known.keys()].join(',')];
+    execFile('ps', args, { maxBuffer: 64 << 20 }, (error, stdout) => {
+      busy = false;
+      if (error && !stdout) {
+        return;
+      }
+      const procs = [];
+      if (full) {
+        lastScan = Date.now();
+        known.clear();
+      }
+      for (const line of String(stdout).split('\n')) {
+        if (full && !line.includes(userData)) {
+          continue;
+        }
+        const match = line.trim().match(/^(\d+)\s+(\d+)\s*(.*)$/);
+        if (!match) {
+          continue;
+        }
+        const pid = Number(match[1]);
+        if (full) {
+          known.set(pid, kind(match[3]));
+        }
+        if (known.has(pid)) {
+          procs.push({ pid, kind: known.get(pid), mb: Number(match[2]) / 1024 });
+        }
+      }
+      samples.push({ t: Date.now(), procs });
+      pids = procs.filter(proc => proc.kind !== 'main' && proc.kind !== 'other').map(p => p.pid);
+    });
+  }, 100);
+  const footTimer =
+    process.platform === 'darwin'
+      ? setInterval(() => {
+          if (footBusy || !pids.length) {
+            return;
+          }
+          footBusy = true;
+          const t = Date.now();
+          execFile(
+            'footprint',
+            pids.flatMap(pid => ['-p', String(pid)]),
+            { maxBuffer: 16 << 20 },
+            (error, stdout) => {
+              footBusy = false;
+              if (error && !stdout) {
+                return;
+              }
+              const byPid = {};
+              const units = { B: 1 / 1048576, KB: 1 / 1024, MB: 1, GB: 1024 };
+              for (const match of String(stdout).matchAll(
+                /\[(\d+)\]:[^\n]*?Footprint: ([0-9.]+) (B|KB|MB|GB)/g
+              )) {
+                byPid[match[1]] = Number(match[2]) * units[match[3]];
+              }
+              footprints.push({ t, byPid });
+            }
+          );
+        }, 500)
+      : null;
+  return {
+    samples,
+    footprints,
+    stop: () => {
+      clearInterval(timer);
+      if (footTimer) {
+        clearInterval(footTimer);
+      }
+    },
+  };
+}
+
+/**
+ * Per open: what the workbench renderer, the webview renderer(s), the
+ * extension host and the GPU process held just before it, at their peak while
+ * it loaded, and once it settled. Renderers alive before the first open are
+ * the workbench; later ones host webviews.
+ */
+function reportTimeline(timeline, results, hostPid) {
+  const firstOpen = Math.min(...results.map(row => row.stamps?.openedAt ?? Infinity));
+  const workbench = new Set();
+  const kinds = new Map();
+  for (const sample of timeline.samples) {
+    for (const proc of sample.procs) {
+      if (proc.kind === 'renderer' && sample.t < firstOpen) {
+        workbench.add(proc.pid);
+      }
+      kinds.set(proc.pid, proc.kind);
+    }
+  }
+  const category = pid =>
+    pid === hostPid
+      ? 'extHost'
+      : workbench.has(pid)
+        ? 'workbench'
+        : kinds.get(pid) === 'renderer'
+          ? 'webview'
+          : kinds.get(pid) === 'gpu'
+            ? 'gpu'
+            : null;
+  const categories = ['workbench', 'webview', 'extHost', 'gpu'];
+  const totals = (entries, value) => {
+    const sums = Object.fromEntries(categories.map(name => [name, 0]));
+    for (const entry of entries) {
+      const name = category(Number(entry.pid));
+      if (name) {
+        sums[name] += value(entry);
+      }
+    }
+    return sums;
+  };
+  const rssSeries = timeline.samples.map(sample => ({
+    t: sample.t,
+    sums: totals(sample.procs, proc => proc.mb),
+  }));
+  const footSeries = timeline.footprints.map(sample => ({
+    t: sample.t,
+    sums: totals(
+      Object.entries(sample.byPid).map(([pid, mb]) => ({ pid, mb })),
+      entry => entry.mb
+    ),
+  }));
+  const summarize = (series, stamps) => {
+    const before = series.filter(sample => sample.t <= stamps.openedAt).at(-1);
+    const during = series.filter(
+      sample => sample.t >= stamps.openedAt && sample.t <= stamps.settledAt
+    );
+    const tail = during.filter(sample => sample.t >= stamps.settledAt - 2000);
+    const result = {};
+    for (const name of categories) {
+      const base = before?.sums[name] ?? 0;
+      const peak = Math.max(0, ...during.map(sample => sample.sums[name]));
+      const settled = tail.length
+        ? tail.reduce((sum, sample) => sum + sample.sums[name], 0) / tail.length
+        : 0;
+      result[name] = { base, peak: peak - base, settled: settled - base };
+    }
+    return result;
+  };
+  const rows = results
+    .filter(row => row.stamps)
+    .map(row => ({
+      id: row.id,
+      stamps: row.stamps,
+      rss: summarize(rssSeries, row.stamps),
+      footprint: summarize(footSeries, row.stamps),
+      // The window's footprint samples (RSS misses memory the allocator kept
+      // after a collection), ms after the open: [t, workbench, webview, extHost, gpu].
+      series: (footSeries.length ? footSeries : rssSeries)
+        .filter(
+          sample => sample.t >= row.stamps.openedAt - 1000 && sample.t <= row.stamps.settledAt
+        )
+        .map(sample => [
+          sample.t - row.stamps.openedAt,
+          ...categories.map(name => Math.round(sample.sums[name])),
+        ]),
+    }));
+  const fmt = value => `${value >= 0 ? '+' : ''}${Math.round(value)}`.padStart(6);
+  console.log(
+    '\nMemory above the pre-open value, MB (median of warm opens; peak / settled)' +
+      '\nfile'.padEnd(31) +
+      categories.map(name => name.padStart(16)).join('')
+  );
+  const ids = [...new Set(rows.map(row => row.id))];
+  for (const id of ids) {
+    const runs = rows.filter(row => row.id === id);
+    const warm = runs.length > 1 ? runs.slice(1) : runs;
+    for (const measure of ['rss', 'footprint']) {
+      const cells = categories.map(name => {
+        const peak = median(warm.map(run => run[measure][name].peak));
+        const settled = median(warm.map(run => run[measure][name].settled));
+        return `${fmt(peak)}/${fmt(settled)}`.padStart(16);
+      });
+      console.log(`${id.slice(0, 19).padEnd(20)}${measure.padEnd(10)}${cells.join('')}`);
+    }
+  }
+  console.log(
+    'webview is the absolute size of the renderers that are not the workbench, less what they held before the open.'
+  );
+  return rows;
 }
 
 function reportMulti(phases, peak, load, cores) {
