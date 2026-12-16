@@ -30,8 +30,9 @@ consolidation, and the combined Tauri desktop app.
 DICOM series end to end.** What exists:
 
 - `engine/src/parsers/nrrdParser.ts` reads NRRD (raw/gzip/ascii, all sample
-  types, big and little endian, detached `.nhdr`, channel-first 4D), producing a
-  volume with a full voxel-to-world affine, normalised LPS to RAS.
+  types, big and little endian, detached `.nhdr`, 4D with its colour, vector or
+  time axis in any position), producing a volume with a full voxel-to-world
+  affine, normalised LPS to RAS.
 - `engine/src/visualization/marchingCubes.ts` extracts an isosurface in world
   space, with slab-wise edge caching so peak memory is a slice rather than the
   volume, and gradient normals transformed by the inverse-transpose (oblique

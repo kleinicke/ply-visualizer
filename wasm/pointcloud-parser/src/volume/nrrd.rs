@@ -245,7 +245,7 @@ fn parse_vectors(value: Option<&str>) -> Vec<Option<Vec<f64>>> {
 /// LPS volume has its first two world axes negated. Without this a CT loads
 /// mirrored, which looks plausible on a roughly symmetric body and is then very
 /// hard to notice. An LAS volume (+x left) has its first axis negated.
-fn build_affine(header: &[(String, String)], has_channel_axis: bool) -> Vec<f64> {
+fn build_affine(header: &[(String, String)], channel_axis: i32) -> Vec<f64> {
     let directions: Vec<Vec<f64>> = parse_vectors(field(header, "space directions"))
         .into_iter()
         .flatten()
@@ -255,20 +255,22 @@ fn build_affine(header: &[(String, String)], has_channel_axis: bool) -> Vec<f64>
         .flatten()
         .next()
         .unwrap_or_else(|| vec![0.0, 0.0, 0.0]);
-    let spacings = numbers(field(header, "spacings"));
+    // `spacings` is positional, with `nan` for a non-spatial axis.
+    let spacings: Vec<f64> = field(header, "spacings")
+        .unwrap_or("")
+        .split_whitespace()
+        .enumerate()
+        .filter(|(axis, _)| *axis as i32 != channel_axis)
+        .map(|(_, token)| token.parse::<f64>().unwrap_or(f64::NAN))
+        .collect();
 
     let columns: Vec<Vec<f64>> = if directions.len() >= 3 {
         directions[..3].to_vec()
     } else {
         // No `space directions`: fall back to axis-aligned `spacings`, then to
         // unit voxels. Both are legal NRRD and common in non-medical volumes.
-        let offset = if has_channel_axis && spacings.len() > 3 {
-            1
-        } else {
-            0
-        };
         let s: Vec<f64> = (0..3)
-            .map(|i| match spacings.get(i + offset) {
+            .map(|i| match spacings.get(i) {
                 Some(value) if value.is_finite() && *value != 0.0 => *value,
                 _ => 1.0,
             })
@@ -368,6 +370,28 @@ fn json_string(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// Where channel 0 of each voxel sits among the stored samples: the axes
+/// before the channel axis form runs of `run` voxels, stored once per channel
+/// (`run` is 1 for a channel-first volume).
+#[derive(Clone, Copy)]
+struct ChannelLayout {
+    channels: usize,
+    run: usize,
+}
+
+impl ChannelLayout {
+    fn sample_of(self, voxel: usize) -> usize {
+        (voxel / self.run) * self.run * self.channels + voxel % self.run
+    }
+
+    /// The voxel a sample belongs to, when it is that voxel's channel 0.
+    fn voxel_of(self, sample: usize) -> Option<usize> {
+        let block = self.run * self.channels;
+        let within = sample % block;
+        (within < self.run).then(|| (sample / block) * self.run + within)
+    }
+}
+
 /// Inflate a gzip payload a megabyte at a time straight into `samples`
 /// (channel 0 of each voxel). Inflating the whole payload first held it next to
 /// the samples, in a vector that doubled while it grew: a 64 MB float volume
@@ -378,13 +402,13 @@ fn inflate_samples(
     payload: &[u8],
     sample_type: SampleType,
     little: bool,
-    channels: usize,
+    layout: ChannelLayout,
     skip: usize,
     samples: &mut [f32],
     truncated: &dyn Fn(usize) -> String,
 ) -> Result<(), String> {
     let stride = sample_type.bytes;
-    let sample_count = samples.len() * channels;
+    let sample_count = samples.len() * layout.channels;
     let mut decoder = GzDecoder::new(payload);
     // `byte skip` counts decompressed bytes.
     let skipped = std::io::copy(&mut (&mut decoder).take(skip as u64), &mut std::io::sink())
@@ -410,8 +434,8 @@ fn inflate_samples(
         let take = (filled / stride).min(sample_count - index);
         for offset in 0..take {
             let sample = index + offset;
-            if sample.is_multiple_of(channels) {
-                samples[sample / channels] = sample_type.read(&chunk, offset * stride, little);
+            if let Some(voxel) = layout.voxel_of(sample) {
+                samples[voxel] = sample_type.read(&chunk, offset * stride, little);
             }
         }
         index += take;
@@ -473,10 +497,11 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
         ));
     }
 
-    // A 4D NRRD carries a channel axis. Per the spec it is whichever axis has a
-    // non-spatial `kinds` entry; in practice producers put it first. Detect it
-    // rather than assuming, because guessing wrong silently transposes the
-    // volume instead of failing.
+    // A 4D NRRD carries one non-spatial axis: colour or vector components,
+    // a time series, a list. Per the spec it is whichever axis has a
+    // non-spatial `kinds` entry (`domain` and `space` are spatial); without
+    // `kinds` it is taken to be the first, where producers usually put it.
+    // The volume shown is index 0 along that axis, wherever it sits.
     let mut channel_axis: i32 = -1;
     if dimension == 4 {
         let kinds: Vec<String> = field(&header, "kinds")
@@ -484,25 +509,41 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
             .split_whitespace()
             .map(|kind| kind.to_ascii_lowercase())
             .collect();
-        channel_axis = kinds
+        let non_spatial: Vec<usize> = kinds
             .iter()
-            .position(|kind| kind != "domain" && kind != "space")
-            .map(|position| position as i32)
-            .unwrap_or(0);
-        if channel_axis != 0 {
-            return Err("NRRD has a channel axis that is not the first axis; only channel-first 4D volumes are supported. Re-save with the channel axis first.".into());
-        }
+            .enumerate()
+            .filter(|(_, kind)| *kind != "domain" && *kind != "space")
+            .map(|(position, _)| position)
+            .collect();
+        channel_axis = match non_spatial.as_slice() {
+            [] => 0,
+            [axis] if *axis < 4 => *axis as i32,
+            _ => {
+                return Err(format!(
+                    "NRRD \"kinds\" ({}) does not name exactly one non-spatial axis of four",
+                    kinds.join(" ")
+                ))
+            }
+        };
     }
 
     let channels = if channel_axis == -1 {
         1
     } else {
-        sizes_field[0]
+        sizes_field[channel_axis as usize]
     };
-    let spatial: Vec<usize> = if channel_axis == -1 {
-        sizes_field.clone()
+    let spatial: Vec<usize> = sizes_field
+        .iter()
+        .enumerate()
+        .filter(|(axis, _)| *axis as i32 != channel_axis)
+        .map(|(_, size)| *size)
+        .collect();
+    // Samples are stored first-axis fastest, so the voxels on axes before the
+    // channel axis form runs of `run` samples, repeated once per channel.
+    let run: usize = if channel_axis == -1 {
+        1
     } else {
-        sizes_field[1..].to_vec()
+        sizes_field[..channel_axis as usize].iter().product()
     };
     let sizes = [spatial[0], spatial[1], spatial[2]];
     // Sizes come straight from the header, so a corrupt or hostile file can
@@ -651,9 +692,10 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
         .try_reserve_exact(voxel_count)
         .map_err(|_| too_large(&sizes))?;
     samples.resize(voxel_count, 0f32);
+    let layout = ChannelLayout { channels, run };
     let take_channel = |values: &mut Vec<f32>, read: &dyn Fn(usize) -> f32| {
         for (voxel, value) in values.iter_mut().enumerate() {
-            *value = read(voxel * channels);
+            *value = read(layout.sample_of(voxel));
         }
     };
 
@@ -668,7 +710,7 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
                     payload,
                     sample_type,
                     little,
-                    channels,
+                    layout,
                     gzip_skip,
                     &mut samples,
                     &truncated,
@@ -705,7 +747,7 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
     Ok(NrrdVolume {
         sizes: sizes.iter().map(|size| *size as u32).collect(),
         samples,
-        ijk_to_world: build_affine(&header, channel_axis != -1),
+        ijk_to_world: build_affine(&header, channel_axis),
         channels: channels as u32,
         metadata: format!("{{{fields}}}"),
     })
@@ -1101,6 +1143,74 @@ mod tests {
         assert_eq!(volume.sizes, vec![2, 1, 1]);
         assert_eq!(volume.channels, 3);
         assert_eq!(volume.take_samples(), vec![10.0, 40.0]);
+    }
+
+    #[test]
+    fn takes_index_0_of_a_non_spatial_axis_anywhere() {
+        // Samples 0..24 over sizes 2 x 3 x 2 x 2, first axis fastest. The
+        // value of sample (a, b, c, d) is a + 2b + 6c + 12d.
+        let body: Vec<u8> = (0..24).collect();
+        let read = |sizes: &str, kinds: &str, encoding: &str| {
+            let payload = if encoding == "gzip" {
+                gzip(&body)
+            } else {
+                body.clone()
+            };
+            let file = nrrd(
+                &[
+                    "type: uint8",
+                    "dimension: 4",
+                    sizes,
+                    kinds,
+                    &format!("encoding: {encoding}"),
+                    "spacings: 0.5 nan 2 3",
+                ],
+                &payload,
+            );
+            parse_nrrd_inner(&file, &[]).unwrap()
+        };
+        // A colour axis second: voxels (a, c, d) with b = 0.
+        for encoding in ["raw", "gzip"] {
+            let mut volume = read(
+                "sizes: 2 3 2 2",
+                "kinds: domain RGB-color domain domain",
+                encoding,
+            );
+            assert_eq!(volume.sizes, vec![2, 2, 2]);
+            assert_eq!(volume.channels, 3);
+            // `spacings` is positional; the colour axis's `nan` is skipped.
+            assert_eq!(
+                [
+                    volume.ijk_to_world[0],
+                    volume.ijk_to_world[5],
+                    volume.ijk_to_world[10]
+                ],
+                [0.5, 2.0, 3.0]
+            );
+            assert_eq!(
+                volume.take_samples(),
+                vec![0.0, 1.0, 6.0, 7.0, 12.0, 13.0, 18.0, 19.0]
+            );
+        }
+        // A time axis last: the first frame is the first 12 samples.
+        let mut volume = read("sizes: 2 3 2 2", "kinds: domain domain domain time", "raw");
+        assert_eq!(volume.sizes, vec![2, 3, 2]);
+        assert_eq!(
+            volume.take_samples(),
+            (0u8..12).map(f32::from).collect::<Vec<_>>()
+        );
+
+        let two = nrrd(
+            &[
+                "type: uint8",
+                "dimension: 4",
+                "sizes: 2 3 2 2",
+                "kinds: vector domain domain time",
+                "encoding: raw",
+            ],
+            &body,
+        );
+        assert!(parse_nrrd_inner(&two, &[]).is_err());
     }
 
     #[test]
