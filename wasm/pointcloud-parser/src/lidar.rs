@@ -2102,6 +2102,25 @@ mod tests {
         assert!(decoded);
     }
 
+    /// A corrupt first data page: the scan plan's origin search reads points
+    /// through the crate's iterator, which repeats a checksum error forever.
+    #[test]
+    fn e57_scan_plan_stops_at_a_corrupt_page() {
+        let mut bytes = e57_layout_fixture(false);
+        let reader = e57::E57Reader::new(Cursor::new(&bytes[..])).unwrap();
+        let first = reader.pointclouds()[0].file_offset as usize;
+        // A flipped bit in the second page, inside the scan's first data
+        // packet, breaks that page's checksum.
+        bytes[first + 2000] ^= 0x10;
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            send.send(e57_scan_plan_inner(&bytes, 2).is_ok()).ok();
+        });
+        assert!(receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("e57_scan_plan returned"));
+    }
+
     #[test]
     fn direct_e57_decode_leaves_a_corrupt_page_to_the_crate() {
         let mut bytes = e57_layout_fixture(false);
@@ -3590,7 +3609,9 @@ fn e57_scan_plan_inner(data: &[u8], workers: usize) -> Result<String, String> {
             continue;
         };
         points.intensity_to_color(false);
-        for point in points.flatten() {
+        // As in the decode: the crate's iterator repeats a failed read
+        // forever, so the first error ends this scan's search.
+        for point in points.map_while(Result::ok) {
             if let e57::CartesianCoordinate::Valid { x, y, z } = point.cartesian {
                 origin = Some([x, y, z]);
                 break;
