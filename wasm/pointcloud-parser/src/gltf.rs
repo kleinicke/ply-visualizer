@@ -11,6 +11,7 @@
 //!   transform); a file without scenes contributes every mesh as is;
 //! - interleaved buffer views (`byteStride`), normalized integer attributes
 //!   and sparse accessors;
+//! - `EXT_mesh_gpu_instancing`, one copy of the node's mesh per instance;
 //! - triangles, strips and fans as triangles; point and line primitives as
 //!   vertices only;
 //! - `COLOR_0` as RGB or RGBA in any allowed component type, converted from
@@ -68,9 +69,15 @@ fn node_matrix(node: &Value) -> Mat4 {
     if let Some(matrix) = numbers::<16>(node.get("matrix")) {
         return matrix;
     }
-    let [tx, ty, tz] = numbers::<3>(node.get("translation")).unwrap_or([0.0; 3]);
-    let [x, y, z, w] = numbers::<4>(node.get("rotation")).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    let [sx, sy, sz] = numbers::<3>(node.get("scale")).unwrap_or([1.0; 3]);
+    trs_matrix(
+        numbers::<3>(node.get("translation")).unwrap_or([0.0; 3]),
+        numbers::<4>(node.get("rotation")).unwrap_or([0.0, 0.0, 0.0, 1.0]),
+        numbers::<3>(node.get("scale")).unwrap_or([1.0; 3]),
+    )
+}
+
+/// translation * rotation (unit quaternion `[x, y, z, w]`) * scale.
+fn trs_matrix([tx, ty, tz]: [f64; 3], [x, y, z, w]: [f64; 4], [sx, sy, sz]: [f64; 3]) -> Mat4 {
     let rotation = [
         1.0 - 2.0 * (y * y + z * z),
         2.0 * (x * y + z * w),
@@ -677,7 +684,18 @@ fn walk_node(
     };
     let world = mat_mul(parent, &node_matrix(node));
     if let Some(mesh) = node.get("mesh").and_then(Value::as_u64) {
-        add_mesh(doc, mesh as usize, &world, out, skipped)?;
+        match instance_matrices(doc, node) {
+            Ok(Some(instances)) => {
+                for instance in &instances {
+                    add_mesh(doc, mesh as usize, &mat_mul(&world, instance), out, skipped)?;
+                }
+            }
+            Ok(None) => add_mesh(doc, mesh as usize, &world, out, skipped)?,
+            Err(reason) => {
+                skipped.push(format!("EXT_mesh_gpu_instancing ({reason})"));
+                add_mesh(doc, mesh as usize, &world, out, skipped)?;
+            }
+        }
     }
     for child in node
         .get("children")
@@ -689,6 +707,56 @@ fn walk_node(
         walk_node(doc, child as usize, &world, depth + 1, out, skipped)?;
     }
     Ok(())
+}
+
+/// The per-instance transforms of a node's `EXT_mesh_gpu_instancing`, each
+/// applied after the node's own (`world * instance`), as Three.js's
+/// `GLTFLoader` builds its `InstancedMesh`. `None` for a node without it.
+fn instance_matrices(doc: &Document, node: &Value) -> Result<Option<Vec<Mat4>>, String> {
+    let Some(attributes) = node
+        .pointer("/extensions/EXT_mesh_gpu_instancing/attributes")
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+    let read = |key: &str, want: usize| -> Result<Option<Vec<f64>>, String> {
+        let Some(index) = attributes.get(key).and_then(Value::as_u64) else {
+            return Ok(None);
+        };
+        let (values, components) = doc.accessor(index)?;
+        if components != want {
+            return Err(format!("{key} is not a VEC{want}"));
+        }
+        Ok(Some(values))
+    };
+    let translation = read("TRANSLATION", 3)?;
+    let rotation = read("ROTATION", 4)?;
+    let scale = read("SCALE", 3)?;
+    let counts = [
+        translation.as_ref().map(|v| v.len() / 3),
+        rotation.as_ref().map(|v| v.len() / 4),
+        scale.as_ref().map(|v| v.len() / 3),
+    ];
+    let Some(count) = counts.iter().flatten().copied().max() else {
+        return Ok(None);
+    };
+    if counts.iter().flatten().any(|&c| c != count) {
+        return Err("attribute counts differ".into());
+    }
+    let pick = |values: &Option<Vec<f64>>, i: usize, n: usize| -> Option<Vec<f64>> {
+        values.as_ref().map(|v| v[i * n..(i + 1) * n].to_vec())
+    };
+    Ok(Some(
+        (0..count)
+            .map(|i| {
+                let t = pick(&translation, i, 3).map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
+                let r = pick(&rotation, i, 4)
+                    .map_or([0.0, 0.0, 0.0, 1.0], |v| [v[0], v[1], v[2], v[3]]);
+                let s = pick(&scale, i, 3).map_or([1.0; 3], |v| [v[0], v[1], v[2]]);
+                trs_matrix(t, r, s)
+            })
+            .collect(),
+    ))
 }
 
 fn add_mesh(
@@ -897,6 +965,44 @@ mod tests {
         assert!(points.take_indices().is_empty());
         // A points-only file is a point cloud; it lists no extra points.
         assert!(points.take_point_indices().is_empty());
+    }
+
+    /// `EXT_mesh_gpu_instancing`: one copy per instance, each instance's
+    /// TRS (here a normalized-byte rotation) applied inside the node's own.
+    #[test]
+    fn gpu_instances_each_get_a_copy() {
+        let mut bin = f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        bin.extend(f32s(&[0.0, 0.0, 0.0, 0.0, 5.0, 0.0]));
+        bin.extend([0u8, 0, 0, 127, 0, 0, 127, 0]);
+        let json = serde_json::json!({
+            "extensionsUsed": ["EXT_mesh_gpu_instancing"],
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0, "translation": [10, 0, 0], "extensions": {
+                "EXT_mesh_gpu_instancing": {"attributes": {"TRANSLATION": 1, "ROTATION": 2}}
+            }}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 24},
+                {"buffer": 0, "byteOffset": 60, "byteLength": 8}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5120, "normalized": true, "count": 2, "type": "VEC4"}
+            ]
+        });
+        let mut mesh = parse_gltf_native(&glb(&json, &bin)).unwrap();
+        let positions: Vec<f32> = mesh.take_positions().iter().map(|v| v.round()).collect();
+        assert_eq!(
+            positions,
+            vec![
+                10.0, 0.0, 0.0, 11.0, 0.0, 0.0, 10.0, 1.0, 0.0, // identity instance
+                10.0, 5.0, 0.0, 9.0, 5.0, 0.0, 10.0, 4.0, 0.0, // 180 degrees about z
+            ]
+        );
+        assert_eq!(mesh.take_indices().len(), 6);
     }
 
     /// POINTS beside TRIANGLES: the points' vertices are listed to be drawn
