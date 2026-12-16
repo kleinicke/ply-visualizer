@@ -17,12 +17,24 @@ import { sendToWebview } from './webviewTransport';
 
 /** Below this the fetch is quick enough, and one request does it. */
 const MIN_PUSH_BYTES = 32 * 1024 * 1024;
-/** Bytes per posted piece. */
-const PIECE_BYTES = 16 * 1024 * 1024;
-/** Pieces posted and not yet handed over; each holds its own buffer. */
-const MAX_IN_FLIGHT = 2;
+/**
+ * Bytes per posted piece. VS Code copies every posted buffer in the workbench
+ * window and the extension host, and V8 often keeps those copies until the
+ * window has been idle for seconds, so the less is on its way at once, the
+ * less of it there is. Through a 105 MB cloud's open (VS Code 1.151,
+ * footprint, mean of the first 8 s), 16 MB pieces with two in flight kept the
+ * workbench at ~430 MB and the extension host at ~185 MB; 1 MB pieces with
+ * eight in flight, ~310 MB and ~120 MB, and the open took as long. Going through the
+ * generic transport's 1 MB pieces cost 6-9% instead: four in flight make
+ * each piece wait for a round trip to the workbench, and the page assembled
+ * them into one buffer before decoding. Here the decoder takes each piece as
+ * it arrives.
+ */
+const PIECE_BYTES = 1024 * 1024;
+/** Pieces posted and not yet handed over. */
+const MAX_IN_FLIGHT = 8;
 /** Pieces being read at once, ahead of the one being posted. */
-const READ_AHEAD = 3;
+const READ_AHEAD = 8;
 
 export interface PushablePly {
   dataStart: number;
@@ -105,9 +117,12 @@ export async function pushPlyRecords(
       if (inFlight.length >= MAX_IN_FLIGHT) {
         await inFlight.shift();
       }
-      inFlight.push(
-        sendToWebview(panel, { type: 'plyBytesChunk', id, data: piece.buffer }, { whole: true })
+      const posted = sendToWebview(
+        panel,
+        { type: 'plyBytesChunk', id, data: piece.buffer },
+        { whole: true }
       );
+      inFlight.push(posted.finally(() => release(piece.buffer)));
     }
     await Promise.all(inFlight);
   } catch (error) {
@@ -117,4 +132,14 @@ export async function pushPlyRecords(
     await file?.close().catch(() => undefined);
     await sendToWebview(panel, { type: 'plyBytesEnd', id });
   }
+}
+
+/**
+ * Gives a posted piece's memory back at once. VS Code has serialized the
+ * message by the time the post settles, and nothing else holds the piece, but
+ * the garbage collector would free it only seconds later: detaching it cut
+ * the extension host's footprint through a 105 MB cloud's open by 25-40 MB.
+ */
+function release(buffer: ArrayBufferLike): void {
+  (buffer as { transfer?: (length: number) => unknown }).transfer?.(0);
 }
