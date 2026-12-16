@@ -125,6 +125,20 @@ source-value slices with window/level, greyscale point intensity by default,
 neutral surfaces by default, selectable per-layer/DICOM-window/whole-volume
 brightness mapping, and visible effective stride/count/spacing metadata.
 
+**Measured and not done (December 2026): 16-bit voxel-index positions.** Storing
+volume points as Uint16 i/j/k and applying spacing and origin in the vertex
+shader would halve the position buffer (a 256³ volume keeps all 16.7M voxels:
+201 MB of Float32 positions on the CPU and as much on the GPU, against 101 MB
+each; opening took about 0.8 s). It does not draw the same image. The shader
+computes `f32(f32(i·s) + o)` where the CPU rounds the f64 result once; with
+spacing 0.3 and origin 38.1, 45.4M of the 50.3M coordinates moved by an ulp and
+710 pixels of the 1000x700 canvas changed (a repeat frame changed none). Only an
+axis-aligned grid whose spacing and origin are float32 values with `i·s` exact
+(spacing mantissa within 8 bits) matches, and DICOM's metre-scaled spacings are
+not of that kind. Picking, measurements, export and agent inspection read
+`positionsArray`, so they would also need the CPU positions kept, which removes
+the CPU half of the saving.
+
 Ordered so each one unblocks the next. Steps 0 and 1 are prerequisites for
 everything interactive; 2–4 are independent of each other once 1 lands.
 
