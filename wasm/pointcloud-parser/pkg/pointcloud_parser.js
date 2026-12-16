@@ -5026,6 +5026,11 @@ exports.row_stream = row_stream;
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
+ *
+ * Categories are keyed on the float's bits. For finite `f32`, `to_string` is
+ * the shortest round-trip text, so two values print alike exactly when their
+ * bits match (`-0` and `0` stay apart). Only the emitted categories are
+ * formatted; the `BTreeMap` then orders them by that text as before.
  * @param {Float32Array | number[]} values
  * @returns {string}
  */
