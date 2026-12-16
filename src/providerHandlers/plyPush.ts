@@ -105,7 +105,9 @@ export async function pushPlyRecords(
       if (inFlight.length >= MAX_IN_FLIGHT) {
         await inFlight.shift();
       }
-      inFlight.push(sendToWebview(panel, { type: 'plyBytesChunk', id, data: piece.buffer }));
+      inFlight.push(
+        sendToWebview(panel, { type: 'plyBytesChunk', id, data: piece.buffer }, { whole: true })
+      );
     }
     await Promise.all(inFlight);
   } catch (error) {

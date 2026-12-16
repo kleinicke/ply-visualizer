@@ -6,6 +6,8 @@ interface Transport {
   gate: WebviewReadyGate;
   initialLoad?: WebviewReadyGate;
   loadStartedAt(): number;
+  /** Settles once every message sent in pieces so far has been posted. */
+  posting?: Promise<unknown>;
 }
 const transports = new WeakMap<vscode.Webview, Transport>();
 
@@ -18,10 +20,17 @@ export function registerWebviewTransport(
   transports.set(panel.webview, { gate, loadStartedAt, initialLoad });
 }
 
-/** Explicit readiness/timing boundary; never replaces VS Code's API methods. */
+/**
+ * Explicit readiness/timing boundary; never replaces VS Code's API methods.
+ *
+ * `whole` posts the message's buffers as they are, for a sender that already
+ * posts in pieces of its own and paces them (plyPush.ts): cutting its 16 MB
+ * pieces again made a 105 MB cloud open about 10% later.
+ */
 export async function sendToWebview(
   panel: vscode.WebviewPanel,
-  message: { type: string; [key: string]: unknown }
+  message: { type: string; [key: string]: unknown },
+  { whole = false }: { whole?: boolean } = {}
 ): Promise<boolean> {
   const transport = transports.get(panel.webview);
   if (transport && !(await transport.gate.wait())) {
@@ -44,25 +53,81 @@ export async function sendToWebview(
       }
     : compacted;
   // Only pages that assemble pieces (the engine's viewer router) get them.
-  if (!transport) {
+  if (!transport || (whole && !transport.posting)) {
     return panel.webview.postMessage(stamped);
   }
-  const pieces: Array<Promise<boolean>> = [];
-  const outgoing = splitLargeBuffers(stamped, (id, offset, total, data) => {
-    pieces.push(
-      Promise.resolve(panel.webview.postMessage({ type: TRANSPORT_PIECE, id, offset, total, data }))
-    );
+  const large: Array<{ id: string; buffer: ArrayBuffer }> = [];
+  const outgoing = whole
+    ? stamped
+    : splitLargeBuffers(stamped, (id, buffer) => large.push({ id, buffer }));
+  if (!large.length && !transport.posting) {
+    return panel.webview.postMessage(outgoing);
+  }
+  // A message waits for the pieces of the ones sent before it, so messages
+  // keep the order of the calls that sent them.
+  const sent = (transport.posting ?? Promise.resolve()).then(() =>
+    postPieces(panel, large, outgoing)
+  );
+  const posting = sent.catch(() => undefined);
+  transport.posting = posting;
+  void posting.then(() => {
+    if (transport.posting === posting) {
+      transport.posting = undefined;
+    }
   });
-  // Posted synchronously after its pieces, so messages keep the order of the
-  // calls that sent them.
-  const sent = panel.webview.postMessage(outgoing);
-  return (await Promise.all([...pieces, sent])).every(Boolean);
+  return sent;
+}
+
+/**
+ * Posts each buffer's pieces, then the message that refers to them.
+ *
+ * VS Code copies every posted buffer twice in the workbench window on its way
+ * to the webview (the extension host's message, then a fresh ArrayBuffer for
+ * the page), and the extension host copies it once more to send it. Those
+ * copies are garbage once forwarded, but V8 often keeps them until the window
+ * has been idle for about eight seconds. Posting every piece at once queued
+ * the whole buffer in each process; now pieces are 1 MB, cut only when
+ * posted, and at most {@link PIECES_IN_FLIGHT} are on their way. Measured in
+ * VS Code 1.151 (footprint above the pre-open value, mean over the first 8 s):
+ * a 100 MB STL's workbench +134 -> +51 MB, extension host +246 -> +160 MB;
+ * an E57's workbench +195 -> +49..111 MB; an 8K float TIFF's extension host
+ * +270 -> +175..191 MB, its workbench unchanged; open times unchanged.
+ */
+async function postPieces(
+  panel: vscode.WebviewPanel,
+  large: Array<{ id: string; buffer: ArrayBuffer }>,
+  outgoing: unknown
+): Promise<boolean> {
+  const inFlight: Array<Thenable<boolean>> = [];
+  let delivered = true;
+  for (const { id, buffer } of large) {
+    if (!delivered) {
+      break;
+    }
+    for (const piece of transportPieces(id, buffer)) {
+      if (inFlight.length >= PIECES_IN_FLIGHT) {
+        delivered = (await inFlight.shift()!) && delivered;
+      }
+      if (!delivered) {
+        break;
+      }
+      inFlight.push(panel.webview.postMessage(piece));
+    }
+  }
+  // A page that is gone gets no message; one whose pieces went astray gets
+  // the message anyway, and its missing buffer arrives as null.
+  if (delivered) {
+    inFlight.push(panel.webview.postMessage(outgoing));
+  }
+  return (await Promise.all(inFlight)).every(Boolean) && delivered;
 }
 
 /** Buffers at least this large cross in pieces (see transportPieces.ts). */
-export const PIECE_MIN_BYTES = 24 * 1024 * 1024;
+export const PIECE_MIN_BYTES = 4 * 1024 * 1024;
 /** Size of each posted piece. */
-export const PIECE_BYTES = 8 * 1024 * 1024;
+export const PIECE_BYTES = 1024 * 1024;
+/** Pieces posted whose delivery to the workbench has not been confirmed. */
+export const PIECES_IN_FLIGHT = 4;
 
 const VIEW_NAMES = new Set<string>([
   'Int8Array',
@@ -78,27 +143,32 @@ const VIEW_NAMES = new Set<string>([
 
 /**
  * Replaces each ArrayBuffer or whole-buffer typed array of at least
- * {@link PIECE_MIN_BYTES} with a reference, handing its bytes to `post` in
- * pieces first. Call after {@link compactTypedArrayViews}, so every view
- * covers its own buffer. The caller's objects are never modified.
+ * `min` bytes with a reference, handing its buffer to `take` to be posted
+ * in pieces before the message. Call after {@link compactTypedArrayViews}, so
+ * every view covers its own buffer. The caller's objects are never modified.
  */
-export function splitLargeBuffers<T>(
-  value: T,
-  post: PostPiece,
-  sizes: PieceSizes = { min: PIECE_MIN_BYTES, piece: PIECE_BYTES }
-): T {
-  return split(value, 0, post, sizes) as T;
+export function splitLargeBuffers<T>(value: T, take: TakeBuffer, min = PIECE_MIN_BYTES): T {
+  return split(value, 0, take, min) as T;
 }
 
-type PostPiece = (id: string, offset: number, total: number, data: ArrayBuffer) => void;
-interface PieceSizes {
-  min: number;
-  piece: number;
-}
+type TakeBuffer = (id: string, buffer: ArrayBuffer) => void;
 
 let pieceSequence = 0;
 
-function split(value: unknown, depth: number, post: PostPiece, sizes: PieceSizes): unknown {
+/** The `transportPiece` messages that carry `buffer`, cut as they are iterated. */
+export function* transportPieces(
+  id: string,
+  buffer: ArrayBuffer,
+  pieceBytes = PIECE_BYTES
+): Generator<{ type: string; id: string; offset: number; total: number; data: ArrayBuffer }> {
+  const total = buffer.byteLength;
+  for (let offset = 0; offset < total; offset += pieceBytes) {
+    const data = buffer.slice(offset, Math.min(total, offset + pieceBytes));
+    yield { type: TRANSPORT_PIECE, id, offset, total, data };
+  }
+}
+
+function split(value: unknown, depth: number, take: TakeBuffer, min: number): unknown {
   const binary = value instanceof ArrayBuffer;
   const view =
     ArrayBuffer.isView(value) &&
@@ -109,18 +179,11 @@ function split(value: unknown, depth: number, post: PostPiece, sizes: PieceSizes
     value.buffer instanceof ArrayBuffer;
   if (binary || view) {
     const buffer = binary ? value : ((value as ArrayBufferView).buffer as ArrayBuffer);
-    if (buffer.byteLength < sizes.min) {
+    if (buffer.byteLength < min) {
       return value;
     }
     const id = `${Date.now().toString(36)}-${(pieceSequence++).toString(36)}`;
-    for (let offset = 0; offset < buffer.byteLength; offset += sizes.piece) {
-      post(
-        id,
-        offset,
-        buffer.byteLength,
-        buffer.slice(offset, Math.min(buffer.byteLength, offset + sizes.piece))
-      );
-    }
+    take(id, buffer);
     return {
       [PIECE_REF]: id,
       view: binary ? 'ArrayBuffer' : (value as ArrayBufferView).constructor.name,
@@ -136,7 +199,7 @@ function split(value: unknown, depth: number, post: PostPiece, sizes: PieceSizes
     }
     let out: unknown[] | null = null;
     for (let index = 0; index < value.length; index++) {
-      const item = split(value[index], depth + 1, post, sizes);
+      const item = split(value[index], depth + 1, take, min);
       if (item !== value[index]) {
         out ??= value.slice();
         out[index] = item;
@@ -149,7 +212,7 @@ function split(value: unknown, depth: number, post: PostPiece, sizes: PieceSizes
   }
   let out: Record<string, unknown> | null = null;
   for (const [key, entry] of Object.entries(value)) {
-    const item = split(entry, depth + 1, post, sizes);
+    const item = split(entry, depth + 1, take, min);
     if (item !== entry) {
       out ??= { ...(value as Record<string, unknown>) };
       out[key] = item;
