@@ -803,6 +803,17 @@ ZIP16 pool**, followed by exposing the TIFF strip APIs that are already present.
 Updating the crate alone is necessary for EXR, but insufficient for either EXR
 or TIFF parallel speed-ups.
 
+**Memory after an 8K depth open (December 2026, VS Code 1.151, footprint).** The
+webview holds its peak for the depth worker's 15 s idle period, then drops to
+the cloud and the parked image (~750 MB for 7680x4320). A float PFM sat at ~1560
+MB for those 15 s: its whole-file decode left the worker's wasm memory at file
+plus raster. PFM files of 16 MB or more now decode in 4 MB row runs
+(`decodePfmInRuns`): ~1320 MB, open 1170 to 930 ms, identical samples. A deflate
+TIFF of the same size still plateaus at ~1210 MB; the ~450 MB above the parked
+level is the worker and its projection pool, not yet broken down. Detaching the
+file's bytes in the worker after the decode was measured and changed nothing
+(PFM 1315-1344 MB either way), so it was not kept.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —
