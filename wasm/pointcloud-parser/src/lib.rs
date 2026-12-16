@@ -601,8 +601,18 @@ fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
 /// Exporters such as CloudCompare offer comma and semicolon separators for
 /// `.xyz`/`.pts`; read as whitespace-separated, such a file has no rows at all.
 /// Header lines (`X,Y,Z`) and comments before the first numeric row are skipped.
+///
+/// Two more rewrites travel the same way, as pseudo-separators that
+/// [`undelimit`] understands: `\r` for a file whose rows end in a bare
+/// carriage return (classic Mac OS), which would otherwise read as one row,
+/// and `.` for whitespace-separated rows with decimal commas (`1,5\t2,5\t3,5`
+/// from a comma-decimal spreadsheet), which would otherwise lose every
+/// fraction.
 pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
     let head = &data[..data.len().min(64 * 1024)];
+    if head.contains(&b'\r') && !head.contains(&b'\n') {
+        return Some(b'\r');
+    }
     let mut vals = [0f64; 16];
     for line in head.split(|&b| b == b'\n').take(64) {
         if is_comment(line.trim_ascii_start()) {
@@ -627,6 +637,9 @@ pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
                 return Some(sep);
             }
         }
+        if has_decimal_commas(line) {
+            return Some(b'.');
+        }
         let mut pos = 0;
         if parse_line(line, &mut pos, &mut vals) >= 3 {
             return None;
@@ -635,12 +648,52 @@ pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
     None
 }
 
+/// Whether a whitespace-separated row has at least three numbers, all of them
+/// integers or decimal-comma numbers (`-1,25`, `3,5e2`), and at least one
+/// with a comma.
+fn has_decimal_commas(line: &[u8]) -> bool {
+    let mut tokens = 0;
+    let mut commas = false;
+    for token in line.split(|&b| is_ws(b)).filter(|t| !t.is_empty()) {
+        let digits = token
+            .strip_prefix(b"-")
+            .or_else(|| token.strip_prefix(b"+"))
+            .unwrap_or(token);
+        let (mantissa, exponent) = match digits.iter().position(|&b| b == b'e' || b == b'E') {
+            Some(at) => (&digits[..at], Some(&digits[at + 1..])),
+            None => (digits, None),
+        };
+        let (whole, fraction) = match mantissa.iter().position(|&b| b == b',') {
+            Some(at) => (&mantissa[..at], Some(&mantissa[at + 1..])),
+            None => (mantissa, None),
+        };
+        let all_digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+        let exponent_ok = exponent.is_none_or(|e| {
+            all_digits(
+                e.strip_prefix(b"-")
+                    .or_else(|| e.strip_prefix(b"+"))
+                    .unwrap_or(e),
+            )
+        });
+        if !all_digits(whole) || !fraction.is_none_or(all_digits) || !exponent_ok {
+            return false;
+        }
+        commas |= fraction.is_some();
+        tokens += 1;
+    }
+    tokens >= 3 && commas
+}
+
 /// `data` with `sep` turned into spaces (and, for `;`, decimal commas into
-/// points), ready for the whitespace row parser.
+/// points), ready for the whitespace row parser. The pseudo-separators of
+/// [`delimited_separator`] turn bare carriage returns into newlines (`\r`) or
+/// decimal commas into points (`.`).
 fn undelimit(data: &[u8], sep: u8) -> Vec<u8> {
     data.iter()
         .map(|&b| match b {
-            b if b == sep => b' ',
+            b'\r' if sep == b'\r' => b'\n',
+            b',' if sep == b'.' => b'.',
+            b if b == sep && sep != b'.' => b' ',
             b',' if sep == b';' => b'.',
             b => b,
         })
@@ -2236,6 +2289,26 @@ mod tests {
         assert!(stream.failed());
         // An ordinary file is not mistaken for a delimited one.
         assert_eq!(delimited_separator(b"# a, b, c\n1 2 3\n"), None);
+        assert_eq!(delimited_separator(b"1.5 2 3,5\n"), None);
+        // Bare carriage returns end rows; decimal commas keep their fractions.
+        let mut cr = parse_xyz(b"1.5 2.5 3.5\r4.5 5.5 6.5\r", "xyz", "auto");
+        assert_eq!(cr.take_positions(), vec![1.5, 2.5, 3.5, 4.5, 5.5, 6.5]);
+        let mut comma = parse_xyz(
+            b"X\tY\tZ\n1,5\t-2,25\t3,75e1\n4\t5,25\t6,75\n",
+            "xyz",
+            "auto",
+        );
+        assert_eq!(
+            comma.take_positions(),
+            vec![1.5, -2.25, 37.5, 4.0, 5.25, 6.75]
+        );
+        let mut pts = parse_pts(b"1\r\n1,5 2,5 3,5 -120 10 20 30\r\n");
+        assert_eq!(pts.take_positions(), vec![1.5, 2.5, 3.5]);
+        assert_eq!(pts.take_colors(), vec![10, 20, 30]);
+        assert_eq!(
+            crate::row_ranges::plan_rows(b"1,5 2,5 3,5\n", "xyz", "auto"),
+            ""
+        );
         assert_ne!(crate::row_ranges::plan_rows(b"1 2 3\n", "xyz", "auto"), "");
     }
 
