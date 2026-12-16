@@ -147,7 +147,7 @@
     "wasm/pointcloud-parser/src/volume/points.rs": "5afcebe2974693df8d9b1ffb455b77b177d71a4b7e849876536b8ebb5b6cb78d",
     "wasm/pointcloud-parser/src/volume/tables.rs": "6f2f080c8e628816e9a6756e74aae22b5701730d5885de642be3e3030d9b1996",
     "wasm/pointcloud-parser/src/volume/voxels.rs": "fbbbca3fa29a2b896c64dcc43d058112c73f9954ae965ca9e2a60a68a80fc56e",
-    "wasm/tiff-decoder/Cargo.lock": "db403190d82e7132d776278dd4baec239107fcfd5703b4125a29a6a102adcc3f",
+    "wasm/tiff-decoder/Cargo.lock": "fce4fe300d8ead4ea548a2e8da7933dd6e686d1be2257636ed4274a8f3cbbb80",
     "wasm/tiff-decoder/Cargo.toml": "e32b2e05fa78a86490d256a2e69b44c8aa15daba10b0ccaa14bbc4b003bfc958",
     "wasm/tiff-decoder/src/color_image.rs": "d13416f0f6ca3a4aa2a8cbca049bf8ce6fbf9c4be291b4db831fa1739e6e148f",
     "wasm/tiff-decoder/src/decoder_bindings.rs": "faad3b5a12e6b6fb5532cf3c357f8fb3b756c9de1f5a3570d18319f0d307c8f7",
@@ -158,7 +158,7 @@
   },
   "outputs": {
     "engine/media/wasm/tiff_wasm.js": "80e8812b30226520181459c6bbd61d9468fd1b11a8ab02b64864457d82a58d0b",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "5af24a736065a2365c2d26b9f56d1d97da1a537a237b691e0938b18796eda21d",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "1ce9252cd3b241cbe45262fc21f59e0cc9f07be91d5467cedf96a73f621c5503",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "ae52703f386eb4fbf18413133d713485c40567a1cbd7f6eeda00ae047a1b2177",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "f6bf4d677de535d9c366556c02f42f61add8f559bafb5997170d9a316b92669f",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "91cac46394e53e2b5849e4bba2aad4636b3f15ad01171a0f5b48d09a2e56e52e",
