@@ -496,6 +496,9 @@ struct Flattened {
     normals: Vec<f32>,
     colors: Vec<u8>,
     indices: Vec<u32>,
+    /// Vertices of POINTS primitives, drawn as points when the file also has
+    /// triangles (a points-only file is a point cloud already).
+    points: Vec<u32>,
     /// Whether every primitive so far carried normals / any carried colours.
     all_normals: bool,
     any_colors: bool,
@@ -603,6 +606,20 @@ impl Flattened {
         }
 
         let mode = primitive.get("mode").and_then(Value::as_u64).unwrap_or(4);
+        if mode == 0 {
+            match primitive.get("indices").and_then(Value::as_u64) {
+                Some(index) => match doc.accessor(index) {
+                    Ok((values, _)) => self.points.extend(
+                        values
+                            .iter()
+                            .filter(|&&v| v >= 0.0 && v < vertex_count as f64)
+                            .map(|&v| base + v as u32),
+                    ),
+                    Err(reason) => skipped.push(format!("primitive indices ({reason})")),
+                },
+                None => self.points.extend(base..base + vertex_count as u32),
+            }
+        }
         if matches!(mode, 4..=6) {
             let order: Vec<u32> = match primitive.get("indices").and_then(Value::as_u64) {
                 Some(index) => match doc.accessor(index) {
@@ -762,13 +779,19 @@ pub(crate) fn parse_gltf_native(data: &[u8]) -> Result<MeshResult, String> {
     .to_string();
 
     let has_normals = out.all_normals && out.normals.len() == out.positions.len();
+    let points = if out.indices.is_empty() {
+        Vec::new()
+    } else {
+        out.points
+    };
     Ok(MeshResult::from_parts(
         out.positions,
         has_normals.then_some(out.normals),
         out.any_colors.then_some(out.colors),
         out.indices,
         metadata,
-    ))
+    )
+    .with_point_indices(points))
 }
 
 /// A glTF or GLB flattened into one triangle mesh; see the module comment.
@@ -872,6 +895,46 @@ mod tests {
         let mut points = parse_gltf_native(&glb(&make(0, 1.0), &bin)).unwrap();
         assert_eq!(points.take_positions().len(), 12);
         assert!(points.take_indices().is_empty());
+        // A points-only file is a point cloud; it lists no extra points.
+        assert!(points.take_point_indices().is_empty());
+    }
+
+    /// POINTS beside TRIANGLES: the points' vertices are listed to be drawn
+    /// as points, since no triangle uses them.
+    #[test]
+    fn point_primitives_beside_triangles_are_listed() {
+        let bin = f32s(&[
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5.0, 5.0, 5.0, 6.0, 6.0, 6.0,
+        ]);
+        let mut index_bytes = Vec::new();
+        for i in [1u16, 0] {
+            index_bytes.extend(i.to_le_bytes());
+        }
+        let mut all = bin.clone();
+        all.extend(&index_bytes);
+        let json = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [
+                {"attributes": {"POSITION": 0}, "mode": 4},
+                {"attributes": {"POSITION": 1}, "mode": 0, "indices": 2},
+            ]}],
+            "buffers": [{"byteLength": all.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 24},
+                {"buffer": 0, "byteOffset": 60, "byteLength": 4},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5123, "count": 2, "type": "SCALAR"},
+            ],
+        });
+        let mut mesh = parse_gltf_native(&glb(&json, &all)).unwrap();
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2]);
+        assert_eq!(mesh.take_point_indices(), vec![4, 3]);
     }
 
     #[test]

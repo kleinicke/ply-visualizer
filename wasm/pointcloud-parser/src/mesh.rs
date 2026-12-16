@@ -41,6 +41,9 @@ pub struct MeshResult {
     has_colors: bool,
     /// Format facts the buffers cannot carry, as JSON.
     metadata: String,
+    /// Vertices drawn as points beside the triangles (glTF POINTS
+    /// primitives in a file that also has triangles).
+    point_indices: Vec<u32>,
 }
 
 impl MeshResult {
@@ -60,6 +63,7 @@ impl MeshResult {
             colors: colors.unwrap_or_default(),
             indices,
             metadata,
+            point_indices: Vec::new(),
         }
     }
 }
@@ -102,6 +106,18 @@ impl MeshResult {
     }
     pub fn take_indices(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.indices)
+    }
+    /// Vertices to draw as points beside the triangles.
+    pub fn take_point_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.point_indices)
+    }
+}
+
+impl MeshResult {
+    /// Attaches vertices to draw as points beside the triangles.
+    pub(crate) fn with_point_indices(mut self, point_indices: Vec<u32>) -> Self {
+        self.point_indices = point_indices;
+        self
     }
 }
 
@@ -413,6 +429,7 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             has_normals: true,
             has_colors: self.colored,
             metadata,
+            point_indices: Vec::new(),
         }
     }
 }
@@ -950,6 +967,7 @@ impl StlFirstsMerge {
             has_normals: true,
             has_colors: self.colored,
             metadata: stl_metadata("binary", &self.header, self.count, self.has_colors),
+            point_indices: Vec::new(),
         }
     }
 }
@@ -1347,6 +1365,7 @@ impl OffText {
                 has_normals: false,
                 has_colors: false,
                 metadata: String::new(),
+                point_indices: Vec::new(),
             },
             vertices_read: 0,
             faces_read: 0,
@@ -1699,6 +1718,7 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
                 "{{\"variant\":\"{} BINARY\",\"comments\":[]}}",
                 variant.name
             ),
+            point_indices: Vec::new(),
         };
         let float = |at: &mut usize| word(at).map(f32::from_be_bytes);
         for _ in 0..vertex_count {

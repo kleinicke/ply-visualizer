@@ -747,6 +747,16 @@ class MeshResult {
         return v1;
     }
     /**
+     * Vertices to draw as points beside the triangles.
+     * @returns {Uint32Array}
+     */
+    take_point_indices() {
+        const ret = wasm.meshresult_take_point_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @returns {Float32Array}
      */
     take_positions() {

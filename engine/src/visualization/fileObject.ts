@@ -196,6 +196,28 @@ export function buildFileObject(
         const mesh = new THREE.Mesh(geometry, material);
         // Bounds for double-click picking, built in the background.
         prepareTriangleRaycast(mesh);
+        if (data.pointIndicesArray?.length) {
+          // Vertices no triangle uses (glTF POINTS beside TRIANGLES) are drawn
+          // as points, sharing the mesh's position and colour attributes.
+          const pointGeometry = own(new THREE.BufferGeometry());
+          for (const name of ['position', 'color']) {
+            const attribute = geometry.getAttribute(name);
+            if (attribute) {
+              pointGeometry.setAttribute(name, attribute);
+            }
+          }
+          pointGeometry.setIndex(new THREE.BufferAttribute(data.pointIndicesArray, 1));
+          const pointMaterial = own(
+            new THREE.PointsMaterial({
+              size: entry.state.pointSize,
+              sizeAttenuation: true,
+              vertexColors: Boolean(geometry.getAttribute('color')),
+            })
+          );
+          mesh.add(
+            Object.assign(new THREE.Points(pointGeometry, pointMaterial), { isMeshPoints: true })
+          );
+        }
         root = mesh;
       } else {
         root = createOptimizedPointCloud(geometry, material as THREE.PointsMaterial);
