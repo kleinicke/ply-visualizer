@@ -244,7 +244,7 @@ fn parse_vectors(value: Option<&str>) -> Vec<Option<Vec<f64>>> {
 /// posterior. RAS is the convention this viewer treats as world space, so an
 /// LPS volume has its first two world axes negated. Without this a CT loads
 /// mirrored, which looks plausible on a roughly symmetric body and is then very
-/// hard to notice.
+/// hard to notice. An LAS volume (+x left) has its first axis negated.
 fn build_affine(header: &[(String, String)], has_channel_axis: bool) -> Vec<f64> {
     let directions: Vec<Vec<f64>> = parse_vectors(field(header, "space directions"))
         .into_iter()
@@ -284,9 +284,12 @@ fn build_affine(header: &[(String, String)], has_channel_axis: bool) -> Vec<f64>
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let is_lps = space.starts_with("left-posterior-superior") || space == "lps";
-    let flip = if is_lps {
+    // NRRD names three anatomical spaces, each with a `-time` variant and an
+    // abbreviation (`LPST` and so on); scanner and 3D spaces are taken as is.
+    let flip = if space.starts_with("left-posterior-superior") || space.starts_with("lps") {
         [-1.0, -1.0, 1.0]
+    } else if space.starts_with("left-anterior-superior") || space.starts_with("las") {
+        [-1.0, 1.0, 1.0]
     } else {
         [1.0, 1.0, 1.0]
     };
@@ -866,6 +869,36 @@ mod tests {
         assert_eq!(volume.ijk_to_world[3], -5.0);
         assert_eq!(volume.ijk_to_world[7], -6.0);
         assert_eq!(volume.ijk_to_world[11], 7.0);
+    }
+
+    /// LAS negates only x; the abbreviations and `-time` spaces read the same.
+    #[test]
+    fn las_and_abbreviated_spaces_reach_ras() {
+        let read = |space: &str| {
+            let line = format!("space: {space}");
+            let file = nrrd(
+                &[
+                    "type: uint8",
+                    "dimension: 3",
+                    "sizes: 2 2 2",
+                    "encoding: raw",
+                    &line,
+                    "space directions: (1,0,0) (0,1,0) (0,0,1)",
+                    "space origin: (5,6,7)",
+                ],
+                &[0u8; 8],
+            );
+            let m = parse_nrrd_inner(&file, &[]).unwrap().ijk_to_world;
+            [m[0], m[5], m[10], m[3], m[7], m[11]]
+        };
+        let las = [-1.0, 1.0, 1.0, -5.0, 6.0, 7.0];
+        let lps = [-1.0, -1.0, 1.0, -5.0, -6.0, 7.0];
+        let ras = [1.0, 1.0, 1.0, 5.0, 6.0, 7.0];
+        assert_eq!(read("left-anterior-superior"), las);
+        assert_eq!(read("LAS"), las);
+        assert_eq!(read("LPST"), lps);
+        assert_eq!(read("right-anterior-superior-time"), ras);
+        assert_eq!(read("scanner-xyz"), ras);
     }
 
     #[test]
