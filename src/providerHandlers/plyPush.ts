@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import type * as vscode from 'vscode';
 import { plyVertexLayout } from '../../engine/src/parsers/pointcloudWasm';
-import { sendToWebview } from './webviewTransport';
+import { releaseBuffer, sendToWebview } from './webviewTransport';
 
 /**
  * Large binary PLY point clouds reach the webview as pieces the extension
@@ -122,7 +122,7 @@ export async function pushPlyRecords(
         { type: 'plyBytesChunk', id, data: piece.buffer },
         { whole: true }
       );
-      inFlight.push(posted.finally(() => release(piece.buffer)));
+      inFlight.push(posted.finally(() => releaseBuffer(piece.buffer)));
     }
     await Promise.all(inFlight);
   } catch (error) {
@@ -132,14 +132,4 @@ export async function pushPlyRecords(
     await file?.close().catch(() => undefined);
     await sendToWebview(panel, { type: 'plyBytesEnd', id });
   }
-}
-
-/**
- * Gives a posted piece's memory back at once. VS Code has serialized the
- * message by the time the post settles, and nothing else holds the piece, but
- * the garbage collector would free it only seconds later: detaching it cut
- * the extension host's footprint through a 105 MB cloud's open by 25-40 MB.
- */
-function release(buffer: ArrayBufferLike): void {
-  (buffer as { transfer?: (length: number) => unknown }).transfer?.(0);
 }

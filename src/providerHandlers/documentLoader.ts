@@ -362,15 +362,22 @@ export async function sendDepthImage(
   const sceneMetadata = await host.getSceneMetadata(documentUri.fsPath);
 
   // Send depth data to webview for conversion
-  sendToWebview(webviewPanel, {
-    type: 'depthData',
-    // Wall-clock epoch for measuring cross-process transfer cost in the webview.
-    postedAt: Date.now(),
-    fileName: path.basename(documentUri.fsPath),
-    shortPath: host.getShortPath(documentUri.fsPath),
-    data: depthData.buffer.slice(depthData.byteOffset, depthData.byteOffset + depthData.byteLength),
-    sceneMetadata: sceneMetadata || undefined,
-  });
+  sendToWebview(
+    webviewPanel,
+    {
+      type: 'depthData',
+      // Wall-clock epoch for measuring cross-process transfer cost in the webview.
+      postedAt: Date.now(),
+      fileName: path.basename(documentUri.fsPath),
+      shortPath: host.getShortPath(documentUri.fsPath),
+      data: depthData.buffer.slice(
+        depthData.byteOffset,
+        depthData.byteOffset + depthData.byteLength
+      ),
+      sceneMetadata: sceneMetadata || undefined,
+    },
+    { owned: true }
+  );
 }
 
 export async function loadDocumentContent(
@@ -406,12 +413,16 @@ export async function loadDocumentContent(
     }
     if (decodesInViewer(documentUri.path)) {
       const data = await readFileFast(documentUri);
-      await sendToWebview(webviewPanel, {
-        type: 'fileData',
-        fileName: path.basename(documentUri.path),
-        shortPath: host.getShortPath(documentUri.fsPath),
-        data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
-      });
+      await sendToWebview(
+        webviewPanel,
+        {
+          type: 'fileData',
+          fileName: path.basename(documentUri.path),
+          shortPath: host.getShortPath(documentUri.fsPath),
+          data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+        },
+        { owned: true }
+      );
       return;
     }
     if (isSceneModel(documentUri.path)) {
@@ -563,14 +574,18 @@ export async function loadDocumentContent(
         // instead of the page holding the bytes (depthBytes.ts).
         const bytes = await readFileFast(documentUri);
         const sceneMetadata = (await host.getSceneMetadata(documentUri.fsPath)) || undefined;
-        await sendToWebview(webviewPanel, {
-          type: 'depthData',
-          fileName: path.basename(documentUri.fsPath),
-          shortPath: host.getShortPath(documentUri.fsPath),
-          data: ownBuffer(bytes),
-          fileUri: flags.depthFileUri,
-          sceneMetadata,
-        });
+        await sendToWebview(
+          webviewPanel,
+          {
+            type: 'depthData',
+            fileName: path.basename(documentUri.fsPath),
+            shortPath: host.getShortPath(documentUri.fsPath),
+            data: ownBuffer(bytes),
+            fileUri: flags.depthFileUri,
+            sceneMetadata,
+          },
+          { owned: true }
+        );
       } else {
         await sendDepthImage(host, documentUri, webviewPanel, loadStartTime);
       }
@@ -630,13 +645,17 @@ export async function loadDocumentContent(
       host.logPerf(
         `⏱️ PERF[${kind}/ext] read ${(readTime - loadStartTime).toFixed(1)}ms, parse ${(performance.now() - readTime).toFixed(1)}ms (${parsed.vertexCount} vertices) for ${path.basename(documentUri.fsPath)}`
       );
-      await sendToWebview(webviewPanel, {
-        type: `${kind}Data`,
-        fileName: path.basename(documentUri.fsPath),
-        shortPath: host.getShortPath(documentUri.fsPath),
-        fileSizeInBytes: bytes.byteLength,
-        data: parsed,
-      });
+      await sendToWebview(
+        webviewPanel,
+        {
+          type: `${kind}Data`,
+          fileName: path.basename(documentUri.fsPath),
+          shortPath: host.getShortPath(documentUri.fsPath),
+          fileSizeInBytes: bytes.byteLength,
+          data: parsed,
+        },
+        { owned: true }
+      );
       if (isObjFile) {
         await host.tryAutoLoadMtl(webviewPanel, documentUri, parsed, 0);
       }
@@ -737,13 +756,17 @@ export async function loadDocumentContent(
       });
 
       // Send parsed PCD data to webview
-      sendToWebview(webviewPanel, {
-        type: 'pcdData',
-        fileName: path.basename(documentUri.fsPath),
-        shortPath: host.getShortPath(documentUri.fsPath),
-        fileSizeInBytes: pcdData.byteLength,
-        data: parsedData,
-      });
+      sendToWebview(
+        webviewPanel,
+        {
+          type: 'pcdData',
+          fileName: path.basename(documentUri.fsPath),
+          shortPath: host.getShortPath(documentUri.fsPath),
+          fileSizeInBytes: pcdData.byteLength,
+          data: parsedData,
+        },
+        { owned: true }
+      );
 
       return; // Exit early for PCD files
     }

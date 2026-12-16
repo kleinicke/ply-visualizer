@@ -26,11 +26,16 @@ export function registerWebviewTransport(
  * `whole` posts the message's buffers as they are, for a sender that already
  * posts in pieces of its own and paces them (plyPush.ts): cutting its 16 MB
  * pieces again made a 105 MB cloud open about 10% later.
+ *
+ * `owned` says the caller never reads the message's buffers again once the
+ * message is delivered, so each one sent in pieces is then detached (see
+ * {@link releaseBuffer}). Leave it off for a buffer that is kept, such as a
+ * decoded scan that is coloured afterwards.
  */
 export async function sendToWebview(
   panel: vscode.WebviewPanel,
   message: { type: string; [key: string]: unknown },
-  { whole = false }: { whole?: boolean } = {}
+  { whole = false, owned = false }: { whole?: boolean; owned?: boolean } = {}
 ): Promise<boolean> {
   const transport = transports.get(panel.webview);
   if (transport && !(await transport.gate.wait())) {
@@ -65,9 +70,15 @@ export async function sendToWebview(
   }
   // A message waits for the pieces of the ones sent before it, so messages
   // keep the order of the calls that sent them.
-  const sent = (transport.posting ?? Promise.resolve()).then(() =>
-    postPieces(panel, large, outgoing)
-  );
+  const sent = (transport.posting ?? Promise.resolve())
+    .then(() => postPieces(panel, large, outgoing))
+    .then(delivered => {
+      // Undelivered, a caller may still fall back to sending them otherwise.
+      if (owned && delivered) {
+        large.forEach(({ buffer }) => releaseBuffer(buffer));
+      }
+      return delivered;
+    });
   const posting = sent.catch(() => undefined);
   transport.posting = posting;
   void posting.then(() => {
@@ -111,7 +122,7 @@ async function postPieces(
       if (!delivered) {
         break;
       }
-      inFlight.push(panel.webview.postMessage(piece));
+      inFlight.push(posted(panel.webview.postMessage(piece), piece.data));
     }
   }
   // A page that is gone gets no message; one whose pieces went astray gets
@@ -120,6 +131,34 @@ async function postPieces(
     inFlight.push(panel.webview.postMessage(outgoing));
   }
   return (await Promise.all(inFlight)).every(Boolean) && delivered;
+}
+
+/** Resolves as `post` does, and frees the piece it posted once it settles. */
+async function posted(post: Thenable<boolean>, piece: ArrayBuffer): Promise<boolean> {
+  try {
+    return await post;
+  } finally {
+    releaseBuffer(piece);
+  }
+}
+
+/**
+ * Gives a posted buffer's memory back at once. VS Code has serialized a
+ * message by the time its post settles, so nothing reads the buffer again,
+ * but the garbage collector would free it only seconds later. Measured in
+ * VS Code 1.151 (extension host footprint, mean over the first 8 s of an
+ * open, 10 interleaved warm opens each): freeing the pieces alone saved
+ * ~20 MB on a 42 MB LAS; freeing the owned buffers as well saved ~45 MB on a
+ * 100 MB STL, ~60 MB on a 25 MB KITTI scan, ~30 MB on a 112 MB E57,
+ * ~145 MB on a 120 MB binary PCD and ~155 MB on an 8K float TIFF. The
+ * workbench and webview were unchanged, and so were the open times. The PLY
+ * push (plyPush.ts) frees its own pieces the same way.
+ */
+export function releaseBuffer(buffer: ArrayBufferLike): void {
+  const detachable = buffer as { detached?: boolean; transfer?: (length: number) => unknown };
+  if (!detachable.detached) {
+    detachable.transfer?.(0);
+  }
 }
 
 /** Buffers at least this large cross in pieces (see transportPieces.ts). */

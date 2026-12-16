@@ -607,19 +607,23 @@ export async function sendLargeFileInChunksOptimized(
         : null;
       if (packed) {
         const chunkIndex = i;
-        const sent = sendToWebview(webviewPanel, {
-          type: 'largeFileChunk',
-          transferId,
-          fileName: spatialData.fileName,
-          chunkIndex: i,
-          startIndex: startIdx,
-          vertexCount: chunkSize,
-          totalChunks,
-          compactRanges: packed.ranges.buffer,
-          compactRowPulse: packed.rowPulse.buffer,
-          compactCounts: packed.counts.buffer,
-          compactAzimuthTrig: packed.azimuthTrig.buffer,
-        }).then(delivered => {
+        const sent = sendToWebview(
+          webviewPanel,
+          {
+            type: 'largeFileChunk',
+            transferId,
+            fileName: spatialData.fileName,
+            chunkIndex: i,
+            startIndex: startIdx,
+            vertexCount: chunkSize,
+            totalChunks,
+            compactRanges: packed.ranges.buffer,
+            compactRowPulse: packed.rowPulse.buffer,
+            compactCounts: packed.counts.buffer,
+            compactAzimuthTrig: packed.azimuthTrig.buffer,
+          },
+          { owned: true }
+        ).then(delivered => {
           if (!delivered) {
             throw new Error(
               `The webview rejected chunk ${chunkIndex + 1}/${totalChunks} for ${spatialData.fileName}`
@@ -665,23 +669,27 @@ export async function sendLargeFileInChunksOptimized(
       const chunkNormals = !typed && normals ? normals.slice(startIdx, endIdx) : undefined;
 
       const chunkIndex = i;
-      const sent = sendToWebview(webviewPanel, {
-        type: 'largeFileChunk',
-        transferId,
-        fileName: spatialData.fileName,
-        chunkIndex: i,
-        startIndex: startIdx,
-        vertexCount: chunkSize,
-        totalChunks: totalChunks,
-        vertices: chunkVertices,
-        colors: chunkColors,
-        normals: chunkNormals,
-        positionBuffer,
-        colorBuffer,
-        normalBuffer,
-        scalarFieldBuffers,
-        scalarFieldConstants,
-      }).then(delivered => {
+      const sent = sendToWebview(
+        webviewPanel,
+        {
+          type: 'largeFileChunk',
+          transferId,
+          fileName: spatialData.fileName,
+          chunkIndex: i,
+          startIndex: startIdx,
+          vertexCount: chunkSize,
+          totalChunks: totalChunks,
+          vertices: chunkVertices,
+          colors: chunkColors,
+          normals: chunkNormals,
+          positionBuffer,
+          colorBuffer,
+          normalBuffer,
+          scalarFieldBuffers,
+          scalarFieldConstants,
+        },
+        { owned: true }
+      ).then(delivered => {
         if (!delivered) {
           throw new Error(
             `The webview rejected chunk ${chunkIndex + 1}/${totalChunks} for ${spatialData.fileName}`
