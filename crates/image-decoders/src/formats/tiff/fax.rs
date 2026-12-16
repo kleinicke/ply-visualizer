@@ -390,6 +390,12 @@ pub(crate) fn decode(
                 if eols >= 6 || out.ends.len() == rows as usize || bits.at_end() {
                     break;
                 }
+                // A 2D stream ends every row with an EOL. A row that stops
+                // short of one was damaged; hayro-ccitt resynchronises at the
+                // next EOL (as libtiff does), so leave that to it.
+                if eols == 0 && scheme == Scheme::Group3TwoD {
+                    return None;
+                }
             }
         }
     }
