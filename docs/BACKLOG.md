@@ -832,6 +832,22 @@ upload changed nothing measurable. Not yet explained: after a warm reapply the
 webview sits at ~1880 MB (old and new cloud?) until parking, and ~1145 MB
 afterwards, 400 MB above the open.
 
+Checked, and it is **not the replaced cloud**. In the standalone page the old
+positions array and geometry are collected after a reapply (a `WeakRef` to each
+is empty after a forced GC). Detaching the replaced data's position and colour
+buffers (`ArrayBuffer.transfer(0)`) right after the swap, which frees them
+without waiting for a GC, changed nothing in VS Code. In the default benchmark
+the reapply comes after parking (24 s settle). There, warm runs with and without
+the detach both give the same footprint: open ~1295 MB, parked ~752; reapply
+~1665, parked ~1140. The excess, ~370 MB before parking and ~385 after, is about
+one position array (33.16 M points x 12 B = 398 MB). It survives parking, so it
+sits on the page, not in the workers. Reapply time was unaffected (705 vs 759
+ms; load 12, so that difference is noise). Next suspects: a second page-side
+copy of the new positions on the reapply path (compare it with
+`PositionPreupload.take`/`finish` on the open), and how the GPU process and
+ANGLE account for the replaced buffer. A heap snapshot at 8K after the reapply
+should settle it.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —
