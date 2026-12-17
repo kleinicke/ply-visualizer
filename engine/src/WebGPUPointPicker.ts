@@ -316,6 +316,7 @@ export class WebGPUPointPicker {
   retainPositionBuffers(
     activeAttributes: Set<THREE.BufferAttribute | THREE.InterleavedBufferAttribute>
   ): void {
+    let released = false;
     for (const [attribute, cached] of this.positionBuffers) {
       if (activeAttributes.has(attribute as THREE.BufferAttribute)) {
         continue;
@@ -323,8 +324,17 @@ export class WebGPUPointPicker {
       for (const chunk of cached.chunks) {
         chunk.buffer.destroy();
         this.ownedPositionBuffers.delete(chunk.buffer);
+        released = true;
       }
       this.positionBuffers.delete(attribute);
+    }
+    // A writeBuffer is only carried out at the next submit, and until then it
+    // keeps its destination alive. Idle preparation writes slices without
+    // submitting, so a cloud removed before its first pick kept a 16 MB chunk
+    // in the GPU process for good - once per open and close. An empty submit
+    // flushes the pending writes and lets the destroyed buffers go.
+    if (released && !this.disposed) {
+      this.device.queue.submit([]);
     }
   }
 
