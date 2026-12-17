@@ -861,6 +861,21 @@ new buffer being allocated while the old one is still drawn; with the pre-upload
 off on the reapply it does not appear. Deleting the old buffer first would leave
 nothing to draw for a moment, so it stays.
 
+**Leak sweep (December 2026).** Standalone page, Chromium with WebGPU, each
+action repeated 5-12 times; after forced GC, JS heap via CDP and `footprint` of
+the renderer and GPU processes, first repetition discarded. One leak: a cloud
+removed or replaced before its first pick kept a 16 MB WebGPU picking chunk in
+the GPU process for good (+16 MB per open/close; fixed in 639d204, see the
+commit). Clean, per repetition: open/close of a 213 MB PLY and a 7M-point NRRD,
+adding and removing four files, switching through eight formats, colour modes
+(RGB, uniform, scalar), EDL cycling plus 3DGS splat mode on/off, colour image
+on/off for a 2048² depth map, volume render modes, 14-frame sequence playback,
+and hide >10 s/show (context release and restore). The JS heap creeps ~0.1 MB
+per repetition everywhere; heap snapshots show JIT code and buffered
+performance-timeline entries (bounded), not app objects. Not chased: after all
+files are removed `renderer.info.memory.geometries` stays at 1 when a mesh was
+loaded (constant, not per repetition).
+
 GPU process on a large PLY open (December 2026, J5: 7.3M points, M1, VS Code
 1.151 `MEMORY=1 STEPS=open,orbit`). The peak above the GPU process's base was,
 largest first:
