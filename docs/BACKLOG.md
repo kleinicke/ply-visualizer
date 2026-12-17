@@ -824,29 +824,42 @@ page on parking, so it counts on both sides. Releasing the pool right after each
 projection (`IDLE_RELEASE_MS = 0`) lowered the plateau to ~965 MB with identical
 output, but a depth change made within the 15 s then starts eight workers and
 sends the rows again: range+split 150-230 ms instead of 0, reapply 1025-1580 ms
-against 510-1370 warm (load 9-13, so only the phase counts are firm). That
-trade-off was not shipped; a short idle (1-2 s, enough to keep slider drags
-warm) is the candidate if the held memory matters more than a reapply a few
-seconds after the open. Detaching each position band on the page after its GPU
-upload changed nothing measurable. Not yet explained: after a warm reapply the
-webview sits at ~1880 MB (old and new cloud?) until parking, and ~1145 MB
-afterwards, 400 MB above the open.
+against 510-1370 warm (load 9-13, so only the phase counts are firm). **Decided
+against (Flo, December 2026):** depth-parameter changes must stay fast, so the
+pool keeps its 15 s idle period. Memory work on this path must never trade
+reapply speed for memory. Detaching each position band on the page after its GPU
+upload changed nothing measurable.
 
-Checked, and it is **not the replaced cloud**. In the standalone page the old
-positions array and geometry are collected after a reapply (a `WeakRef` to each
-is empty after a forced GC). Detaching the replaced data's position and colour
-buffers (`ArrayBuffer.transfer(0)`) right after the swap, which frees them
-without waiting for a GC, changed nothing in VS Code. In the default benchmark
-the reapply comes after parking (24 s settle). There, warm runs with and without
-the detach both give the same footprint: open ~1295 MB, parked ~752; reapply
-~1665, parked ~1140. The excess, ~370 MB before parking and ~385 after, is about
-one position array (33.16 M points x 12 B = 398 MB). It survives parking, so it
-sits on the page, not in the workers. Reapply time was unaffected (705 vs 759
-ms; load 12, so that difference is noise). Next suspects: a second page-side
-copy of the new positions on the reapply path (compare it with
-`PositionPreupload.take`/`finish` on the open), and how the GPU process and
-ANGLE account for the replaced buffer. A heap snapshot at 8K after the reapply
-should settle it.
+**The 400 MB a reapply kept was the replaced cloud, held by the WebGPU picker
+(fixed December 2026).** The picker copies each visible cloud's positions to the
+GPU in idle time and keys that copy by the position attribute. Only removing a
+file pruned the cache; replacing a cloud's geometry (depth reapply, colour image
+for depth, volume mode) did not, so the old attribute kept the old positions
+array on the page and its copy in the GPU process, one more per change. A heap
+snapshot of the standalone page after a reapply showed it directly: a 379 MB
+`JSArrayBufferData` retained by `selectionManager.webgpuPicker.positionBuffers`
+(the JS heap itself is ~7 MB, so `Runtime.getHeapUsage` never shows it).
+Standalone footprint after parking, per reapply: renderer 893 → 1277 → 1663 MB,
+GPU process 887 → 1648 → 2027. `replaceSpatialGeometry` now calls the viewer's
+`releaseDroppedGeometryCaches` (the same pruning a removal does): renderer stays
+at ~895, GPU at ~1275. VS Code 1.151, 8K float PFM, footprint after the workers
+park: reapply 1103-1147 MB before, 711-763 after, the same as after the open
+(732-766); plateau before parking 1560-1571 → 1174-1186. Peaks unchanged
+(~1670). The GPU process settles at ~1430-1465 instead of ~1800. Main-thread
+phases are the same (geometry 0.5-0.7 ms, render 4-6 ms). VS Code reapply totals
+were 754-1050 ms before and 634-1760 after at load 12-16, the spread all in the
+worker's projection, which runs before the new code; four reapplies in a row in
+the standalone page took 636-897 ms before and 412-716 after (load 16 and 8).
+Without the fix every reapply added another ~390 MB to the page and the GPU
+process (four: renderer 2435 MB, GPU 2785); with it both stay flat. The earlier
+`WeakRef` check missed it, probably because it ran before idle preparation had
+reached the old cloud.
+
+Left: with the position pre-upload, the GPU process keeps ~380 MB more after the
+first reapply (stable over later ones; standalone 897 → 1273). It comes from the
+new buffer being allocated while the old one is still drawn; with the pre-upload
+off on the reapply it does not appear. Deleting the old buffer first would leave
+nothing to draw for a moment, so it stays.
 
 ### LingBot-Map multi-array NPZ prediction import
 

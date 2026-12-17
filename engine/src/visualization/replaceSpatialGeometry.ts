@@ -6,6 +6,8 @@ import { buildFileObject, disposeFileResources, type FileObjectHost } from './fi
 export interface GeometryReplacementHost extends FileObjectHost {
   scene: THREE.Scene;
   createNormalsVisualizer(data: SpatialData): THREE.LineSegments;
+  /** Drops caches (WebGPU picking copies) still keyed by the replaced geometry. */
+  releaseDroppedGeometryCaches?(): void;
 }
 
 /** Build all resources before publishing data or releasing the displayed object. */
@@ -54,4 +56,5 @@ export function replaceSpatialGeometry(
   entry.spatial = { data, object };
   Object.assign(entry.resources, prepared.resources);
   Object.assign(entry.state, prepared.state);
+  host.releaseDroppedGeometryCaches?.();
 }

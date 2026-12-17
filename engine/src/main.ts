@@ -3815,6 +3815,28 @@ export class PointCloudVisualizer {
     }
   }
 
+  /**
+   * Optional WebGPU caches must release removed or replaced geometry even if
+   * no further pick or visibility render occurs (including removal of the
+   * last file). The picker keys its copies by position attribute, so a
+   * replaced cloud's entry kept the old positions array on the page and its
+   * GPU copy alive - 400 MB each for an 8K depth image after every reapply.
+   */
+  releaseDroppedGeometryCaches(): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    for (const entry of this.fileEntries.all) {
+      if (entry.spatial) {
+        geometries.add(entry.spatial.object.geometry);
+      }
+    }
+    this.selectionManager?.releaseUnusedPointBuffers(geometries);
+    this.webgpuVisibilityRenderer?.retainGeometries(geometries);
+    // The selection context is a snapshot of the derived collections, taken
+    // at the last pick or idle pick preparation; refresh it so it does not
+    // keep the dropped file's arrays alive.
+    this.selectionManager?.updateContext(this.getSelectionContext());
+  }
+
   removeFileByIndex(fileIndex: number): void {
     registrationFeature.endSession(this);
     const removed = this.fileEntries.removeAt(fileIndex);
@@ -3846,20 +3868,7 @@ export class PointCloudVisualizer {
     // for a 4M-triangle STL). Resetting the state drops the reference.
     this.webglRenderer?.resetState();
 
-    // Optional WebGPU caches must release removed files even if no further
-    // pick or visibility render occurs (including removal of the last file).
-    const geometries = new Set<THREE.BufferGeometry>();
-    for (const entry of this.fileEntries.all) {
-      if (entry.spatial) {
-        geometries.add(entry.spatial.object.geometry);
-      }
-    }
-    this.selectionManager?.releaseUnusedPointBuffers(geometries);
-    this.webgpuVisibilityRenderer?.retainGeometries(geometries);
-    // The selection context is a snapshot of the derived collections, taken
-    // at the last pick or idle pick preparation; refresh it so it does not
-    // keep the removed file's arrays alive.
-    this.selectionManager?.updateContext(this.getSelectionContext());
+    this.releaseDroppedGeometryCaches();
 
     // Reassign file indices
     this.fileEntries.ofKind('spatial').forEach((entry, index) => {
