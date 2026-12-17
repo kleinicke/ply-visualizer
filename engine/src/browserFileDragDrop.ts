@@ -38,6 +38,8 @@ import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
 import { emptyFileMessage } from './utils/loadMessages';
 import { depthImageProblem } from './depth/depthSignature';
+import { depthDecodeProblem } from './depth/depthDecodeCheck';
+import { experimentOn } from './experiments';
 import { uiState } from './state/ui.svelte';
 import type { FilmManager } from './film/FilmManager';
 
@@ -1164,7 +1166,11 @@ export async function handleBrowserFiles(
       console.log(`🖼️ Depth image detected: ${depthFile.name}`);
       // Before the camera form: a file that cannot be this format is not
       // worth anyone's intrinsics.
-      const problem = depthImageProblem(depthFile.name, depthFile.data);
+      const problem =
+        depthImageProblem(depthFile.name, depthFile.data) ??
+        (experimentOn('earlyDepthCheck')
+          ? await depthDecodeProblem(depthFile.name, depthFile.data)
+          : null);
       if (problem) {
         host.showError(problem);
         continue;

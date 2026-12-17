@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { experimentState } from '../state/experiments.svelte';
+  import { defaultBackgroundBrightness } from '../experimentsView';
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
@@ -38,7 +40,8 @@
 
   function onBackgroundInput(e: Event) {
     const val = parseFloat((e.target as HTMLInputElement).value);
-    host.backgroundBrightness = Number.isFinite(val) ? val : 13;
+    host.backgroundBrightness = Number.isFinite(val) ? val : defaultBackgroundBrightness(host);
+    host.backgroundBrightnessTouched = true;
     viewerState.backgroundBrightness = host.backgroundBrightness;
     host.applyBackgroundBrightness();
     host.requestRender();
@@ -46,8 +49,9 @@
 
   function resetBackground(e: MouseEvent) {
     e.preventDefault();
-    host.backgroundBrightness = 13;
-    viewerState.backgroundBrightness = 13;
+    host.backgroundBrightness = defaultBackgroundBrightness(host);
+    host.backgroundBrightnessTouched = false;
+    viewerState.backgroundBrightness = host.backgroundBrightness;
     host.applyBackgroundBrightness();
     host.requestRender();
   }
@@ -334,7 +338,8 @@
         id="toggle-edl"
         class="control-button"
         class:active={viewerState.edlMode !== 'off'}
-        aria-label={`Eye Dome Lighting: ${viewerState.edlMode}`}
+        aria-label={experimentState.on.edlLabelsMatchText ? undefined : `Eye Dome Lighting: ${viewerState.edlMode}`}
+        aria-keyshortcuts={experimentState.on.edlLabelsMatchText ? 'E' : undefined}
         onclick={onToggleEdl}
       >
         Eye Dome Lighting: {viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} <span class="button-shortcut">E</span>

@@ -5,7 +5,7 @@ import {
 } from '../providerHandlers/cameraParamsHandlers';
 import { isSceneModel, isModelCompanion } from '../../engine/src/models/modelFormats';
 import * as vscode from 'vscode';
-import { renderWebviewHtml } from '../webviewHtml';
+import { experimentSettings, renderWebviewHtml } from '../webviewHtml';
 import { createWebviewReadyGate } from '../providerHandlers/webviewReadyGate';
 import { readHostMessage } from '../../engine/src/hosts/hostProtocol';
 import { decodeCadInWebHost } from './cad';
@@ -83,6 +83,17 @@ export class WebPointCloudEditorProvider
     subscriptions.push(
       panel.onDidChangeViewState(() => {
         void panel.webview.postMessage({ type: 'viewVisibility', visible: panel.visible });
+      })
+    );
+    // Design experiments apply in open viewers as soon as a switch changes.
+    subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('plyViewer.experiments')) {
+          void panel.webview.postMessage({
+            type: 'experiments',
+            experiments: experimentSettings(),
+          });
+        }
       })
     );
     const files = this.queuedFiles.get(key) ?? [document.uri];
@@ -340,6 +351,12 @@ export class WebPointCloudEditorProvider
         break;
       case 'saveCameraConvention':
         await this.context.globalState.update('defaultCameraConvention', message.convention);
+        break;
+      case 'openExperimentsSettings':
+        await vscode.commands.executeCommand(
+          'workbench.action.openSettings',
+          'plyViewer.experiments'
+        );
         break;
       case 'requestDefaultDepthSettings':
         await post({

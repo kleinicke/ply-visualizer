@@ -5,6 +5,7 @@ import { EDLPass } from './postprocessing/EDLPass';
 import { viewerState } from './state/viewer.svelte';
 import { SpatialData } from './interfaces';
 import { shouldUseVertexColors } from './colorMode';
+import { experimentOn } from './experiments';
 
 export type EDLMode = 'auto' | 'all' | 'off';
 
@@ -97,12 +98,23 @@ export function getAutoEDLPointClouds(host: EDLHost): THREE.Points[] {
       object instanceof THREE.Points &&
       entry.state.visible !== false &&
       object.visible &&
-      !shouldUseVertexColors(data, entry.state.colorMode ?? 'assigned')
+      (!shouldUseVertexColors(data, entry.state.colorMode ?? 'assigned') ||
+        (experimentOn('edlAutoPlainObj') &&
+          isPlainPointObj(data, entry.state.colorMode ?? 'assigned')))
     ) {
       eligible.push(object);
     }
   }
   return eligible;
+}
+
+/**
+ * Design experiment `edlAutoPlainObj`: an OBJ of bare vertices carries one grey
+ * per point (`uniformColor`) in "original" mode, which reads as per-point RGB
+ * above. Its colour is uniform, so Auto can shade it like an uncoloured PLY.
+ */
+function isPlainPointObj(data: SpatialData, colorMode: string): boolean {
+  return colorMode === 'original' && !!data.uniformColor && !((data.faceCount || 0) > 0);
 }
 
 /** Prepare the pass for this frame and report whether it should run at all. */

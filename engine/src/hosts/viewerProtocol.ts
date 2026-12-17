@@ -84,6 +84,7 @@ const schemas = {
   registrationResult: { id: string, error: optional(string) },
   benchmarkScenario: { step },
   viewVisibility: { visible: boolean },
+  experiments: { experiments: object },
   timing: { phase: string, kind: string, ms: optional(number) },
   startLoading: { fileName: optional(string) },
   backgroundOperationComplete: {},

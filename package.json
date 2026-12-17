@@ -78,6 +78,66 @@
           "type": "boolean",
           "default": false,
           "description": "Render with WebGPU instead of WebGL. Experimental and slower on large point clouds; points are drawn at 1 pixel, and Eye Dome Lighting and gaussian splat rendering are unavailable. Falls back to WebGL when WebGPU cannot start. Reopen the viewer to apply."
+        },
+        "plyViewer.experiments.shortcutHints": {
+          "type": "boolean",
+          "default": false,
+          "order": 900,
+          "description": "Design experiment: Keyboard shortcuts entry. The Tools menu gets a \"Keyboard shortcuts · H\" entry that opens the full list. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.pageLandmarks": {
+          "type": "boolean",
+          "default": false,
+          "order": 901,
+          "description": "Design experiment: Page heading and landmarks. Adds a screen-reader heading and marks the welcome card and the loading and error overlays as regions. Nothing changes visually. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.unifiedConvertCommand": {
+          "type": "boolean",
+          "default": false,
+          "order": 902,
+          "description": "Design experiment: One convert command. The explorer menu shows one \"Convert Depth Image to Point Cloud\" for TIFF, PFM, NPY/NPZ, PNG and EXR instead of five format-named commands. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.panelChevron": {
+          "type": "boolean",
+          "default": false,
+          "order": 903,
+          "description": "Design experiment: Chevron on the active tab. The active panel tab shows ▾ (▸ when collapsed), so it is visible that clicking it folds the panel. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.lightCanvas": {
+          "type": "boolean",
+          "default": false,
+          "order": 904,
+          "description": "Design experiment: Light canvas in light themes. In a light theme the 3D background starts light grey instead of near-black, until you move the Background slider. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.earlyDepthCheck": {
+          "type": "boolean",
+          "default": false,
+          "order": 905,
+          "description": "Design experiment: Check depth images before the camera form. A depth image with a valid header but damaged pixels is decoded once before the camera form, so the error comes first instead of after you fill in the form. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.clearModelErrors": {
+          "type": "boolean",
+          "default": false,
+          "order": 906,
+          "description": "Design experiment: Plain errors for broken glTF/GLB. A truncated or non-glTF .glb/.gltf says what is wrong (\"only 1 byte\", \"not a GLB file\") instead of a low-level DataView message. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.edlLabelsMatchText": {
+          "type": "boolean",
+          "default": false,
+          "order": 907,
+          "description": "Design experiment: Eye Dome Lighting buttons named as shown. Screen readers read the EDL buttons with their visible text (for example \"Eye Dome Lighting: Auto, shortcut E\"). Nothing changes visually. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.zoomSafeLayout": {
+          "type": "boolean",
+          "default": false,
+          "order": 908,
+          "description": "Design experiment: Welcome card clear of the panel. At 200% page zoom or in a narrow window, the welcome card moves beside or below the panel instead of under it. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.experiments.edlAutoPlainObj": {
+          "type": "boolean",
+          "default": false,
+          "order": 909,
+          "description": "Design experiment: EDL Auto shades plain point-only OBJ. An OBJ with only vertices and no colours is shaded by Eye Dome Lighting in Auto mode, like an uncoloured PLY. Today it is drawn flat. Off keeps the current design. See docs/experiments.md."
         }
       }
     },
@@ -285,6 +345,11 @@
         "category": "3D Visualizer"
       },
       {
+        "command": "plyViewer.convertDepthImageToPointCloud",
+        "title": "Convert Depth Image to Point Cloud",
+        "category": "3D Visualizer"
+      },
+      {
         "command": "plyViewer.resetSettings",
         "title": "Reset All Settings",
         "category": "3D Visualizer"
@@ -341,28 +406,59 @@
         },
         {
           "command": "plyViewer.convertTifToPointCloud",
-          "when": "resourceExtname == .tif || resourceExtname == .tiff",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .tif || resourceExtname == .tiff)",
           "group": "2_3d@3"
         },
         {
           "command": "plyViewer.convertDepthToPointCloud",
-          "when": "resourceExtname == .pfm",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .pfm)",
           "group": "2_3d@4"
         },
         {
           "command": "plyViewer.convertNpyToPointCloud",
-          "when": "resourceExtname == .npy || resourceExtname == .npz",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .npy || resourceExtname == .npz)",
           "group": "2_3d@5"
         },
         {
           "command": "plyViewer.convertPngToPointCloud",
-          "when": "resourceExtname == .png",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .png)",
           "group": "2_3d@6"
         },
         {
           "command": "plyViewer.convertExrToPointCloud",
-          "when": "resourceExtname == .exr",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .exr)",
           "group": "2_3d@7"
+        },
+        {
+          "command": "plyViewer.convertDepthImageToPointCloud",
+          "when": "config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr)",
+          "group": "2_3d@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "plyViewer.convertDepthImageToPointCloud",
+          "when": "config.plyViewer.experiments.unifiedConvertCommand"
+        },
+        {
+          "command": "plyViewer.convertTifToPointCloud",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+        },
+        {
+          "command": "plyViewer.convertDepthToPointCloud",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+        },
+        {
+          "command": "plyViewer.convertNpyToPointCloud",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+        },
+        {
+          "command": "plyViewer.convertPngToPointCloud",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+        },
+        {
+          "command": "plyViewer.convertExrToPointCloud",
+          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
         }
       ]
     },
