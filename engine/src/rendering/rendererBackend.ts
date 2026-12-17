@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ViewerRenderer } from './viewerRenderer';
 import { useAntialiasing } from './rendererOptions';
 import { releaseZeroFillScratchAfterUploads } from './zeroFillScratch';
+import { splitLargePointDraws } from './pointPassSplit';
 
 declare global {
   interface Window {
@@ -151,6 +152,7 @@ function webglSelection(
     powerPreference: 'high-performance', // Keep discrete GPU preference
   });
   releaseZeroFillScratchAfterUploads(renderer.getContext() as WebGL2RenderingContext);
+  splitLargePointDraws(renderer.getContext() as WebGL2RenderingContext);
   return { renderer, backend: 'webgl', webglRenderer: renderer, fallbackReason };
 }
 

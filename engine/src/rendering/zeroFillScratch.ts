@@ -8,24 +8,28 @@
  * and keeps it in the GPU process's heap for as long as the context lives,
  * after the file is closed too. ANGLE frees the block once 64 smaller
  * zero-fill requests have passed, so a burst of tiny empty uploads to a
- * private buffer, after the large uploads have settled, returns it. The tiny
- * uploads cost microseconds and touch no buffer the scene uses; the next large
- * upload allocates the scratch again, as the first one did.
+ * private buffer, after the task that made the large uploads, returns it. The
+ * tiny uploads cost microseconds and touch no buffer the scene uses; the next
+ * large upload allocates the scratch again, as the first one did.
+ *
+ * The release used to wait until uploads had been quiet for 1.5 s. A cloud's
+ * buffers are all uploaded in the task that first draws it, so the scratch
+ * then outlived its use by the whole first second and a half - the very time
+ * the GPU process peaks, as the picker's copy and the first frames' tiler
+ * memory arrive. Released after that task, it is gone before them.
  */
 
 /** Uploads at least this large may have grown the scratch. */
 const LARGE_UPLOAD_BYTES = 1 << 20;
-/** Release once uploads have been quiet this long; a load uploads in bursts. */
-const SETTLE_MS = 1_500;
 /** ANGLE's scratch lifetime is 64 smaller requests. */
 const RELEASE_UPLOADS = 70;
 
 export function releaseZeroFillScratchAfterUploads(gl: WebGL2RenderingContext): void {
   const bufferData = gl.bufferData.bind(gl) as (...args: unknown[]) => void;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let queued = false;
 
   const release = () => {
-    timer = null;
+    queued = false;
     if (gl.isContextLost()) {
       return;
     }
@@ -53,11 +57,9 @@ export function releaseZeroFillScratchAfterUploads(gl: WebGL2RenderingContext): 
         : ArrayBuffer.isView(data) || data instanceof ArrayBuffer
           ? data.byteLength
           : 0;
-    if (bytes >= LARGE_UPLOAD_BYTES) {
-      if (timer !== null) {
-        clearTimeout(timer);
-      }
-      timer = setTimeout(release, SETTLE_MS);
+    if (bytes >= LARGE_UPLOAD_BYTES && !queued) {
+      queued = true;
+      queueMicrotask(release);
     }
   };
 }

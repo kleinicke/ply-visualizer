@@ -861,6 +861,32 @@ new buffer being allocated while the old one is still drawn; with the pre-upload
 off on the reapply it does not appear. Deleting the old buffer first would leave
 nothing to draw for a moment, so it stays.
 
+GPU process on a large PLY open (December 2026, J5: 7.3M points, M1, VS Code
+1.151 `MEMORY=1 STEPS=open,orbit`). The peak above the GPU process's base was,
+largest first:
+
+1. Apple GPU tiler memory, +278 MB (in half the runs +548): `footprint`'s "Owned
+   physical footprint (unmapped)". It grows with the points drawn in one render
+   pass (1.8M: 240 MB, 0.9M: 122, 0.5M: 34), appears in a bare page that draws
+   an 84 MB buffer and not without the draw, and is freed about a second after
+   frames stop - so it was held for the whole of every orbit.
+2. The WebGL buffers, +138 MB, held for as long as the cloud is shown.
+3. ANGLE's zero-fill scratch, 84 MB (`zeroFillScratch.ts`), which was released
+   1.5 s after the upload and so overlapped the first frames and the picker.
+4. The idle WebGPU picking copy, +84-90 MB persistent; its 4 MB slices are
+   uploaded one at a time and do not double-hold anything.
+5. Transfer buffers (+30) and shared images (±14).
+
+`rendering/pointPassSplit.ts` now draws point draws over 2^19 points as
+consecutive sub-ranges with a `flush()` before each new pass. The same vertices
+go through the same pipeline in the same order, so every pixel is identical
+(checked on J5 in 7 views with EDL and the round pass, and by
+`point-pass-split.spec.ts`); 30 frames of the bare page also drew faster (940 →
+600 ms). The scratch is released after the task that uploaded. GPU process,
+before → after: peak +901 → +438 MB, settled +350 → +311-350 MB, orbit p95
+10.2-12.9 → 9.3-11.4 ms and max 18-26 → 10-13 ms; the first-frame build stays
+~21-22 ms. Picks are unchanged and as fast.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —
