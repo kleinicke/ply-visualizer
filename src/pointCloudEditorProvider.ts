@@ -1,4 +1,4 @@
-import { renderWebviewHtml } from './webviewHtml';
+import { experimentSettings, renderWebviewHtml } from './webviewHtml';
 import { pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
@@ -214,8 +214,18 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     const visibility = webviewPanel.onDidChangeViewState(() => {
       void sendToWebview(webviewPanel, { type: 'viewVisibility', visible: webviewPanel.visible });
     });
+    // Design experiments apply in open viewers as soon as a switch changes.
+    const experiments = vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('plyViewer.experiments')) {
+        void sendToWebview(webviewPanel, {
+          type: 'experiments',
+          experiments: experimentSettings(),
+        });
+      }
+    });
     webviewPanel.onDidDispose(() => {
       visibility.dispose();
+      experiments.dispose();
       sequenceReader.dispose();
       cancelRegistrationRequest(webviewPanel);
       readyGate.dispose();
@@ -422,6 +432,12 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           break;
         case 'saveCameraConvention':
           await this.context.globalState.update('defaultCameraConvention', message.convention);
+          break;
+        case 'openExperimentsSettings':
+          await vscode.commands.executeCommand(
+            'workbench.action.openSettings',
+            'plyViewer.experiments'
+          );
           break;
         case 'requestDefaultDepthSettings':
           await this.handleRequestDefaultDepthSettings(webviewPanel);

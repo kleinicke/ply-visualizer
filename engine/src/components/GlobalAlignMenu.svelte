@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { experimentState } from '../state/experiments.svelte';
+  import { showKeyboardShortcuts } from '../ui/status';
   import { filesState } from '../state/files.svelte';
   import { measurementState } from '../state/measurement.svelte';
   import { registrationState, stationPipelineUi } from '../state/registration.svelte';
@@ -289,7 +291,8 @@
       <button
         id="tools-edl"
         class:active={viewerState.edlMode !== 'off'}
-        aria-label={`Eye Dome Lighting: ${viewerState.edlMode}`}
+        aria-label={experimentState.on.edlLabelsMatchText ? undefined : `Eye Dome Lighting: ${viewerState.edlMode}`}
+        aria-keyshortcuts={experimentState.on.edlLabelsMatchText ? 'E' : undefined}
         onclick={() => host.toggleEDL()}
         disabled={!host.effectComposer}
       >
@@ -298,6 +301,12 @@
       <button id="tools-world-origin" onclick={setRotationCenterToOrigin}>
         Rotation center: world origin <span>W</span>
       </button>
+      {#if experimentState.on.shortcutHints}
+        <!-- Design experiment `shortcutHints`. -->
+        <button id="tools-shortcuts" onclick={() => showKeyboardShortcuts()}>
+          Keyboard shortcuts <span>H</span>
+        </button>
+      {/if}
       {#if available}
         <button
           id="tools-align"

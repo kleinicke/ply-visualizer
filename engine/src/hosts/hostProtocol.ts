@@ -39,6 +39,7 @@ const hostSchemas = {
   loadMtl: { fileIndex: index, entryId: optional(index) },
   saveDefaultDepthSettings: { settings: object },
   saveCameraConvention: { convention: string },
+  openExperimentsSettings: {},
   requestDefaultDepthSettings: {},
   selectCalibrationFile: { fileIndex: index, entryId: optional(index) },
   'sequence:requestFile': { path: string, index, requestId: string },

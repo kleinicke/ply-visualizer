@@ -31,6 +31,7 @@ export function activate(context: vscode.ExtensionContext) {
     'convertNpyToPointCloud',
     'convertPngToPointCloud',
     'convertExrToPointCloud',
+    'convertDepthImageToPointCloud',
     'loadJsonAsPose',
   ]) {
     command(name, open);

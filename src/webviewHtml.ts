@@ -130,7 +130,9 @@ export function renderWebviewHtml(
     : '';
   html = html.replace(
     /window\.__TIFF_WASM_URL__ = '/,
-    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${gate}${prefetch}window.__TIFF_WASM_URL__ = '`
+    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ` +
+      `window.__PLY_EXPERIMENTS__ = ${JSON.stringify(experimentSettings()).replace(/</g, '\\u003c')};\n      ` +
+      `${gate}${prefetch}window.__TIFF_WASM_URL__ = '`
   );
   html = html.replace(/src="bundle\.js"/, `nonce="${nonce}" src="${scriptUri}"`);
 
@@ -169,4 +171,21 @@ function scriptString(value: string): string {
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * `plyViewer.experiments.*`: design experiments, each off by default
+ * (engine/src/experiments.ts). Only the switches that are on are passed.
+ */
+export function experimentSettings(): Record<string, true> {
+  const section = vscode.workspace
+    .getConfiguration('plyViewer')
+    .get<Record<string, unknown>>('experiments', {});
+  const on: Record<string, true> = {};
+  for (const [key, value] of Object.entries(section ?? {})) {
+    if (value === true) {
+      on[key] = true;
+    }
+  }
+  return on;
 }
