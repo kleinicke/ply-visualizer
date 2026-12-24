@@ -25,6 +25,7 @@ import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { EDLPass } from './postprocessing/EDLPass';
+import { SceneDepthPass, type SceneDraw } from './rendering/sceneDepth';
 import {
   SpatialVertex,
   SpatialFace,
@@ -389,6 +390,8 @@ export class PointCloudVisualizer {
   backgroundBrightness: number = 13;
   effectComposer: EffectComposer | null = null;
   edlPass: EDLPass | null = null;
+  /** Draws the scene without EDL; null on the WebGPU backend. */
+  private sceneDepthPass: SceneDepthPass | null = null;
   private readonly pendingSpreadPrewarms = new Set<THREE.Points>();
   rotationCenterManager: RotationCenterManager = new RotationCenterManager();
   private measurementManager: MeasurementManager | null = null;
@@ -901,6 +904,8 @@ export class PointCloudVisualizer {
     this.renderer = selection.renderer;
     this.rendererBackend = selection.backend;
     this.webglRenderer = selection.webglRenderer;
+    this.sceneDepthPass =
+      this.webglRenderer && new SceneDepthPass(this.webglRenderer, this.scene, this.camera);
     this.sectionPlanes.attachRenderer(this.renderer);
     if (selection.fallbackReason) {
       console.warn(`⚠️ Falling back to WebGL. ${selection.fallbackReason}`);
@@ -1349,6 +1354,9 @@ export class PointCloudVisualizer {
       this.filmManager = null;
     }
 
+    this.sceneDepthPass?.dispose();
+    this.sceneDepthPass = null;
+
     // Clean up EDL resources
     if (this.edlPass) {
       this.edlPass.dispose();
@@ -1579,6 +1587,11 @@ export class PointCloudVisualizer {
     this.needsRender = true;
   }
 
+  /** The ways a frame may be drawn, for compiling shaders ahead of it. */
+  private sceneDraws(): SceneDraw[] {
+    return [this.sceneDepthPass, this.edlPass].filter(draw => draw !== null);
+  }
+
   /**
    * Compile the drag-only axes shaders once the viewer is up: a few
    * milliseconds that do not belong on the startup path, done long before
@@ -1587,11 +1600,11 @@ export class PointCloudVisualizer {
   private precompileWhenIdle(): void {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
-        axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
+        axesFeature.precompileAxes(this.webglRenderer, this, this.sceneDraws());
         rotationCenterFeature.precompileRotationCenterFeedback(
           this.webglRenderer,
           this,
-          this.edlPass ?? null
+          this.sceneDraws()
         );
       }
     };
@@ -1675,7 +1688,7 @@ export class PointCloudVisualizer {
             cloud,
             this.scene,
             this.camera,
-            this.edlPass ?? null
+            this.sceneDraws()
           );
         }
       }
@@ -1729,8 +1742,8 @@ export class PointCloudVisualizer {
   }
 
   /**
-   * Centralized render method — routes through EDL EffectComposer when enabled,
-   * falls back to direct renderer.render() when disabled for zero overhead.
+   * Centralized render method: through the EDL EffectComposer when enabled,
+   * otherwise through SceneDepthPass, which keeps depth precise at a distance.
    */
   performRender(): void {
     if (this.lifetime.disposed) {
@@ -1792,7 +1805,10 @@ export class PointCloudVisualizer {
     try {
       if (useEDL && this.effectComposer) {
         this.effectComposer.render();
+      } else if (this.sceneDepthPass && !this.splatMode.anyActive()) {
+        this.sceneDepthPass.render();
       } else {
+        // Splats bring their own renderer, which draws to the canvas.
         this.renderer.render(this.scene, this.camera);
       }
     } finally {

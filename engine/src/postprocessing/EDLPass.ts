@@ -16,6 +16,7 @@
 
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { withReversedDepth, type SceneDraw } from '../rendering/sceneDepth';
 
 /** 8-direction neighbor kernel for depth sampling */
 const NEIGHBOR_OFFSETS: [number, number][] = [
@@ -174,7 +175,7 @@ export interface EDLPassOptions {
  * the EDL shader as a full-screen effect that darkens edges where
  * depth changes sharply.
  */
-export class EDLPass extends Pass {
+export class EDLPass extends Pass implements SceneDraw {
   /** Controls the intensity of edge darkening (0 = off, 5 = very strong) */
   public edlStrength: number;
   /** Controls the sampling radius in pixels (1 = tight, 5 = broad halos) */
@@ -308,33 +309,12 @@ export class EDLPass extends Pass {
   /**
    * Run `draw` under the depth convention EDL draws the scene with. Programs
    * are keyed on it, so a precompile for `sceneRenderTarget` must run here too.
-   * Scoped to EDL's draws: picking, WebGPU visibility and later direct renders
-   * must see the original camera projection.
    */
   asScene(renderer: THREE.WebGLRenderer, draw: () => void): void {
-    const reverse = renderer.extensions.has('EXT_clip_control');
-    const camera = this.camera as THREE.PerspectiveCamera & { _reversedDepth: boolean };
-    const previousCameraDepth = camera.reversedDepth;
-    const previousRendererDepth = renderer.state.buffers.depth.getReversed();
-    this.edlMaterial.uniforms.reversedDepth.value = reverse;
-    try {
-      if (reverse !== previousRendererDepth) {
-        renderer.state.buffers.depth.setReversed(reverse);
-      }
-      if (reverse !== previousCameraDepth) {
-        camera._reversedDepth = reverse;
-        camera.updateProjectionMatrix();
-      }
+    withReversedDepth(renderer, this.camera, reversed => {
+      this.edlMaterial.uniforms.reversedDepth.value = reversed;
       draw();
-    } finally {
-      if (camera.reversedDepth !== previousCameraDepth) {
-        camera._reversedDepth = previousCameraDepth;
-        camera.updateProjectionMatrix();
-      }
-      if (renderer.state.buffers.depth.getReversed() !== previousRendererDepth) {
-        renderer.state.buffers.depth.setReversed(previousRendererDepth);
-      }
-    }
+    });
   }
 
   private renderEDL(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget): void {
