@@ -43,6 +43,7 @@ import {
   SPLAT_CONTAINER_EXTENSIONS,
 } from './binaryTransfer';
 import { sourceSize, wholeSource, type DecodeSource } from './fileRanges';
+import { sendStreamedLas } from './lasStream';
 import { decodeInWorker, decodeLidar } from './parallelLidarParse';
 import { parallelParsePcd } from './parallelPcdParse';
 import { buildInitialVolumeData, decorateVolumeData, retainVolume } from './volumeSessions';
@@ -152,13 +153,21 @@ async function streamTextCloudForAdd(
   }
 }
 
-async function decodeLidarData(
+/** Add a LAS, LAZ or E57 as opening one does: a large LAS or LAZ in ranges as they decode. */
+async function addLidar(
+  webviewPanel: vscode.WebviewPanel,
   source: DecodeSource,
   extension: 'las' | 'laz' | 'e57',
   fileName: string,
   shortPath: string
-): Promise<any[]> {
-  return (await decodeLidar(source, extension, fileName)).map(cloud => ({
+): Promise<void> {
+  if (
+    extension !== 'e57' &&
+    (await sendStreamedLas(webviewPanel, source, { fileName, shortPath })) !== null
+  ) {
+    return;
+  }
+  const data = (await decodeLidar(source, extension, fileName)).map(cloud => ({
     vertices: [],
     faces: [],
     format: 'binary_little_endian' as const,
@@ -182,6 +191,7 @@ async function decodeLidarData(
     sourceOrigin: Array.from(cloud.sourceOrigin) as [number, number, number],
     metadata: cloud.metadata,
   }));
+  await sendSpatialDataToWebview(webviewPanel, data, 'multiSpatialData');
 }
 
 async function addStonexX3aData(
@@ -266,8 +276,7 @@ export async function handleAddFile(
         if (fileExtension === '.las' || fileExtension === '.laz' || fileExtension === '.e57') {
           const source = await decodeSource(files[i]);
           const extension = fileExtension.slice(1) as 'las' | 'laz' | 'e57';
-          const data = await decodeLidarData(source, extension, fileName, shortPath);
-          await sendSpatialDataToWebview(webviewPanel, data, 'multiSpatialData');
+          await addLidar(webviewPanel, source, extension, fileName, shortPath);
           continue;
         }
 
@@ -605,13 +614,13 @@ export async function handleAddFileFromPath(
       return;
     }
     if (ext === '.las' || ext === '.laz' || ext === '.e57') {
-      const data = await decodeLidarData(
+      await addLidar(
+        webviewPanel,
         await decodeSource(fileUri),
         ext.slice(1) as 'las' | 'laz' | 'e57',
         fileName,
         shortPath
       );
-      await sendSpatialDataToWebview(webviewPanel, data, 'multiSpatialData');
       return;
     }
 
@@ -939,13 +948,13 @@ export async function handleDroppedFilesFromWebview(
       }
 
       if (ext === '.las' || ext === '.laz' || ext === '.e57') {
-        const data = await decodeLidarData(
+        await addLidar(
+          webviewPanel,
           fileData,
           ext.slice(1) as 'las' | 'laz' | 'e57',
           fileName,
           shortPath
         );
-        await sendSpatialDataToWebview(webviewPanel, data, 'multiSpatialData');
         continue;
       }
 

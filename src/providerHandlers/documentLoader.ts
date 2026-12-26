@@ -31,6 +31,7 @@ import { isPlyBinary } from '../../engine/src/fileHandler';
 import { parallelParseTextFile, parallelStreamTextFile } from './parallelTextParse';
 import { parallelParsePcd } from './parallelPcdParse';
 import { sourceSize, wholeSource } from './fileRanges';
+import { sendStreamedLas } from './lasStream';
 import { decodeInWorker, decodeLidar } from './parallelLidarParse';
 import {
   readFileFast,
@@ -79,6 +80,10 @@ export interface DocumentFileTypeFlags {
   isSplatContainerFile: boolean;
 }
 
+function containerInfo(kind: string, name: string, scanCount: number, startedAt: number) {
+  return { id: `${startedAt}-${name}`, kind, name, scanCount, startedAt };
+}
+
 /**
  * Stamp every scan of a container file (E57, X3A) with shared identity so the
  * webview can report one honest end-to-end total for the whole file.
@@ -89,13 +94,7 @@ export interface DocumentFileTypeFlags {
  * the webview counts the arrivals and closes the books on the last one.
  */
 function tagContainer(scans: any[], kind: string, name: string, startedAt: number): void {
-  const container = {
-    id: `${startedAt}-${name}`,
-    kind,
-    name,
-    scanCount: scans.length,
-    startedAt,
-  };
+  const container = containerInfo(kind, name, scans.length, startedAt);
   for (const scan of scans) {
     scan.container = container;
   }
@@ -469,7 +468,21 @@ export async function loadDocumentContent(
       const readTime = performance.now();
       const extension = path.extname(documentUri.fsPath).slice(1).toLowerCase() as
         'las' | 'laz' | 'e57';
-      const decoded = await decodeLidar(source, extension, path.basename(documentUri.fsPath));
+      const name = path.basename(documentUri.fsPath);
+      if (extension !== 'e57') {
+        const points = await sendStreamedLas(webviewPanel, source, {
+          fileName: name,
+          shortPath: host.getShortPath(documentUri.fsPath),
+          container: containerInfo(extension, name, 1, loadStartedAtEpoch),
+        });
+        if (points !== null) {
+          host.logPerf(
+            `⏱️ PERF[${extension}/ext] decode+send ${(performance.now() - readTime).toFixed(1)}ms (${points} pts) for ${name}`
+          );
+          return;
+        }
+      }
+      const decoded = await decodeLidar(source, extension, name);
       const parsedData = decoded.map((cloud, index) => ({
         vertices: [],
         faces: [],
