@@ -1,5 +1,6 @@
 import { sendToWebview } from './webviewTransport';
 import * as vscode from 'vscode';
+import { dialogDepthDefaults } from '../../engine/src/depth/savedDepthSettings';
 import { PNG_SCALE_LABEL, describePngScale } from '../../engine/src/depth/pngScale';
 
 export async function handleCameraParametersRequest(
@@ -8,28 +9,7 @@ export async function handleCameraParametersRequest(
   message: any
 ): Promise<void> {
   try {
-    // Load saved default settings (filter out cx/cy as they should be auto-calculated per image)
-    const savedSettings = context.globalState.get('defaultDepthSettings') as any;
-    const defaults = savedSettings
-      ? {
-          fx: savedSettings.fx || 1000,
-          fy: savedSettings.fy,
-          cameraModel: savedSettings.cameraModel || 'pinhole-ideal',
-          depthType: savedSettings.depthType || 'euclidean',
-          convention: savedSettings.convention || 'opengl',
-          baseline: savedSettings.baseline || 50,
-          pngScaleFactor: savedSettings.pngScaleFactor || 1000,
-          // Explicitly exclude cx and cy
-        }
-      : {
-          fx: 1000,
-          fy: undefined,
-          cameraModel: 'pinhole-ideal',
-          depthType: 'euclidean',
-          convention: 'opengl',
-          baseline: 50,
-          pngScaleFactor: 1000,
-        };
+    const defaults = dialogDepthDefaults(context.globalState.get('defaultDepthSettings'));
 
     console.log('🎯 Using default settings for camera parameters dialog:', defaults);
 
@@ -59,28 +39,7 @@ export async function handleCameraParametersWithScaleRequest(
   message: any
 ): Promise<void> {
   try {
-    // Load saved default settings (filter out cx/cy as they should be auto-calculated per image)
-    const savedSettings = context.globalState.get('defaultDepthSettings') as any;
-    const defaults = savedSettings
-      ? {
-          fx: savedSettings.fx || 1000,
-          fy: savedSettings.fy,
-          cameraModel: savedSettings.cameraModel || 'pinhole-ideal',
-          depthType: savedSettings.depthType || 'euclidean',
-          convention: savedSettings.convention || 'opengl',
-          baseline: savedSettings.baseline || 50,
-          pngScaleFactor: savedSettings.pngScaleFactor || 1000,
-          // Explicitly exclude cx and cy
-        }
-      : {
-          fx: 1000,
-          fy: undefined,
-          cameraModel: 'pinhole-ideal',
-          depthType: 'euclidean',
-          convention: 'opengl',
-          baseline: 50,
-          pngScaleFactor: 1000, // Default for PNG: millimeters to meters
-        };
+    const defaults = dialogDepthDefaults(context.globalState.get('defaultDepthSettings'));
 
     console.log('🎯 Using default settings for PNG camera parameters dialog:', defaults);
 
