@@ -902,6 +902,28 @@ before → after: peak +901 → +438 MB, settled +350 → +311-350 MB, orbit p95
 10.2-12.9 → 9.3-11.4 ms and max 18-26 → 10-13 ms; the first-frame build stays
 ~21-22 ms. Picks are unchanged and as fast.
 
+**WIP, not yet measured properly: upload a decoding cloud's positions piece by
+piece (December 2026).** Branch `claude/perf-upload-while-loading` reuses
+`visualization/positionPreupload.ts` (the depth path's stand-in GPU buffer) for
+binary PLY: `parsers/loadPositionBands.ts` lets each decode path (ranges,
+pushed records, blob, the page workers, the streaming prefetch) report every
+run of finished vertices; they are written with `bufferSubData` into a buffer of
+the final size that the geometry claims only once every byte is in, so the
+cloud still appears whole. `PositionPreupload` also gained a byte-level
+`bytes()` write, meant for the VS Code transport's 1 MB pieces (LAS/LAZ, E57,
+PCD, X3A decoded in the extension host), which is not wired up yet. Stopped
+early because the Mac was needed. What is known: in VS Code 1.151 the J5
+prefetch open (7.3M points) does hand its positions over (all 87.7 MB written,
+`take` hits), and the standalone page no longer makes the 87.7 MB `bufferData`
+call (28 ms) in the first frame. But at load 8-11 the VS Code `build` phase
+looked unchanged (base 27-31 ms, branch 25-32 ms), and standalone first pixel
+went from a median of ~185 to ~175 ms (6 runs each), which is within the noise.
+GPU process peak and settled memory are unchanged (306-311 / 220-224 MB).
+Still to do: pixel hashes against dev, a quiet-machine A/B of the build phase
+and the longest task, colours (another 6.5 ms), the transport pieces, a
+regression spec, and the tests. Nothing on this branch has been built or tested
+since the debug logging was removed.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —

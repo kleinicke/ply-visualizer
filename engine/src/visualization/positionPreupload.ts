@@ -40,6 +40,11 @@ export interface PositionBandSink {
   /** The bands will fill `capacity` points; sent before the first of them. */
   reserve(requestId: number, capacity: number): void;
   band(requestId: number, band: PositionBand): void;
+  /**
+   * Raw bytes of the positions from byte `offset` on, for senders that cut
+   * the array anywhere (the VS Code transport's 1 MB pieces). Optional.
+   */
+  bytes?(requestId: number, capacity: number, offset: number, data: Uint8Array): void;
   /** The conversion finished with `vertices`, or failed (null). */
   finish(requestId: number, vertices: Float32Array | null): void;
 }
@@ -50,6 +55,7 @@ interface Upload {
   geometry: THREE.BufferGeometry;
   buffer: WebGLBuffer;
   capacity: number;
+  /** Bytes written so far; ranges never overlap, so all are in at 12 x capacity. */
   written: number;
   failed: boolean;
 }
@@ -113,16 +119,28 @@ export class PositionPreupload implements PositionBandSink {
   }
 
   band(requestId: number, band: PositionBand): void {
-    const upload = this.uploadFor(requestId, band.capacity);
+    this.write(
+      requestId,
+      band.capacity,
+      band.at * 12,
+      new Uint8Array(band.vertices.buffer, band.vertices.byteOffset, band.vertices.byteLength)
+    );
+  }
+
+  bytes(requestId: number, capacity: number, offset: number, data: Uint8Array): void {
+    this.write(requestId, capacity, offset, data);
+  }
+
+  private write(requestId: number, capacity: number, offset: number, data: Uint8Array): void {
+    const upload = this.uploadFor(requestId, capacity);
     if (!upload) {
       return;
     }
-    const count = band.vertices.length / 3;
     if (
-      upload.capacity !== band.capacity ||
+      upload.capacity !== capacity ||
       upload.failed ||
-      band.at < 0 ||
-      band.at + count > upload.capacity ||
+      offset < 0 ||
+      offset + data.byteLength > upload.capacity * 12 ||
       !this.usable()
     ) {
       upload.failed = true;
@@ -130,8 +148,8 @@ export class PositionPreupload implements PositionBandSink {
     }
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, upload.buffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, band.at * 12, band.vertices);
-    upload.written += count;
+    gl.bufferSubData(gl.ARRAY_BUFFER, offset, data);
+    upload.written += data.byteLength;
   }
 
   finish(requestId: number, vertices: Float32Array | null): void {
@@ -146,7 +164,7 @@ export class PositionPreupload implements PositionBandSink {
     if (
       !vertices ||
       upload.failed ||
-      upload.written !== upload.capacity ||
+      upload.written !== upload.capacity * 12 ||
       vertices.length !== upload.capacity * 3 ||
       this.finished.has(vertices.buffer) ||
       !this.usable()

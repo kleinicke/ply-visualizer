@@ -513,7 +513,7 @@ const PLY_RECORDS_PER_JOB = 2_000_000;
  * buffers released at once. Null (small file, no pool, any failure) to decode
  * on the page.
  */
-export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, out) => {
+export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, out, onDecoded) => {
   if (count < MIN_PARALLEL_PLY_RECORDS) {
     return null;
   }
@@ -556,6 +556,7 @@ export const decodePlyFileOnWorkers: PlyFileDecoder = async (file, head, count, 
           out.normals?.set(part.normals!, firstRecord * 3);
           out.intensity?.set(part.intensity!, firstRecord);
           out.scalars.forEach((array, index) => array.set(part.scalars[index], firstRecord));
+          onDecoded?.(firstRecord, records);
           for (const array of [
             part.positions,
             part.colors,

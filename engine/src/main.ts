@@ -73,6 +73,7 @@ import { ColorImageLoader } from './colorImageLoader';
 import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
 import { presentedFrame } from './utils/presentedFrame';
 import { PositionPreupload } from './visualization/positionPreupload';
+import { setLoadPositionSink } from './parsers/loadPositionBands';
 import { createRotationMatrix, parseMatrixInput } from './utils/matrix';
 import { messageBytes } from './utils/messageBytes';
 import * as sequencePlayback from './sequencePlayback';
@@ -2208,8 +2209,10 @@ export class PointCloudVisualizer {
     const preupload = new PositionPreupload(this.webglRenderer, () => !this.contextLost);
     this.positionPreupload = preupload;
     this.depthWorkerClient.positionSink = preupload;
+    setLoadPositionSink(preupload);
     this.lifetime.add(() => {
       this.depthWorkerClient.positionSink = null;
+      setLoadPositionSink(null);
       this.positionPreupload = null;
       preupload.dispose();
     });

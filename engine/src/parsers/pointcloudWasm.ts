@@ -25,6 +25,7 @@ import {
   type RawPlyStream,
 } from './plyRecords';
 import { inspectStl } from './stlContent';
+import { openLoadPositionBands, type LoadPositionBands } from './loadPositionBands';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
   decodeMesh,
@@ -360,7 +361,9 @@ export type PlyFileDecoder = (
   file: Blob,
   head: Uint8Array,
   count: number,
-  out: PlyOutputs
+  out: PlyOutputs,
+  /** Told about each run of vertices `at .. at + n` once it is in `out`. */
+  onDecoded?: (at: number, n: number) => void
 ) => Promise<{ box: Float32Array; nonFinite: boolean } | null>;
 
 let plyFileDecoder: PlyFileDecoder | null = null;
@@ -1135,6 +1138,16 @@ async function parsePlyInWasmMemory(
   }
 }
 
+/**
+ * Hands the decoded positions to the GPU upload that followed the decode
+ * (loadPositionBands.ts); a result whose positions were compacted after the
+ * bands releases it instead, as the upload no longer matches.
+ */
+function settleBands(bands: LoadPositionBands | null, result: PlyParseResult): PlyParseResult {
+  bands?.finish(result.positionsArray);
+  return result;
+}
+
 function plyStreamResult(
   stream: RawPlyStream,
   out: PlyOutputs,
@@ -1398,6 +1411,7 @@ export async function parsePlyFromRanges(
     }
     const headerEnd = findHeaderEnd([head], head.byteLength);
     const opened: RawPlyStream[] = [];
+    let bands: LoadPositionBands | null = null;
     const open = () => {
       const stream =
         headerEnd >= 0 ? wasm.PlyVertexStream!.open(head.subarray(0, headerEnd)) : undefined;
@@ -1425,6 +1439,7 @@ export async function parsePlyFromRanges(
       }
       const out = allocatePlyOutputs(first, count);
       const robust = new RobustSampler(count);
+      bands = openLoadPositionBands(count);
       const ranges = recordRanges(count, parts);
       const responses = early ?? fetchRecords(dataStart, stride, count);
       const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
@@ -1445,7 +1460,10 @@ export async function parsePlyFromRanges(
               records,
               new Uint8Array(0),
               reader,
-              (at, n) => robust.take(out.positions, at, n)
+              (at, n) => {
+                robust.take(out.positions, at, n);
+                bands!.band(out.positions, at, n);
+              }
             );
           } catch (error) {
             stop.abort();
@@ -1467,10 +1485,11 @@ export async function parsePlyFromRanges(
       });
       if (streams.some(stream => stream.first_non_finite > 0)) {
         const kept = dropNonFiniteVertices(out, count);
-        return plyStreamResult(first, kept.out, kept.count, kept.box);
+        return settleBands(bands, plyStreamResult(first, kept.out, kept.count, kept.box));
       }
-      return plyStreamResult(first, out, count, mergedBox(streams), robust);
+      return settleBands(bands, plyStreamResult(first, out, count, mergedBox(streams), robust));
     } finally {
+      bands?.finish(null);
       for (const stream of opened) {
         stream.free?.();
       }
@@ -1505,6 +1524,7 @@ export async function parsePlyFromPushedRecords(
   if (!stream) {
     throw new Error('not a streamable binary point cloud');
   }
+  let bands: LoadPositionBands | null = null;
   try {
     if (stream.data_start !== headerEnd) {
       throw new Error('PLY vertex records do not follow the header');
@@ -1512,6 +1532,7 @@ export async function parsePlyFromPushedRecords(
     const count = stream.vertex_count;
     const out = allocatePlyOutputs(stream, count);
     const robust = new RobustSampler(count);
+    bands = openLoadPositionBands(count);
     const decoded = await decodeRecordsInto(
       wasm.memory,
       stream,
@@ -1520,17 +1541,21 @@ export async function parsePlyFromPushedRecords(
       count,
       head.subarray(headerEnd),
       reader,
-      (at, n) => robust.take(out.positions, at, n)
+      (at, n) => {
+        robust.take(out.positions, at, n);
+        bands!.band(out.positions, at, n);
+      }
     );
     if (decoded !== count) {
       throw truncatedError(count, decoded);
     }
     if (stream.first_non_finite > 0) {
       const kept = dropNonFiniteVertices(out, count);
-      return plyStreamResult(stream, kept.out, kept.count, kept.box);
+      return settleBands(bands, plyStreamResult(stream, kept.out, kept.count, kept.box));
     }
-    return plyStreamResult(stream, out, count, mergedBox([stream]), robust);
+    return settleBands(bands, plyStreamResult(stream, out, count, mergedBox([stream]), robust));
   } finally {
+    bands?.finish(null);
     stream.free?.();
   }
 }
@@ -1565,6 +1590,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
     return stream;
   };
   const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+  let bands: LoadPositionBands | null = null;
   try {
     const first = open();
     if (!first) {
@@ -1577,14 +1603,20 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
       throw truncatedError(count, Math.max(0, Math.floor((blob.size - dataStart) / stride)));
     }
     const out = allocatePlyOutputs(first, count);
-    const elsewhere = await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out);
+    bands = openLoadPositionBands(count);
+    const elsewhere = await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out, (at, n) =>
+      bands!.band(out.positions, at, n)
+    );
     if (elsewhere) {
-      return elsewhere.nonFinite
-        ? (() => {
-            const kept = dropNonFiniteVertices(out, count);
-            return plyStreamResult(first, kept.out, kept.count, kept.box);
-          })()
-        : plyStreamResult(first, out, count, elsewhere.box);
+      return settleBands(
+        bands,
+        elsewhere.nonFinite
+          ? (() => {
+              const kept = dropNonFiniteVertices(out, count);
+              return plyStreamResult(first, kept.out, kept.count, kept.box);
+            })()
+          : plyStreamResult(first, out, count, elsewhere.box)
+      );
     }
     const ranges = recordRanges(count, Math.max(1, parts));
     const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
@@ -1604,7 +1636,10 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
           records,
           new Uint8Array(0),
           reader,
-          (at, n) => robust.take(out.positions, at, n)
+          (at, n) => {
+            robust.take(out.positions, at, n);
+            bands!.band(out.positions, at, n);
+          }
         );
       })
     );
@@ -1620,10 +1655,11 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
     });
     if (streams.some(stream => stream.first_non_finite > 0)) {
       const kept = dropNonFiniteVertices(out, count);
-      return plyStreamResult(first, kept.out, kept.count, kept.box);
+      return settleBands(bands, plyStreamResult(first, kept.out, kept.count, kept.box));
     }
-    return plyStreamResult(first, out, count, mergedBox(streams), robust);
+    return settleBands(bands, plyStreamResult(first, out, count, mergedBox(streams), robust));
   } finally {
+    bands?.finish(null);
     for (const reader of readers) {
       void reader.cancel().catch(() => undefined);
     }
@@ -1657,27 +1693,35 @@ async function streamPlyVertices(
   }
   const out = allocatePlyOutputs(stream, count);
   const robust = new RobustSampler(count);
-  const decoded = await decodeRecordsInto(
-    wasm.memory!,
-    stream,
-    out,
-    0,
-    count,
-    prefix.subarray(stream.data_start),
-    reader,
-    (at, n) => robust.take(out.positions, at, n)
-  );
-  // Whatever follows the vertices (an element the viewer ignores) is not
-  // needed; stop the transfer rather than read it.
-  void reader.cancel().catch(() => undefined);
-  if (decoded !== count) {
-    throw truncatedError(count, decoded);
+  const bands = openLoadPositionBands(count);
+  try {
+    const decoded = await decodeRecordsInto(
+      wasm.memory!,
+      stream,
+      out,
+      0,
+      count,
+      prefix.subarray(stream.data_start),
+      reader,
+      (at, n) => {
+        robust.take(out.positions, at, n);
+        bands.band(out.positions, at, n);
+      }
+    );
+    // Whatever follows the vertices (an element the viewer ignores) is not
+    // needed; stop the transfer rather than read it.
+    void reader.cancel().catch(() => undefined);
+    if (decoded !== count) {
+      throw truncatedError(count, decoded);
+    }
+    if (stream.first_non_finite > 0) {
+      const kept = dropNonFiniteVertices(out, count);
+      return settleBands(bands, plyStreamResult(stream, kept.out, kept.count, kept.box));
+    }
+    return settleBands(bands, plyStreamResult(stream, out, count, stream.bbox(), robust));
+  } finally {
+    bands.finish(null);
   }
-  if (stream.first_non_finite > 0) {
-    const kept = dropNonFiniteVertices(out, count);
-    return plyStreamResult(stream, kept.out, kept.count, kept.box);
-  }
-  return plyStreamResult(stream, out, count, stream.bbox(), robust);
 }
 
 /**
