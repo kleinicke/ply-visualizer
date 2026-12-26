@@ -205,10 +205,15 @@ export async function loadSceneModel(source: ModelSource) {
         draco.dispose();
       }
       root = gltf.scene;
+      root.userData.units = 'meter'; // Fixed by the glTF specification.
       clips = gltf.animations;
     } else if (extension === 'fbx') {
       const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js');
       root = new FBXLoader(manager).parse(source.bytes.buffer, '');
+      // Centimetres per file unit; the loader leaves the coordinates as stored.
+      root.userData.units = { 0.1: 'millimeter', 1: 'centimeter', 100: 'meter' }[
+        root.userData.unitScaleFactor as number
+      ];
       clips = root.animations;
     } else if (extension === 'dae') {
       const { ColladaLoader } = await import('three/examples/jsm/loaders/ColladaLoader.js');
@@ -217,6 +222,7 @@ export async function loadSceneModel(source: ModelSource) {
         throw new Error('Invalid Collada document');
       }
       root = collada.scene;
+      root.userData.units = 'meter'; // The loader applies the document's unit.
       clips = root.animations;
     } else if (extension === '3ds') {
       const { TDSLoader } = await import('three/examples/jsm/loaders/TDSLoader.js');
@@ -247,6 +253,7 @@ export async function loadSceneModel(source: ModelSource) {
         throw new Error('Invalid AMF document.');
       }
       root = new AMFLoader(manager).parse(bytes.slice().buffer);
+      root.userData.units = 'millimeter'; // The loader converts the document's unit.
       if (document.getElementsByTagName('constellation').length) {
         resources.warnings.push('AMF object arrangements (constellations) are not supported.');
       }

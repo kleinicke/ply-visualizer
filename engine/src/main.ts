@@ -37,6 +37,7 @@ import { CustomArcballControls, TurntableControls, VirtualBallControls } from '.
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
 import { RotationCenterManager, RotationCenterMode } from './RotationCenterManager';
 import { MeasurementManager } from './MeasurementManager';
+import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
 import { measurementState } from './state/measurement.svelte';
 import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
@@ -3335,6 +3336,7 @@ export class PointCloudVisualizer {
     }
     filesState.statsLoadingFileName = null;
     filesState.statsTick++;
+    this.measurementManager?.refreshUnit();
   }
 
   updateFileList(): void {
@@ -4720,6 +4722,10 @@ export class PointCloudVisualizer {
 
   private savePlyFile(fileIndex: number): void {
     void plyExport.savePlyFile(this, fileIndex);
+  }
+
+  measurementUnit(): LengthUnit | null {
+    return measurementUnit(this.spatialFiles);
   }
 
   measurementSceneOrigin(): readonly number[] | null {

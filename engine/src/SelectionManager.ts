@@ -109,19 +109,19 @@ export class SelectionManager {
     let selectedPoint = this.selectCameraProfile(mouseScreenX, mouseScreenY, canvas);
     if (selectedPoint) {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
-      return { point: selectedPoint, info: `camera profile at distance ${distance.toFixed(4)}m` };
+      return { point: selectedPoint, info: `camera profile at distance ${distance.toFixed(4)}` };
     }
     selectedPoint = this.selectPoseKeypoint(mouseScreenX, mouseScreenY, canvas);
     if (selectedPoint) {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
-      return { point: selectedPoint, info: `pose keypoint at distance ${distance.toFixed(4)}m` };
+      return { point: selectedPoint, info: `pose keypoint at distance ${distance.toFixed(4)}` };
     }
     selectedPoint = this.selectTriangleMesh(mouseScreenX, mouseScreenY, canvas);
     if (selectedPoint) {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `triangle mesh surface at distance ${distance.toFixed(4)}m`,
+        info: `triangle mesh surface at distance ${distance.toFixed(4)}`,
       };
     }
     selectedPoint = this.selectGaussianSplat(mouseScreenX, mouseScreenY, canvas);
@@ -129,7 +129,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `gaussian splat surface at distance ${distance.toFixed(4)}m`,
+        info: `gaussian splat surface at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -270,7 +270,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `camera profile at distance ${distance.toFixed(4)}m`,
+        info: `camera profile at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -280,7 +280,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `pose keypoint at distance ${distance.toFixed(4)}m`,
+        info: `pose keypoint at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -290,7 +290,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `triangle mesh surface at distance ${distance.toFixed(4)}m`,
+        info: `triangle mesh surface at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -300,7 +300,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `gaussian splat surface at distance ${distance.toFixed(4)}m`,
+        info: `gaussian splat surface at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -1225,7 +1225,7 @@ export class SelectionManager {
     const fileIndex = this.context.meshes.indexOf(hit.mesh);
     const material = hit.mesh.material as THREE.PointsMaterial;
     const info =
-      `${implementation} screen-space pick: point #${hit.pointIndex} in mesh ${fileIndex}, depth=${hit.viewDepth.toFixed(4)}m, ` +
+      `${implementation} screen-space pick: point #${hit.pointIndex} in mesh ${fileIndex}, depth=${hit.viewDepth.toFixed(4)}, ` +
       `pixelDist=${hit.pixelDistance.toFixed(1)}px, pickRadius=${hit.pixelRadius.toFixed(1)}px, ` +
       `materialSize=${material.size.toFixed(1)}px, renderedSize=${hit.renderedSize.toFixed(1)}px, ` +
       `sizeAttenuation=${material.sizeAttenuation}${adjusted}`;

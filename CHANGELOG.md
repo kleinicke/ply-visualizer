@@ -7,6 +7,7 @@
 - Fix 16-bit PNG depth images coming out 1000x too large: stored values are now divided by the PNG setting once, so a millimetre PNG at the default 1000 gives metres, as documented. The setting is now labelled **PNG stored steps per metre** and shows the resulting resolution (e.g. "1 step = 1 mm (16-bit max 65.5 m)"). Disparity PNGs are unchanged.
 - Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics) blending into each other where facets meet: each facet now keeps its own flat colour. Uncoloured STL files load exactly as before.
 - Open files in VS Code's Restricted Mode: a dataset folder no longer has to be trusted before its 3D files can be viewed. The tools for AI agents still need a trusted folder.
+- Stop labelling every measured distance in metres. STL, OBJ, OFF and other models that store no unit, and gaussian splats, show plain numbers: a 50 mm STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and FBX and NRRD in the unit the file names.
 
 ## [1.9.0] - 2026-10-21
 
