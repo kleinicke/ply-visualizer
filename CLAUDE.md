@@ -194,12 +194,12 @@ and tests rebuilt WASM as well.
   provide an explicit `ondblclick` handler. Give the slider a reset tooltip and
   test the interaction when adding a new slider family.
 - Point clouds coloured by an all-integer intensity or scalar field (LAS
-  intensity, compacted Uint8/Uint16/Int16 fields) have no `color` attribute:
-  the field is the `plyScalar` attribute and the shader looks the colour up in
-  a table filled by the CPU colour function
-  (`visualization/scalarColormapGpu.ts`), so the pixels are identical. Code
-  that needs those colours on the CPU uses `displayedColorAttribute`;
-  fractional fields, meshes and the WebGPU backend keep the CPU attribute.
+  intensity, compacted Uint8/Uint16/Int16 fields) have no `color` attribute: the
+  field is the `plyScalar` attribute and the shader looks the colour up in a
+  table filled by the CPU colour function
+  (`visualization/scalarColormapGpu.ts`), so the pixels are identical. Code that
+  needs those colours on the CPU uses `displayedColorAttribute`; fractional
+  fields, meshes and the WebGPU backend keep the CPU attribute.
 - Eye Dome Lighting defaults to **Auto** and `E` cycles Auto → All → Off. Auto
   runs only when a visible point cloud uses a uniform material colour and masks
   per-point RGB/projected/intensity/scalar-coloured pixels from darkening; all

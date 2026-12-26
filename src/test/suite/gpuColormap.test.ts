@@ -37,7 +37,7 @@ suite('GPU colormap table', () => {
         const values = fields[name];
         const cpu = buildScalarColorArray16(values, count, map);
         for (let i = 0; i < count; i++) {
-          const k = values[i] - colormap.min;
+          const k: number = values[i] - colormap.min;
           for (let c = 0; c < 3; c++) {
             if (table[k * 3 + c] !== cpu[i * 3 + c]) {
               assert.fail(`point ${i} channel ${c}: ${table[k * 3 + c]} vs ${cpu[i * 3 + c]}`);
@@ -55,7 +55,7 @@ suite('GPU colormap table', () => {
     const table = gpuColormapLevels(colormap);
     const cpu = buildScalarColorArray16(intensity, count, 'viridis');
     for (let i = 0; i < count; i++) {
-      const k = intensity[i] - colormap.min;
+      const k: number = intensity[i] - colormap.min;
       assert.strictEqual(table[k * 3 + 1], cpu[i * 3 + 1]);
     }
   });

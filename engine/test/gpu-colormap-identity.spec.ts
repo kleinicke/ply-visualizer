@@ -77,7 +77,7 @@ const GPU_MODES = [
 test('integer fields coloured in the shader match the CPU colours pixel for pixel', async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(300_000);
   const shaderErrors: string[] = [];
   page.on('console', message => {
     if (message.type() === 'error' && /shader|program/i.test(message.text())) {
@@ -130,8 +130,10 @@ test('integer fields coloured in the shader match the CPU colours pixel for pixe
         for (let i = 0; i < pixels.length; i += 4) {
           colours.add((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2]);
         }
+        // Kept in the page: shipping whole frames to the test is slow.
+        const frames = ((window as any).__colormapFrames ??= {});
+        frames[gpu ? 'shader' : 'cpu'] = pixels;
         return {
-          pixels: Array.from(pixels),
           colours: colours.size,
           hasColor: !!geometry.getAttribute('color'),
           hasScalar: !!geometry.getAttribute('plyScalar'),
@@ -157,15 +159,19 @@ test('integer fields coloured in the shader match the CPU colours pixel for pixe
       if (pointSize > 0.01) {
         expect(shader.round, `${label}: round discs drawn`).toBe(true);
       }
-      let differing = 0;
-      let worst = 0;
-      for (let i = 0; i < shader.pixels.length; i++) {
-        const difference = Math.abs(shader.pixels[i] - cpu.pixels[i]);
-        if (difference) {
-          differing++;
-          worst = Math.max(worst, difference);
+      const { differing, worst } = await page.evaluate(() => {
+        const { shader, cpu } = (window as any).__colormapFrames;
+        let differing = 0;
+        let worst = 0;
+        for (let i = 0; i < shader.length; i++) {
+          const difference = Math.abs(shader[i] - cpu[i]);
+          if (difference) {
+            differing++;
+            worst = Math.max(worst, difference);
+          }
         }
-      }
+        return { differing, worst };
+      });
       expect({ label, differing, worst }).toEqual({ label, differing: 0, worst: 0 });
     }
   }
