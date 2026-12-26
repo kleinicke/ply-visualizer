@@ -6,6 +6,7 @@
 - Explain what to do when the computer provides no WebGL (VS Code on a machine without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
 - Fix 16-bit PNG depth images coming out 1000x too large: stored values are now divided by the PNG setting once, so a millimetre PNG at the default 1000 gives metres, as documented. The setting is now labelled **PNG stored steps per metre** and shows the resulting resolution (e.g. "1 step = 1 mm (16-bit max 65.5 m)"). Disparity PNGs are unchanged.
 - Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics) blending into each other where facets meet: each facet now keeps its own flat colour. Uncoloured STL files load exactly as before.
+- Open files in VS Code's Restricted Mode: a dataset folder no longer has to be trusted before its 3D files can be viewed. The tools for AI agents still need a trusted folder.
 
 ## [1.9.0] - 2026-10-21
 
