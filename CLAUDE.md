@@ -206,6 +206,12 @@ and tests rebuilt WASM as well.
   (or any `needsRender = true`) wake it; a 4 Hz watchdog only catches camera
   moves. Code that changes the scene in any other way must call
   `requestRender()` - a frame is no longer drawn just because the loop ticks.
+- Frames without EDL go through `rendering/sceneDepth.ts`: the scene is drawn
+  with reversed float depth into a target in the canvas's colour format and
+  copied over, because the canvas's 24-bit depth cannot order distant points.
+  Shader precompiles take `sceneDraws()`, since the depth convention is part of
+  the program key. Splats, `?antialias=1` and browsers without
+  `EXT_clip_control` still draw straight to the canvas.
 - Without a GPU, Chromium draws WebGL with a software rasterizer (SwiftShader)
   at about 150 ns per point; `engine/scripts/no-gpu-benchmark.mjs` measures it.
   Speedups there must still draw every point: no downsampling, no visual
