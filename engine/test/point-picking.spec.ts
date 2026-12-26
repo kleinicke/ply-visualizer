@@ -313,7 +313,7 @@ test.describe('Double-click point picking', () => {
 
     const result = await page.evaluate(async () => {
       const viewer: any = (window as any).visualizer;
-      await viewer.webgpuReady;
+      await viewer.setPointPickingImplementation('webgpu');
       const selection = viewer.selectionManager;
       const picker = selection.webgpuPicker;
       if (!picker) {

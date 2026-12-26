@@ -52,7 +52,8 @@ export interface SelectionContext {
 export class SelectionManager {
   private context: SelectionContext;
   private webgpuPicker: import('./WebGPUPointPicker').WebGPUPointPicker | null = null;
-  private webgpuUnavailableReason: string | null = 'WebGPU availability has not been checked';
+  private webgpuStart: Promise<void> | null = null;
+  private webgpuUnavailableReason: string | null = 'WebGPU picking has not been started';
   private pointPickingImplementation: PointPickingImplementation = 'cpu';
 
   constructor(context: SelectionContext) {
@@ -66,7 +67,17 @@ export class SelectionManager {
     this.context = context;
   }
 
-  async initializeWebGPUPicker(): Promise<void> {
+  /**
+   * Create the WebGPU picker's device and pipelines, once. Only called when a
+   * person chooses WebGPU picking: the picker keeps its own copy of every
+   * cloud's positions, and the CPU picker answers fast enough without it.
+   */
+  initializeWebGPUPicker(): Promise<void> {
+    this.webgpuStart ??= this.createWebGPUPicker();
+    return this.webgpuStart;
+  }
+
+  private async createWebGPUPicker(): Promise<void> {
     try {
       const { WebGPUPointPicker } = await import(
         /* webpackChunkName: "webgpu-point-picker" */ './WebGPUPointPicker'
@@ -74,11 +85,9 @@ export class SelectionManager {
       const result = await WebGPUPointPicker.create();
       this.webgpuPicker = result.picker;
       this.webgpuUnavailableReason = result.unavailableReason;
-      this.pointPickingImplementation = result.picker ? 'webgpu' : 'cpu';
     } catch (error) {
-      // An optional picker chunk must not prevent the WebGL viewer loading.
+      // An optional picker chunk must not break the WebGL viewer.
       this.webgpuUnavailableReason = error instanceof Error ? error.message : String(error);
-      this.pointPickingImplementation = 'cpu';
     }
   }
 
