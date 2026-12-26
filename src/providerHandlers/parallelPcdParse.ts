@@ -6,7 +6,7 @@ import {
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type { PcdRangeJob } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
-import { sharedBytes } from './parallelLidarParse';
+import { shareSource, sourceHead, sourceSize, type DecodeSource } from './fileRanges';
 
 /**
  * `DATA binary` PCD files decoded in row ranges on the decoder threads.
@@ -47,21 +47,21 @@ function join<T extends Float32Array | Uint8Array | Uint32Array>(
 }
 
 export async function parallelParsePcd(
-  bytes: Uint8Array,
+  source: DecodeSource,
   { workers = defaultParallelism(), minRows = MIN_PARALLEL_ROWS } = {}
 ): Promise<Record<string, unknown> | null> {
   const wasm = (await loadRegistrationWasm()) as unknown as PcdPlanWasm | null;
-  const planJson = wasm?.pcd_binary_plan?.(bytes.subarray(0, Math.min(bytes.length, 65536)));
+  const planJson = wasm?.pcd_binary_plan?.(await sourceHead(source, 65536));
   if (!planJson) {
     return null;
   }
   const plan = JSON.parse(planJson) as { dataStart: number; stride: number; rows: number };
   // Whole records actually present, as `parse_pcd` clamps them.
-  const rows = Math.min(plan.rows, Math.floor((bytes.length - plan.dataStart) / plan.stride));
+  const rows = Math.min(plan.rows, Math.floor((sourceSize(source) - plan.dataStart) / plan.stride));
   if (rows < minRows || workers < 2) {
     return null;
   }
-  const shared = sharedBytes(bytes);
+  const shared = shareSource(source);
   const perPart = Math.ceil(rows / workers);
   const jobs: Array<{ message: PcdRangeJob }> = [];
   for (let firstRow = 0; firstRow < rows; firstRow += perPart) {
@@ -69,7 +69,7 @@ export async function parallelParsePcd(
     jobs.push({
       message: {
         kind: 'pcdRange',
-        bytes: shared,
+        source: shared,
         headEnd: plan.dataStart,
         bodyStart: plan.dataStart + firstRow * plan.stride,
         bodyEnd: plan.dataStart + (firstRow + count) * plan.stride,
