@@ -198,7 +198,10 @@ async function parseSlices(
       } satisfies TextRangeJob,
     })),
     workers,
-    release
+    release,
+    // `ready` and `emit` hold what is still needed; the runner's own list
+    // would keep every slice until the last one is parsed.
+    true
   );
   return ambiguous ? null : { plan };
 }
@@ -260,6 +263,7 @@ export async function parallelParseTextFile(
  * slice before it are done - so the caller can send it on while the rest is
  * still parsing. The file is cut into more slices than there are workers for
  * that overlap. The concatenated parts equal `parallelParseTextFile`'s arrays.
+ * A part is `onPart`'s to release: nothing here reads it again.
  *
  * Returns null - and the caller must discard any parts it already received -
  * when the file should take the sequential path or the parse fails.
@@ -272,25 +276,33 @@ export async function parallelStreamTextFile(
   options: ParallelParseOptions = {}
 ): Promise<TextCloudSummary | null> {
   let sending: Promise<unknown> = Promise.resolve();
-  const sent: TextRangeResult[] = [];
+  // Only what the summary needs. The arrays belong to `onPart` from here on:
+  // keeping them until the end held a second copy of the whole cloud.
+  let first: Pick<TextCloudSummary, 'hasColors' | 'hasNormals' | 'hasIntensity'> | null = null;
+  let vertexCount = 0;
+  const boxes: Float32Array[] = [];
   try {
     const planned = await parseSlices(filePath, format, colorMode, options, 4, part => {
-      sent.push(part);
-      const { bbox: _bbox, ...arrays } = part;
+      const { bbox, ...arrays } = part;
+      first ??= {
+        hasColors: part.colors !== null,
+        hasNormals: part.normals !== null,
+        hasIntensity: part.intensity !== null,
+      };
+      vertexCount += part.positions.length / 3;
+      if (part.positions.length > 0) {
+        boxes.push(bbox);
+      }
       sending = sending.then(() => onPart(arrays));
     });
     await sending;
     if (!planned) {
       return null;
     }
-    const vertexCount = sent.reduce((sum, part) => sum + part.positions.length / 3, 0);
-    const first = sent[0];
     return {
       vertexCount,
-      hasColors: first ? first.colors !== null : false,
-      hasNormals: first ? first.normals !== null : false,
-      hasIntensity: first ? first.intensity !== null : false,
-      bbox: summaryBounds(sent, vertexCount),
+      ...(first ?? { hasColors: false, hasNormals: false, hasIntensity: false }),
+      bbox: vertexCount === 0 ? new Float32Array(6) : mergeBounds(boxes),
     };
   } catch (error) {
     console.warn('[pointcloud-wasm] parallel parse failed, using the sequential parser:', error);

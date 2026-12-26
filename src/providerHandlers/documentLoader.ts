@@ -1,4 +1,4 @@
-import { sendToWebview } from './webviewTransport';
+import { releaseBuffer, sendToWebview } from './webviewTransport';
 import { plyHeaderText, pushablePly, pushPlyRecords } from './plyPush';
 import { narrowStonexFrames } from '../../engine/src/visualization/stonexColorCorrection';
 import { decodesInViewer } from '../../engine/src/fileHandler';
@@ -280,10 +280,22 @@ export async function sendStreamedTextCloud(
 ): Promise<boolean> {
   const streamId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let parts = 0;
-  const summary = await parallelStreamTextFile(documentUri.fsPath, format, colorMode, part => {
-    parts++;
-    return sendToWebview(webviewPanel, { type: 'pointStreamPart', streamId, ...part });
-  });
+  const summary = await parallelStreamTextFile(
+    documentUri.fsPath,
+    format,
+    colorMode,
+    async part => {
+      parts++;
+      await sendToWebview(webviewPanel, { type: 'pointStreamPart', streamId, ...part });
+      // Delivered, or the panel is gone: free the slice now rather than when the
+      // collector next runs. `owned` would only free arrays sent in pieces.
+      for (const array of [part.positions, part.colors, part.normals, part.intensity]) {
+        if (array) {
+          releaseBuffer(array.buffer);
+        }
+      }
+    }
+  );
   if (!summary) {
     if (parts > 0) {
       void sendToWebview(webviewPanel, { type: 'pointStreamCancel', streamId });

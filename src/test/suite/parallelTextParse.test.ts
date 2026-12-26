@@ -210,6 +210,36 @@ suite('Parallel text point-cloud parse', function () {
     assert.strictEqual((await sequential(file, 'ply', 'auto')).positions.length / 3, 18_000 - 72);
   });
 
+  test('a streamed part can be released once delivered', async () => {
+    // The host frees each slice after posting it, so the summary must not
+    // need any part again.
+    const fixture = fixtures.find(f => f.name === 'colours.xyzrgb')!;
+    const file = path.join(dir, 'released.xyzrgb');
+    fs.writeFileSync(file, fixture.text);
+    const options = { workers: 2, minParallelBytes: 0, minSliceBytes: 1 };
+    const whole = (await parallelParseTextFile(file, 'xyzrgb', 'byte', options))!;
+    const kept: number[] = [];
+    let parts = 0;
+    const summary = await parallelStreamTextFile(
+      file,
+      'xyzrgb',
+      'byte',
+      async part => {
+        parts++;
+        kept.push(...part.positions);
+        structuredClone(part.positions.buffer, { transfer: [part.positions.buffer] });
+        structuredClone(part.colors!.buffer, { transfer: [part.colors!.buffer] });
+      },
+      options
+    );
+    assert.ok(parts > 1);
+    assert.deepStrictEqual(kept, Array.from(whole.positionsArray));
+    assert.strictEqual(summary!.vertexCount, whole.vertexCount);
+    assert.strictEqual(summary!.hasColors, true);
+    assert.strictEqual(summary!.hasNormals, false);
+    assert.deepStrictEqual(summary!.bbox, whole.bbox);
+  });
+
   test('two loads sharing the pool each get their own result', async () => {
     // Jobs of two files land on the same workers; replies must not cross.
     const [a, b] = fixtures.filter(f => f.format === 'xyz' || f.format === 'pts');

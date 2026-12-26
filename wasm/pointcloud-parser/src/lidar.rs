@@ -3508,6 +3508,71 @@ mod range_tests {
         }
     }
 
+    /// `fixture`'s points compressed in chunks of uneven size, as COPC files
+    /// and other variable-chunk LAZ files store them.
+    fn variable_chunk_fixture(format: u8, chunks: &[u32]) -> Vec<u8> {
+        use laz::{laszip::LasZipCompressor, LazItemRecordBuilder, LazVlrBuilder};
+        let plain = fixture(format, false, chunks.iter().sum());
+        let layout = las_layout(&plain).unwrap();
+        let start = usize::try_from(layout.data_start).unwrap();
+        let record_len = usize::try_from(layout.record_len).unwrap();
+        let items = LazItemRecordBuilder::default_for_point_format_id(format, 0).unwrap();
+        let vlr = LazVlrBuilder::new(items).with_variable_chunk_size().build();
+        let mut description = Vec::new();
+        vlr.write_to(&mut description).unwrap();
+        let mut header = [0u8; 54];
+        header[2..16].copy_from_slice(b"laszip encoded");
+        header[18..20].copy_from_slice(&22_204u16.to_le_bytes());
+        header[20..22].copy_from_slice(&u16::try_from(description.len()).unwrap().to_le_bytes());
+
+        let mut data = plain[..start].to_vec();
+        data.extend_from_slice(&header);
+        data.extend_from_slice(&description);
+        let data_start = u32::try_from(data.len()).unwrap();
+        data[96..100].copy_from_slice(&data_start.to_le_bytes());
+        let vlrs = u32::from_le_bytes(data[100..104].try_into().unwrap()) + 1;
+        data[100..104].copy_from_slice(&vlrs.to_le_bytes());
+        data[104] |= 0x80;
+
+        let mut out = Cursor::new(data);
+        out.set_position(u64::from(data_start));
+        let mut compressor = LasZipCompressor::new(&mut out, vlr).unwrap();
+        let mut records = plain[start..].chunks_exact(record_len);
+        for (index, &count) in chunks.iter().enumerate() {
+            if index > 0 {
+                compressor.finish_current_chunk().unwrap();
+            }
+            for record in records.by_ref().take(count as usize) {
+                compressor.compress_one(record).unwrap();
+            }
+        }
+        compressor.done().unwrap();
+        drop(compressor);
+        out.into_inner()
+    }
+
+    /// laz before 0.14 sought to the wrong point when chunks differ in size,
+    /// so every range but the first came back shifted or failed.
+    #[test]
+    fn ranges_reproduce_the_whole_file_parse_with_uneven_chunks() {
+        let chunks = [1_000, 37, 5_000, 1, 2_500, 800, 9_000, 60];
+        for format in [3, 7] {
+            let data = variable_chunk_fixture(format, &chunks);
+            let whole = parse_las(data.clone(), "f").unwrap();
+            let scan = whole.scans[0].as_ref().unwrap();
+            let plain = parse_las(fixture(format, false, chunks.iter().sum()), "f").unwrap();
+            assert_eq!(scan.positions, plain.scans[0].as_ref().unwrap().positions);
+            for parts in [2, 3, 8, 100] {
+                let (columns, colors, _) = ranged(&data, parts);
+                let label = format!("format {format} parts {parts}");
+                assert_eq!(columns[0], scan.positions, "{label}");
+                assert_eq!(columns[1], scan.intensity, "{label}");
+                assert_eq!(columns[8], scan.point_source_id, "{label}");
+                assert_eq!(colors, scan.colors, "{label}");
+            }
+        }
+    }
+
     #[test]
     fn ranges_reproduce_the_whole_file_parse_at_every_split() {
         for (format, compressed) in [(3, true), (3, false), (1, true), (0, true), (0, false)] {
