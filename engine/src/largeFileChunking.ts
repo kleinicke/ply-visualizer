@@ -53,6 +53,7 @@ export interface LargeFileChunkingHost {
       compactRowTrig?: Float64Array;
       /** A LAS or LAZ whose decoded ranges arrive as they finish, in any order. */
       lasAssembly?: LasAssembly;
+      deferredScalarFields?: SpatialData['deferredScalarFields'];
     }
   >;
   updateWelcomeMessageVisibility(): void;
@@ -134,6 +135,7 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
         ? new Float64Array(message.compactRowTrig)
         : undefined,
     lasAssembly,
+    deferredScalarFields: message.deferredScalarFields,
   });
 }
 
@@ -300,6 +302,7 @@ export async function handleLargeFileComplete(
     // Intensity is never compacted (see compactScalarFields).
     intensityArray: (fileState.scalarFields?.intensity as Float32Array | undefined) ?? null,
     scalarFields: fileState.scalarFields,
+    deferredScalarFields: fileState.deferredScalarFields,
     useTypedArrays: fileState.useTypedArrays,
     sourcePointCount: fileState.sourcePointCount,
     sourceOrigin: fileState.sourceOrigin,

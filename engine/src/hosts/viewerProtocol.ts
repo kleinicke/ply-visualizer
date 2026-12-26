@@ -120,6 +120,8 @@ const schemas = {
   largeFileChunk: { chunkIndex: index, startIndex: index },
   largeFileComplete: { fileName: string },
   cancelLargeFile: { fileName: string },
+  scalarFieldRange: { requestId: string, startIndex: index, vertexCount: index, lasRange: object },
+  scalarFieldsDone: { requestId: string, error: optional(string) },
   // The bytes (with the URI to read the file again), or only a URI to fetch.
   depthData: { data: optional(binary), fileUri: optional(string), fileName: string },
   objData: { data: object },

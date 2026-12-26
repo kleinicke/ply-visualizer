@@ -70,11 +70,9 @@ export function isExtraScalarProperty(name: string, type: string, gaussianSplat 
 
 /** Field names offered as scalar color modes for a loaded file. */
 export function getExtraScalarFieldNames(data: SpatialData): string[] {
-  const fields = data.scalarFields;
-  if (!fields) {
-    return [];
-  }
-  return Object.keys(fields).filter(name => !INTENSITY_ALIASES.has(name.toLowerCase()));
+  // A field the host has yet to decode is offered too (deferredFields.ts).
+  const names = data.deferredScalarFields?.names ?? Object.keys(data.scalarFields ?? {});
+  return names.filter(name => !INTENSITY_ALIASES.has(name.toLowerCase()));
 }
 
 /**

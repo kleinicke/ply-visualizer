@@ -184,7 +184,7 @@ export interface LasRangeJob {
   tailStart: number;
   bodyStart: number;
   bodyEnd: number;
-  /** `{ fileLen, tailStart, bodyStart, first, count }` for the crate. */
+  /** `{ fileLen, tailStart, bodyStart, first, count, fields }` for the crate. */
   job: string;
   /** The file's GPS offset, NaN when it has none; a float, not in the JSON. */
   gpsOffset: number;

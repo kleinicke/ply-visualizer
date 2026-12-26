@@ -184,10 +184,12 @@ export function takeExtraFields(raw: {
   take_extra_field?(index: number): Float32Array;
 }): Array<[string, Float32Array]> {
   const names = JSON.parse(raw.extra_field_names_json || '[]') as string[];
-  return names.map((name, index) => [
-    STANDARD_LIDAR_FIELDS.has(name) ? `${name} (extra)` : name,
-    raw.take_extra_field!(index),
-  ]);
+  return names.map((name, index) => [extraFieldName(name), raw.take_extra_field!(index)]);
+}
+
+/** The scalar-field name of an Extra Bytes dimension. */
+export function extraFieldName(name: string): string {
+  return STANDARD_LIDAR_FIELDS.has(name) ? `${name} (extra)` : name;
 }
 
 /**
@@ -265,17 +267,25 @@ export class LasAssembly {
   private channelCount = 0;
   private added = 0;
 
-  constructor(private readonly pointCount: number) {
-    this.positions = new Float32Array(pointCount * 3);
+  /** `fieldsOnly`: the ranges bring scalar fields for a cloud that has its positions. */
+  constructor(
+    private readonly pointCount: number,
+    private readonly options: { fieldsOnly?: boolean } = {}
+  ) {
+    this.positions = new Float32Array(options.fieldsOnly ? 0 : pointCount * 3);
   }
 
   /** Copy one range in at its first point's index. The caller drops the part afterwards. */
-  add(first: number, part: LasRangePart): void {
-    const count = part.positions.length / 3;
+  add(first: number, part: LasRangePart, count = part.positions.length / 3): void {
+    if (part.positions.length !== (this.options.fieldsOnly ? 0 : count * 3)) {
+      throw new Error(`LAS range has ${part.positions.length / 3} positions for ${count} points`);
+    }
     if (first + count > this.pointCount) {
       throw new Error('LAS range lies beyond the planned point count');
     }
-    this.positions.set(part.positions, first * 3);
+    if (!this.options.fieldsOnly) {
+      this.positions.set(part.positions, first * 3);
+    }
     for (const [name, type] of FIELDS) {
       const values = part[name];
       if (values.length === 0) {
@@ -321,7 +331,7 @@ export class LasAssembly {
       this.maxColor = Math.max(this.maxColor, part.maxColor);
       this.aboveByte += part.colorChannelsAboveByte;
     }
-    if (count > 0) {
+    if (part.positions.length > 0) {
       for (let axis = 0; axis < 3; axis++) {
         this.bounds[axis] = Math.min(this.bounds[axis], part.bounds[axis]);
         this.bounds[axis + 3] = Math.max(this.bounds[axis + 3], part.bounds[axis + 3]);

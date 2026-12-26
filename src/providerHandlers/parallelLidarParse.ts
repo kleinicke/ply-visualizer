@@ -69,6 +69,11 @@ export interface RangePlan {
   gpsOffset: number | null;
   sourceOrigin: [number, number, number];
   metadata: Record<string, unknown>;
+  /** Whether decoding only some attributes saves the others' decoding (LAZ formats 6-10). */
+  layered: boolean;
+  hasGpsTime: boolean;
+  /** The Extra Bytes dimensions the file names, in order. */
+  extraFields: string[];
   ranges: Array<{ first: number; count: number; byteStart: number; byteEnd: number }>;
 }
 
@@ -278,11 +283,13 @@ export async function planLasSplit(
 /**
  * Decode the ranges of a split on the pool. `onRange` gets each as it
  * finishes, in any order, and owns its buffers; a promise it returns holds
- * back that worker's next range.
+ * back that worker's next range. `fields` limits the decode to some attributes
+ * (`LasFields::from_names` in the crate); the others come back empty.
  */
 export async function decodeLasRanges(
   split: LasSplit,
-  onRange: (index: number, part: PackedLasRange) => void | Promise<unknown>
+  onRange: (index: number, part: PackedLasRange) => void | Promise<unknown>,
+  fields?: string[]
 ): Promise<void> {
   const { fileLen, tailStart } = split.job;
   await runParseJobs<LasRangeResult>(
@@ -292,7 +299,7 @@ export async function decodeLasRanges(
         ...split.job,
         bodyStart: byteStart,
         bodyEnd: byteEnd,
-        job: JSON.stringify({ fileLen, tailStart, bodyStart: byteStart, first, count }),
+        job: JSON.stringify({ fileLen, tailStart, bodyStart: byteStart, first, count, fields }),
       };
       return { message };
     }),
