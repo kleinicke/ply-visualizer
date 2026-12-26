@@ -126,7 +126,7 @@ export function buildIntensityColorArray16ForMode(
   return buildScalarColorArray16(values, pointCount, intensityMapName(colorMode));
 }
 
-function intensityMapName(colorMode: string): 'grayscale' | 'viridis' | 'colors' {
+export function intensityMapName(colorMode: string): 'grayscale' | 'viridis' | 'colors' {
   return colorMode === 'intensity-viridis'
     ? 'viridis'
     : colorMode === 'intensity-colors'

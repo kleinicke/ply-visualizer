@@ -173,6 +173,7 @@ import { filesState, createEntryPresentation } from './state/files.svelte';
 import { GpuTimer, NULL_GPU_TIMER, createGpuTimer } from './rendering/gpuTimer';
 import type { ViewerRenderer } from './rendering/viewerRenderer';
 import { RendererBackend, WEBGPU_CAVEATS, createViewerRenderer } from './rendering/rendererBackend';
+import { configureGpuColormap, gpuColormapFor } from './visualization/scalarColormapGpu';
 import {
   WebGPUVisibilityRenderer,
   type PointRenderingImplementation,
@@ -344,6 +345,12 @@ export class PointCloudVisualizer {
   renderer!: ViewerRenderer;
   /** Which backend `renderer` actually is; see rendering/rendererBackend.ts. */
   rendererBackend: RendererBackend = 'webgl';
+  /**
+   * Colour integer intensity / scalar fields in the point shader rather than
+   * building a colour attribute (visualization/scalarColormapGpu.ts). False
+   * forces the CPU route; tests compare the two.
+   */
+  gpuColormaps = true;
   /**
    * The same renderer as `renderer`, typed concretely — but null on the WebGPU
    * backend. EDL and Spark splat rendering are WebGL-only and use this to tell
@@ -3220,6 +3227,8 @@ export class PointCloudVisualizer {
       // baked-Float32 path, 4x less memory).
       this.setupPointSrgbDecode(material);
       material.userData.srgbDecode = this.pointColorsNeedSrgbDecode(data, colorMode);
+      // Intensity / field colours from a table in the shader, where exact.
+      configureGpuColormap(material, gpuColormapFor(this, data, colorMode));
 
       return material;
     }

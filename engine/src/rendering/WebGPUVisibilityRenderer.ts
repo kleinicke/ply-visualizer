@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { usesGpuColormap } from '../visualization/scalarColormapGpu';
 
 const EMPTY = 0xffffffff;
 const WORKGROUP_SIZE = 256;
@@ -253,6 +254,10 @@ export class WebGPUVisibilityRenderer {
       }
       const material = cloud.material;
       if (material.transparent || material.opacity < 1) {
+        return false;
+      }
+      // Its colours come from a shader table this compute path does not read.
+      if (usesGpuColormap(material)) {
         return false;
       }
       const sphere = cloud.geometry.boundingSphere;
