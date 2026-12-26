@@ -9,7 +9,8 @@ import {
   LAS_HEAD_PROBE_BYTES,
   lasRangeTransferables,
   takeLasRange,
-  type LasRangePart,
+  packLasRange,
+  type PackedLasRange,
   type RawLasRange,
 } from '../../engine/src/parsers/lasAssembly';
 import {
@@ -189,7 +190,7 @@ export interface LasRangeJob {
   gpsOffset: number;
 }
 
-export type LasRangeResult = LasRangePart;
+export type LasRangeResult = PackedLasRange;
 
 /**
  * One E57 scan: the first page `[0, pageSize)`, the XML region from
@@ -357,7 +358,7 @@ function lasRange(
       job.gpsOffset
     )
   );
-  const result = takeLasRange(raw);
+  const result = packLasRange(takeLasRange(raw));
   const transfer = lasRangeTransferables(result);
   return { result, transfer };
 }
