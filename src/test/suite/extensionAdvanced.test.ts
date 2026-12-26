@@ -296,8 +296,8 @@ suite('Extension Advanced Test Suite', () => {
     if (capabilities?.untrustedWorkspaces) {
       const untrustedWorkspaces = capabilities.untrustedWorkspaces;
       assert.ok(
-        typeof untrustedWorkspaces.supported === 'boolean',
-        'Untrusted workspace support should be boolean'
+        [true, false, 'limited'].includes(untrustedWorkspaces.supported),
+        'Untrusted workspace support should be true, false or limited'
       );
 
       if (untrustedWorkspaces.description) {

@@ -8,9 +8,12 @@ import * as vscode from 'vscode';
 import { randomUUID } from 'crypto';
 import { downloadRemoteFile } from '../engine/src/remoteFile';
 import { detectFileType } from '../engine/src/fileHandler';
+import { setDownloadsFolder } from './providerHandlers/sceneModels';
 
 export function registerRemoteFileCommand(context: vscode.ExtensionContext): vscode.Disposable {
   context.subscriptions.push(registerUrlHistoryCommands());
+  const downloads = vscode.Uri.joinPath(context.globalStorageUri, 'downloads');
+  setDownloadsFolder(downloads);
   return vscode.commands.registerCommand('plyViewer.openRemoteUrl', async (preset?: string) => {
     const value = typeof preset === 'string' ? preset : await showUrlInputWithHistory(context);
     if (!value) {
@@ -47,7 +50,7 @@ export function registerRemoteFileCommand(context: vscode.ExtensionContext): vsc
         }
         file.name = name;
       }
-      const folder = vscode.Uri.joinPath(context.globalStorageUri, 'downloads', randomUUID());
+      const folder = vscode.Uri.joinPath(downloads, randomUUID());
       await vscode.workspace.fs.createDirectory(folder);
       const target = vscode.Uri.joinPath(folder, file.name.split(/[\\/]/).pop()!);
       await vscode.workspace.fs.writeFile(target, file.bytes);

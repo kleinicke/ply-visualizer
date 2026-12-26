@@ -3,6 +3,7 @@ import type { ViewerRenderer } from './viewerRenderer';
 import { useAntialiasing } from './rendererOptions';
 import { releaseZeroFillScratchAfterUploads } from './zeroFillScratch';
 import { splitLargePointDraws } from './pointPassSplit';
+import { cullPointDraws } from './chunkCulling';
 
 declare global {
   interface Window {
@@ -153,6 +154,8 @@ function webglSelection(
   });
   releaseZeroFillScratchAfterUploads(renderer.getContext() as WebGL2RenderingContext);
   splitLargePointDraws(renderer.getContext() as WebGL2RenderingContext);
+  // Outside the split, so each visible run is split into passes as needed.
+  cullPointDraws(renderer.getContext() as WebGL2RenderingContext);
   return { renderer, backend: 'webgl', webglRenderer: renderer, fallbackReason };
 }
 

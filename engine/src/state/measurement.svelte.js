@@ -14,6 +14,7 @@ export const measurementState = $state(
    *   pickingEnabled: boolean;
    *   segmentLengths: number[];
    *   totalLength: number;
+   *   unit: import('../utils/lengthUnit').LengthUnit | null;
    * }}
    */ ({
     pathPointCount: 0,
@@ -23,5 +24,6 @@ export const measurementState = $state(
     pickingEnabled: false,
     segmentLengths: [],
     totalLength: 0,
+    unit: 'm',
   })
 );

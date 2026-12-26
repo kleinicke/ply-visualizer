@@ -12,6 +12,15 @@ export interface MtlData {
   fileName?: string;
 }
 
+/** The materials as hosts send them to the viewer: a plain object, keyed by material name. */
+export function mtlPayload(parsed: MtlData) {
+  return {
+    materials: Object.fromEntries(parsed.materials),
+    materialCount: parsed.materials.size,
+    fileName: parsed.fileName,
+  };
+}
+
 export class MtlParser {
   async parse(data: Uint8Array, timingCallback?: (message: string) => void): Promise<MtlData> {
     const parseStartTime = performance.now();

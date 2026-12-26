@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
-import { uniformOriginalMeshColor } from './colorMode';
+import { displayedColorAttribute, uniformOriginalMeshColor } from './colorMode';
 import { loadPointcloudModule } from './parsers/pointcloudWasm';
 
 /** The Rust line writers in `wasm/pointcloud-parser/src/ply_export.rs`. */
@@ -106,7 +106,12 @@ export function generatePlyFileContent(
   }
   const geometry = mesh.geometry as THREE.BufferGeometry;
   const positionAttribute = geometry.getAttribute('position') as THREE.BufferAttribute;
-  const colorAttribute = geometry.getAttribute('color') as THREE.BufferAttribute;
+  // A cloud coloured in the shader has no colour attribute; this builds one.
+  const colorAttribute = displayedColorAttribute(
+    spatialData,
+    geometry,
+    host.fileEntries?.all[fileIndex]?.state.colorMode ?? 'assigned'
+  ) as THREE.BufferAttribute;
   const worldPoint = new THREE.Vector3();
   const worldNormal = new THREE.Vector3();
   const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);

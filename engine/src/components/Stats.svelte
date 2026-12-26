@@ -1,6 +1,7 @@
 <script lang="ts">
   import { filesState } from '../state/files.svelte';
   import { formatFileSize } from '../utils/format';
+  import { formatDimensions, knownLengthUnit } from '../utils/lengthUnit';
   import { objectSummary } from '../visualization/objectSummary';
 
   let { host }: { host: any } = $props();
@@ -26,10 +27,17 @@
         <div>No objects loaded</div>
       {:else if host.fileEntries.length === 1 && host.spatialFiles.length === 1}
         {@const data = host.spatialFiles[0]}
+        {@const dimensions = host.fileDimensions(0)}
         {@const renderingMode = data.faceCount === 0 ? 'Points' : 'Mesh'}
         <div><strong>File Size:</strong> {formatFileSize(data.fileSizeInBytes)}</div>
         <div><strong>Vertices:</strong> {data.vertexCount.toLocaleString()}</div>
         <div><strong>Faces:</strong> {data.faceCount.toLocaleString()}</div>
+        {#if dimensions}
+          <div id="model-dimensions" title="Extent along X, Y and Z of the coordinates in the file">
+            <strong>Dimensions:</strong>
+            {formatDimensions(dimensions, knownLengthUnit(data))}
+          </div>
+        {/if}
         <div><strong>Format:</strong> {data.format}</div>
         <div><strong>Colors:</strong> {data.hasColors ? 'Yes' : 'No'}</div>
         <div><strong>Intensity:</strong> {host.hasIntensityData(data) ? 'Yes' : 'No'}</div>

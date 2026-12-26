@@ -62,6 +62,7 @@ export function stlSpatialData(stl: StlMesh, facts: FileFacts): SpatialData {
       // takes the default mesh colour and colour modes like other meshes.
       hasColors: stl.sourceHasColors,
       hasNormals: true,
+      lengthUnit: 'unspecified',
       fileName: facts.fileName,
       shortPath: facts.shortPath,
       fileSizeInBytes: facts.fileSizeInBytes,
@@ -108,6 +109,7 @@ export function offSpatialData(off: OffMesh, facts: FileFacts): SpatialData {
     faceCount: off.triangleCount,
     hasColors: off.hasColors,
     hasNormals: off.hasNormals,
+    lengthUnit: 'unspecified',
     fileName: facts.fileName,
     shortPath: facts.shortPath,
     fileSizeInBytes: facts.fileSizeInBytes,
@@ -311,6 +313,7 @@ export function objSpatialData(obj: ObjMesh, facts: FileFacts): SpatialData {
       // OBJ normals are indexed per face corner, not per vertex; they stay in
       // objData and the geometry gets its own.
       hasNormals: false,
+      lengthUnit: 'unspecified',
       fileName: facts.fileName,
       shortPath: facts.shortPath,
       fileSizeInBytes: facts.fileSizeInBytes,

@@ -70,6 +70,12 @@
   "imports": {
     "#registration-wasm-loader": "./out/engine/src/registration/wasmLoader.js"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Files open and can be viewed, measured and exported. The 3D tools for AI agents need a trusted workspace."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "3D Visualizer",

@@ -16,7 +16,10 @@ import {
   MAX_TEXTURES,
 } from '../engine/src/formats/colmap/colmapFiles';
 import { PlyParser } from '../engine/src/parsers/plyParser';
-import { MtlParser } from '../engine/src/parsers/mtlParser';
+import { MtlParser, mtlPayload } from '../engine/src/parsers/mtlParser';
+import { viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
+import { imageMimeType } from '../engine/src/utils/imageMimeType';
+import { saveExport } from './providerHandlers/saveExport';
 import {
   resendSplatContainerBytes,
   sendUltimateRawBinary,
@@ -400,16 +403,10 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           await this.handleSaveSpatialFile(webviewPanel, message);
           break;
         case 'saveScreenshot':
-          await this.handleSaveScreenshot(message);
-          break;
         case 'saveVideo':
-          await this.handleSaveVideo(message);
-          break;
         case 'saveCameraPath':
-          await this.handleSaveCameraPath(message);
-          break;
         case 'saveMeasurementPaths':
-          await this.handleSaveMeasurementPaths(message);
+          await saveExport(message);
           break;
         case 'selectColorImage':
           await this.handleSelectColorImage(webviewPanel, message);
@@ -466,6 +463,10 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
             message.fileIndex
           );
           break;
+        case 'nativeAgentReply':
+          break; // Answered where the request was sent, in agent/panels.ts.
+        default:
+          message satisfies never;
       }
     });
 
@@ -902,93 +903,6 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     }
   }
 
-  private async handleSaveScreenshot(message: any): Promise<void> {
-    try {
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(message.defaultFileName),
-        filters: {
-          'PNG Images': ['png'],
-          'All Files': ['*'],
-        },
-      });
-      if (!saveUri) {
-        return;
-      }
-      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(message.dataBase64, 'base64'));
-      vscode.window.showInformationMessage(`Screenshot saved: ${path.basename(saveUri.fsPath)}`);
-    } catch (error) {
-      vscode.window.showErrorMessage(
-        `Failed to save screenshot: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  private async handleSaveVideo(message: any): Promise<void> {
-    try {
-      const extension = message.extension === 'mp4' ? 'mp4' : 'webm';
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(message.defaultFileName),
-        filters: {
-          'Video Files': [extension],
-          'All Files': ['*'],
-        },
-      });
-      if (!saveUri) {
-        return;
-      }
-      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(message.dataBase64, 'base64'));
-      vscode.window.showInformationMessage(`Video saved: ${path.basename(saveUri.fsPath)}`);
-    } catch (error) {
-      vscode.window.showErrorMessage(
-        `Failed to save video: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  private async handleSaveCameraPath(message: any): Promise<void> {
-    try {
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(message.defaultFileName),
-        filters: {
-          'Camera Path JSON': ['json'],
-          'All Files': ['*'],
-        },
-      });
-      if (!saveUri) {
-        return;
-      }
-      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(message.content, 'utf8'));
-      vscode.window.showInformationMessage(`Camera path saved: ${path.basename(saveUri.fsPath)}`);
-    } catch (error) {
-      vscode.window.showErrorMessage(
-        `Failed to save camera path: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  private async handleSaveMeasurementPaths(message: any): Promise<void> {
-    try {
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(message.defaultFileName),
-        filters: {
-          'Measurement Path JSON': ['json'],
-          'All Files': ['*'],
-        },
-      });
-      if (!saveUri) {
-        return;
-      }
-      await vscode.workspace.fs.writeFile(saveUri, Buffer.from(message.content, 'utf8'));
-      vscode.window.showInformationMessage(
-        `Measurement paths saved: ${path.basename(saveUri.fsPath)}`
-      );
-    } catch (error) {
-      vscode.window.showErrorMessage(
-        `Failed to save measurement paths: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
   private async handleSelectColorImage(
     webviewPanel: vscode.WebviewPanel,
     message: any
@@ -1036,29 +950,6 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         // Read the file data
         const fileData = await vscode.workspace.fs.readFile(selectedFile);
         const fileName = path.basename(selectedFile.fsPath);
-        const fileExtension = path.extname(selectedFile.fsPath).toLowerCase();
-
-        // Determine MIME type
-        let mimeType = 'application/octet-stream';
-        switch (fileExtension) {
-          case '.png':
-            mimeType = 'image/png';
-            break;
-          case '.jpg':
-          case '.jpeg':
-            mimeType = 'image/jpeg';
-            break;
-          case '.bmp':
-            mimeType = 'image/bmp';
-            break;
-          case '.gif':
-            mimeType = 'image/gif';
-            break;
-          case '.tif':
-          case '.tiff':
-            mimeType = 'image/tiff';
-            break;
-        }
 
         // Send file data back to webview
         sendToWebview(webviewPanel, {
@@ -1070,7 +961,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
             fileData.byteOffset + fileData.byteLength
           ),
           fileName: fileName,
-          mimeType: mimeType,
+          mimeType: imageMimeType(fileName) ?? 'application/octet-stream',
         });
 
         console.log(
@@ -1163,33 +1054,13 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       const fileData = await vscode.workspace.fs.readFile(vscode.Uri.file(imagePath));
       const fileName = path.basename(imagePath);
 
-      // Determine MIME type based on extension
-      const ext = path.extname(fileName).toLowerCase();
-      let mimeType = 'image/png';
-      switch (ext) {
-        case '.jpg':
-        case '.jpeg':
-          mimeType = 'image/jpeg';
-          break;
-        case '.png':
-          mimeType = 'image/png';
-          break;
-        case '.gif':
-          mimeType = 'image/gif';
-          break;
-        case '.tif':
-        case '.tiff':
-          mimeType = 'image/tiff';
-          break;
-      }
-
       // Send image data to webview (same format as manual selection)
       sendToWebview(webviewPanel, {
         type: 'colorImageData',
         fileIndex: fileIndex,
         data: fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength),
         fileName: fileName,
-        mimeType: mimeType,
+        mimeType: imageMimeType(fileName) ?? 'image/png',
       });
 
       console.log(`✅ Auto-loaded color image: ${fileName} for file index ${fileIndex}`);
@@ -1221,22 +1092,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         const mtlFile = files[0];
         // Read and parse MTL file
         const mtlData = await vscode.workspace.fs.readFile(mtlFile);
-        const mtlParser = new MtlParser();
-        const parsedMtl = await mtlParser.parse(mtlData);
-
-        // Convert Map to plain object for serialization
-        const materialsObj: { [key: string]: any } = {};
-        if (parsedMtl.materials) {
-          parsedMtl.materials.forEach((material, name) => {
-            materialsObj[name] = material;
-          });
-        }
-
-        const serializedMtl = {
-          materials: materialsObj,
-          materialCount: parsedMtl.materials ? parsedMtl.materials.size : 0,
-          fileName: parsedMtl.fileName,
-        };
+        const parsedMtl = await new MtlParser().parse(mtlData);
 
         // Send MTL data to webview
         sendToWebview(webviewPanel, {
@@ -1244,7 +1100,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           fileIndex: message.fileIndex,
           entryId: message.entryId,
           fileName: path.basename(mtlFile.fsPath),
-          data: serializedMtl,
+          data: mtlPayload(parsedMtl),
         });
 
         console.log(
@@ -1300,29 +1156,14 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       if (mtlPath) {
         const mtlUri = vscode.Uri.file(mtlPath);
         const mtlData = await vscode.workspace.fs.readFile(mtlUri);
-        const mtlParser = new MtlParser();
-        const parsedMtl = await mtlParser.parse(mtlData);
-
-        // Convert Map to plain object for serialization
-        const materialsObj: { [key: string]: any } = {};
-        if (parsedMtl.materials) {
-          parsedMtl.materials.forEach((material, name) => {
-            materialsObj[name] = material;
-          });
-        }
-
-        const serializedMtl = {
-          materials: materialsObj,
-          materialCount: parsedMtl.materials ? parsedMtl.materials.size : 0,
-          fileName: parsedMtl.fileName,
-        };
+        const parsedMtl = await new MtlParser().parse(mtlData);
 
         // Send MTL data to webview
         sendToWebview(webviewPanel, {
           type: 'mtlData',
           fileIndex: fileIndex,
           fileName: path.basename(mtlPath),
-          data: serializedMtl,
+          data: mtlPayload(parsedMtl),
           autoLoaded: true, // Flag to indicate this was auto-loaded
         });
 
@@ -1351,30 +1192,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
   ): Promise<void> {
     try {
       // Load default settings from extension global state
-      const savedSettings = this.context.globalState.get('defaultDepthSettings') as any;
-
-      // Filter out cx/cy from saved settings as they should be auto-calculated per image
-      const filteredSettings = savedSettings
-        ? {
-            ...savedSettings,
-            fx: savedSettings.fx ?? 1000,
-            cx: undefined,
-            cy: undefined,
-            fy: savedSettings.fy,
-            cameraModel: savedSettings.cameraModel,
-            depthType: savedSettings.depthType,
-            baseline: savedSettings.baseline,
-            convention: savedSettings.convention,
-            pngScaleFactor: savedSettings.pngScaleFactor,
-            // Explicitly exclude cx and cy
-          }
-        : {
-            fx: 1000,
-            fy: undefined,
-            cameraModel: 'pinhole-ideal',
-            depthType: 'euclidean',
-            convention: 'opengl',
-          };
+      const settings = viewerDepthDefaults(this.context.globalState.get('defaultDepthSettings'));
 
       const viewConvention = this.context.globalState.get('defaultCameraConvention') as
         string | undefined;
@@ -1382,13 +1200,13 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       // Send settings back to webview
       sendToWebview(webviewPanel, {
         type: 'defaultDepthSettings',
-        settings: filteredSettings,
+        settings,
         viewConvention,
       });
 
       console.log(
         'Sent default depth settings to webview:',
-        filteredSettings,
+        settings,
         'viewConvention:',
         viewConvention
       );
@@ -1397,13 +1215,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       // Send default fallback settings
       sendToWebview(webviewPanel, {
         type: 'defaultDepthSettings',
-        settings: {
-          fx: 1000,
-          fy: undefined,
-          cameraModel: 'pinhole-ideal',
-          depthType: 'euclidean',
-          convention: 'opengl',
-        },
+        settings: viewerDepthDefaults(undefined),
       });
     }
   }
