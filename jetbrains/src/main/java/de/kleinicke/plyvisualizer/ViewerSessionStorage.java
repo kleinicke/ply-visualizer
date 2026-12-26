@@ -1,17 +1,33 @@
 package de.kleinicke.plyvisualizer;
 
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
 /**
- * The viewer's browser storage, kept for the IDE session. Each editor serves
- * the viewer from its own random loopback port, so the page's localStorage
- * would start empty every time: theme, saved default depth settings and the
- * camera convention would not carry from one editor to the next.
+ * The viewer's browser storage, kept in the IDE's application settings. Each
+ * editor serves the viewer from its own random loopback port, so the page's
+ * localStorage would start empty every time: the defaults for new files, theme,
+ * saved depth settings and the camera convention would not carry from one
+ * editor, or one IDE start, to the next.
  */
 final class ViewerSessionStorage {
     static final int MAX_BYTES = 256 * 1024;
     private static String snapshot;
+    private static Consumer<String> save = json -> { };
+
+    /**
+     * Connects the store to the IDE's settings; the first editor after an IDE
+     * start loads them. This class itself stays free of IDE classes, so the
+     * host tests run on a plain JDK.
+     */
+    static synchronized void persistWith(Supplier<String> load, Consumer<String> saver) {
+        save = saver;
+        String saved = snapshot == null ? load.get() : null;
+        if (saved != null && acceptable(saved)) snapshot = saved;
+    }
 
     static synchronized String snapshot() { return snapshot; }
-    static synchronized void snapshot(String json) { snapshot = json; }
+    static synchronized void snapshot(String json) { snapshot = json; save.accept(json); }
     static synchronized void clear() { snapshot = null; }
 
     static boolean acceptable(String json) {

@@ -1,6 +1,8 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { BUILT_IN_DEFAULTS } from '../../../engine/src/hosts/viewerDefaults';
+import { readViewerDefaults, viewerDefaultsSync } from '../../viewerDefaults';
 
 suite('Extension Advanced Test Suite', () => {
   let extension: vscode.Extension<any> | undefined;
@@ -162,17 +164,29 @@ suite('Extension Advanced Test Suite', () => {
     }
   });
 
-  test('Should support configuration settings', () => {
-    const config = vscode.workspace.getConfiguration('plyViewer');
-    assert.ok(config, 'Configuration should be available');
-
-    // Test that configuration can be read without errors
+  test('Viewer defaults are kept in the user settings and shared between viewers', async () => {
+    const config = () => vscode.workspace.getConfiguration('plyViewer.defaults');
+    const own: unknown[] = [];
+    const other: { defaults: { pointSize: number; pointSizeMode: string } }[] = [];
+    const sendOwn = (message: unknown) => void own.push(message);
+    const attached = [
+      viewerDefaultsSync.attach(sendOwn),
+      viewerDefaultsSync.attach(message => void other.push(message)),
+    ];
     try {
-      const settings = config.get('defaultPointSize', 5.0);
-      assert.ok(typeof settings === 'number', 'Settings should be readable');
-    } catch (error) {
-      // If no settings exist, that's also acceptable
-      assert.ok(error instanceof Error);
+      const chosen = { ...BUILT_IN_DEFAULTS, pointSizeMode: 'scene', pointSize: 0.02 };
+      await viewerDefaultsSync.save(chosen, sendOwn);
+      assert.strictEqual(config().get('pointSize'), 0.02);
+      assert.deepStrictEqual(readViewerDefaults(), chosen);
+      assert.strictEqual(own.length, 0, 'the viewer that saved is not told again');
+      assert.strictEqual(other.at(-1)?.defaults.pointSize, 0.02);
+
+      await viewerDefaultsSync.save(BUILT_IN_DEFAULTS);
+      assert.strictEqual(config().inspect('pointSize')?.globalValue, undefined);
+      assert.deepStrictEqual(readViewerDefaults(), { ...BUILT_IN_DEFAULTS });
+    } finally {
+      await viewerDefaultsSync.save(BUILT_IN_DEFAULTS);
+      attached.forEach(handle => handle.dispose());
     }
   });
 

@@ -1,4 +1,5 @@
 import { renderWebviewHtml } from './webviewHtml';
+import { viewerDefaultsSync } from './viewerDefaults';
 import { pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
@@ -217,7 +218,11 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     const visibility = webviewPanel.onDidChangeViewState(() => {
       void sendToWebview(webviewPanel, { type: 'viewVisibility', visible: webviewPanel.visible });
     });
+    const sendDefaults = (message: { type: 'viewerDefaults'; defaults: object }) =>
+      void sendToWebview(webviewPanel, message);
+    const defaultsSync = viewerDefaultsSync.attach(sendDefaults);
     webviewPanel.onDidDispose(() => {
+      defaultsSync.dispose();
       visibility.dispose();
       sequenceReader.dispose();
       cancelRegistrationRequest(webviewPanel);
@@ -419,6 +424,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           break;
         case 'saveCameraConvention':
           await this.context.globalState.update('defaultCameraConvention', message.convention);
+          break;
+        case 'saveViewerDefaults':
+          await viewerDefaultsSync.save(message.defaults, sendDefaults);
           break;
         case 'requestDefaultDepthSettings':
           await this.handleRequestDefaultDepthSettings(webviewPanel);

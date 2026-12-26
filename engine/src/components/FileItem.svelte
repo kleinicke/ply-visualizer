@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
@@ -291,25 +292,29 @@
     syncMaxSplatSizeControls(host.splatMode.resetMaxSplatSize(index));
   }
 
-  const recommendedPointSize = $derived(
-    kind === 'pointcloud' &&
-      typeof (data as any)?.metadata?.recommendedPointSize === 'number' &&
-      (data as any).metadata.recommendedPointSize > 0
-      ? (data as any).metadata.recommendedPointSize
-      : 0.001,
-  );
+  const openingPointSize = $derived(row.entry.state.openingPointSize);
   const pointSize = $derived(
     kind === 'pose'
       ? (row.entry.state.pointSize ?? 0.02)
       : kind === 'camera'
         ? (row.entry.state.pointSize ?? 1.0)
-        : row.entry.state.pointSize || recommendedPointSize,
+        : row.entry.state.pointSize || openingPointSize,
   );
   const sizePrecision = $derived(kind === 'pose' ? 3 : kind === 'camera' ? 1 : 4);
-  const pointSizeSliderMax = $derived(Math.max(0.1, recommendedPointSize * 4));
+  const pointSizeSliderMax = $derived(Math.max(0.1, openingPointSize * 4));
 
   function defaultPointSize(): number {
-    return kind === 'pose' ? 0.02 : kind === 'camera' ? 1.0 : recommendedPointSize;
+    return kind === 'pose' ? 0.02 : kind === 'camera' ? 1.0 : openingPointSize;
+  }
+
+  const isDefaultPointSize = $derived(
+    viewerDefaultsState.pointSizeMode === 'scene' &&
+      Math.abs(viewerDefaultsState.pointSize - pointSize) < 1e-9,
+  );
+
+  /** Other open clouds keep their size: only files opened from now on follow. */
+  function usePointSizeAsDefault() {
+    host.usePointSizeAsDefault(pointSize);
   }
 
   let sizeShiftToAll = false;
@@ -670,6 +675,19 @@
             onkeydown={onSizeInputKeydown}
             onfocus={onSizeInputFocus}
           />
+          {#if data?.faceCount === 0}
+            <button
+              type="button"
+              class="default-size-button"
+              class:active={isDefaultPointSize}
+              aria-pressed={isDefaultPointSize}
+              aria-label="Use this point size for new files"
+              title={isDefaultPointSize
+                ? 'New point clouds open at this size (Info → Defaults for new files)'
+                : 'Use this point size for every point cloud opened from now on'}
+              onclick={usePointSizeAsDefault}>{isDefaultPointSize ? '★' : '☆'}</button
+            >
+          {/if}
         </div>
       {/if}
 

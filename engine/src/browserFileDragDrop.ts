@@ -4,6 +4,7 @@ import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
 import { MtlParser, mtlPayload } from './parsers/mtlParser';
 import {
   saveBrowserCameraConvention,
+  saveBrowserViewerDefaults,
   saveBrowserDefaultDepthSettings,
 } from './hosts/browserPreferences';
 import type { ViewerLifetime } from './utils/viewerLifetime';
@@ -209,6 +210,10 @@ export function handleBrowserMessage(host: BrowserFileDragDropHost, message: any
 
     case 'saveCameraConvention':
       saveBrowserCameraConvention(message.convention);
+      break;
+
+    case 'saveViewerDefaults':
+      saveBrowserViewerDefaults(message.defaults);
       break;
 
     case 'loadMtl':

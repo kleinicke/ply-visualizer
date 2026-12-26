@@ -1,7 +1,6 @@
 <script lang="ts">
   import { parseUserNumber } from '../utils/userNumber';
   import { filesState } from '../state/files.svelte';
-  import { DEFAULT_POINT_SIZE } from '../visualization/PointCloudRenderer';
 
   let { host }: { host: any } = $props();
 
@@ -73,8 +72,8 @@
   }
 
   /**
-   * Double-click puts every cloud back on the size it opened with: its own
-   * recommended size, or the default. Those can differ between clouds, so
+   * Double-click puts every cloud back on the size it opened with: the
+   * user's default, a size its format recommends, or one pixel. Those can differ between clouds, so
    * there is no single default value for this slider to jump to.
    */
   function resetAll(event: MouseEvent) {
@@ -84,11 +83,7 @@
       if (!data) {
         continue;
       }
-      const recommended = data.metadata?.recommendedPointSize;
-      host.updatePointSize(
-        index,
-        typeof recommended === 'number' && recommended > 0 ? recommended : DEFAULT_POINT_SIZE,
-      );
+      host.updatePointSize(index, host.fileEntries.require(index).state.openingPointSize);
     }
     host.requestRender();
   }

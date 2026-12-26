@@ -264,6 +264,10 @@ import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
+import { fitDistance } from './cameraFit';
+import * as viewerDefaults from './viewerDefaultsFeature';
+import { viewerDefaultsState } from './state/viewerDefaults.svelte';
+import { mountViewerDefaults } from './viewerDefaultsMount';
 import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jetbrainsSource';
 import { objHasVertexNormals } from './formats/meshSpatialData';
 
@@ -433,7 +437,7 @@ export class PointCloudVisualizer {
   }
   private animationId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
-  private screenAnchor: ScreenAnchorController | null = null;
+  screenAnchor: ScreenAnchorController | null = null;
   private touchNavigation: TouchNavigationController | null = null;
   private pointPickGeneration = 0;
 
@@ -733,6 +737,7 @@ export class PointCloudVisualizer {
     if (isVSCode) {
       setPerfSink((line: string) => this.vscode.postMessage({ type: 'perfLog', line }));
     }
+    viewerDefaults.initViewerDefaults(this, isVSCode);
     // Splat mode reaches private visibility/button updates through these.
     this.splatMode.refreshVisibility = fileIndex => this.updateMeshVisibilityAndMaterial(fileIndex);
     this.splatMode.refreshButtons = () => {
@@ -1215,7 +1220,7 @@ export class PointCloudVisualizer {
     return sceneBrightness.getBackgroundBrightnessLabel(this);
   }
 
-  private applyBackgroundBrightness(): void {
+  applyBackgroundBrightness(): void {
     sceneBrightness.applyBackgroundBrightness(this);
   }
 
@@ -1227,7 +1232,7 @@ export class PointCloudVisualizer {
     }
   }
 
-  private toggleGammaCorrection(): void {
+  toggleGammaCorrection(): void {
     sceneBrightness.toggleGammaCorrection(this);
   }
 
@@ -1828,6 +1833,10 @@ export class PointCloudVisualizer {
     edl.toggleEDL(this);
   }
 
+  setEDLMode(mode: edl.EDLMode): void {
+    edl.setEDLMode(this, mode);
+  }
+
   /**
    * Update EDL button active state.
    */
@@ -2323,6 +2332,7 @@ export class PointCloudVisualizer {
     mountFileList(this.lifetime, this);
     mountGlobalAlignMenu(this.lifetime, this);
     mountStats(this.lifetime, this);
+    mountViewerDefaults(this.lifetime, this);
     mountControlsTab(this.lifetime, this);
     mountSceneGuides(this.lifetime, this);
     mountFilmPanel(this.lifetime, this);
@@ -2696,7 +2706,7 @@ export class PointCloudVisualizer {
     rotationCenterFeature.updateRotationOriginButtonState(this);
   }
 
-  private setUpVector(upVector: THREE.Vector3): void {
+  setUpVector(upVector: THREE.Vector3): void {
     axesFeature.setUpVector(this, upVector);
   }
 
@@ -3024,6 +3034,9 @@ export class PointCloudVisualizer {
         defaultDepthSettings: async message => {
           this.handleDefaultDepthSettings(message);
         },
+        viewerDefaults: async message => {
+          viewerDefaults.receiveViewerDefaults(this, message.defaults);
+        },
         mtlData: async message => {
           this.handleMtlData(message);
         },
@@ -3344,11 +3357,7 @@ export class PointCloudVisualizer {
     this.screenAnchor?.refreshAutomatic();
     const safeFraction = this.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
 
-    const vFov = this.camera.fov * (Math.PI / 180);
-    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
-    const fitHeightDistance = maxDim / (2 * Math.tan(vFov / 2) * safeFraction.height);
-    const fitWidthDistance = maxDim / (2 * Math.tan(hFov / 2) * safeFraction.width);
-    const distance = Math.max(fitHeightDistance, fitWidthDistance) * 1.5; // padding
+    const distance = fitDistance(this.camera, maxDim, safeFraction);
 
     // Keep current camera viewing direction and move along it.
     const direction = this.camera.getWorldDirection(new THREE.Vector3()).normalize();
@@ -3378,7 +3387,7 @@ export class PointCloudVisualizer {
     // the formats that specify a vertical axis.
     const capturePoint = scannerCapturePointFor(this.spatialFiles);
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
-      if (shouldOrientZUp(this.spatialFiles)) {
+      if (shouldOrientZUp(this.spatialFiles) || viewerDefaultsState.orientation === 'z-up') {
         applyZUpOrientation(this);
       }
       this.fitCameraToAllObjects();
@@ -3803,6 +3812,7 @@ export class PointCloudVisualizer {
       const object = buildFileObject(this, data, data.fileIndex, entry);
       // No externally visible entry exists until every resource has been built.
       entry.spatial = { data, object };
+      viewerDefaults.applyOpeningPointSize(this, entry);
       this.scene.add(object);
       this.fileEntries.commit(entry);
       this.updateWelcomeMessageVisibility();
@@ -4006,6 +4016,13 @@ export class PointCloudVisualizer {
   }
 
   /** Called from the file rows and from the all-clouds slider in the controls. */
+  usePointSizeAsDefault(size: number): void {
+    viewerDefaults.changeViewerDefaults(this, { pointSizeMode: 'scene', pointSize: size }, false);
+    this.showStatus(
+      `New point clouds now open at point size ${Number(size.toPrecision(3))}. Change it under Info → Defaults for new files.`
+    );
+  }
+
   updatePointSize(fileIndex: number, newSize: number): void {
     pointSizeScaling.updatePointSize(this, fileIndex, newSize);
   }
@@ -4078,7 +4095,7 @@ export class PointCloudVisualizer {
     controlSchemeSwitcher.updateControlStatus(this);
   }
 
-  private setOpenCVCameraConvention(): void {
+  setOpenCVCameraConvention(): void {
     cameraConvention.setOpenCVCameraConvention(this);
   }
 
@@ -4669,17 +4686,27 @@ export class PointCloudVisualizer {
   /** Website/JetBrains counterpart of the extension's `requestDefaultDepthSettings` reply. */
   private restoreBrowserPreferences(): void {
     const saved = loadBrowserDefaultDepthSettings();
-    if (!saved) {
+    if (saved && Object.keys(saved.settings).length > 0) {
+      this.handleDefaultDepthSettings(saved);
+    } else {
+      this.applyDefaultViewConvention(saved?.viewConvention);
+    }
+  }
+
+  private applyDefaultViewConvention(lastUsed: 'opencv' | 'opengl' | undefined): void {
+    // X3A/X3R and E57 define Z as world-up. In VS Code the last used view
+    // arrives asynchronously and can come after their first camera fit, so
+    // applying a generic OpenCV/OpenGL view here would deterministically tip
+    // the survey onto its side. Applied before geometry it is still safe: the
+    // first fit establishes the format-defined up axis.
+    if (!shouldApplySavedViewConvention(this.spatialFiles)) {
       return;
     }
-    if (Object.keys(saved.settings).length > 0) {
-      this.handleDefaultDepthSettings(saved);
-    } else if (shouldApplySavedViewConvention(this.spatialFiles)) {
-      if (saved.viewConvention === 'opencv') {
-        this.setOpenCVCameraConvention();
-      } else if (saved.viewConvention === 'opengl') {
-        this.setOpenGLCameraConvention();
-      }
+    const convention = viewerDefaults.defaultViewConvention(lastUsed);
+    if (convention === 'opencv') {
+      this.setOpenCVCameraConvention();
+    } else if (convention === 'opengl') {
+      this.setOpenGLCameraConvention();
     }
   }
 
@@ -4702,18 +4729,7 @@ export class PointCloudVisualizer {
       };
       console.log('✅ Loaded default depth settings from extension:', this.defaultDepthSettings);
 
-      // X3A/X3R and E57 define Z as world-up. The settings response is
-      // asynchronous and can arrive after their first camera fit, so applying
-      // a persisted generic OpenCV/OpenGL view here would deterministically
-      // tip the survey onto its side. A response received before geometry is
-      // still safe: the first fit establishes the format-defined up axis.
-      if (shouldApplySavedViewConvention(this.spatialFiles)) {
-        if (message.viewConvention === 'opencv') {
-          this.setOpenCVCameraConvention();
-        } else if (message.viewConvention === 'opengl') {
-          this.setOpenGLCameraConvention();
-        }
-      }
+      this.applyDefaultViewConvention(message.viewConvention);
 
       // Update any existing depth file forms to use new defaults
       this.refreshDepthFileFormsWithDefaults();

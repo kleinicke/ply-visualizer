@@ -1,3 +1,5 @@
+import { normalizeViewerDefaults, type ViewerDefaults } from './viewerDefaults';
+
 /**
  * Preferences that VS Code keeps in the extension's global state, kept in
  * browser storage where there is no extension host: the website and the
@@ -5,6 +7,7 @@
  */
 const DEPTH_KEY = 'ply-visualizer-default-depth-settings';
 const CONVENTION_KEY = 'ply-visualizer-camera-convention';
+const VIEWER_DEFAULTS_KEY = 'ply-visualizer-viewer-defaults';
 
 function read(key: string): string | null {
   try {
@@ -31,6 +34,18 @@ export function saveBrowserDefaultDepthSettings(settings: unknown): void {
 export function saveBrowserCameraConvention(convention: unknown): void {
   if (convention === 'opencv' || convention === 'opengl') {
     write(CONVENTION_KEY, convention);
+  }
+}
+
+export function saveBrowserViewerDefaults(defaults: unknown): void {
+  write(VIEWER_DEFAULTS_KEY, JSON.stringify(normalizeViewerDefaults(defaults)));
+}
+
+export function loadBrowserViewerDefaults(): ViewerDefaults {
+  try {
+    return normalizeViewerDefaults(JSON.parse(read(VIEWER_DEFAULTS_KEY) || 'null'));
+  } catch {
+    return normalizeViewerDefaults(null);
   }
 }
 

@@ -2,6 +2,7 @@
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
+  import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import { formatDistance } from '../utils/lengthUnit';
 
   let { host }: { host: any } = $props();
@@ -46,8 +47,8 @@
 
   function resetBackground(e: MouseEvent) {
     e.preventDefault();
-    host.backgroundBrightness = 13;
-    viewerState.backgroundBrightness = 13;
+    host.backgroundBrightness = viewerDefaultsState.background;
+    viewerState.backgroundBrightness = viewerDefaultsState.background;
     host.applyBackgroundBrightness();
     host.requestRender();
   }
