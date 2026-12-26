@@ -10,6 +10,7 @@
  * into the arrays the ordinary point-data path expects.
  */
 
+import { releaseBuffer } from '../parsers/lidarMarshal';
 import { packUnitNormals } from '../utils/normals';
 
 export interface PointStreamPart {
@@ -61,6 +62,9 @@ function join<T extends Float32Array | Uint8Array>(
   for (const array of present) {
     out.set(array!, offset);
     offset += array!.length;
+    // Copied, so free it now: otherwise the parts and the joined cloud exist
+    // together until the collector next runs.
+    releaseBuffer(array!.buffer);
   }
   return out;
 }
@@ -88,12 +92,15 @@ function joinNormals(parts: PointStreamPart[]): Float32Array | Int16Array | null
     }
     offset += array!.length;
   }
+  // Only now: a later part that cannot be packed joins them all as floats.
+  present.forEach(array => releaseBuffer(array!.buffer));
   return packed;
 }
 
 /**
- * The joined arrays of a finished stream, which is then forgotten. Null when
- * no part arrived under this id (an empty cloud sends none).
+ * The joined arrays of a finished stream, which is then forgotten; the parts'
+ * buffers are released as they are copied. Null when no part arrived under
+ * this id (an empty cloud sends none).
  */
 export function finishPointStream(streamId: string): PointStreamArrays | null {
   const parts = streams.get(streamId);
