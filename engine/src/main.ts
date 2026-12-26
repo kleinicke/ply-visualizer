@@ -38,6 +38,7 @@ import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } fro
 import { RotationCenterManager, RotationCenterMode } from './RotationCenterManager';
 import { MeasurementManager } from './MeasurementManager';
 import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
+import { computePositionBounds } from './visualization/fastBounds';
 import { measurementState } from './state/measurement.svelte';
 import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
@@ -4726,6 +4727,19 @@ export class PointCloudVisualizer {
 
   measurementUnit(): LengthUnit | null {
     return measurementUnit(this.spatialFiles);
+  }
+
+  /** Extent of a file's own coordinates, before any transform applied here. */
+  fileDimensions(index: number): [number, number, number] | null {
+    const geometry = this.meshes[index]?.geometry;
+    if (!geometry) {
+      return null;
+    }
+    if (!geometry.boundingBox) {
+      computePositionBounds(geometry);
+    }
+    const size = geometry.boundingBox!.getSize(new THREE.Vector3());
+    return size.toArray().every(Number.isFinite) ? size.toArray() : null;
   }
 
   measurementSceneOrigin(): readonly number[] | null {

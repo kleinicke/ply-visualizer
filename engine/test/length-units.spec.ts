@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
 /**
- * Distances carry a unit only when the file has one.
+ * Distances and model dimensions carry a unit only when the file has one.
  * Every distance used to read as metres: a 50 mm STL cube was "50.000 m".
  */
 
@@ -84,11 +84,17 @@ test.beforeEach(async ({ page }) => {
 
 test('an STL reads in plain file units', async ({ page }) => {
   await open(page, 'part.stl', stl(), 1);
+  await page.click('[data-tab="info"]');
+  await expect(page.locator('#model-dimensions')).toHaveText(
+    'Dimensions: 50 × 30 × 20 (file units)'
+  );
   expect(await measure(page)).toEqual(['50', '50']);
 });
 
 test('a glTF reads in metres, which its format fixes', async ({ page }) => {
   await open(page, 'model.gltf', gltf(), 1);
+  await page.click('[data-tab="info"]');
+  await expect(page.locator('#model-dimensions')).toHaveText('Dimensions: 50 × 30 × 0 m');
   expect(await measure(page)).toEqual(['50.000 m', '50.000 m']);
 });
 

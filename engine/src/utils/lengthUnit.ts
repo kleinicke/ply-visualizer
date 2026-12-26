@@ -78,3 +78,11 @@ export function formatDistance(distance: number, unit: LengthUnit | null): strin
     return `${(distance / 1000).toFixed(3)} km`;
   }
 }
+
+/** A model's extent along X, Y and Z. */
+export function formatDimensions(
+  size: readonly [number, number, number],
+  unit: LengthUnit | null
+): string {
+  return `${size.map(plainNumber).join(' × ')} ${unit ?? '(file units)'}`;
+}

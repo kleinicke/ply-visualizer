@@ -8,6 +8,7 @@
 - Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics) blending into each other where facets meet: each facet now keeps its own flat colour. Uncoloured STL files load exactly as before.
 - Open files in VS Code's Restricted Mode: a dataset folder no longer has to be trusted before its 3D files can be viewed. The tools for AI agents still need a trusted folder.
 - Stop labelling every measured distance in metres. STL, OBJ, OFF and other models that store no unit, and gaussian splats, show plain numbers: a 50 mm STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and FBX and NRRD in the unit the file names.
+- Show a model's dimensions along X, Y and Z in the Info tab, in the file's unit where it is known.
 
 ## [1.9.0] - 2026-10-21
 
