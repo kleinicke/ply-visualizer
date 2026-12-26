@@ -67,7 +67,8 @@ test('removal releases unused WebGPU buffers and retains the remaining hidden cl
   await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
   const available = await page.evaluate(async () => {
     const v = (window as any).visualizer;
-    await v.webgpuReady;
+    await v.setPointPickingImplementation('webgpu');
+    await v.setPointRenderingImplementation('webgpu-visibility');
     return !!v.selectionManager.webgpuPicker && !!v.webgpuVisibilityRenderer;
   });
   test.skip(!available, 'Requires a working WebGPU adapter');

@@ -143,10 +143,11 @@
     host.updateRotationOriginButtonState();
   }
   function setPointPickingImplementation(implementation: 'cpu' | 'webgpu') {
-    host.setPointPickingImplementation(implementation);
+    void host.setPointPickingImplementation(implementation);
   }
-  function setPointRenderingImplementation(implementation: 'current' | 'webgpu-visibility') {
-    host.setPointRenderingImplementation(implementation);
+  async function setPointRenderingImplementation(implementation: 'current' | 'webgpu-visibility') {
+    // The first use of WebGPU creates its device before it takes effect.
+    await host.setPointRenderingImplementation(implementation);
     pointRenderingImplementation = host.pointRenderingImplementation;
   }
 
@@ -634,8 +635,8 @@
     </button>
   </div>
   <p class="setting-description">
-    WebGPU scans point clouds in parallel and is selected automatically when available. CPU keeps
-    the original screen-space implementation.
+    CPU needs no extra memory. WebGPU scans the points on the graphics card, which can pick faster
+    in very large clouds, but keeps a second copy of their positions there.
   </p>
 </div>
 <div class="panel-section">
