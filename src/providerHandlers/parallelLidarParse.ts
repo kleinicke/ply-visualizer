@@ -17,8 +17,17 @@ import type {
   E57ScanResult,
   LasRangeJob,
   LasRangeResult,
-  PlanJob,
+  E57PlanJob,
+  LasPlanJob,
 } from './parseWorker';
+import {
+  shareSource,
+  sharedBytes,
+  sourceHead,
+  sourceSize,
+  wholeSource,
+  type DecodeSource,
+} from './fileRanges';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { parallelParseStl } from './parallelStlParse';
 import { parallelParseOff } from './parallelOffParse';
@@ -228,32 +237,11 @@ export interface ParallelLidarOptions {
   minPoints?: number;
 }
 
-/**
- * The bytes in shared memory, so every job of the file reads the same copy
- * (posting an ordinary view would clone its whole buffer per job).
- */
-export function sharedBytes(bytes: Uint8Array): Uint8Array {
-  if (bytes.buffer instanceof SharedArrayBuffer) {
-    return bytes;
-  }
-  const shared = new Uint8Array(new SharedArrayBuffer(bytes.byteLength));
-  shared.set(bytes);
-  return shared;
-}
-
-async function planInWorker<T>(kind: PlanJob['kind'], bytes: Uint8Array, parts: number) {
-  // The E57 plan reads the whole file through wasm memory, which never
-  // shrinks: a worker kept for the scans would hold a file-sized heap
-  // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
-  // while the scans decode; its replacement starts from the shared module.
-  const [result] = await runParseJobs<T>([
-    { message: { kind, bytes, parts } satisfies PlanJob, retire: kind === 'e57Plan' },
-  ]);
-  return result;
-}
+/** Enough of a LAS header to read its point count (`lasHeaderPointCount`). */
+const LAS_COUNT_BYTES = 255;
 
 export async function parallelParseLas(
-  bytes: Uint8Array,
+  source: DecodeSource,
   fileName: string,
   options: ParallelLidarOptions = {}
 ): Promise<WasmLidarCloud | null> {
@@ -262,19 +250,21 @@ export async function parallelParseLas(
     if (!wasm?.las_range_plan) {
       return null;
     }
-    const shared = sharedBytes(bytes);
+    const shared = shareSource(source);
+    const fileLen = sourceSize(source);
     const workers = options.workers ?? defaultParallelism();
-    const plan = JSON.parse(
-      await planInWorker<string>(
-        'lasPlan',
-        shared,
-        lasRangeCount(lasHeaderPointCount(bytes), workers)
-      )
-    ) as RangePlan;
+    const points = lasHeaderPointCount(await sourceHead(source, LAS_COUNT_BYTES));
+    const planJob: LasPlanJob = {
+      kind: 'lasPlan',
+      source: shared,
+      fileLen,
+      parts: lasRangeCount(points, workers),
+    };
+    const [planJson] = await runParseJobs<string>([{ message: planJob }]);
+    const plan = JSON.parse(planJson) as RangePlan;
     if (plan.pointCount < (options.minPoints ?? MIN_PARALLEL_POINTS) || plan.ranges.length < 2) {
       return null;
     }
-    const fileLen = bytes.byteLength;
     const gpsOffset = plan.gpsOffset ?? Number.NaN;
     // Each range is copied into the joined cloud as it finishes and dropped.
     const assembly = new LasAssembly(plan.pointCount);
@@ -283,7 +273,8 @@ export async function parallelParseLas(
       plan.ranges.map(range => {
         const message: LasRangeJob = {
           kind: 'las',
-          bytes: shared,
+          source: shared,
+          fileLen,
           headEnd: plan.headEnd,
           tailStart: plan.tailStart,
           bodyStart: range.byteStart,
@@ -365,11 +356,16 @@ export async function parallelParseE57(
     }
     const shared = sharedBytes(bytes);
     const workers = options.workers ?? defaultParallelism();
-    const planned = await planInWorker<E57PlanResult>(
-      'e57Plan',
-      shared,
-      e57PartCount(bytes.byteLength, workers)
-    );
+    const planJob: E57PlanJob = {
+      kind: 'e57Plan',
+      bytes: shared,
+      parts: e57PartCount(bytes.byteLength, workers),
+    };
+    // The E57 plan reads the whole file through wasm memory, which never
+    // shrinks: a worker kept for the scans would hold a file-sized heap
+    // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
+    // while the scans decode; its replacement starts from the shared module.
+    const [planned] = await runParseJobs<E57PlanResult>([{ message: planJob, retire: true }]);
     const plan = JSON.parse(planned.plan) as E57Plan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
     // One job per scan, or per part of a scan the plan split.
@@ -492,10 +488,11 @@ export async function parallelParseE57(
 /**
  * Decode LAS, LAZ or E57: large LAS/LAZ files by point range and multi-scan
  * E57s by scan, in parallel; everything else - and any failure of the
- * parallel paths - with the sequential decoder.
+ * parallel paths - with the sequential decoder. A LAS or LAZ given as a file
+ * is read by the workers, each its own part; the others need all the bytes.
  */
 export async function decodeLidar(
-  bytes: Uint8Array,
+  source: DecodeSource,
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<WasmLidarCloud[]> {
@@ -508,16 +505,18 @@ export async function decodeLidar(
     return clouds;
   };
   if (extension === 'e57') {
-    const scans = await parallelParseE57(bytes, fileName);
+    source = await wholeSource(source);
+    const scans = await parallelParseE57(source, fileName);
     if (scans) {
       return compacted(scans);
     }
   } else {
-    const parallel = await parallelParseLas(bytes, fileName);
+    const parallel = await parallelParseLas(source, fileName);
     if (parallel) {
       return compacted([parallel]);
     }
   }
+  const bytes = await wholeSource(source);
   return compacted(await decodeInWorker<WasmLidarCloud[]>(extension, bytes, fileName));
 }
 

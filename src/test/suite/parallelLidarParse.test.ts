@@ -3,11 +3,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   decodeInWorker,
+  decodeLidar,
   parallelParseE57,
   parallelParseLas,
 } from '../../providerHandlers/parallelLidarParse';
 import { parseOffWasm, parseStlWasm } from '../../../engine/src/parsers/pointcloudWasm';
 import { associateE57Images, marshalLidarScan, takeE57Images } from '../../wasmPointcloud';
+import { localFile } from '../../providerHandlers/fileRanges';
 import { releaseParseWorkers } from '../../providerHandlers/parsePool';
 import { loadRegistrationWasm } from '../../../engine/src/registration/wasmLoader';
 
@@ -146,6 +148,29 @@ suite('Parallel LAS decode', function () {
       assert.ok(parsed.scalarFields.classification instanceof Uint8Array);
       assert.ok(parsed.scalarFields.intensity instanceof Float32Array);
     }
+  });
+
+  test('workers reading the file themselves decode what shared bytes decode', async () => {
+    const lidar = path.join(__dirname, '../../../../engine/test/fixtures/lidar');
+    for (const name of ['chunks.laz', 'attributes.las']) {
+      const file = path.join(lidar, name);
+      const options = { workers: 2, minPoints: 0 };
+      const fromBytes = await parallelParseLas(fs.readFileSync(file), name, options);
+      const fromFile = await parallelParseLas(await localFile(file), name, options);
+      assert.ok(fromBytes && fromFile, name);
+      assert.deepStrictEqual(fromFile, fromBytes, name);
+    }
+  });
+
+  test('a file that changed after it was planned is not decoded in ranges', async () => {
+    const lidar = path.join(__dirname, '../../../../engine/test/fixtures/lidar');
+    const source = await localFile(path.join(lidar, 'chunks.laz'));
+    const options = { workers: 2, minPoints: 0 };
+    const older = { ...source, mtimeMs: source.mtimeMs - 1000 };
+    assert.strictEqual(await parallelParseLas(older, 'chunks.laz', options), null);
+    // The whole decode then reads the file as it is now.
+    const [cloud] = await decodeLidar(older, 'laz', 'chunks.laz');
+    assert.strictEqual(cloud.vertexCount, 120_000);
   });
 
   test('a multi-scan E57 decodes scan by scan exactly as the whole file does', async () => {

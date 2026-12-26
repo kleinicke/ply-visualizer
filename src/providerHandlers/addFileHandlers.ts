@@ -38,9 +38,11 @@ import {
   sendUltimateRawBinary,
   sendSpatialDataToWebview,
   sendSplatContainerUri,
+  decodeSource,
   readFileShared,
   SPLAT_CONTAINER_EXTENSIONS,
 } from './binaryTransfer';
+import { sourceSize, wholeSource, type DecodeSource } from './fileRanges';
 import { decodeInWorker, decodeLidar } from './parallelLidarParse';
 import { parallelParsePcd } from './parallelPcdParse';
 import { buildInitialVolumeData, decorateVolumeData, retainVolume } from './volumeSessions';
@@ -62,14 +64,17 @@ export interface AddFileHost {
  * A PCD decoded as opening one is: a large binary file in row ranges on the
  * worker pool, anything else (or a failed split) on one worker.
  */
-async function decodePcdForAdd(bytes: Uint8Array, fileName: string): Promise<Record<string, any>> {
-  const parallel = await parallelParsePcd(bytes).catch(error => {
+async function decodePcdForAdd(
+  source: DecodeSource,
+  fileName: string
+): Promise<Record<string, any>> {
+  const parallel = await parallelParsePcd(source).catch(error => {
     console.warn('[pcd] parallel decode failed, decoding in one worker:', error);
     return null;
   });
   return (
     (parallel as Record<string, any> | null) ??
-    (await decodeInWorker<Record<string, any>>('pcd', bytes, fileName))
+    (await decodeInWorker<Record<string, any>>('pcd', await wholeSource(source), fileName))
   );
 }
 
@@ -148,12 +153,12 @@ async function streamTextCloudForAdd(
 }
 
 async function decodeLidarData(
-  bytes: Uint8Array,
+  source: DecodeSource,
   extension: 'las' | 'laz' | 'e57',
   fileName: string,
   shortPath: string
 ): Promise<any[]> {
-  return (await decodeLidar(bytes, extension, fileName)).map(cloud => ({
+  return (await decodeLidar(source, extension, fileName)).map(cloud => ({
     vertices: [],
     faces: [],
     format: 'binary_little_endian' as const,
@@ -167,7 +172,7 @@ async function decodeLidarData(
     hasIntensity: cloud.hasIntensity,
     fileName: extension === 'e57' ? cloud.name : fileName,
     shortPath,
-    fileSizeInBytes: bytes.byteLength,
+    fileSizeInBytes: sourceSize(source),
     positionsArray: cloud.positionsArray,
     colorsArray: cloud.colorsArray,
     normalsArray: null,
@@ -259,9 +264,9 @@ export async function handleAddFile(
         }
         // Handle different file types
         if (fileExtension === '.las' || fileExtension === '.laz' || fileExtension === '.e57') {
-          const bytes = await vscode.workspace.fs.readFile(files[i]);
+          const source = await decodeSource(files[i]);
           const extension = fileExtension.slice(1) as 'las' | 'laz' | 'e57';
-          const data = await decodeLidarData(bytes, extension, fileName, shortPath);
+          const data = await decodeLidarData(source, extension, fileName, shortPath);
           await sendSpatialDataToWebview(webviewPanel, data, 'multiSpatialData');
           continue;
         }
@@ -469,8 +474,7 @@ export async function handleAddFile(
 
         // Handle PCD files
         if (fileExtension === '.pcd') {
-          const pcdData = await vscode.workspace.fs.readFile(files[i]);
-          const parsedData = await decodePcdForAdd(pcdData, fileName);
+          const parsedData = await decodePcdForAdd(await decodeSource(files[i]), fileName);
 
           sendToWebview(webviewPanel, {
             type: 'pcdData',
@@ -601,9 +605,8 @@ export async function handleAddFileFromPath(
       return;
     }
     if (ext === '.las' || ext === '.laz' || ext === '.e57') {
-      const bytes = await vscode.workspace.fs.readFile(fileUri);
       const data = await decodeLidarData(
-        bytes,
+        await decodeSource(fileUri),
         ext.slice(1) as 'las' | 'laz' | 'e57',
         fileName,
         shortPath
@@ -758,8 +761,7 @@ export async function handleAddFileFromPath(
       return;
     }
     if (ext === '.pcd') {
-      const pcdData = await vscode.workspace.fs.readFile(fileUri);
-      const parsedData = await decodePcdForAdd(pcdData, fileName);
+      const parsedData = await decodePcdForAdd(await decodeSource(fileUri), fileName);
       sendToWebview(webviewPanel, {
         type: 'pcdData',
         fileName,
