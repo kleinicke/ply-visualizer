@@ -2,6 +2,7 @@ import { mount, unmount } from 'svelte';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import ControlsTabTop from './components/ControlsTabTop.svelte';
 import ControlsTabBottom from './components/ControlsTabBottom.svelte';
+import ExperimentsDialog from './components/ExperimentsDialog.svelte';
 import CameraControlsPanel from './components/CameraControlsPanel.svelte';
 
 /**
@@ -27,6 +28,11 @@ export function mountControlsTab(lifetime: ViewerLifetime, host: unknown): void 
       const component = mount(ControlsTabBottom, { target: bottom, props: { host } });
       lifetime.add(() => {
         void unmount(component);
+      });
+      // Design experiments (experiments.ts), after the existing sections.
+      const experiments = mount(ExperimentsDialog, { target: bottom, props: { host } });
+      lifetime.add(() => {
+        void unmount(experiments);
       });
     }
   }

@@ -102,6 +102,33 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
+  // Design experiment `unifiedConvertCommand`: one explorer entry for every
+  // depth format, as JetBrains already offers; the menus show it only while
+  // `plyViewer.experiments.unifiedConvertCommand` is on.
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'plyViewer.convertDepthImageToPointCloud',
+      async (uri?: vscode.Uri) => {
+        const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+        if (!target) {
+          void vscode.window.showInformationMessage(
+            'Right-click a TIFF, PFM, NPY/NPZ, PNG or EXR depth image in the Explorer to convert it.'
+          );
+          return;
+        }
+        const extension = target.path.split('.').pop()?.toLowerCase() ?? '';
+        const fileType = depthFileTypeFor(extension);
+        if (!fileType) {
+          void vscode.window.showErrorMessage(
+            `.${extension} is not a depth image format the 3D Visualizer converts (TIFF, PFM, NPY/NPZ, PNG, EXR).`
+          );
+          return;
+        }
+        await handleDepthToPointCloudConversion(target, fileType);
+      }
+    )
+  );
+
   // Register command for opening multiple files
   context.subscriptions.push(
     vscode.commands.registerCommand(
@@ -266,6 +293,19 @@ export function activate(context: vscode.ExtensionContext) {
 
   console.log('3D Visualizer extension is now active!');
   provider.logActivation(activateStartedAt);
+}
+
+function depthFileTypeFor(extension: string): 'TIF' | 'PFM' | 'NPY' | 'PNG' | 'EXR' | null {
+  const types: Record<string, 'TIF' | 'PFM' | 'NPY' | 'PNG' | 'EXR'> = {
+    tif: 'TIF',
+    tiff: 'TIF',
+    pfm: 'PFM',
+    npy: 'NPY',
+    npz: 'NPY',
+    png: 'PNG',
+    exr: 'EXR',
+  };
+  return types[extension] ?? null;
 }
 
 async function handleDepthToPointCloudConversion(

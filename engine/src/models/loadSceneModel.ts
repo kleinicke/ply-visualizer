@@ -1,3 +1,5 @@
+import { experimentOn } from '../experiments';
+import { gltfProblem } from './gltfProblem';
 import * as THREE from 'three';
 import { readRemoteModelResource } from './remoteModelResource';
 import { SceneModel, modelSpatialData } from './sceneModel';
@@ -165,6 +167,12 @@ function revokeAll(urls: Map<string, string>): () => void {
 }
 
 export async function loadSceneModel(source: ModelSource) {
+  if (experimentOn('clearModelErrors')) {
+    const problem = gltfProblem(source.fileName, source.bytes);
+    if (problem) {
+      throw new Error(problem);
+    }
+  }
   const manager = new THREE.LoadingManager();
   const resources = await prepareResources(source, manager);
   // Texture loaders finish after synchronous FBX/DAE/3DS parsing. Hold the file

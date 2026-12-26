@@ -1,6 +1,8 @@
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
 import { depthImageProblem } from './depthSignature';
+import { depthDecodeProblem } from './depthDecodeCheck';
+import { experimentOn } from '../experiments';
 import { emptyFileMessage } from '../utils/loadMessages';
 import { PerfTimer } from '../utils/perfLog';
 import { colorsToUint8 } from './depthResultArrays';
@@ -108,7 +110,10 @@ export async function handleDepthData(
     const problem =
       firstBytes.length === 0
         ? emptyFileMessage([message.fileName])
-        : depthImageProblem(message.fileName, firstBytes);
+        : (depthImageProblem(message.fileName, firstBytes) ??
+          (experimentOn('earlyDepthCheck')
+            ? await depthDecodeProblem(message.fileName, firstBytes)
+            : null));
     if (problem) {
       host.showError(problem);
       return;

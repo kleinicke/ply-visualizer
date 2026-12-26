@@ -1,5 +1,6 @@
 <script lang="ts">
   import { uiState } from '../state/ui.svelte';
+  import { experimentState } from '../state/experiments.svelte';
 
   let { host }: { host: any } = $props();
 
@@ -54,7 +55,21 @@
           ? `Show the ${tab.label} panel`
           : undefined}
       onkeydown={event => onTabKeydown(event, position)}
-      onclick={() => onTabClick(tab.id)}>{tab.label}</button
+      onclick={() => onTabClick(tab.id)}
+      >{tab.label}{#if experimentState.on.panelChevron && uiState.activeTab === tab.id}<span
+          class="tab-chevron"
+          aria-hidden="true">▾</span
+        >{/if}</button
     >
   {/each}
 </div>
+
+<style>
+  /* Design experiment `panelChevron`: the active tab folds the panel on a click. */
+  .tab-chevron {
+    display: inline-block;
+    margin-left: 4px;
+    font-size: 10px;
+    opacity: 0.75;
+  }
+</style>

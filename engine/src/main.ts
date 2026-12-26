@@ -270,6 +270,8 @@ import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jetbrainsSource';
 import { objHasVertexNormals } from './formats/meshSpatialData';
+import { setExperiments } from './experiments';
+import { installExperimentsView } from './experimentsView';
 
 // Large text clouds decoded in the page (website, JetBrains) parse their
 // rows on workers; the extension host splits its own.
@@ -395,6 +397,8 @@ export class PointCloudVisualizer {
   edlSecondRingWeight: number = 0.0;
   brightnessStops: number = 0.0;
   backgroundBrightness: number = 13;
+  /** Set by the Background slider; the `lightCanvas` experiment then keeps the user's choice. */
+  backgroundBrightnessTouched = false;
   effectComposer: EffectComposer | null = null;
   edlPass: EDLPass | null = null;
   /** Draws the scene without EDL; null on the WebGPU backend. */
@@ -797,6 +801,7 @@ export class PointCloudVisualizer {
         return;
       }
       this.applyEnvironmentSpecificUI();
+      installExperimentsView(this, this.lifetime.signal);
       this.setupEventListeners();
       mountSvelteSmokeTest(this.lifetime);
       mountLoadingOverlay(this.lifetime);
@@ -1218,7 +1223,7 @@ export class PointCloudVisualizer {
     return sceneBrightness.getBackgroundBrightnessLabel(this);
   }
 
-  private applyBackgroundBrightness(): void {
+  applyBackgroundBrightness(): void {
     sceneBrightness.applyBackgroundBrightness(this);
   }
 
@@ -2750,6 +2755,11 @@ export class PointCloudVisualizer {
         },
         benchmarkScenario: async message => {
           await runBenchmarkScenario(this, message.step, message.anchorIndex ?? 0);
+        },
+        // `plyViewer.experiments.*` changed in VS Code (experiments.ts).
+        experiments: async message => {
+          setExperiments(message.experiments);
+          this.requestRender();
         },
         viewVisibility: async message => {
           this.viewHidden = !message.visible;
