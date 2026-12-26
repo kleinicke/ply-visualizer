@@ -69,6 +69,43 @@ export function setupPointSrgbDecode(material: THREE.PointsMaterial): void {
   material.customProgramCacheKey = () => (material.userData.srgbDecode ? 'plySrgb1' : 'plySrgb0');
 }
 
+/**
+ * A 16-bit colour array with four values a point (see buildScalarColorArray16)
+ * as a three-component normalized attribute with an eight-byte stride. The
+ * shaders read the same `vec3 color` as before; only the buffer layout changes,
+ * to one Chrome's Metal backend draws without converting it first.
+ */
+export function paddedColorAttribute(colors: Uint16Array): THREE.InterleavedBufferAttribute {
+  return new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(colors, 4), 3, 0, true);
+}
+
+/**
+ * A colour attribute's values as three per point, for code that indexes them
+ * as `i * 3` (export). The padded 16-bit layout is copied out; any other
+ * attribute is returned as it is.
+ */
+export function colorValuesRgb(
+  attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute
+): THREE.TypedArray {
+  if (!(attribute as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) {
+    return attribute.array as THREE.TypedArray;
+  }
+  const interleaved = attribute as THREE.InterleavedBufferAttribute;
+  const source = interleaved.data.array as THREE.TypedArray;
+  const stride = interleaved.data.stride;
+  const offset = interleaved.offset;
+  const rgb = new (source.constructor as new (length: number) => THREE.TypedArray)(
+    interleaved.count * 3
+  );
+  for (let i = 0, o = 0; i < interleaved.count; i++, o += 3) {
+    const s = i * stride + offset;
+    rgb[o] = source[s];
+    rgb[o + 1] = source[s + 1];
+    rgb[o + 2] = source[s + 2];
+  }
+  return rgb;
+}
+
 export interface ColorArrayHost extends SrgbHost {
   colorProcessor: { ensureSrgbLUT(): Float32Array };
 }
@@ -116,18 +153,19 @@ export function buildOriginalColorArray(
     if (!isMesh) {
       return typedColors; // raw 8-bit sRGB, decoded in-shader; zero-copy
     }
-    // Linear mesh colours as 16-bit normalized values rather than floats: half
-    // the memory, and steps far finer than the 8-bit source they come from.
-    const colorLevels = new Uint16Array(typedColors.length);
-    if (host.convertSrgbToLinear) {
-      const lut = host.colorProcessor.ensureSrgbLUT();
-      for (let i = 0; i < typedColors.length; i++) {
-        colorLevels[i] = lut[typedColors[i]] * 65535 + 0.5;
+    // Linear mesh colours as 16-bit normalized values rather than floats: less
+    // memory, and steps far finer than the 8-bit source they come from. Four
+    // values a vertex, the fourth unread padding (see paddedColorAttribute).
+    const vertexCount = Math.floor(typedColors.length / 3);
+    const colorLevels = new Uint16Array(vertexCount * 4);
+    const lut = host.convertSrgbToLinear ? host.colorProcessor.ensureSrgbLUT() : null;
+    for (let i = 0, i3 = 0, i4 = 0; i < vertexCount; i++, i3 += 3, i4 += 4) {
+      for (let c = 0; c < 3; c++) {
+        const value = typedColors[i3 + c];
+        // 257 is exactly value/255 of full scale.
+        colorLevels[i4 + c] = lut ? lut[value] * 65535 + 0.5 : value * 257;
       }
-    } else {
-      for (let i = 0; i < typedColors.length; i++) {
-        colorLevels[i] = typedColors[i] * 257; // exactly value/255 of full scale
-      }
+      colorLevels[i4 + 3] = 65535;
     }
     return colorLevels;
   }
@@ -178,11 +216,9 @@ export function applyColorModeToGeometry(
   if (colorMode.startsWith('intensity')) {
     const intensity = getIntensityArray(data);
     if (intensity) {
-      // 16-bit normalized: see buildScalarColorArray16.
-      const colorAttribute = new THREE.BufferAttribute(
-        buildIntensityColorArray16ForMode(intensity, pointCount, colorMode),
-        3,
-        true
+      // 16-bit normalized, padded to eight bytes: see buildScalarColorArray16.
+      const colorAttribute = paddedColorAttribute(
+        buildIntensityColorArray16ForMode(intensity, pointCount, colorMode)
       );
       geometry.setAttribute('color', colorAttribute);
       colorAttribute.needsUpdate = true;
@@ -194,10 +230,8 @@ export function applyColorModeToGeometry(
   if (scalarMode) {
     const values = data.scalarFields?.[scalarMode.field];
     if (values) {
-      const colorAttribute = new THREE.BufferAttribute(
-        buildScalarColorArray16(values, pointCount, scalarMode.map),
-        3,
-        true
+      const colorAttribute = paddedColorAttribute(
+        buildScalarColorArray16(values, pointCount, scalarMode.map)
       );
       geometry.setAttribute('color', colorAttribute);
       colorAttribute.needsUpdate = true;
@@ -221,10 +255,12 @@ export function applyColorModeToGeometry(
   if (colorMode === 'original' && data.hasColors) {
     const colors = buildOriginalColorArray(host, data);
     if (colors) {
-      // Integer attributes - Uint8 point-cloud sRGB, Uint16 linear mesh
-      // colour - are normalized so the GPU reads 0..1; Float32 are not.
-      const normalized = !(colors instanceof Float32Array);
-      const colorAttribute = new THREE.BufferAttribute(colors, 3, normalized);
+      // Integer attributes - Uint8 point-cloud sRGB, padded Uint16 linear
+      // mesh colour - are normalized so the GPU reads 0..1; Float32 are not.
+      const colorAttribute =
+        colors instanceof Uint16Array
+          ? paddedColorAttribute(colors)
+          : new THREE.BufferAttribute(colors, 3, !(colors instanceof Float32Array));
       geometry.setAttribute('color', colorAttribute);
       colorAttribute.needsUpdate = true;
       return;

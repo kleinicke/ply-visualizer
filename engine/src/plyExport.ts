@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
-import { uniformOriginalMeshColor } from './colorMode';
+import { colorValuesRgb, uniformOriginalMeshColor } from './colorMode';
 import { loadPointcloudModule } from './parsers/pointcloudWasm';
 
 /** The Rust line writers in `wasm/pointcloud-parser/src/ply_export.rs`. */
@@ -216,7 +216,7 @@ export function generatePlyFileContent(
     hasColors && host.fileEntries?.all[fileIndex]?.state.colorMode === 'original'
       ? originalSrgbBytes(spatialData, vertexCount)
       : null;
-  const colorArray = sourceColors ?? (hasColors ? colorAttribute.array : null);
+  const colorArray = sourceColors ?? (hasColors ? colorValuesRgb(colorAttribute) : null);
   const colorScale =
     colorArray instanceof Uint8Array || colorArray instanceof Uint8ClampedArray
       ? 1

@@ -5,7 +5,7 @@ import path from 'path';
 
 /**
  * Intensity / field colour modes and mesh colours are stored as 16-bit
- * normalized attributes instead of floats (half the memory). That must not
+ * normalized attributes, padded to four values a point, instead of floats. That must not
  * change a single shown pixel by more than rounding: render each with the
  * 16-bit attribute, swap in the float values it encodes, render again, and
  * compare the frames.
@@ -74,13 +74,22 @@ async function colourDifference(
     const noise = maxDiff(first, grab());
     const geometry = visualizer.meshes[index].geometry;
     const attribute = geometry.getAttribute('color');
-    if (!(attribute.array instanceof Uint16Array)) {
-      throw new Error(
-        `expected a 16-bit colour attribute, got ${attribute.array.constructor.name}`
-      );
+    // 16-bit colours are padded to four values a point (an eight-byte stride).
+    if (!attribute.isInterleavedBufferAttribute || attribute.data.stride !== 4) {
+      throw new Error('expected a padded 16-bit colour attribute');
     }
-    const floats = Float32Array.from(attribute.array, (value: number) => value / 65535);
-    const three = Object.getPrototypeOf(attribute).constructor;
+    const levels = attribute.data.array;
+    if (!(levels instanceof Uint16Array)) {
+      throw new Error(`expected a 16-bit colour attribute, got ${levels.constructor.name}`);
+    }
+    const floats = new Float32Array(attribute.count * 3);
+    for (let i = 0; i < attribute.count; i++) {
+      for (let c = 0; c < 3; c++) {
+        floats[i * 3 + c] = levels[i * 4 + c] / 65535;
+      }
+    }
+    // A plain float attribute, built with the position attribute's class.
+    const three = geometry.getAttribute('position').constructor;
     geometry.setAttribute('color', new three(floats, 3));
     return { noise, swap: maxDiff(first, grab()), colours: seen.size };
   }, fileIndex);

@@ -902,6 +902,35 @@ before → after: peak +901 → +438 MB, settled +350 → +311-350 MB, orbit p95
 10.2-12.9 → 9.3-11.4 ms and max 18-26 → 10-13 ms; the first-frame build stays
 ~21-22 ms. Picks are unchanged and as fast.
 
+**Rejected: four-byte colour strides (December 2026).** Chrome's Metal ANGLE
+converts a vertex buffer whose stride is not a multiple of 4 bytes into a second
+buffer before drawing it, which hits the 3-byte point colours and the 6-byte
+16-bit intensity/scalar/mesh colours. A bare WebGL2 page with 7.3M points showed
+the cost: GPU process +258 MB for RGB8 vs +237 MB for RGBA8, +305 vs +266 MB for
+16-bit x3 vs x4, first draw 2-4 ms slower; steady frames equal. Branch
+`claude/perf-rgba-colours` pads the 16-bit colours to four values a point (an
+`InterleavedBufferAttribute`, item size 3, stride 4, so the shaders and
+`pointSpread` see the same `vec3` colour); an uncommitted toggle padded the
+8-bit colours at assembly. Canvas hashes equal dev on J5 + intensity/curvature
+fields (5 colour modes x 5 views x EDL off/all/auto + round pass, 86 frames),
+test_pc7.las intensity modes and a coloured mesh; picks unchanged. Standalone
+page, M1 Pro, Metal, load 4-7 (noisy), J5 (7.3M points), 4-5 runs each:
+
+| change                     | GPU process                               | renderer (JS) | time                                                                |
+| -------------------------- | ----------------------------------------- | ------------- | ------------------------------------------------------------------- |
+| 8-bit padded at assembly   | settled 218-225 -> 198-203 MB             | +29 MB        | first pixel ~218 -> ~235 ms, longest task 54 -> 66-72 ms (the copy) |
+| 16-bit padded (in builder) | after mode switches 525-552 -> 460-493 MB | +14.6-29 MB   | intensity switch ~100 -> ~110 ms, scalar ~134 -> ~139 ms            |
+
+The 8-bit half is a net loss: the copy costs more renderer memory than the GPU
+saves and adds a 12 ms task, because `colorsArray` (3 bytes a point) is shared
+zero-copy with export, recolouring, Stonex correction and the agent paths. Only
+decoders that write 4 bytes and a `colorsArray` contract with a stride would
+make it +1 B a point in JS for -2.9 B in the GPU process: about -20 MB on J5, no
+first-frame change, for touching ~100 call sites. The 16-bit half is a small net
+win (about -26 MB while an intensity or field mode is shown) at a few percent
+slower switches, and a GPU colormap (`claude/perf-gpu-colormap`) would replace
+those arrays altogether, so it was not kept either.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —

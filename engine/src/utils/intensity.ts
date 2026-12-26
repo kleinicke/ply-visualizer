@@ -96,25 +96,30 @@ export function buildScalarColorArray(
   mapName: 'grayscale' | 'viridis' | 'colors'
 ): Float32Array {
   const colors = new Float32Array(pointCount * 3);
-  writeScalarColors(values, pointCount, mapName, colors, 1, 0);
+  writeScalarColors(values, pointCount, mapName, colors, 1, 0, 3);
   return colors;
 }
 
 /**
  * `buildScalarColorArray` as 16-bit unsigned values, for a normalized colour
- * attribute. Half the memory of floats - 6 bytes a point instead of 12, or
- * 48 MB saved on eight million points for as long as an intensity or field
- * colour mode is shown - and 1/65535 steps are far below anything the screen
- * can show, even in the dark end of the grey map. (8-bit would not be: these
- * values are linear, and the output encoding stretches the darkest steps.)
+ * attribute. Far less memory than floats, and 1/65535 steps are far below
+ * anything the screen can show, even in the dark end of the grey map. (8-bit
+ * would not be: these values are linear, and the output encoding stretches
+ * the darkest steps.)
+ *
+ * Four values a point, the fourth a constant 65535 that no shader reads
+ * (`paddedColorAttribute` draws the first three): Chrome's Metal backend copies
+ * any vertex buffer whose stride is not a multiple of four bytes into a second,
+ * converted buffer before drawing it, so six-byte colours cost more GPU memory
+ * and a conversion pass on every colour-mode change than eight-byte ones.
  */
 export function buildScalarColorArray16(
   values: ScalarArray,
   pointCount: number,
   mapName: 'grayscale' | 'viridis' | 'colors'
 ): Uint16Array {
-  const colors = new Uint16Array(pointCount * 3);
-  writeScalarColors(values, pointCount, mapName, colors, 65535, 0.5);
+  const colors = new Uint16Array(pointCount * 4);
+  writeScalarColors(values, pointCount, mapName, colors, 65535, 0.5, 4);
   return colors;
 }
 
@@ -134,14 +139,18 @@ function intensityMapName(colorMode: string): 'grayscale' | 'viridis' | 'colors'
       : 'grayscale';
 }
 
-/** The colour loop, into floats (scale 1) or integers (scale, +0.5 rounding). */
+/**
+ * The colour loop, into floats (scale 1) or integers (scale, +0.5 rounding),
+ * `stride` values a point. A fourth value, when there is one, is `scale`.
+ */
 function writeScalarColors(
   values: ScalarArray,
   pointCount: number,
   mapName: 'grayscale' | 'viridis' | 'colors',
   colors: Float32Array | Uint16Array,
   scale: number,
-  round: number
+  round: number,
+  stride: 3 | 4
 ): void {
   let min = Infinity;
   let max = -Infinity;
@@ -180,7 +189,10 @@ function writeScalarColors(
     let normalized = hasRange && Number.isFinite(value) ? (value - min) * inverseRange : 0.75;
     normalized = normalized < 0 ? 0 : normalized > 1 ? 1 : normalized;
 
-    const i3 = i * 3;
+    const i3 = i * stride;
+    if (stride === 4) {
+      colors[i3 + 3] = scale;
+    }
     if (grayscale) {
       const level = normalized * scale + round;
       colors[i3] = level;
