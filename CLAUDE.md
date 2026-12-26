@@ -220,7 +220,10 @@ and tests rebuilt WASM as well.
   renderer start only when chosen in the Controls tab
   (`setPointPickingImplementation`/`setPointRenderingImplementation`, which
   return a promise); `viewerState` holds whether they can be chosen. Specs that
-  need one choose it and await that promise.
+  need one choose it and await that promise. CPU picking is prepared in the
+  background after loading (`SelectionManager.preparePointPicking`): the Rust
+  kernel, and a box per 1,024 points (`chunkBounds.ts`) so that a pick scans
+  only points near the cursor.
 - `engine/index.html` is the single source of truth for the UI shell.
   `src/pointCloudEditorProvider.ts` reads and rewrites it at runtime — never
   duplicate HTML between the two hosts.

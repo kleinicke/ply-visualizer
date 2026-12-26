@@ -12,7 +12,7 @@
  * the same view. `measure` is a Shift + double-click on five of the positions
  * and leaves the path on screen, so a following `orbit` step measures frames
  * with measurement labels displayed. Before the first gesture both wait (up to
- * 2 s, reported as `settle`) for the idle-time WebGPU pick upload that a person
+ * 2 s, reported as `settle`) for the idle-time pick preparation that a person
  * would never notice. Each line also names what was picked (the
  * point indices, or the measured length) so a change can be checked for an
  * identical result as well as for speed.
@@ -87,7 +87,7 @@ export async function runPickBenchmark(host: any, step: 'pick' | 'measure'): Pro
   const positions = step === 'pick' ? RING : RING.slice(1, 1 + MEASURE_POINTS);
 
   // A person double-clicks well after the cloud appears; the viewer uses that
-  // idle time to upload the cloud for WebGPU picking. Wait for it (bounded),
+  // idle time to prepare picking on the cloud. Wait for it (bounded),
   // so the first pick measures what they would see.
   const settleStarted = performance.now();
   await host.webgpuReady;
