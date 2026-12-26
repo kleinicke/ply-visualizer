@@ -33,9 +33,6 @@ test('default boot uses the WebGL backend', async ({ page }) => {
 test('point controls expose independent fallbacks when WebGPU is unavailable', async ({ page }) => {
   await page.goto('/');
   await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
-  // The optional WebGPU helpers finish after the viewer is ready.
-  await page.evaluate(() => (window as any).visualizer.webgpuReady);
-
   const state = await page.evaluate(() => {
     const visualizer = (window as any).visualizer;
     return {
@@ -55,15 +52,24 @@ test('point controls expose independent fallbacks when WebGPU is unavailable', a
   await expect(currentRendering).toBeVisible();
   await expect(webgpuRendering).toBeVisible();
 
-  if (state.pickingAvailable) {
-    expect(state.pickingImplementation).toBe('webgpu');
+  // A helper starts on its first use, and only then may turn out unusable.
+  const settle = async (available: 'webgpuPickingAvailable' | 'webgpuPointRenderingAvailable') => {
+    await page.evaluate(() => (window as any).visualizer.webgpuReady);
+    return page.evaluate(name => (window as any).visualizer[name] as boolean, available);
+  };
+  expect(state.pickingImplementation).toBe('cpu');
+  await expect(cpu).toHaveClass(/active/);
+  let picking = state.pickingAvailable;
+  if (picking) {
     await expect(webgpu).toBeEnabled();
+    await webgpu.click();
+    picking = await settle('webgpuPickingAvailable');
+  }
+  if (picking) {
+    await expect(webgpu).toHaveClass(/active/);
     await cpu.click();
     await expect(cpu).toHaveClass(/active/);
-    await webgpu.click();
-    await expect(webgpu).toHaveClass(/active/);
   } else {
-    expect(state.pickingImplementation).toBe('cpu');
     await expect(cpu).toHaveClass(/active/);
     await expect(webgpu).toBeDisabled();
     await expect(webgpu).toHaveAttribute('title', /WebGPU unavailable:/);
@@ -71,9 +77,13 @@ test('point controls expose independent fallbacks when WebGPU is unavailable', a
 
   expect(state.renderingImplementation).toBe('current');
   await expect(currentRendering).toHaveClass(/active/);
-  if (state.renderingAvailable) {
+  let rendering = state.renderingAvailable;
+  if (rendering) {
     await expect(webgpuRendering).toBeEnabled();
     await webgpuRendering.click();
+    rendering = await settle('webgpuPointRenderingAvailable');
+  }
+  if (rendering) {
     await expect(webgpuRendering).toHaveClass(/active/);
     await currentRendering.click();
     await expect(currentRendering).toHaveClass(/active/);

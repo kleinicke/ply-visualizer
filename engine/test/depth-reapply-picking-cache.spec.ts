@@ -19,7 +19,7 @@ test('a depth reapply releases the replaced cloud from the WebGPU picking cache'
 
   const result = await page.evaluate(async () => {
     const viewer: any = (window as any).visualizer;
-    await viewer.webgpuReady;
+    await viewer.setPointPickingImplementation('webgpu');
     const picker = viewer.selectionManager?.webgpuPicker;
     if (!picker) {
       return null;

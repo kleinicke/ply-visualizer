@@ -221,9 +221,14 @@ and tests rebuilt WASM as well.
   shown (`visualization/contextRecovery.ts`, `viewVisibility` message), except
   while loading, recording or showing splats. Work that must draw while hidden
   awaits `gpuResidency.ensureResident()` first, as agent requests do.
-- The optional WebGPU picker and visibility renderer start after the viewer is
-  ready (`visualizer.webgpuReady`); their capabilities live in `viewerState` for
-  the UI. Specs that read WebGPU state await `webgpuReady` first.
+- Picking runs on the CPU by default. The optional WebGPU picker and visibility
+  renderer start only when chosen in the Controls tab
+  (`setPointPickingImplementation`/`setPointRenderingImplementation`, which
+  return a promise); `viewerState` holds whether they can be chosen. Specs that
+  need one choose it and await that promise. CPU picking is prepared in the
+  background after loading (`SelectionManager.preparePointPicking`): the Rust
+  kernel, and a box per 1,024 points (`chunkBounds.ts`) so that a pick scans
+  only points near the cursor.
 - `engine/index.html` is the single source of truth for the UI shell.
   `src/pointCloudEditorProvider.ts` reads and rewrites it at runtime — never
   duplicate HTML between the two hosts.

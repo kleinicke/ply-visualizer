@@ -12,7 +12,7 @@ test('releasing a prepared but never picked cloud flushes its pending writes', a
   await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
   const available = await page.evaluate(async () => {
     const viewer = (window as any).visualizer;
-    await viewer.webgpuReady;
+    await viewer.setPointPickingImplementation('webgpu');
     return !!viewer.selectionManager?.webgpuPicker;
   });
   test.skip(!available, 'WebGPU picking is unavailable in this browser');
