@@ -925,27 +925,34 @@ each span the whole floor plan, so from most views every chunk is on screen;
 culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
 process 476-508 MB either way).
 
-**WIP, not yet measured properly: upload a decoding cloud's positions piece by
-piece (December 2026).** Branch `claude/perf-upload-while-loading` reuses
+**Measured, no clear win: upload a decoding PLY's positions piece by piece
+(December 2026).** Branch `claude/perf-upload-while-loading` reuses
 `visualization/positionPreupload.ts` (the depth path's stand-in GPU buffer) for
 binary PLY: `parsers/loadPositionBands.ts` lets each decode path (ranges,
 pushed records, blob, the page workers, the streaming prefetch) report every
 run of finished vertices; they are written with `bufferSubData` into a buffer of
 the final size that the geometry claims only once every byte is in, so the
 cloud still appears whole. `PositionPreupload` also gained a byte-level
-`bytes()` write, meant for the VS Code transport's 1 MB pieces (LAS/LAZ, E57,
-PCD, X3A decoded in the extension host), which is not wired up yet. Stopped
-early because the Mac was needed. What is known: in VS Code 1.151 the J5
-prefetch open (7.3M points) does hand its positions over (all 87.7 MB written,
-`take` hits), and the standalone page no longer makes the 87.7 MB `bufferData`
-call (28 ms) in the first frame. But at load 8-11 the VS Code `build` phase
-looked unchanged (base 27-31 ms, branch 25-32 ms), and standalone first pixel
-went from a median of ~185 to ~175 ms (6 runs each), which is within the noise.
-GPU process peak and settled memory are unchanged (306-311 / 220-224 MB).
-Still to do: pixel hashes against dev, a quiet-machine A/B of the build phase
-and the longest task, colours (another 6.5 ms), the transport pieces, a
-regression spec, and the tests. Nothing on this branch has been built or tested
-since the debug logging was removed.
+`bytes()` write for the VS Code transport's 1 MB pieces; not wired up, and
+neither are LAS/LAZ, E57, PCD or X3A, because PLY did not show a clear win.
+Pixels are identical: `ply-preupload-identity.spec.ts` (1.2M points decoded on
+the page, 2.4M on the page workers) compares canvases in file and uniform
+colours, vertex counts and position hashes with the sink disabled, and the
+canvases of J5 and test_pc6_binary hash the same on dev and on the branch.
+Measured against its parent on dev (3d8350d), M1, load 8-20, headless Chromium
+with ANGLE Metal, cold run dropped, alternating order: J5 (7.3M float points,
+page workers) first pixel median 181 -> 178 ms (8 warm runs) and 178 -> 168 ms
+(14 runs); test_pc6_binary (7.9M, double coordinates) 247-254 ms on dev every
+time, the branch bimodal - about 40% of opens at 176-194 ms, the rest at
+240-265 ms like dev - medians 250/247/254 -> 188/249/248 ms over three sets.
+Longest main-thread task unchanged (51-57 ms either way), GPU process settled
+memory identical (+133 / +141 MB), GPU peak RSS the same or slightly lower
+(149-197 -> 149-161 MB). In VS Code 1.151 (MEMORY=1, 5 warm opens each) the
+J5 open was 406 ms on dev and 422 ms on the branch, the `build` phase 22.6-29.4
+vs 27.2-31.2 ms (one 48.8 ms outlier each), GPU footprint peak/settled
++418/+321 vs +466/+319 MB: no difference. The 87.7 MB `bufferData` the first
+frame no longer makes was not what limited first pixel. Kept on the branch as
+measured; not merged.
 
 ### LingBot-Map multi-array NPZ prediction import
 
