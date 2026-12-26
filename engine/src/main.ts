@@ -1588,13 +1588,16 @@ export class PointCloudVisualizer {
   }
 
   /**
-   * Upload the visible clouds' positions to the WebGPU picker in idle time,
-   * 4 MB at a time, so the first double-click on a cloud does not
-   * wait for it (50-130 ms for 4-8M points). Idle callbacks only run between
-   * frames with time to spare, so opening and orbiting are not slowed. The
-   * picker would upload the same buffers on the first pick anyway; nothing is
+   * Get double-click picking ready for the visible clouds once the page is
+   * idle, so the first one does not wait for it. On the CPU that is the point
+   * bounds and the Rust kernel (without them a first pick scanned every point
+   * in unoptimized JavaScript, 850 ms on a large cloud). With the WebGPU picker
+   * it is the upload of the positions, 4 MB at a time, which the first pick
+   * would do anyway. Idle callbacks only run between frames with time to spare,
+   * so opening and orbiting are not slowed; the timeout is for a page that
+   * never idles, where the CPU's work still runs in short slices. Nothing is
    * prepared while the view is hidden or its context is released, and the
-   * release drops these buffers as before.
+   * release drops the uploaded buffers as before.
    */
   private preparePointPickingWhenIdle(): void {
     if (this.pointPickingPreparationPending || !this.selectionManager) {
@@ -1614,7 +1617,7 @@ export class PointCloudVisualizer {
         deadline ? deadline.timeRemaining() > 4 : budget-- > 0
       );
       if (done instanceof Promise) {
-        // The next slice waits until the GPU has copied this one.
+        // Look again once this is done: the next slice, or a cloud added since.
         this.pointPickingPreparationPending = true;
         void done.then(() => {
           this.pointPickingPreparationPending = false;
@@ -1626,7 +1629,7 @@ export class PointCloudVisualizer {
     };
     // No cancel on disposal: the step checks it.
     if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(step);
+      requestIdleCallback(step, { timeout: 1000 });
     } else {
       setTimeout(step, 50);
     }

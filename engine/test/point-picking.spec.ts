@@ -265,7 +265,7 @@ test.describe('Double-click point picking', () => {
       const canvas = viewer.renderer.domElement as HTMLCanvasElement;
       const clouds = viewer.meshes.filter((mesh: any) => mesh.isPoints);
       const position = clouds[0].geometry.getAttribute('position');
-      // The first pick requests the bounds, which build in background slices.
+      // The bounds build in background slices after loading.
       picker.pickPointScreenSpace(10, 10, canvas, clouds);
       await new Promise(resolve => setTimeout(resolve, 2000));
 
@@ -305,6 +305,46 @@ test.describe('Double-click point picking', () => {
     });
     expect(result.mismatches).toEqual([]);
     expect(result.hits).toBeGreaterThan(20);
+  });
+  test('CPU picking is ready after loading, without a first click', async ({ page }) => {
+    test.setTimeout(180000);
+    await loadPly(page, buildGridPly(1000, 640), 'picking_ready.ply');
+    await expect
+      .poll(() => page.evaluate(() => (window as any).visualizer.pointPickingPreparationPending), {
+        timeout: 30000,
+      })
+      .toBe(false);
+
+    const result = await page.evaluate(() => {
+      const viewer: any = (window as any).visualizer;
+      const selection = viewer.selectionManager;
+      const canvas = viewer.renderer.domElement as HTMLCanvasElement;
+      const clouds = viewer.meshes.filter((mesh: any) => mesh.isPoints);
+      const position = clouds[0].geometry.getAttribute('position');
+      // The TypeScript loop reads the points through the attribute's array; the
+      // kernel is handed slices of it, so count the points those hold.
+      const array = position.array as Float32Array;
+      let points = 0;
+      const subarray = array.subarray;
+      array.subarray = function (start?: number, end?: number) {
+        const slice = subarray.call(array, start, end);
+        points += slice.length / 3;
+        return slice;
+      } as typeof subarray;
+      const hit = selection.pickPointScreenSpace(
+        canvas.clientWidth / 2,
+        canvas.clientHeight / 2,
+        canvas,
+        clouds
+      );
+      delete (array as any).subarray;
+      return { hit: !!hit, share: points / position.count, webgpu: !!selection.webgpuPicker };
+    });
+    expect(result.hit).toBe(true);
+    // Above zero: the kernel ran. Far below one: the bounds were there.
+    expect(result.share).toBeGreaterThan(0);
+    expect(result.share).toBeLessThan(0.5);
+    expect(result.webgpu).toBe(false);
   });
   test('WebGPU picks on an idle-prepared cloud match picks that upload it', async ({ page }) => {
     test.setTimeout(180000);
