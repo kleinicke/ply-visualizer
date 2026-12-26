@@ -17,17 +17,26 @@ import type {
   E57ScanResult,
   LasRangeJob,
   LasRangeResult,
-  PlanJob,
+  E57PlanJob,
+  LasPlanJob,
 } from './parseWorker';
+import {
+  shareSource,
+  sharedBytes,
+  sourceHead,
+  sourceSize,
+  wholeSource,
+  type DecodeSource,
+} from './fileRanges';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { parallelParseStl } from './parallelStlParse';
 import { parallelParseOff } from './parallelOffParse';
 import { compactScalarFields } from '../../engine/src/utils/scalarFields';
 import { e57PartCount, releaseBuffer } from '../../engine/src/parsers/lidarMarshal';
 import {
-  LasAssembly,
   lasHeaderPointCount,
   lasRangeCount,
+  type PackedLasRange,
 } from '../../engine/src/parsers/lasAssembly';
 import type { ScalarArray } from '../../engine/src/interfaces';
 
@@ -39,7 +48,7 @@ import type { ScalarArray } from '../../engine/src/interfaces';
  * stored in independently compressed chunks (and LAS records are fixed-size),
  * so the crate plans chunk-aligned point ranges (`las_range_plan`), each
  * worker decodes one from just the bytes it needs - the header, the chunk
- * table and its own chunks - and the ranges are concatenated in order.
+ * table and its own chunks - and the viewer joins the ranges (lasStream.ts).
  *
  * Everything that depends on the whole file is decided once: positions are
  * relative to the header's centre, GPS times to the file's first finite time
@@ -53,7 +62,7 @@ import type { ScalarArray } from '../../engine/src/interfaces';
 /** Below this, the sequential decoder finishes before workers would start. */
 const MIN_PARALLEL_POINTS = 500_000;
 
-interface RangePlan {
+export interface RangePlan {
   pointCount: number;
   headEnd: number;
   tailStart: number;
@@ -228,118 +237,69 @@ export interface ParallelLidarOptions {
   minPoints?: number;
 }
 
-/**
- * The bytes in shared memory, so every job of the file reads the same copy
- * (posting an ordinary view would clone its whole buffer per job).
- */
-export function sharedBytes(bytes: Uint8Array): Uint8Array {
-  if (bytes.buffer instanceof SharedArrayBuffer) {
-    return bytes;
-  }
-  const shared = new Uint8Array(new SharedArrayBuffer(bytes.byteLength));
-  shared.set(bytes);
-  return shared;
+/** Enough of a LAS header to read its point count (`lasHeaderPointCount`). */
+const LAS_COUNT_BYTES = 255;
+
+export interface LasSplit extends RangePlan {
+  workers: number;
+  /** What every range job of the file shares. */
+  job: Pick<LasRangeJob, 'source' | 'fileLen' | 'headEnd' | 'tailStart' | 'gpsOffset'>;
 }
 
-async function planInWorker<T>(kind: PlanJob['kind'], bytes: Uint8Array, parts: number) {
-  // The E57 plan reads the whole file through wasm memory, which never
-  // shrinks: a worker kept for the scans would hold a file-sized heap
-  // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
-  // while the scans decode; its replacement starts from the shared module.
-  const [result] = await runParseJobs<T>([
-    { message: { kind, bytes, parts } satisfies PlanJob, retire: kind === 'e57Plan' },
-  ]);
-  return result;
-}
-
-export async function parallelParseLas(
-  bytes: Uint8Array,
-  fileName: string,
+/** How to split the file, or null when one worker should decode it whole. */
+export async function planLasSplit(
+  source: DecodeSource,
   options: ParallelLidarOptions = {}
-): Promise<WasmLidarCloud | null> {
-  try {
-    const wasm = (await loadRegistrationWasm()) as unknown as LidarWasm | null;
-    if (!wasm?.las_range_plan) {
-      return null;
-    }
-    const shared = sharedBytes(bytes);
-    const workers = options.workers ?? defaultParallelism();
-    const plan = JSON.parse(
-      await planInWorker<string>(
-        'lasPlan',
-        shared,
-        lasRangeCount(lasHeaderPointCount(bytes), workers)
-      )
-    ) as RangePlan;
-    if (plan.pointCount < (options.minPoints ?? MIN_PARALLEL_POINTS) || plan.ranges.length < 2) {
-      return null;
-    }
-    const fileLen = bytes.byteLength;
-    const gpsOffset = plan.gpsOffset ?? Number.NaN;
-    // Each range is copied into the joined cloud as it finishes and dropped.
-    const assembly = new LasAssembly(plan.pointCount);
-    let assemblyError: unknown = null;
-    await runParseJobs<LasRangeResult>(
-      plan.ranges.map(range => {
-        const message: LasRangeJob = {
-          kind: 'las',
-          bytes: shared,
-          headEnd: plan.headEnd,
-          tailStart: plan.tailStart,
-          bodyStart: range.byteStart,
-          bodyEnd: range.byteEnd,
-          job: JSON.stringify({
-            fileLen,
-            tailStart: plan.tailStart,
-            bodyStart: range.byteStart,
-            first: range.first,
-            count: range.count,
-          }),
-          gpsOffset,
-        };
-        return { message };
-      }),
-      workers,
-      (index, part) => {
-        try {
-          if (!assemblyError) {
-            assembly.add(plan.ranges[index].first, part);
-          }
-        } catch (error) {
-          assemblyError = error;
-        }
-      },
-      true
-    );
-    if (assemblyError) {
-      throw assemblyError;
-    }
-    const cloud = assembly.finish();
-
-    return {
-      name: fileName,
-      vertexCount: cloud.vertexCount,
-      sourcePointCount: plan.pointCount,
-      hasColors: !!cloud.colors,
-      hasNormals: false,
-      hasIntensity: !!cloud.scalarFields.intensity,
-      positionsArray: cloud.positions,
-      colorsArray: cloud.colors,
-      normalsArray: null,
-      intensityArray: (cloud.scalarFields.intensity as Float32Array | undefined) ?? null,
-      scalarFields: cloud.scalarFields,
-      metadata: {
-        ...plan.metadata,
-        colorEncoding: cloud.colorEncoding,
-        gpsTimeOffset: plan.gpsOffset,
-      },
-      sourceOrigin: Float64Array.from(plan.sourceOrigin),
-      bbox: cloud.bounds,
-    };
-  } catch (error) {
-    console.warn('[pointcloud-wasm] parallel LAS decode failed, using the sequential one:', error);
+): Promise<LasSplit | null> {
+  const wasm = (await loadRegistrationWasm()) as unknown as LidarWasm | null;
+  if (!wasm?.las_range_plan) {
     return null;
   }
+  const shared = shareSource(source);
+  const fileLen = sourceSize(source);
+  const workers = options.workers ?? defaultParallelism();
+  const points = lasHeaderPointCount(await sourceHead(source, LAS_COUNT_BYTES));
+  const message: LasPlanJob = {
+    kind: 'lasPlan',
+    source: shared,
+    fileLen,
+    parts: lasRangeCount(points, workers),
+  };
+  const [planJson] = await runParseJobs<string>([{ message }]);
+  const plan = JSON.parse(planJson) as RangePlan;
+  if (plan.pointCount < (options.minPoints ?? MIN_PARALLEL_POINTS) || plan.ranges.length < 2) {
+    return null;
+  }
+  const { headEnd, tailStart } = plan;
+  const gpsOffset = plan.gpsOffset ?? Number.NaN;
+  return { ...plan, workers, job: { source: shared, fileLen, headEnd, tailStart, gpsOffset } };
+}
+
+/**
+ * Decode the ranges of a split on the pool. `onRange` gets each as it
+ * finishes, in any order, and owns its buffers; a promise it returns holds
+ * back that worker's next range.
+ */
+export async function decodeLasRanges(
+  split: LasSplit,
+  onRange: (index: number, part: PackedLasRange) => void | Promise<unknown>
+): Promise<void> {
+  const { fileLen, tailStart } = split.job;
+  await runParseJobs<LasRangeResult>(
+    split.ranges.map(({ first, count, byteStart, byteEnd }) => {
+      const message: LasRangeJob = {
+        kind: 'las',
+        ...split.job,
+        bodyStart: byteStart,
+        bodyEnd: byteEnd,
+        job: JSON.stringify({ fileLen, tailStart, bodyStart: byteStart, first, count }),
+      };
+      return { message };
+    }),
+    split.workers,
+    onRange,
+    true
+  );
 }
 
 /**
@@ -365,11 +325,16 @@ export async function parallelParseE57(
     }
     const shared = sharedBytes(bytes);
     const workers = options.workers ?? defaultParallelism();
-    const planned = await planInWorker<E57PlanResult>(
-      'e57Plan',
-      shared,
-      e57PartCount(bytes.byteLength, workers)
-    );
+    const planJob: E57PlanJob = {
+      kind: 'e57Plan',
+      bytes: shared,
+      parts: e57PartCount(bytes.byteLength, workers),
+    };
+    // The E57 plan reads the whole file through wasm memory, which never
+    // shrinks: a worker kept for the scans would hold a file-sized heap
+    // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
+    // while the scans decode; its replacement starts from the shared module.
+    const [planned] = await runParseJobs<E57PlanResult>([{ message: planJob, retire: true }]);
     const plan = JSON.parse(planned.plan) as E57Plan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
     // One job per scan, or per part of a scan the plan split.
@@ -490,12 +455,13 @@ export async function parallelParseE57(
 }
 
 /**
- * Decode LAS, LAZ or E57: large LAS/LAZ files by point range and multi-scan
- * E57s by scan, in parallel; everything else - and any failure of the
- * parallel paths - with the sequential decoder.
+ * Decode LAS, LAZ or E57 whole: a multi-scan E57 by scan, in parallel;
+ * everything else - and any failure of that - with the sequential decoder.
+ * Large LAS and LAZ files are sent in ranges instead (`sendStreamedLas`) and
+ * come here only when that declined or failed.
  */
 export async function decodeLidar(
-  bytes: Uint8Array,
+  source: DecodeSource,
   extension: 'las' | 'laz' | 'e57',
   fileName: string
 ): Promise<WasmLidarCloud[]> {
@@ -508,16 +474,13 @@ export async function decodeLidar(
     return clouds;
   };
   if (extension === 'e57') {
-    const scans = await parallelParseE57(bytes, fileName);
+    source = await wholeSource(source);
+    const scans = await parallelParseE57(source, fileName);
     if (scans) {
       return compacted(scans);
     }
-  } else {
-    const parallel = await parallelParseLas(bytes, fileName);
-    if (parallel) {
-      return compacted([parallel]);
-    }
   }
+  const bytes = await wholeSource(source);
   return compacted(await decodeInWorker<WasmLidarCloud[]>(extension, bytes, fileName));
 }
 

@@ -1,4 +1,8 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { localFile } from '../../providerHandlers/fileRanges';
 import { decodeInWorker } from '../../providerHandlers/parallelLidarParse';
 import { parallelParsePcd } from '../../providerHandlers/parallelPcdParse';
 import { releaseParseWorkers } from '../../providerHandlers/parsePool';
@@ -66,6 +70,15 @@ suite('Parallel binary PCD decode', function () {
       const split = await parallelParsePcd(bytes, { workers: 3, minRows: 0 });
       assert.ok(split, 'the parallel decoder accepted the file');
       assert.deepStrictEqual(comparable(split), comparable(whole));
+      // The same, with the workers reading their rows from the file.
+      const file = path.join(os.tmpdir(), `parallel-pcd-${process.pid}.pcd`);
+      fs.writeFileSync(file, bytes);
+      try {
+        const read = await parallelParsePcd(await localFile(file), { workers: 3, minRows: 0 });
+        assert.deepStrictEqual(comparable(read!), comparable(whole));
+      } finally {
+        fs.rmSync(file);
+      }
       if (nanEvery) {
         assert.ok(whole.sourcePointIndices, 'NaN rows leave a real row map');
       } else {

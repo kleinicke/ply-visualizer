@@ -3,13 +3,70 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   decodeInWorker,
+  decodeLidar,
   parallelParseE57,
-  parallelParseLas,
+  type ParallelLidarOptions,
 } from '../../providerHandlers/parallelLidarParse';
 import { parseOffWasm, parseStlWasm } from '../../../engine/src/parsers/pointcloudWasm';
 import { associateE57Images, marshalLidarScan, takeE57Images } from '../../wasmPointcloud';
+import { localFile, type DecodeSource } from '../../providerHandlers/fileRanges';
+import { sendStreamedLas } from '../../providerHandlers/lasStream';
+import { LasAssembly, unpackLasRange } from '../../../engine/src/parsers/lasAssembly';
 import { releaseParseWorkers } from '../../providerHandlers/parsePool';
 import { loadRegistrationWasm } from '../../../engine/src/registration/wasmLoader';
+
+type StreamMessage = { type: string; transferId: string; [key: string]: any };
+
+/** Every message `sendStreamedLas` posts, copied as `postMessage` copies them. */
+async function streamLas(
+  source: DecodeSource,
+  fileName: string,
+  options: ParallelLidarOptions,
+  accept: (message: StreamMessage) => boolean = () => true
+) {
+  const messages: StreamMessage[] = [];
+  const postMessage = async (message: StreamMessage) => {
+    if (!accept(message)) {
+      return false;
+    }
+    messages.push(structuredClone(message));
+    await new Promise(resolve => setImmediate(resolve));
+    return true;
+  };
+  const panel = { webview: { postMessage } } as unknown as Parameters<typeof sendStreamedLas>[0];
+  const points = await sendStreamedLas(panel, source, { fileName, shortPath: fileName }, options);
+  return { points, messages };
+}
+
+/** The cloud the viewer joins from the messages (largeFileChunking.ts), or null when declined. */
+async function parallelParseLas(
+  source: DecodeSource,
+  fileName: string,
+  options: ParallelLidarOptions
+) {
+  const { points, messages } = await streamLas(source, fileName, options);
+  if (points === null) {
+    return null;
+  }
+  const header = messages[0];
+  assert.strictEqual(header.type, 'startLargeFile');
+  assert.strictEqual(messages.at(-1)!.type, 'largeFileComplete');
+  const chunks = messages.slice(1, -1);
+  assert.strictEqual(chunks.length, header.totalChunks);
+  const assembly = new LasAssembly(header.totalVertices);
+  for (const chunk of chunks) {
+    assembly.add(chunk.startIndex, unpackLasRange(chunk.lasRange));
+  }
+  const cloud = assembly.finish();
+  return {
+    vertexCount: cloud.vertexCount,
+    positionsArray: cloud.positions,
+    colorsArray: cloud.colors,
+    scalarFields: cloud.scalarFields,
+    bbox: cloud.bounds,
+    metadata: { ...header.metadata, colorEncoding: cloud.colorEncoding },
+  };
+}
 
 /**
  * The extension-host side of the parallel LAS/LAZ decode: workers, the
@@ -146,6 +203,46 @@ suite('Parallel LAS decode', function () {
       assert.ok(parsed.scalarFields.classification instanceof Uint8Array);
       assert.ok(parsed.scalarFields.intensity instanceof Float32Array);
     }
+  });
+
+  test('workers reading the file themselves decode what shared bytes decode', async () => {
+    const lidar = path.join(__dirname, '../../../../engine/test/fixtures/lidar');
+    for (const name of ['chunks.laz', 'attributes.las']) {
+      const file = path.join(lidar, name);
+      const options = { workers: 2, minPoints: 0 };
+      const fromBytes = await parallelParseLas(fs.readFileSync(file), name, options);
+      const fromFile = await parallelParseLas(await localFile(file), name, options);
+      assert.ok(fromBytes && fromFile, name);
+      assert.deepStrictEqual(fromFile, fromBytes, name);
+    }
+  });
+
+  test('a file that changed after it was planned is not decoded in ranges', async () => {
+    const lidar = path.join(__dirname, '../../../../engine/test/fixtures/lidar');
+    const source = await localFile(path.join(lidar, 'chunks.laz'));
+    const options = { workers: 2, minPoints: 0 };
+    const older = { ...source, mtimeMs: source.mtimeMs - 1000 };
+    assert.strictEqual(await parallelParseLas(older, 'chunks.laz', options), null);
+    // The whole decode then reads the file as it is now.
+    const [cloud] = await decodeLidar(older, 'laz', 'chunks.laz');
+    assert.strictEqual(cloud.vertexCount, 120_000);
+  });
+
+  test('a stream that fails is withdrawn, one the webview refuses is reported', async () => {
+    const name = 'chunks.laz';
+    const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar', name);
+    const bytes = new Uint8Array(fs.readFileSync(file));
+    // Damage the last chunk's points: earlier ranges decode and are sent.
+    const damaged = bytes.slice();
+    damaged.fill(0xff, Math.floor(bytes.length * 0.7), Math.floor(bytes.length * 0.9));
+    const failed = await streamLas(damaged, name, { workers: 1, minPoints: 0 });
+    assert.strictEqual(failed.points, null);
+    assert.strictEqual(failed.messages.at(-1)!.type, 'cancelLargeFile');
+    assert.strictEqual(failed.messages.at(-1)!.transferId, failed.messages[0].transferId);
+    await assert.rejects(
+      streamLas(bytes, name, { workers: 2, minPoints: 0 }, m => m.type !== 'largeFileChunk'),
+      /webview rejected largeFileChunk/
+    );
   });
 
   test('a multi-scan E57 decodes scan by scan exactly as the whole file does', async () => {

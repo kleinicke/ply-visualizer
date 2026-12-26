@@ -1,6 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { loadWebGlue } from './pointcloudWebGlue';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { withRanges, type DecodeSource, type ReadRange } from './fileRanges';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import { decodeNrrd, type NrrdWasm } from '../../engine/src/parsers/volumeDecode';
 import {
@@ -8,7 +9,8 @@ import {
   LAS_HEAD_PROBE_BYTES,
   lasRangeTransferables,
   takeLasRange,
-  type LasRangePart,
+  packLasRange,
+  type PackedLasRange,
   type RawLasRange,
 } from '../../engine/src/parsers/lasAssembly';
 import {
@@ -77,8 +79,10 @@ import {
  *   `stonexStation`: an archive coloured from every station, reporting each
  *   scan as it lands in the shared arrays (parallelStonexColour.ts).
  *
- * File bytes arrive in a SharedArrayBuffer (readFileShared), so the jobs of
- * one file share them; each passes only its own part to wasm.
+ * LAS, LAZ and binary PCD jobs read their own ranges of a local file
+ * (fileRanges.ts). Other file bytes arrive in a SharedArrayBuffer
+ * (readFileShared), so the jobs of one file share them; each passes only its
+ * own part to wasm.
  *
  * For text, each job is a byte range of the file. The worker owns exactly the
  * lines that *start* inside it, which it finds by moving both ends forward to
@@ -110,9 +114,17 @@ export interface DecodeJob {
 
 export type DecodeFormat = 'stl' | 'obj' | 'off' | 'pcd' | 'pts' | 'las' | 'laz' | 'e57';
 
-/** Plan a LAS/LAZ split (`las_range_plan`), or an E57 split plus its images. */
-export interface PlanJob {
-  kind: 'lasPlan' | 'e57Plan';
+/** Plan a LAS/LAZ split (`las_range_plan_from_ends`), read from the file's two ends. */
+export interface LasPlanJob {
+  kind: 'lasPlan';
+  source: DecodeSource;
+  fileLen: number;
+  parts: number;
+}
+
+/** Plan an E57 split, and read its images. */
+export interface E57PlanJob {
+  kind: 'e57Plan';
   bytes: Uint8Array;
   parts: number;
 }
@@ -124,11 +136,11 @@ export interface E57PlanResult {
 
 /**
  * One row range of a `DATA binary` PCD: the header `[0, headEnd)` and the
- * range's records `[bodyStart, bodyEnd)` of the shared file bytes.
+ * range's records `[bodyStart, bodyEnd)` of the file.
  */
 export interface PcdRangeJob {
   kind: 'pcdRange';
-  bytes: Uint8Array;
+  source: DecodeSource;
   headEnd: number;
   bodyStart: number;
   bodyEnd: number;
@@ -162,11 +174,12 @@ export interface TextRangeResult {
 /**
  * A LAS/LAZ range: the header region `[0, headEnd)`, the tail (LAZ chunk
  * table, EVLRs) from `tailStart`, and the range's own points
- * `[bodyStart, bodyEnd)` of the shared file bytes.
+ * `[bodyStart, bodyEnd)`.
  */
 export interface LasRangeJob {
   kind: 'las';
-  bytes: Uint8Array;
+  source: DecodeSource;
+  fileLen: number;
   headEnd: number;
   tailStart: number;
   bodyStart: number;
@@ -177,7 +190,7 @@ export interface LasRangeJob {
   gpsOffset: number;
 }
 
-export type LasRangeResult = LasRangePart;
+export type LasRangeResult = PackedLasRange;
 
 /**
  * One E57 scan: the first page `[0, pageSize)`, the XML region from
@@ -336,15 +349,16 @@ function lasRange(
   wasm: RowWasm,
   job: LasRangeJob
 ): { result: LasRangeResult; transfer: ArrayBuffer[] } {
-  const { bytes } = job;
-  const raw = wasm.parse_las_range(
-    bytes.subarray(0, job.headEnd),
-    bytes.subarray(job.tailStart),
-    bytes.subarray(job.bodyStart, job.bodyEnd),
-    job.job,
-    job.gpsOffset
+  const raw = withRanges(job.source, read =>
+    wasm.parse_las_range(
+      read(0, job.headEnd),
+      read(job.tailStart, job.fileLen),
+      read(job.bodyStart, job.bodyEnd),
+      job.job,
+      job.gpsOffset
+    )
   );
-  const result = takeLasRange(raw);
+  const result = packLasRange(takeLasRange(raw));
   const transfer = lasRangeTransferables(result);
   return { result, transfer };
 }
@@ -423,46 +437,45 @@ async function decode(job: DecodeJob): Promise<unknown> {
 /** The point data a LAS/LAZ plan first searches for the first GPS time. */
 const LAS_FIRST_GPS_PROBE_BYTES = 1024 * 1024;
 
-function plan(wasm: RowWasm, job: PlanJob): string | E57PlanResult {
-  if (job.kind === 'lasPlan') {
-    // From the file's two ends: the point data is not copied into wasm
-    // memory for the plan (which would stay at the file's size afterwards).
-    const { bytes } = job;
-    const fileLen = bytes.byteLength;
-    const [headEnd, tailStart] = wasm.las_plan_ends(
-      bytes.subarray(0, Math.min(fileLen, LAS_HEAD_PROBE_BYTES)),
-      bytes.subarray(Math.max(0, fileLen - 8)),
-      fileLen
+function planLas(wasm: RowWasm, { fileLen, parts }: LasPlanJob, read: ReadRange): string {
+  // From the file's two ends: the point data is not copied into wasm
+  // memory for the plan (which would stay at the file's size afterwards).
+  const [headEnd, tailStart] = wasm.las_plan_ends(
+    read(0, Math.min(fileLen, LAS_HEAD_PROBE_BYTES)),
+    read(Math.max(0, fileLen - 8), fileLen),
+    fileLen
+  );
+  const planWith = (probe: number) =>
+    wasm.las_range_plan_from_ends(
+      read(0, Math.min(fileLen, headEnd + probe)),
+      read(tailStart, fileLen),
+      tailStart,
+      fileLen,
+      parts
     );
-    const planWith = (probe: number) =>
-      wasm.las_range_plan_from_ends(
-        bytes.subarray(0, Math.min(fileLen, headEnd + probe)),
-        bytes.subarray(tailStart),
-        tailStart,
-        fileLen,
-        job.parts
-      );
-    // The crate copies the window it is given twice, and wasm memory never
-    // shrinks: with the full window this worker kept 34 MB through the decode
-    // that followed. The first finite GPS time is almost always the first
-    // point's, so a small window answers first; only a file it cannot answer
-    // for is planned again with the full one. The search stops at the first
-    // finite time either way, so both windows plan alike.
-    try {
-      const plan = planWith(LAS_FIRST_GPS_PROBE_BYTES);
-      const { gpsOffset, metadata } = JSON.parse(plan) as {
-        gpsOffset: number | null;
-        metadata: { pointFormat?: number };
-      };
-      // Formats 0 and 2 have no GPS time, so there is nothing to find.
-      if (gpsOffset !== null || metadata.pointFormat === 0 || metadata.pointFormat === 2) {
-        return plan;
-      }
-    } catch {
-      // The window ended inside the points the search had to read.
+  // The crate copies the window it is given twice, and wasm memory never
+  // shrinks: with the full window this worker kept 34 MB through the decode
+  // that followed. The first finite GPS time is almost always the first
+  // point's, so a small window answers first; only a file it cannot answer
+  // for is planned again with the full one. The search stops at the first
+  // finite time either way, so both windows plan alike.
+  try {
+    const plan = planWith(LAS_FIRST_GPS_PROBE_BYTES);
+    const { gpsOffset, metadata } = JSON.parse(plan) as {
+      gpsOffset: number | null;
+      metadata: { pointFormat?: number };
+    };
+    // Formats 0 and 2 have no GPS time, so there is nothing to find.
+    if (gpsOffset !== null || metadata.pointFormat === 0 || metadata.pointFormat === 2) {
+      return plan;
     }
-    return planWith(LAS_GPS_PROBE_BYTES);
+  } catch {
+    // The window ended inside the points the search had to read.
   }
+  return planWith(LAS_GPS_PROBE_BYTES);
+}
+
+function planE57(wasm: RowWasm, job: E57PlanJob): E57PlanResult {
   const plan = wasm.e57_scan_plan(job.bytes, job.parts);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: WasmE57Image[] = [];
@@ -579,7 +592,8 @@ type Job =
   | LasRangeJob
   | E57ScanJob
   | DecodeJob
-  | PlanJob
+  | LasPlanJob
+  | E57PlanJob
   | PcdRangeJob
   | StlPartJob
   | StlRepeatsJob
@@ -604,11 +618,12 @@ async function run(
     case 'text':
       return textRange(wasm, job);
     case 'pcdRange': {
-      // Wasm takes ordinary memory; the shared views are copied into it.
-      const raw = wasm.parse_pcd_binary_range(
-        job.bytes.subarray(0, job.headEnd),
-        job.bytes.subarray(job.bodyStart, job.bodyEnd),
-        job.firstRow
+      const raw = withRanges(job.source, read =>
+        wasm.parse_pcd_binary_range(
+          read(0, job.headEnd),
+          read(job.bodyStart, job.bodyEnd),
+          job.firstRow
+        )
       );
       const result = marshalWasmPointCloud(raw as never);
       return { result, transfer: transferables(result) };
@@ -709,8 +724,12 @@ async function run(
       const result = decodeNrrd(wasm as unknown as NrrdWasm, job.bytes, job.detached, true);
       return { result, transfer: [result.samples.buffer as ArrayBuffer] };
     }
-    default: {
-      const result = plan(wasm, job);
+    case 'lasPlan': {
+      const result = withRanges(job.source, read => planLas(wasm, job, read));
+      return { result, transfer: [] };
+    }
+    case 'e57Plan': {
+      const result = planE57(wasm, job);
       return { result, transfer: transferables(result) };
     }
   }
