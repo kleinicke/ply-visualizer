@@ -54,6 +54,54 @@ suite('Parallel LAS decode', function () {
     assert.deepStrictEqual(expected.gpsTime, [0, 1]);
   });
 
+  test('a chunked LAZ joins from many ranges exactly as the whole file decodes', async () => {
+    // Three compressed chunks, 16-bit colours, GPS times: 120,000 points.
+    const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar/chunks.laz');
+    const bytes = fs.readFileSync(file);
+    const wasm = (await loadRegistrationWasm()) as any;
+    const collection = wasm.parse_las(bytes, 'chunks.laz');
+    const scan = collection.take_scan(0);
+    const fields: Array<[string, string]> = [
+      ['intensity', 'take_intensity'],
+      ['classification', 'take_classification'],
+      ['returnNumber', 'take_return_number'],
+      ['numberOfReturns', 'take_number_of_returns'],
+      ['scanAngle', 'take_scan_angle'],
+      ['gpsTime', 'take_gps_time'],
+      ['userData', 'take_user_data'],
+      ['pointSourceId', 'take_point_source_id'],
+    ];
+    const expected = {
+      positions: scan.take_positions() as Float32Array,
+      colors: scan.take_colors() as Uint8Array,
+      bbox: scan.bbox() as Float32Array,
+      fields: Object.fromEntries(
+        fields.map(([name, take]) => [name, scan[take]() as Float32Array])
+      ),
+      metadata: JSON.parse(scan.metadata_json),
+    };
+    for (const workers of [2, 3]) {
+      const parsed = await parallelParseLas(bytes, 'chunks.laz', { workers, minPoints: 0 });
+      assert.ok(parsed, 'the parallel decoder accepted the file');
+      assert.strictEqual(parsed.vertexCount, 120_000);
+      assert.deepStrictEqual(parsed.positionsArray, expected.positions);
+      assert.deepStrictEqual(parsed.colorsArray, expected.colors);
+      assert.deepStrictEqual(parsed.bbox, expected.bbox);
+      assert.deepStrictEqual(parsed.metadata, expected.metadata);
+      assert.deepStrictEqual(Object.keys(parsed.scalarFields), Object.keys(expected.fields));
+      for (const [name, values] of Object.entries(expected.fields)) {
+        // Narrower types hold the same numbers (compactScalarFields).
+        assert.deepStrictEqual(
+          Float32Array.from(parsed.scalarFields[name]),
+          values,
+          `${name} at ${workers} workers`
+        );
+      }
+      assert.ok(parsed.scalarFields.classification instanceof Uint8Array);
+      assert.ok(parsed.scalarFields.intensity instanceof Float32Array);
+    }
+  });
+
   test('a multi-scan E57 decodes scan by scan exactly as the whole file does', async () => {
     const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar/multi-scan.e57');
     const bytes = fs.readFileSync(file);

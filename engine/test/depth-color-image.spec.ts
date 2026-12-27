@@ -163,3 +163,27 @@ test('NumPy image arrays colour depth files', async ({ page }) => {
   const wrongShape = npy('|u1', [2, 2, 6], Buffer.alloc(24));
   expect(await loadColor(page, [...wrongShape], 'x.npy', '', { width: 2, height: 2 })).toBeNull();
 });
+
+test('an Exif orientation does not turn a colour image against its depth map', async ({ page }) => {
+  // 4x2 pixels stored with orientation 6 (rotate 90 degrees), red top left
+  // and blue bottom right. The browser would show them as 2x4; the depth map
+  // they pair with is 4x2 in stored order.
+  const fixtures = join(__dirname, 'fixtures/colors');
+  const png = [...readFileSync(join(fixtures, 'exif-rotated.png'))];
+  const fromPng = await loadColor(page, png, 'exif-rotated.png', 'image/png', {
+    width: 4,
+    height: 2,
+  });
+  expect(fromPng?.rgba.slice(0, 4)).toEqual([255, 0, 0, 255]);
+  expect(fromPng?.rgba.slice(28, 32)).toEqual([0, 0, 255, 255]);
+  const jpg = [...readFileSync(join(fixtures, 'exif-rotated.jpg'))];
+  const fromJpg = await loadColor(page, jpg, 'exif-rotated.jpg', 'image/jpeg', {
+    width: 4,
+    height: 2,
+  });
+  expect(fromJpg).not.toBeNull();
+  // JPEG blurs the single red pixel, but it stays the reddest corner.
+  const [r, g, b] = fromJpg!.rgba;
+  expect(r).toBeGreaterThan(g + 40);
+  expect(r).toBeGreaterThan(b + 40);
+});

@@ -109,6 +109,7 @@
   <input
     type="text"
     id="fov-input"
+    aria-label="Field of view in degrees"
     value={viewerState.cameraFov.toFixed(2)}
     style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
     onblur={onFovInputCommit}
@@ -161,6 +162,8 @@
     <input
       type="text"
       id="camera-near-input"
+      aria-label="Near clip plane distance"
+      title="Near clip plane"
       value={String(viewerState.cameraNear)}
       style="font-size:10px;flex:1;min-width:0;"
       onblur={e => onClipPlaneCommit('near', e)}
@@ -170,6 +173,8 @@
     <input
       type="text"
       id="camera-far-input"
+      aria-label="Far clip plane distance"
+      title="Far clip plane"
       value={String(viewerState.cameraFar)}
       style="font-size:10px;flex:1;min-width:0;"
       onblur={e => onClipPlaneCommit('far', e)}

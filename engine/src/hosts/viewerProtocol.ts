@@ -20,7 +20,8 @@ export type BenchmarkStep =
   | 'registerAndRecolorAll'
   | 'alignAllNested'
   | 'alignAllComplex'
-  | 'reapplyDepth';
+  | 'reapplyDepth'
+  | 'orbit';
 import type { LoadTimeColorUpdate, StationPipelineUpdate } from './stationPipelineTypes';
 import type { SpatialData, PointDataPayload } from '../interfaces';
 import { readFileDataMessage } from '../formats/fileMessage';
@@ -53,6 +54,7 @@ const step: Guard<BenchmarkStep> = (v): v is BenchmarkStep =>
     'alignAllNested',
     'alignAllComplex',
     'reapplyDepth',
+    'orbit',
   ].includes(v);
 const loadColors: Guard<LoadTimeColorUpdate[]> = (v): v is LoadTimeColorUpdate[] =>
   Array.isArray(v) &&
@@ -98,6 +100,9 @@ const schemas = {
   splatContainerUri: { fileName: string, fileUri: optional(string) },
   ultimateRawBinaryData: { vertexCount: index, faceCount: index, rawBinaryData: binary },
   ultimateRawBinaryUri: { fileUri: string },
+  plyBytesStart: { id: string, fileUri: string, head: binary },
+  plyBytesChunk: { id: string, data: binary },
+  plyBytesEnd: { id: string },
   directTypedArrayData: { vertexCount: index, positionsBuffer: binary },
   binarySpatialData: { vertexCount: index, faceCount: index, positionBuffer: binary },
   addFiles: { data: spatialList },

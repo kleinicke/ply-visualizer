@@ -58,7 +58,12 @@ export interface FileRow {
   index: number;
   kind: 'pointcloud' | 'pose' | 'camera';
   kindIndex: number;
-  data: SpatialData | null;
+  /**
+   * The entry's current data, read through: Svelte's keyed each keeps the
+   * first row it rendered for as long as the item lives, and a row holding
+   * the data itself pinned a point cloud that a depth change had replaced.
+   */
+  readonly data: SpatialData | null;
   pose: PoseMeta | null;
   cameraGroup: THREE.Group | null;
   cameraName: string;
@@ -72,7 +77,9 @@ export function fileRows(host: FileItemHost, entries: readonly FileEntry[]): Fil
         index,
         kindIndex,
         kind: entry.kind === 'spatial' ? 'pointcloud' : entry.kind,
-        data: entry.spatial?.data ?? null,
+        get data() {
+          return entry.spatial?.data ?? null;
+        },
         pose: entry.pose?.meta ?? null,
         cameraGroup: entry.camera?.object ?? null,
         cameraName: entry.camera?.name ?? '',

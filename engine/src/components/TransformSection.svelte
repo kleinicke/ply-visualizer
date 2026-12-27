@@ -142,13 +142,28 @@
         <div class="transform-group">
           <span class="transform-group-label" style="font-size:10px;font-weight:bold;">Rotation (90°):</span>
           <div class="transform-buttons">
-            <button class="rotate-x" data-file-index={fileIndex} onclick={() => rotate('x')}
+            <button
+              class="rotate-x"
+              data-file-index={fileIndex}
+              title="Rotate 90° around the X axis"
+              aria-label="Rotate 90° around the X axis"
+              onclick={() => rotate('x')}
               >X</button
             >
-            <button class="rotate-y" data-file-index={fileIndex} onclick={() => rotate('y')}
+            <button
+              class="rotate-y"
+              data-file-index={fileIndex}
+              title="Rotate 90° around the Y axis"
+              aria-label="Rotate 90° around the Y axis"
+              onclick={() => rotate('y')}
               >Y</button
             >
-            <button class="rotate-z" data-file-index={fileIndex} onclick={() => rotate('z')}
+            <button
+              class="rotate-z"
+              data-file-index={fileIndex}
+              title="Rotate 90° around the Z axis"
+              aria-label="Rotate 90° around the Z axis"
+              onclick={() => rotate('z')}
               >Z</button
             >
           </div>

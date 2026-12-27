@@ -98,3 +98,11 @@ test('a dropped folder without a model opens its point clouds, not its notes', a
     )
     .toEqual(['a.ply']);
 });
+
+test('a dropped folder with nothing to open says so', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await dropFolder(page, { 'notes/readme.txt': 'hello', 'notes/sub/table.csv': '1,2\n' });
+  await expect(page.getByText('The dropped folder holds no point clouds')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).visualizer.spatialFiles.length)).toBe(0);
+});

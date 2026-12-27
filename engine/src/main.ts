@@ -77,6 +77,8 @@ import * as renderStats from './renderStats';
 import * as pointCloudRenderer from './visualization/PointCloudRenderer';
 import { boundsAreOutlierDominated, robustPointBounds } from './visualization/robustBounds';
 import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
+import { emptyFileNotice } from './visualization/emptyFileNotice';
+import { loadingErrorMessage } from './utils/loadMessages';
 import * as containerPerf from './utils/containerPerf';
 import * as meshBuilder from './visualization/MeshBuilder';
 import * as stonexCameras from './visualization/stonexCameras';
@@ -141,6 +143,7 @@ import { mountSvelteSmokeTest } from './svelteSmokeTestMount';
 import { mountErrorOverlay } from './errorOverlayMount';
 import { setupContextRecovery, type ContextResidency } from './visualization/contextRecovery';
 import { RenderLoopSleep } from './rendering/renderLoopSleep';
+import { describeStartupFailure } from './utils/startupFailure';
 import { mountLoadingOverlay } from './loadingOverlayMount';
 import { mountTabNav } from './tabNavMount';
 import { mountWelcomeMessage } from './welcomeMessageMount';
@@ -197,6 +200,7 @@ import {
   inspectNpyWasm,
   isNpyPointCloudShape,
   parsePlyBytes,
+  parsePlyFromBlob,
   parsePlyFromRanges,
   parsePlyFromResponse,
   parseObjWasm,
@@ -212,6 +216,11 @@ import {
   setParallelPcdParser,
   setParallelRowParser,
   setWholePcdDecoder,
+  setPcdFileDecoder,
+  setPlyFileDecoder,
+  parsePcdFromBlob,
+  parseTextRowsFromBlob,
+  setTextTableDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
 import { markConsumable } from './utils/consumableBytes';
@@ -225,6 +234,9 @@ import {
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
   decodePcdOnWorker,
+  decodePcdFileOnWorkers,
+  decodePlyFileOnWorkers,
+  decodeTextTableOnWorker,
   parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
@@ -247,6 +259,9 @@ setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setWholePcdDecoder(decodePcdOnWorker);
+setPcdFileDecoder(decodePcdFileOnWorkers);
+setPlyFileDecoder(decodePlyFileOnWorkers);
+setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
@@ -822,9 +837,7 @@ export class PointCloudVisualizer {
     } catch (error) {
       releaseStartupListeners();
       pendingFiles.length = 0;
-      this.showError(
-        `Failed to initialize 3D Visualizer: ${error instanceof Error ? error.message : String(error)}`
-      );
+      this.showError(describeStartupFailure(error, isVSCode));
     }
   }
 
@@ -1377,6 +1390,8 @@ export class PointCloudVisualizer {
 
   private triggerOpenFile(): void {
     if (isVSCode) {
+      // A load the user asked for starts a fresh message batch in every host.
+      this.clearError();
       this.vscode.postMessage({
         type: 'addFile',
       });
@@ -1554,11 +1569,7 @@ export class PointCloudVisualizer {
   private precompileWhenIdle(): void {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
-        axesFeature.precompileAxes(
-          this.webglRenderer,
-          this,
-          this.edlPass?.sceneRenderTarget ?? null
-        );
+        axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
       }
     };
     if (typeof requestIdleCallback === 'function') {
@@ -2514,11 +2525,7 @@ export class PointCloudVisualizer {
   }
 
   private showKeyboardShortcuts(): void {
-    uiStatus.showKeyboardShortcuts(() => this.createShortcutsUI());
-  }
-
-  private createShortcutsUI(): void {
-    uiStatus.createShortcutsUI(() => this.updateControlStatus());
+    uiStatus.showKeyboardShortcuts();
   }
 
   private disposeMessageHandler: () => void = () => {};
@@ -2562,9 +2569,7 @@ export class PointCloudVisualizer {
           }
         },
         loadingError: async message => {
-          const fileType = message.fileType || 'point cloud';
-          const fileName = message.fileName ? ` (${message.fileName})` : '';
-          this.showError(`Failed to load ${fileType} file${fileName}: ${message.error}`);
+          this.showError(loadingErrorMessage(message));
         },
         stonexColorReady: async message => {
           stationPipelineFeature.applyLoadTimeColors(this, message.updates ?? []);
@@ -2620,6 +2625,9 @@ export class PointCloudVisualizer {
             );
           }
         },
+        plyBytesStart: message => binaryDataHandlers.startPlyPush(message),
+        plyBytesChunk: message => binaryDataHandlers.pushPlyBytes(message),
+        plyBytesEnd: message => binaryDataHandlers.endPlyPush(message),
         ultimateRawBinaryUri: async message => {
           await this.handleUltimateRawBinaryUri(message);
         },
@@ -2658,6 +2666,8 @@ export class PointCloudVisualizer {
         },
         'sequence:init': async message => {
           try {
+            // A sequence the user started: the previous load's messages are done with.
+            this.clearError();
             this.initializeSequence(message.files as string[], message.wildcard as string);
           } catch (error) {
             console.error('Error starting sequence:', error);
@@ -2970,7 +2980,18 @@ export class PointCloudVisualizer {
     // all earlier files' colours, quadratically for a container's scans.
     this.autoFitCameraOnFirstLoad();
     this.showLoading(false);
-    this.clearError();
+    // Earlier messages stay: a file that loaded says nothing about the one
+    // that failed before it (see ui/status.ts).
+    const emptyNotice = emptyFileNotice(dataArray);
+    if (emptyNotice) {
+      this.showError(emptyNotice, 'notice');
+    }
+    for (const data of dataArray) {
+      if (data.loadNotice) {
+        this.showError(data.loadNotice, 'notice');
+        delete data.loadNotice;
+      }
+    }
     const absStart = (window as any).absoluteStartTime || performance.now();
     this.lastAbsoluteMs = performance.now() - absStart;
   }
@@ -3457,19 +3478,21 @@ export class PointCloudVisualizer {
     filesState.statsLoadingFileName = fileName;
   }
 
-  showError(message: string): void {
+  showError(message: string, kind: 'error' | 'notice' = 'error'): void {
     if (this.lifetime.disposed) {
       return;
     }
-    uiStatus.showError(message);
+    uiStatus.showError(message, kind);
   }
 
-  private clearError(): void {
+  /** Forget the overlay's messages; the start of a load the user asked for. */
+  clearError(): void {
     uiStatus.clearError();
   }
 
   // File management methods
   private requestAddFile(): void {
+    this.clearError();
     this.vscode.postMessage({
       type: 'addFile',
     });
@@ -3672,6 +3695,9 @@ export class PointCloudVisualizer {
           this.volumeSources.delete(sessionId);
         }
         disposeFileResources(entry, object, data);
+        if (data.depthSource) {
+          this.depthWorkerClient.forget(data.depthSource.originalData);
+        }
       } else {
         disposeObjects([entry.pose?.object, entry.pose?.labelsGroup, entry.camera?.object]);
       }
@@ -4629,22 +4655,39 @@ export class PointCloudVisualizer {
   parsePlyFromResponse,
   parsePlyWasm,
 };
+// Test hook: a spec posts a binary PLY's records in pieces, as the extension
+// does (plyPush.ts), and compares the decode with the in-memory one.
+(window as any).__plyPushed = {
+  start: binaryDataHandlers.startPlyPush,
+  chunk: binaryDataHandlers.pushPlyBytes,
+  end: binaryDataHandlers.endPlyPush,
+  take: binaryDataHandlers.takePlyPrefetch,
+};
 // Test hook: a spec compares the worker-split text parse with the one-thread
 // parse on the same bytes, which needs the split switched off and on.
 (window as any).__plyTextRows = {
   parsePlyBytes,
+  parsePlyFromBlob,
+  decodePlyFileOnWorkers,
+  usePlyFile: setPlyFileDecoder,
   parsePlyWasm,
   parsePtsWasm,
   parseXyzWasm,
   parseRowSlices,
   use: setParallelRowParser,
   parsePcdWasm,
+  parsePcdFromBlob,
+  decodePcdFileOnWorkers,
+  usePcdFile: setPcdFileDecoder,
+  parseTextRowsFromBlob,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
   usePcdAscii: setParallelPcdAsciiParser,
   parsePcdAsciiSlices,
   decodePcdOnWorker,
   usePcdWhole: setWholePcdDecoder,
+  decodeTextTableOnWorker,
+  useTextTable: setTextTableDecoder,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,

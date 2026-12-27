@@ -102,13 +102,67 @@ fn decode_output_column(
     let (row_even, row_odd) = rows;
     for (y, (&column_even, &column_odd)) in columns_even.iter().zip(columns_odd).enumerate() {
         let red = sample(column_odd, row_even, 1, 0);
-        let green =
-            (sample(column_even, row_even, 0, 0) + sample(column_odd, row_odd, 1, 1)) * 0.5;
+        let green = (sample(column_even, row_even, 0, 0) + sample(column_odd, row_odd, 1, 1)) * 0.5;
         let blue = sample(column_even, row_odd, 0, 1);
         let offset = (y * width + x) * 3;
         data[offset] = red.min(255.0).round() as u8;
         data[offset + 1] = green.min(255.0).round() as u8;
         data[offset + 2] = blue.min(255.0).round() as u8;
+    }
+}
+
+/// `decode_output_column` in integers, for taps whose weights are quarters.
+///
+/// At `CAMERA_RGB_SCALE` = 0.5 every output pixel sits a quarter of a lattice
+/// step from its samples, so each weight is 0.25 or 0.75 and the floating-point
+/// blend of bytes is exact: a sample is a whole number of sixteenths, green a
+/// whole number of thirty-seconds. The same sums in integers are therefore the
+/// same values, and adding half before the shift rounds half away from zero as
+/// `f64::round` does for these non-negative values - so the bytes are the
+/// float path's (`integer_decode_matches_the_reference` checks it). The float
+/// path cost two thirds of a demosaic in conversions and rounding calls.
+#[inline(never)]
+fn decode_output_column_quarters(
+    x: usize,
+    width: usize,
+    rows: (QuarterTap, QuarterTap),
+    columns_even: &[QuarterTap],
+    columns_odd: &[QuarterTap],
+    sample: &impl Fn(QuarterTap, QuarterTap, usize, usize) -> u32,
+    data: &mut [u8],
+) {
+    let (row_even, row_odd) = rows;
+    for (y, (&column_even, &column_odd)) in columns_even.iter().zip(columns_odd).enumerate() {
+        // Sixteenths, so at most 255 * 16; the halves below cannot overflow.
+        let red = sample(column_odd, row_even, 1, 0);
+        let green = sample(column_even, row_even, 0, 0) + sample(column_odd, row_odd, 1, 1);
+        let blue = sample(column_even, row_odd, 0, 1);
+        let offset = (y * width + x) * 3;
+        // A blend of bytes never exceeds 255, so `min(255)` has nothing to do.
+        data[offset] = ((red + 8) >> 4) as u8;
+        data[offset + 1] = ((green + 16) >> 5) as u8;
+        data[offset + 2] = ((blue + 8) >> 4) as u8;
+    }
+}
+
+/// A `LatticeTap` whose weight is a whole number of quarters.
+#[derive(Clone, Copy)]
+struct QuarterTap {
+    first: usize,
+    second: usize,
+    /// The weight of `second`, in quarters (0..=3); `first` takes the rest.
+    quarters: u32,
+}
+
+impl QuarterTap {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked to be 0..4 first
+    fn of(tap: LatticeTap) -> Option<Self> {
+        let quarters = tap.weight * 4.0;
+        ((0.0..4.0).contains(&quarters) && quarters.fract() == 0.0).then_some(Self {
+            first: tap.first,
+            second: tap.second,
+            quarters: quarters as u32,
+        })
     }
 }
 
@@ -143,8 +197,13 @@ fn lattice_tap(raw: f64, parity: usize, raw_extent: usize) -> LatticeTap {
 /// the reads and the same blend, in the same order on the same values, so the
 /// image is bit-identical (`fast_decode_matches_the_reference` checks it).
 /// Demosaicing every camera frame was about half of colouring an archive.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // channel values are clamped to 0..=255
 pub fn decode_rgb(frame: &BayerFrame) -> RgbImage {
+    decode_rgb_with(frame, true)
+}
+
+/// `decode_rgb`, optionally without the integer path (so tests reach both).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // channel values are clamped to 0..=255
+fn decode_rgb_with(frame: &BayerFrame, integer_taps: bool) -> RgbImage {
     let width = (frame.image_width as f64 * CAMERA_RGB_SCALE).ceil() as usize;
     let height = (frame.image_height as f64 * CAMERA_RGB_SCALE).ceil() as usize;
     let mut data = vec![0u8; width * height * 3];
@@ -169,6 +228,51 @@ pub fn decode_rgb(frame: &BayerFrame) -> RgbImage {
     };
     let (columns_even, columns_odd) = (column_taps(0), column_taps(1));
     let (rows_even, rows_odd) = (row_taps(0), row_taps(1));
+    let quarters = |taps: &[LatticeTap]| -> Option<Vec<QuarterTap>> {
+        taps.iter().map(|&tap| QuarterTap::of(tap)).collect()
+    };
+    let quarter_taps: Option<[Vec<QuarterTap>; 4]> = (|| {
+        if !integer_taps {
+            return None;
+        }
+        Some([
+            quarters(&columns_even)?,
+            quarters(&columns_odd)?,
+            quarters(&rows_even)?,
+            quarters(&rows_odd)?,
+        ])
+    })();
+    if let Some([columns_even, columns_odd, rows_even, rows_odd]) = quarter_taps {
+        let read = |cx: usize, cy: usize, parity_x: usize, parity_y: usize| -> u32 {
+            let offset = (cy * 2 + parity_y) * frame.raw_width + cx * 2 + parity_x;
+            u32::from(frame.pixels.get(offset).copied().unwrap_or(0))
+        };
+        let sample =
+            |column: QuarterTap, row: QuarterTap, parity_x: usize, parity_y: usize| -> u32 {
+                let (tx, ty) = (column.quarters, row.quarters);
+                let top = read(column.first, row.first, parity_x, parity_y) * (4 - tx)
+                    + read(column.second, row.first, parity_x, parity_y) * tx;
+                let bottom = read(column.first, row.second, parity_x, parity_y) * (4 - tx)
+                    + read(column.second, row.second, parity_x, parity_y) * tx;
+                top * (4 - ty) + bottom * ty
+            };
+        for x in 0..width {
+            decode_output_column_quarters(
+                x,
+                width,
+                (rows_even[x], rows_odd[x]),
+                &columns_even,
+                &columns_odd,
+                &sample,
+                &mut data,
+            );
+        }
+        return RgbImage {
+            width,
+            height,
+            data,
+        };
+    }
     let read = |cx: usize, cy: usize, parity_x: usize, parity_y: usize| -> f64 {
         let offset = (cy * 2 + parity_y) * frame.raw_width + cx * 2 + parity_x;
         f64::from(frame.pixels.get(offset).copied().unwrap_or(0))
@@ -310,16 +414,21 @@ mod tests {
                 image_width,
                 image_height,
             };
-            let fast = decode_rgb(&frame);
             let reference = decode_rgb_reference(&frame);
-            assert_eq!(
-                (fast.width, fast.height),
-                (reference.width, reference.height)
-            );
-            assert!(
-                fast.data == reference.data,
-                "decode differs for {raw_width}x{raw_height} -> {image_width}x{image_height}"
-            );
+            // Both paths: the integer one every real frame takes, and the
+            // float one kept for taps that are not whole quarters.
+            for integer_taps in [true, false] {
+                let fast = decode_rgb_with(&frame, integer_taps);
+                assert_eq!(
+                    (fast.width, fast.height),
+                    (reference.width, reference.height)
+                );
+                assert!(
+                    fast.data == reference.data,
+                    "decode differs for {raw_width}x{raw_height} -> {image_width}x{image_height} \
+                     (integer taps: {integer_taps})"
+                );
+            }
         }
     }
 

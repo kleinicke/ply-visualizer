@@ -4,6 +4,26 @@ import { execFileSync } from 'child_process';
 import { mkdtemp, rm, readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 
+/**
+ * Resolving and downloading VS Code goes to update.code.visualstudio.com,
+ * which now and then fails a CI run before any test starts ("Resolving
+ * version..." and nothing else). Try again a few times before giving up.
+ */
+async function downloadWithRetries(download: () => Promise<string>): Promise<string> {
+  const attempts = 4;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await download();
+    } catch (error) {
+      if (attempt >= attempts) {
+        throw error;
+      }
+      console.warn(`VS Code download failed (attempt ${attempt} of ${attempts}):`, error);
+      await new Promise(resolve => setTimeout(resolve, 5000 * attempt));
+    }
+  }
+}
+
 async function main() {
   const workspace = await mkdtemp(path.join(tmpdir(), 'ply-test-workspace-'));
   try {
@@ -28,11 +48,13 @@ async function main() {
       throw new Error('No minimum VS Code version declared');
     }
     const version = requested === 'minimum' ? minimum : requested;
-    const vscodeExecutablePath = await downloadAndUnzipVSCode({
-      version,
-      cachePath: path.join(extensionDevelopmentPath, '.vscode-test'),
-      extensionDevelopmentPath,
-    });
+    const vscodeExecutablePath = await downloadWithRetries(() =>
+      downloadAndUnzipVSCode({
+        version,
+        cachePath: path.join(extensionDevelopmentPath, '.vscode-test'),
+        extensionDevelopmentPath,
+      })
+    );
     execFileSync(
       process.execPath,
       [
@@ -58,7 +80,7 @@ async function main() {
       ],
     });
   } catch (err) {
-    console.error('Failed to run tests');
+    console.error('Failed to run tests:', err);
     process.exitCode = 1;
   } finally {
     await rm(workspace, { recursive: true, force: true });

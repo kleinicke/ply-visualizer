@@ -1,4 +1,5 @@
 import { renderWebviewHtml } from './webviewHtml';
+import { pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
 import { sendToWebview, registerWebviewTransport } from './providerHandlers/webviewTransport';
@@ -1493,11 +1494,13 @@ function binaryPlyPrefetchUri(
       const text = head.toString('latin1', 0, read);
       const end = text.indexOf('end_header');
       const newline = end < 0 ? -1 : text.indexOf('\n', end);
-      return {
-        uri: webview.asWebviewUri(uri).toString(),
-        size: fs.fstatSync(fd).size,
-        header: newline < 0 ? undefined : text.slice(0, newline + 1),
-      };
+      const size = fs.fstatSync(fd).size;
+      const header = newline < 0 ? undefined : text.slice(0, newline + 1);
+      // The extension posts these itself (plyPush.ts), faster than a fetch.
+      if (header !== undefined && pushablePly(header, size)) {
+        return undefined;
+      }
+      return { uri: webview.asWebviewUri(uri).toString(), size, header };
     } finally {
       fs.closeSync(fd);
     }

@@ -62,12 +62,6 @@ export function updateControlStatus(host: ControlSchemeHost): void {
   const status = host.controlType.toUpperCase();
   console.log(`📊 Camera Controls: ${status}`);
 
-  // Update UI if there's a status display
-  const statusElement = document.getElementById('camera-control-status');
-  if (statusElement) {
-    statusElement.textContent = status;
-  }
-
   // Update button active states
   const controlButtons = [
     { id: 'trackball-controls', type: 'trackball' },

@@ -138,6 +138,11 @@ export function lidarTransferables(scans: SpatialData[]): Transferable[] {
   return [...buffers];
 }
 
+/**
+ * The parts joined into one array. Each part's buffer is freed as soon as it
+ * is copied (the parts are the merge's own, transferred from the workers), so
+ * a large scan does not hold every part and the joined arrays at once.
+ */
 function concatArrays<T extends ScalarArray>(parts: T[]): T {
   const out = new (parts[0].constructor as new (length: number) => T)(
     parts.reduce((sum, part) => sum + part.length, 0)
@@ -146,8 +151,30 @@ function concatArrays<T extends ScalarArray>(parts: T[]): T {
   for (const part of parts) {
     out.set(part as never, offset);
     offset += part.length;
+    releaseBuffer(part.buffer);
   }
   return out;
+}
+
+/** Free a buffer this thread owns outright, where the runtime can; once only. */
+export function releaseBuffer(buffer: ArrayBufferLike): void {
+  const owned = buffer as ArrayBuffer & {
+    transfer?(length: number): ArrayBuffer;
+    detached?: boolean;
+  };
+  if (owned instanceof ArrayBuffer && typeof owned.transfer === 'function' && !owned.detached) {
+    owned.transfer(0);
+  }
+}
+
+/**
+ * How many parts to ask the E57 plan for (its `workers` argument): several
+ * per worker, and about one per 24 MB of file, so each worker's wasm memory
+ * only grows to a small part and the workers finish together. The crate does
+ * not cut a scan below 250,000 records.
+ */
+export function e57PartCount(fileLength: number, workers: number): number {
+  return Math.max(workers * 4, Math.min(1024, Math.ceil(fileLength / (24 * 1024 * 1024))));
 }
 
 /**
@@ -163,7 +190,7 @@ export function mergeE57Parts(parts: SpatialData[]): SpatialData {
   }
   const [first] = parts;
   const vertexCount = parts.reduce((sum, part) => sum + part.vertexCount, 0);
-  const positions = concatArrays(parts.map(part => part.positionsArray as Float32Array));
+  // Bounds before the positions are joined: joining frees each part's.
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (const part of parts) {
@@ -173,6 +200,7 @@ export function mergeE57Parts(parts: SpatialData[]): SpatialData {
       max[axis] = Math.max(max[axis], bounds.max[axis]);
     }
   }
+  const positions = concatArrays(parts.map(part => part.positionsArray as Float32Array));
   const scalarFields: Record<string, ScalarArray> = {};
   for (const name of Object.keys(first.scalarFields ?? {})) {
     scalarFields[name] = concatArrays(parts.map(part => part.scalarFields![name]));

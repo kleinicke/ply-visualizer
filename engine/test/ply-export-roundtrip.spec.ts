@@ -194,3 +194,77 @@ test('georeferenced LiDAR is saved with double coordinates', async ({ page }) =>
     [600000.5, 5200000],
   ]);
 });
+
+test('a coloured mesh is saved with its own colours, not darkened', async ({ page }) => {
+  // Mesh colours are drawn linearised from their sRGB bytes. Saving wrote the
+  // linear levels, so every save made the mesh darker (128 became 55).
+  const files: [string, string][] = [
+    [
+      'colored.ply',
+      'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 128 64 200\n1 0 0 10 250 0\n0 1 0 255 0 33\n3 0 1 2\n',
+    ],
+    [
+      'colored.off',
+      'COFF\n3 1 0\n0 0 0 128 64 200 255\n1 0 0 10 250 0 255\n0 1 0 255 0 33 255\n3 0 1 2\n',
+    ],
+  ];
+  for (const [name, text] of files) {
+    await open(page, { name, mimeType: 'application/octet-stream', buffer: Buffer.from(text) });
+    const body: string = await page.evaluate(() => {
+      const viewer = (window as any).visualizer;
+      return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0).split('end_header\n')[1];
+    });
+    const colours = body
+      .split('\n')
+      .slice(0, 3)
+      .map(line => line.split(' ').slice(3, 6).join(' '));
+    expect(colours, name).toEqual(['128 64 200', '10 250 0', '255 0 33']);
+  }
+});
+
+test('glTF vertex colours are saved as sRGB', async ({ page }) => {
+  // COLOR_0 is linear; a PLY colour is sRGB. 0.21586 linear is sRGB 128.
+  const values = new Float32Array([
+    0, 0, 0, 1, 0, 0, 0, 1, 0, 0.21586, 0.21586, 0.21586, 1, 1, 1, 0, 0, 0,
+  ]);
+  const buffer = Buffer.from(values.buffer);
+  const gltf = {
+    asset: { version: '2.0' },
+    buffers: [
+      { uri: `data:application/octet-stream;base64,${buffer.toString('base64')}`, byteLength: 72 },
+    ],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 36 },
+    ],
+    accessors: [
+      {
+        bufferView: 0,
+        componentType: 5126,
+        count: 3,
+        type: 'VEC3',
+        min: [0, 0, 0],
+        max: [1, 1, 0],
+      },
+      { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+    ],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, COLOR_0: 1 } }] }],
+    nodes: [{ mesh: 0 }],
+    scenes: [{ nodes: [0] }],
+    scene: 0,
+  };
+  await open(page, {
+    name: 'colored.gltf',
+    mimeType: 'model/gltf+json',
+    buffer: Buffer.from(JSON.stringify(gltf)),
+  });
+  const body: string = await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0).split('end_header\n')[1];
+  });
+  const colours = body
+    .split('\n')
+    .slice(0, 3)
+    .map(line => line.split(' ').slice(3, 6).join(' '));
+  expect(colours).toEqual(['128 128 128', '255 255 255', '0 0 0']);
+});

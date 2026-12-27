@@ -703,5 +703,5 @@
       onclick={onUseFlatLighting}>Use Flat Lighting</button
     >
   </div>
-  <p class="setting-description">Shading options are only effecting PLY files with faces.</p>
+  <p class="setting-description">Shading options only affect PLY files with faces.</p>
 </div>

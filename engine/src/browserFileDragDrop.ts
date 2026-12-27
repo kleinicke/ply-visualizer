@@ -18,9 +18,13 @@ import {
   FileError,
   processFiles,
   convertDepthToUnified,
+  convertToUnifiedFormat,
   SUPPORTED_EXTENSIONS,
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
+import { PlyParser } from './parsers/plyParser';
+import { parsePcdFromBlob, parseTextRowsFromBlob } from './parsers/pointcloudWasm';
+import { pcdSpatialData, textCloudSpatialData } from './formats/builtinFormats';
 import {
   buildSparseCloud,
   collectColmapModelFiles,
@@ -31,6 +35,10 @@ import { SPLAT_CONTAINER_REGEX } from './visualization/splatMode';
 import { isCameraProfileData } from './cameraProfile';
 import { filmState } from './state/film.svelte';
 import { fetchCompressedExample } from './utils/fetchCompressedExample';
+import { errorText } from './utils/errorText';
+import { emptyFileMessage } from './utils/loadMessages';
+import { depthImageProblem } from './depth/depthSignature';
+import { uiState } from './state/ui.svelte';
 import type { FilmManager } from './film/FilmManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -62,7 +70,8 @@ export interface BrowserFileDragDropHost {
   showImmediateLoading(message: any): void;
   /** Ends the loading state if nothing displayed ended it (all cancelled or failed). */
   endImmediateLoading(): void;
-  showError(message: string): void;
+  showError(message: string, kind?: 'error' | 'notice'): void;
+  clearError(): void;
   removeFileByIndex(fileIndex: number): void;
   deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
@@ -447,7 +456,17 @@ export async function handleDropEvent(
 
   let files = Array.from(event.dataTransfer?.files || []);
   if (!isVSCode) {
+    const dropped = files.length;
     files = await expandDroppedFolders(event.dataTransfer, files);
+    if (dropped > 0 && files.length === 0) {
+      // Only folders were dropped and none held anything that opens here.
+      // Depth images are left out of folder drops: each needs its own camera.
+      host.showError(
+        'The dropped folder holds no point clouds, meshes or scene models. Depth images open when dropped as files.',
+        'notice'
+      );
+      return;
+    }
   }
   if (files.length > 0) {
     await handleDroppedFiles(host, files);
@@ -457,6 +476,8 @@ export async function handleDropEvent(
   if (isVSCode) {
     const filePaths = extractDroppedFilePaths(event.dataTransfer, isWebExtension);
     if (filePaths.length > 0) {
+      // One drop is one batch: forget the last load's messages, keep this one's together.
+      host.clearError();
       host.showImmediateLoading({ fileName: `${filePaths.length} dropped file(s)` });
       filePaths.forEach((filePath, index) => {
         // Each path finishes independently in the extension host, so each one
@@ -732,9 +753,57 @@ function takeHeldBytes(file: File): ArrayBuffer | Uint8Array<ArrayBuffer> | unde
   return held.bytes;
 }
 
+/** Whether `takeHeldBytes` has bytes for `file`, without taking them. */
+function holdsFileBytes(file: File): boolean {
+  if (heldFileBytes.has(file)) {
+    return true;
+  }
+  const held = (globalThis as { __plyHeldFileBytes?: { key: string } }).__plyHeldFileBytes;
+  return held?.key === `${file.name}\0${file.size}\0${file.lastModified}`;
+}
+
 async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
   const held = takeHeldBytes(file);
   return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
+}
+
+/**
+ * Large files whose type the name alone decides and that need no companion
+ * file: read one at a time, just before each decode, so a drop of several
+ * holds one file's bytes at a time rather than all of them at once.
+ */
+const READ_WHEN_DECODED = /\.(stl|off|pcd|xyz|xyzn|xyzrgb|pts)$/i;
+const READ_WHEN_DECODED_MIN_BYTES = 16 * 1024 * 1024;
+
+/**
+ * From this size a binary PLY or PCD point cloud, or an XYZ or PTS text cloud,
+ * is decoded straight from the file. Smaller ones are read whole: the gain is too small to notice.
+ */
+const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;
+const STREAMED_CLOUD_FILE = /\.(ply|pcd|xyz|xyzn|xyzrgb|pts)$/i;
+
+/**
+ * A point cloud decoded from its file without the page reading it whole
+ * (`PlyParser.parseFile`, `parsePcdFromBlob`, `parseTextRowsFromBlob`); null
+ * for one the decoders take only as bytes.
+ */
+async function decodeCloudFile(file: File): Promise<SpatialData | null> {
+  const log = (message: string) => console.log(`⏱️ ${message}`);
+  if (/\.ply$/i.test(file.name)) {
+    return new PlyParser().parseFile(file, log);
+  }
+  if (/\.pcd$/i.test(file.name)) {
+    const parsed = await parsePcdFromBlob(file);
+    return parsed
+      ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+      : null;
+  }
+  const variant = file.name.split('.').pop()!.toLowerCase();
+  log(`🔍 ${variant === 'pts' ? 'PTS' : 'XYZ'}: parsing ${variant} in Rust, read from the file...`);
+  const parsed = await parseTextRowsFromBlob(file, variant);
+  return parsed
+    ? (textCloudSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
+    : null;
 }
 
 /** Meshes whose decode does not read their bytes again (see `markConsumable`). */
@@ -746,33 +815,120 @@ export async function handleBrowserFiles(
   /** Reads a model's buffers and textures from the host, for hosts that open one file at a time. */
   readResource?: (relative: string) => Promise<ModelResource>
 ): Promise<void> {
+  // A 0-byte file is a failed copy or download, never a scene. Decoders
+  // answer it with their own wording ("missing PLY magic", a DataView range
+  // error) or with an empty file row, so name the real problem once here.
+  const emptyNames = files.filter(file => file.size === 0).map(file => file.name);
+  if (emptyNames.length) {
+    files = files.filter(file => file.size > 0);
+  }
   console.log(`🌐 Loading ${files.length} files in browser...`);
+  // A new load the user asked for: what the last one reported has been seen.
+  // From here on every failure of this batch stays listed until closed.
+  host.clearError();
   host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
 
   try {
+    if (!files.length) {
+      return;
+    }
     const modelFiles = files.filter(file => isSceneModel(file.name));
+    // Buffers and textures a model actually read. Other .bin, image or .mtl
+    // files in the same selection (a KITTI scan, a depth PNG) still open.
+    const consumed = new Set<File>();
     for (const file of modelFiles) {
-      const model = await loadSceneModel({
-        bytes: await readFileBytes(file),
-        fileName: file.name,
-        files,
-        readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
-      });
-      await host.displayFiles([model]);
+      try {
+        const model = await loadSceneModel({
+          bytes: await readFileBytes(file),
+          fileName: file.name,
+          files,
+          consumed,
+          readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
+        });
+        await host.displayFiles([model]);
+      } catch (error) {
+        // Name the file: a batch can hold several, and loader errors such as
+        // "Offset is outside the bounds of the DataView" say nothing alone.
+        console.error(`❌ Error loading ${file.name}:`, error);
+        host.showError(`Failed to load ${file.name}: ${errorText(error)}`);
+      }
     }
     if (modelFiles.length) {
-      files = files.filter(file => !isSceneModel(file.name) && !isModelCompanion(file.name));
+      files = files.filter(
+        file => !isSceneModel(file.name) && !(isModelCompanion(file.name) && consumed.has(file))
+      );
       if (!files.length) {
         return;
       }
     }
+    // LiDAR files are not read here: the decode workers read their own parts
+    // of the file (`decodeLasOnWorkers`, `decodeE57OnWorkers`), so the page
+    // never holds it. Bytes a host already delivered are used as they are.
+    const unreadLidarFiles = files.filter(
+      file => /\.(las|laz|e57)$/i.test(file.name) && !holdsFileBytes(file)
+    );
+    if (unreadLidarFiles.length) {
+      files = files.filter(file => !unreadLidarFiles.includes(file));
+    }
+    // Large PLY, PCD, XYZ and PTS point clouds are decoded straight from the
+    // file for the same reason, where their decoders can; the rest are read below.
+    const streamedClouds: SpatialData[] = [];
+    for (const file of files.filter(
+      file =>
+        STREAMED_CLOUD_FILE.test(file.name) &&
+        file.size >= STREAMED_CLOUD_BYTES &&
+        !holdsFileBytes(file)
+    )) {
+      try {
+        const data = await decodeCloudFile(file);
+        if (data) {
+          data.fileName = file.name;
+          data.fileSizeInBytes = file.size;
+          if (data.isGaussianSplat) {
+            // Splat mode reads the full file again on demand (see below).
+            data.splatSource = { blob: file };
+          }
+          streamedClouds.push(data);
+          files = files.filter(other => other !== file);
+        }
+      } catch (error) {
+        console.error(`❌ Error loading ${file.name}:`, error);
+        host.showError(`Failed to load ${file.name}: ${errorText(error)}`);
+        files = files.filter(other => other !== file);
+      }
+    }
+    // Files read from the user's disk, by name, so splat mode can read one
+    // again on demand instead of holding its bytes (see `splatSource`).
+    const diskFiles = new Map<string, File | null>();
+    for (const file of files) {
+      if (!holdsFileBytes(file)) {
+        diskFiles.set(file.name, diskFiles.has(file.name) ? null : file);
+      }
+    }
+    const readWhenDecoded = files.filter(
+      file =>
+        READ_WHEN_DECODED.test(file.name) &&
+        file.size >= READ_WHEN_DECODED_MIN_BYTES &&
+        !holdsFileBytes(file)
+    );
+    // In the order picked, for the conventional decodes below.
+    const pickedOrder = new Map(files.map((file, index) => [file, index]));
     // Convert File objects to data format expected by shared function
     const fileData = await Promise.all(
-      files.map(async file => ({
-        name: file.name,
-        data: await readFileBytes(file),
-      }))
+      files
+        .filter(file => !readWhenDecoded.includes(file))
+        .map(async file => ({
+          name: file.name,
+          data: await readFileBytes(file),
+          file,
+        }))
     );
+
+    // Sizes for the Info tab, read now: decode workers may take the bytes.
+    const sourceSizes = new Map([
+      ...fileData.map(file => [file.name, file.data.byteLength] as const),
+      ...readWhenDecoded.map(file => [file.name, file.size] as const),
+    ]);
 
     // Separate depth files and JSON files for special handling
     const depthFiles: typeof fileData = [];
@@ -790,7 +946,7 @@ export async function handleBrowserFiles(
       }
     }
 
-    const spatialDataArray: SpatialData[] = [];
+    const spatialDataArray: SpatialData[] = [...streamedClouds];
     // Remember starting index to map newly added files
     const baseIndexStart = host.spatialFiles.length;
     // Retain source metadata on each decoded depth file after display
@@ -836,7 +992,11 @@ export async function handleBrowserFiles(
     const conventionalFiles = remainingFiles.filter(
       file => !/\.(las|laz|e57)$/i.test(file.name) && !SPLAT_CONTAINER_REGEX.test(file.name)
     );
-    for (const file of lidarFiles) {
+    const lidarSources: Array<{ name: string; data: Uint8Array | Blob }> = [
+      ...lidarFiles,
+      ...unreadLidarFiles.map(file => ({ name: file.name, data: file })),
+    ];
+    for (const file of lidarSources) {
       try {
         const extension = file.name.split('.').pop()!.toLowerCase() as 'las' | 'laz' | 'e57';
         spatialDataArray.push(...(await parseLidarFile(file.data, extension, file.name)));
@@ -859,37 +1019,70 @@ export async function handleBrowserFiles(
     }
 
     // Process conventional files using shared functionality
-    if (conventionalFiles.length > 0) {
-      // These bytes were read for this load alone, and a decoded mesh or
-      // cloud owns its own buffers: let a decode worker take them instead of
-      // a copy.
-      for (const file of conventionalFiles) {
-        if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
-          markConsumable(file.data);
-        }
+    const processOptions = {
+      timingCallback: (message: string) => {
+        console.log(`⏱️ ${message}`);
+      },
+      progressCallback: (current: number, total: number, fileName: string) => {
+        console.log(`📁 Processing ${fileName} (${current}/${total})`);
+      },
+      errorCallback: (error: FileError) => {
+        console.error(`❌ Error processing ${error.fileName}:`, error.error);
+        host.showError(error.error);
+      },
+    };
+    // These bytes were read for this load alone, and a decoded mesh or
+    // cloud owns its own buffers: let a decode worker take them instead of
+    // a copy.
+    const consumable = (file: { name: string; data: Uint8Array }) => {
+      if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
+        markConsumable(file.data);
       }
-      const parseResults = await processFiles(conventionalFiles, {
-        timingCallback: (message: string) => {
-          console.log(`⏱️ ${message}`);
-        },
-        progressCallback: (current: number, total: number, fileName: string) => {
-          console.log(`📁 Processing ${fileName} (${current}/${total})`);
-        },
-        errorCallback: (error: FileError) => {
-          console.error(`❌ Error processing ${error.fileName}:`, error.error);
-          host.showError(error.error);
-        },
-      });
-
-      // Convert parse results to SpatialData format
-      parseResults.forEach(result => {
-        spatialDataArray.push(result.data as SpatialData);
-      });
+      return file;
+    };
+    if (readWhenDecoded.length === 0) {
+      if (conventionalFiles.length > 0) {
+        conventionalFiles.forEach(consumable);
+        const parseResults = await processFiles(conventionalFiles, processOptions);
+        // Convert parse results to SpatialData format
+        parseResults.forEach(result => {
+          spatialDataArray.push(result.data as SpatialData);
+        });
+      }
+    } else {
+      // One file at a time, in the order picked: a file read only now is
+      // let go once decoded, before the next is read.
+      const queue = [
+        ...conventionalFiles.map(entry => ({ file: entry.file, entry })),
+        ...readWhenDecoded.map(file => ({ file, entry: undefined })),
+      ].sort((a, b) => (pickedOrder.get(a.file) ?? 0) - (pickedOrder.get(b.file) ?? 0));
+      for (const item of queue) {
+        let entry = item.entry;
+        if (!entry) {
+          try {
+            entry = { name: item.file.name, data: await readFileBytes(item.file), file: item.file };
+          } catch (error) {
+            host.showError(`Failed to load ${item.file.name}: ${errorText(error)}`);
+            continue;
+          }
+        }
+        const parseResults = await processFiles([consumable(entry)], processOptions);
+        parseResults.forEach(result => {
+          spatialDataArray.push(result.data as SpatialData);
+        });
+      }
     }
 
     // Handle depth files using the unified flow
     for (const depthFile of depthFiles) {
       console.log(`🖼️ Depth image detected: ${depthFile.name}`);
+      // Before the camera form: a file that cannot be this format is not
+      // worth anyone's intrinsics.
+      const problem = depthImageProblem(depthFile.name, depthFile.data);
+      if (problem) {
+        host.showError(problem);
+        continue;
+      }
       try {
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
@@ -941,7 +1134,7 @@ export async function handleBrowserFiles(
         });
       } catch (error) {
         console.error(`❌ Error processing depth image ${depthFile.name}:`, error);
-        host.showError(`Failed to process depth image ${depthFile.name}: ${error}`);
+        host.showError(`Failed to process depth image ${depthFile.name}: ${errorText(error)}`);
       }
     }
 
@@ -972,11 +1165,30 @@ export async function handleBrowserFiles(
         }
       } catch (error) {
         console.error(`❌ Error parsing JSON file ${file.name}:`, error);
-        host.showError(`Failed to parse JSON file ${file.name}: ${error}`);
+        host.showError(`Failed to parse JSON file ${file.name}: ${errorText(error)}`);
       }
     }
 
     if (spatialDataArray.length > 0) {
+      // A container's scans share one source file; attribute its size only
+      // when a single entry came from it, so totals never count it twice.
+      for (const data of spatialDataArray) {
+        const size = data.fileName ? sourceSizes.get(data.fileName) : undefined;
+        if (
+          size &&
+          !data.fileSizeInBytes &&
+          spatialDataArray.filter(other => other.fileName === data.fileName).length === 1
+        ) {
+          data.fileSizeInBytes = size;
+        }
+        // A 3DGS PLY or a splat container kept its whole file for splat mode;
+        // the file on disk serves as well and costs no memory (a 1M-splat
+        // container held 30 MB, a 1M-splat PLY about 250 MB).
+        const file = data.fileName ? diskFiles.get(data.fileName) : undefined;
+        if (file && data.splatSource?.bytes) {
+          data.splatSource = { blob: file };
+        }
+      }
       await host.displayFiles(spatialDataArray);
 
       // Attach the source to each newly added depth-derived file.
@@ -1010,5 +1222,8 @@ export async function handleBrowserFiles(
     // A cancelled camera dialog (or a batch that failed) displays nothing, and
     // displaying is what normally ends the loading row or spinner.
     host.endImmediateLoading();
+    if (emptyNames.length) {
+      host.showError(emptyFileMessage(emptyNames));
+    }
   }
 }

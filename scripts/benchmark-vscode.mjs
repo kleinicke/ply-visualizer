@@ -11,6 +11,15 @@
  *   FILES=testfiles/lidar/Abschnitt_A.x3a node scripts/benchmark-vscode.mjs
  *   STEPS=open,alignAll,recolorAll node scripts/benchmark-vscode.mjs
  *   ITER=4 node scripts/benchmark-vscode.mjs
+ *   STEPS=open,orbit node scripts/benchmark-vscode.mjs         # + frame time while turning
+ *
+ * Without a GPU (cloud machine, VM, remote desktop) Electron draws WebGL with a
+ * software rasterizer. To measure that on any machine:
+ *   VSCODE_ARGS="--disable-gpu --use-angle=swiftshader --enable-unsafe-swiftshader" \
+ *     STEPS=open,orbit node scripts/benchmark-vscode.mjs
+ * VSCODE_EXECUTABLE=<path> uses an installed VS Code instead of downloading one
+ * (on Linux without a display, run the script under `xvfb-run -a`). The `orbit`
+ * column is the median frame, and its PERF line names the WebGL renderer.
  *
  * READING THE OUTPUT — the first iteration of each file is discarded, always.
  * A cold open pays costs that never recur in a session: compiling and
@@ -30,6 +39,11 @@ import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const iterations = Math.max(1, Number(process.env.ITER || 3));
+// Read before main() clears the parent VS Code's `VSCODE_*` variables.
+const installedExecutable = process.env.VSCODE_EXECUTABLE || '';
+const extraArgs = String(process.env.VSCODE_ARGS || '')
+  .split(/\s+/)
+  .filter(Boolean);
 const steps = String(process.env.STEPS || 'open')
   .split(',')
   .map(value => value.trim())
@@ -118,7 +132,9 @@ async function main() {
     delete process.env[key];
   }
 
-  let executable = await downloadAndUnzipVSCode({ cachePath: path.join(root, '.vscode-test') });
+  let executable =
+    installedExecutable ||
+    (await downloadAndUnzipVSCode({ cachePath: path.join(root, '.vscode-test') }));
   if (!fs.existsSync(executable)) {
     // @vscode/test-electron expects an `Electron` binary; current VS Code
     // builds ship it as `Code`.
@@ -129,13 +145,15 @@ async function main() {
     executable = alternative;
   }
 
-  execFileSync(
-    process.execPath,
-    [path.join(root, 'scripts/prune-vscode-test-cache.cjs'), executable],
-    {
-      stdio: 'inherit',
-    }
-  );
+  if (!installedExecutable) {
+    execFileSync(
+      process.execPath,
+      [path.join(root, 'scripts/prune-vscode-test-cache.cjs'), executable],
+      {
+        stdio: 'inherit',
+      }
+    );
+  }
 
   try {
     await runTests({
@@ -148,6 +166,7 @@ async function main() {
         '--disable-workspace-trust',
         '--skip-welcome',
         '--disable-extensions',
+        ...extraArgs,
       ],
     });
   } finally {
@@ -186,13 +205,11 @@ async function main() {
     const bytes = base.find(file => file.id === id)?.bytes || 0;
     const perStep = {};
     for (const step of steps) {
-      const samples = warm.map(
-        run => run.measurements.find(measurement => measurement.step === step)?.totalMs ?? 0
-      );
+      const samples = warm.map(run => stepValue(run, step));
       perStep[step] = {
         median: median(samples),
         samples,
-        cold: runs[0].measurements.find(measurement => measurement.step === step)?.totalMs ?? 0,
+        cold: stepValue(runs[0], step),
         line: warm[warm.length - 1].measurements.find(m => m.step === step)?.line ?? '',
       };
     }
@@ -217,6 +234,18 @@ async function main() {
     `\nMedians of iterations 2..${iterations} (cold first run discarded). ` +
       `Load average at start: ${load.toFixed(1)} on ${cores} cores. Full detail: ${out}`
   );
+}
+
+/**
+ * The number a step reports: its PERF line's total, except for `orbit`, whose
+ * total is the length of the whole turn and whose result is the median frame.
+ */
+function stepValue(run, step) {
+  const measurement = run.measurements.find(candidate => candidate.step === step);
+  if (step === 'orbit') {
+    return Number(measurement?.line.match(/median ([0-9.]+)ms/)?.[1] ?? 0);
+  }
+  return measurement?.totalMs ?? 0;
 }
 
 main().catch(error => {

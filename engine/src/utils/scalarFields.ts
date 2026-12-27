@@ -201,3 +201,43 @@ export function scalarArrayFromBuffer(buffer: ArrayBuffer, type?: string): Scala
 export function allocateScalarArray(type: string | undefined, length: number): ScalarArray {
   return new (scalarConstructor(type))(length);
 }
+
+/** The field's elements as unsigned integers of the same width (same bits). */
+function scalarBits(values: ScalarArray): Uint8Array | Uint16Array | Uint32Array {
+  const { buffer, byteOffset, length } = values;
+  return values.BYTES_PER_ELEMENT === 1
+    ? new Uint8Array(buffer, byteOffset, length)
+    : values.BYTES_PER_ELEMENT === 2
+      ? new Uint16Array(buffer, byteOffset, length)
+      : new Uint32Array(buffer, byteOffset, length);
+}
+
+/**
+ * The bit pattern every element of `values[start, end)` shares, or null.
+ * Many LiDAR attributes (user data, scan angle, return counts) hold one value
+ * across a whole file; such a range crosses postMessage as this number
+ * instead of a buffer. Bits, not values, so -0 and NaN payloads stay exact.
+ */
+export function constantScalarBits(values: ScalarArray, start: number, end: number): number | null {
+  if (end <= start) {
+    return null;
+  }
+  const bits = scalarBits(values);
+  const first = bits[start];
+  for (let i = start + 1; i < end; i++) {
+    if (bits[i] !== first) {
+      return null;
+    }
+  }
+  return first;
+}
+
+/** Writes `bits` (from constantScalarBits) into `values[start, end)`. */
+export function fillScalarBits(
+  values: ScalarArray,
+  start: number,
+  end: number,
+  bits: number
+): void {
+  scalarBits(values).fill(bits, start, end);
+}

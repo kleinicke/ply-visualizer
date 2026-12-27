@@ -70,9 +70,22 @@
   }
 
   // Escape stops a running alignment or colour run, like the Cancel buttons.
+  // With nothing running, Escape pressed inside the menu folds it and puts
+  // focus back on the Tools button.
   function onKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || !showAlign) return;
-    if (!registrationState.busy && !stationPipelineUi.busy) return;
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    const idle = !registrationState.busy && !stationPipelineUi.busy;
+    if (idle && open) {
+      const from = event.target as HTMLElement | null;
+      if (from?.closest('#global-align-menu, #global-align-toggle') && !from.closest('input, textarea, select')) {
+        open = false;
+        showAlign = false;
+        document.getElementById('global-align-toggle')?.focus();
+        event.preventDefault();
+      }
+      return;
+    }
+    if (!showAlign || idle) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('input, textarea, select')) return;
     if (registrationState.busy) registration.cancelAlignment(host);
@@ -761,7 +774,9 @@
   }
   .tool-menu-actions button span {
     flex: 0 0 auto;
-    color: var(--vscode-descriptionForeground);
+    /* The button's own colour, dimmed: descriptionForeground fell below 4.5:1 on the button background. */
+    color: inherit;
+    opacity: 0.85;
     font-size: 9px;
   }
   .align-workspace {

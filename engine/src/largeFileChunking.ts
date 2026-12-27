@@ -1,8 +1,14 @@
 import { ScalarArray, SpatialData, SpatialVertex } from './interfaces';
-import { allocateScalarArray, scalarArrayFromBuffer, scalarArrayType } from './utils/scalarFields';
+import {
+  allocateScalarArray,
+  fillScalarBits,
+  scalarArrayFromBuffer,
+  scalarArrayType,
+} from './utils/scalarFields';
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder } from './visualization/positionBounds';
 import { uiState } from './state/ui.svelte';
+import { expandStonexChunk } from './parsers/stonexCompact';
 
 export interface LargeFileChunkingHost {
   isFileLoading: boolean;
@@ -41,6 +47,8 @@ export interface LargeFileChunkingHost {
       container?: unknown;
       isGaussianSplat?: boolean;
       splatSource?: SpatialData['splatSource'];
+      /** An X3A scan sent compactly: its rows' sines then cosines. */
+      compactRowTrig?: Float64Array;
     }
   >;
   updateWelcomeMessageVisibility(): void;
@@ -112,6 +120,10 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
     container: message.container,
     isGaussianSplat: !!message.isGaussianSplat,
     splatSource: message.splatSource,
+    compactRowTrig:
+      message.compactRowTrig && scalarFields?.intensity instanceof Float32Array
+        ? new Float64Array(message.compactRowTrig)
+        : undefined,
   });
 }
 
@@ -135,7 +147,21 @@ export function handleLargeFileChunk(host: LargeFileChunkingHost, message: any):
   const chunkVertices = message.vertices || [];
 
   const copyStartTime = performance.now();
-  if (fileState.useTypedArrays) {
+  if (fileState.useTypedArrays && message.compactRanges && fileState.compactRowTrig) {
+    // Raw ranges, rows and pulse widths: multiplied out exactly as the decoder did.
+    expandStonexChunk(
+      {
+        ranges: new Int32Array(message.compactRanges),
+        rowPulse: new Uint32Array(message.compactRowPulse),
+        counts: new Uint32Array(message.compactCounts),
+        azimuthTrig: new Float64Array(message.compactAzimuthTrig),
+      },
+      fileState.compactRowTrig,
+      fileState.positionsArray!,
+      fileState.scalarFields!.intensity as Float32Array,
+      startIndex
+    );
+  } else if (fileState.useTypedArrays) {
     fileState.positionsArray!.set(new Float32Array(message.positionBuffer), startIndex * 3);
     if (fileState.colorsArray && message.colorBuffer) {
       fileState.colorsArray.set(new Uint8Array(message.colorBuffer), startIndex * 3);
@@ -155,6 +181,14 @@ export function handleLargeFileChunk(host: LargeFileChunkingHost, message: any):
         scalarArrayFromBuffer(buffer as ArrayBuffer, scalarArrayType(field)) as never,
         startIndex
       );
+    }
+    // Fields that hold one value over the chunk arrive as its bits; the
+    // fields start zeroed, so a zero needs no write.
+    for (const [name, bits] of Object.entries(message.scalarFieldConstants || {})) {
+      const field = fileState.scalarFields?.[name];
+      if (field && typeof bits === 'number' && bits !== 0) {
+        fillScalarBits(field, startIndex, startIndex + message.vertexCount, bits);
+      }
     }
   } else {
     for (let i = 0; i < chunkVertices.length; i++) {

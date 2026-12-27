@@ -37,7 +37,8 @@ export interface LoadTimeColorUpdate {
   /** Present on the scan that carries the archive's camera profile. */
   cameraFrames?: unknown[];
   rawColors?: Uint8Array | null;
-  frameIndices?: Uint16Array | null;
+  /** One byte each (255 = none) when the host could narrow them. */
+  frameIndices?: Uint16Array | Uint8Array | null;
   colorCalibration?: unknown;
   photographicallyColoredPoints?: number;
   container?: unknown;
