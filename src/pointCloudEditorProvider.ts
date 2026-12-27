@@ -71,7 +71,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.datasetManager = new DatasetManager(context);
-    this.perfChannel = vscode.window.createOutputChannel('3D Visualizer');
+    this.perfChannel = vscode.window.createOutputChannel('Visualizer 3D');
     context.subscriptions.push(this.perfChannel);
     setFallbackLog(line => this.logPerf(line));
     PointCloudEditorProvider.timingChannel = this.perfChannel;
@@ -119,7 +119,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     );
   }
 
-  /** Append a timestamped line to the "3D Visualizer" Output channel. */
+  /** Append a timestamped line to the "Visualizer 3D" Output channel. */
   logPerf(line: string): void {
     // The webview emits the single authoritative end-to-end timing line per load
     // (read+parse · transfer · build · total). The extension's intermediate

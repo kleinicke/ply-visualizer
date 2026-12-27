@@ -26,7 +26,7 @@ let sink: PerfSink | null = null;
 /**
  * Register a destination for PERF lines (in addition to the devtools console).
  * The webview wires this to a postMessage that the extension writes into its
- * "3D Visualizer" Output channel. Left unset in the standalone website.
+ * "Visualizer 3D" Output channel. Left unset in the standalone website.
  */
 export function setPerfSink(fn: PerfSink | null): void {
   sink = fn;

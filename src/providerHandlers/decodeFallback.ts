@@ -3,7 +3,7 @@ import { throwIfLoadStopped } from './loadCancellation';
 
 let log: ((line: string) => void) | undefined;
 
-/** Where fallbacks are reported: the "3D Visualizer" output channel. */
+/** Where fallbacks are reported: the "Visualizer 3D" output channel. */
 export function setFallbackLog(sink: (line: string) => void): void {
   log = sink;
 }

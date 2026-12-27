@@ -6,9 +6,8 @@
  *
  * The measurement principle: this scrapes the extension's OWN Output-channel
  * log rather than instrumenting the webview from the outside. The number that
- * lands in the results is therefore the number a user sees in the "3D
- * Visualizer" Output panel, not a parallel measurement that could drift from
- * it. See docs/performance-method.md.
+ * lands in the results is the same one a user sees in the "Visualizer 3D"
+ * channel in the Output panel. See docs/performance-method.md.
  *
  * A scenario is a list of steps. `open` opens the file; every other step is
  * forwarded into the webview by plyViewer.benchmarkScenario and runs exactly

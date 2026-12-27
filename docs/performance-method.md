@@ -10,8 +10,8 @@ parser, a solver, or a render path.
 
 ## 1. Measure the number the user sees
 
-Every load, alignment and colouring run logs one line to the extension's "3D
-Visualizer" Output channel:
+Each load, alignment and colouring run writes a line like this to the
+**Visualizer 3D** channel in VS Code’s Output panel.
 
 ```
 ⏱️ PERF[ply Stohl_1_A_0004.x3r] read+parse 354ms · transfer 217ms · build 155.2ms | total 726.0ms  (2,869,566 pts · 47.9 MB)

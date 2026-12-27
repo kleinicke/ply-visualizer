@@ -768,7 +768,7 @@ export class PointCloudVisualizer {
   );
 
   constructor() {
-    // Forward PERF lines to the extension's "3D Visualizer" Output channel.
+    // Forward PERF lines to the extension's "Visualizer 3D" Output channel.
     if (isVSCode) {
       setPerfSink((line: string) => this.vscode.postMessage({ type: 'perfLog', line }));
     }
