@@ -9,6 +9,7 @@
  * `window.jetbrainsSource` is the hand-off: the bridge takes `{ name, bytes }`
  * from it for every other file, and only marks `{ name, handled }` delivered.
  */
+import { collectBytes } from '../utils/collectBytes';
 import { loadSignal, readUntilStopped, trackLoad } from '../utils/loadStop';
 import { isJetBrainsHost } from './ideEnvironment';
 import {
@@ -36,31 +37,6 @@ type SourceResult =
  */
 const FILE_DECODED = /\.(las|laz|e57|pcd|xyz|xyzn|xyzrgb|pts)$/i;
 const FILE_DECODED_MIN_BYTES = 16 * 1024 * 1024;
-
-/** `response.arrayBuffer()`, but a stop ends the transfer. */
-async function responseBytes(response: Response): Promise<ArrayBuffer> {
-  if (!response.body) {
-    return response.arrayBuffer();
-  }
-  const reader = readUntilStopped(response.body);
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    parts.push(value);
-    size += value.byteLength;
-  }
-  const whole = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) {
-    whole.set(part, at);
-    at += part.byteLength;
-  }
-  return whole.buffer;
-}
 
 /** A response body as a File, gathered in pieces of a few MiB. */
 async function responseAsFile(response: Response, name: string): Promise<File> {
@@ -156,6 +132,10 @@ export function claimJetBrainsSource(): void {
         throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
       }
       const name = await filename.text();
+      if (stop.aborted) {
+        void source.body?.cancel().catch(() => undefined);
+        stop.throwIfAborted();
+      }
       const size = Number(source.headers.get('content-length')) || 0;
       if (FILE_DECODED.test(name) && size >= FILE_DECODED_MIN_BYTES && source.body) {
         // The page's decode workers take this file: they start while it arrives.
@@ -181,7 +161,10 @@ export function claimJetBrainsSource(): void {
         };
       }
       if (!/\.ply$/i.test(name)) {
-        return { name, size, bytes: await responseBytes(source) };
+        const bytes = source.body
+          ? (await collectBytes(readUntilStopped(source.body), size)).buffer
+          : await source.arrayBuffer();
+        return { name, size, bytes };
       }
       const result = await streamBinaryPlyOrCollect(source);
       if ('parsed' in result) {

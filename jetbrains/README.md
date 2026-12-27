@@ -1,8 +1,8 @@
 # 3D Visualizer for JetBrains
 
-Version 0.1.2 compatibility update. This builds a standalone 3D plugin from this
-repository's engine. It does not need the TIFF repository or bundle an image
-viewer. The VS Code extension and website retain their builds.
+This builds a standalone 3D plugin from this repository's engine. It does not
+need the TIFF repository or bundle an image viewer. The VS Code extension and
+website retain their builds.
 
 The plugin logo in `src/main/resources/META-INF/pluginIcon.svg` is a vector
 adaptation of the repository's `icon.png`: the same blue/turquoise dotted logo

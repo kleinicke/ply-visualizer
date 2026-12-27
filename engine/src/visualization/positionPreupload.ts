@@ -92,8 +92,8 @@ export class PositionPreupload implements PositionBandSink {
     };
   }
 
-  reserve(requestId: number, capacity: number): void {
-    this.uploadFor(requestId, capacity);
+  reserve(requestId: number, capacity: number, positions?: Float32Array): void {
+    this.uploadFor(requestId, capacity, positions);
   }
 
   band(requestId: number, band: PositionBand): void {
@@ -190,10 +190,10 @@ export class PositionPreupload implements PositionBandSink {
     this.material.dispose();
   }
 
-  private uploadFor(requestId: number, capacity: number): Upload | null {
+  private uploadFor(requestId: number, capacity: number, positions?: Float32Array): Upload | null {
     let upload = this.uploads.get(requestId) ?? null;
     if (!upload && !this.disposed && capacity >= MIN_POINTS && this.usable()) {
-      upload = this.allocate(capacity);
+      upload = this.allocate(capacity, positions);
       if (upload) {
         this.uploads.set(requestId, upload);
       }
@@ -205,9 +205,10 @@ export class PositionPreupload implements PositionBandSink {
    * A GPU buffer of `capacity` points that three.js counts as the stand-in
    * attribute's, created by rendering the stand-in, invisible, into 1x1.
    */
-  private allocate(capacity: number): Upload | null {
-    // Never written: allocation is lazy, so the stand-in costs no memory.
-    const placeholder = new Float32Array(capacity * 3);
+  private allocate(capacity: number, positions?: Float32Array): Upload | null {
+    // Never written: allocation is lazy, so a stand-in costs no memory. It
+    // does count towards the page's heap, hence `positions` where they exist.
+    const placeholder = positions ?? new Float32Array(capacity * 3);
     const attribute = new THREE.BufferAttribute(placeholder, 3);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', attribute);

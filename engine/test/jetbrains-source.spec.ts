@@ -268,3 +268,22 @@ for (const name of ['cloud.ply', 'cloud.pcd']) {
     }
   });
 }
+
+test('a short non-PLY response never reaches the file input', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).jetbrainsEarlySource = [
+      Promise.resolve(new Response('abc', { headers: { 'Content-Length': '8' } })),
+      Promise.resolve(new Response('mesh.obj')),
+    ];
+  });
+  await page.goto('/?host=jetbrains');
+  await page.waitForFunction(() => !!(window as any).jetbrainsSource);
+  const error = await page.evaluate(() =>
+    (window as any).jetbrainsSource.then(
+      () => '',
+      (reason: Error) => reason.message
+    )
+  );
+  expect(error).toContain('ended after 3 of 8 bytes');
+  expect(await page.locator('html').getAttribute('data-jetbrains-file-delivered')).toBeNull();
+});
