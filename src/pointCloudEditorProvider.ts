@@ -1099,6 +1099,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         fileIndex: fileIndex,
         fileName: fileName,
         content: fileContent,
+        data: fileData,
       });
 
       console.log(`✅ Auto-loaded calibration file: ${fileName} for file index ${fileIndex}`);
@@ -1383,7 +1384,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       const files = await vscode.window.showOpenDialog({
         canSelectMany: false,
         filters: {
-          'Calibration Files': ['json', 'yaml', 'yml', 'xml', 'txt', 'ini'],
+          'Calibration Files': ['json', 'yaml', 'yml', 'xml', 'txt', 'ini', 'conf', 'bin'],
           'All Files': ['*'],
         },
         title: 'Select calibration file',
@@ -1405,6 +1406,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           entryId: message.entryId,
           fileName: fileName,
           content: fileContent,
+          data: fileData,
         });
 
         console.log(

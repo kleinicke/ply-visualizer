@@ -2,6 +2,7 @@ import { cp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pruneWebsiteOnly } from '../../engine/scripts/prune-website-only.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repo = path.resolve(root, '..');
 const output = path.join(root, 'build/engine-web');
@@ -11,12 +12,16 @@ if (build.status !== 0) throw new Error('3D engine build failed');
 await rm(destination, { recursive: true, force: true });
 await mkdir(destination, { recursive: true });
 await cp(output, destination, { recursive: true });
+// The plugin ships only what an IDE editor loads (source maps were half the bytes).
+await pruneWebsiteOnly(destination);
 const index = path.join(destination, 'index.html');
 let html = await readFile(index, 'utf8');
 html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => /plausible|analytics\.re4vive/.test(script) ? '' : script);
 html = html.replace(/<link\b[^>]*rel="(?:manifest|canonical)"[^>]*>/gi, '');
 html = html.replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '');
-html = html.replace(/<div id="welcome-message-mount"><\/div>/, '');
+// The standalone build prerenders the welcome inside the mount (see
+// engine/scripts/prerender-welcome.cjs); drop the mount with its contents.
+html = html.replace(/<div id="welcome-message-mount"[^>]*>(?:[\s\S]*?<!--\/welcome-message-mount-->)?<\/div>/, '');
 html = html.replace('</body>', '<script src="../bridge.js" defer></script></body>');
 await writeFile(index, html);
 await import('./collect-notices.mjs');

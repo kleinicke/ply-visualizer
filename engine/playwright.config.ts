@@ -31,7 +31,13 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testIgnore: [...externalFixtureSpecs],
+      // Timing needs an otherwise idle browser; see the load-time project.
+      testIgnore: [...externalFixtureSpecs, 'load-time.spec.ts'],
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'load-time',
+      testMatch: ['load-time.spec.ts'],
       use: { ...devices['Desktop Chrome'] },
     },
     {

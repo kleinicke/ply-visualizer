@@ -33,3 +33,7 @@ include = ["viz3d*"]
 
 [tool.setuptools.package-data]
 viz3d = ["_assets/**/*", "_assets/*", "_mcp_app/*"]
+
+# Source maps were about 19 MB of the viewer assets; the viewer never loads them.
+[tool.setuptools.exclude-package-data]
+viz3d = ["_assets/**/*.map", "_assets/*.map", "_mcp_app/*.map"]

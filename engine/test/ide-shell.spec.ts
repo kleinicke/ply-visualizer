@@ -22,6 +22,18 @@ for (const host of ['jetbrains', 'vscode', 'website']) {
           setState() {},
         });}
     }, host);
+    if (host !== 'website') {
+      // IDE hosts never serve the website's prerendered welcome: VS Code builds
+      // from the source shell and JetBrains strips the mount in prepare-viewers.
+      await page.route(/\/(?:\?.*)?$/, async route => {
+        const response = await route.fetch();
+        const html = (await response.text()).replace(
+          /<div id="welcome-message-mount"[^>]*>(?:[\s\S]*?<!--\/welcome-message-mount-->)?<\/div>/,
+          ''
+        );
+        await route.fulfill({ response, body: html });
+      });
+    }
     await page.goto(host === 'jetbrains' ? '/?host=jetbrains' : '/');
     await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
     await expect(page.locator('#three-canvas')).toBeVisible();

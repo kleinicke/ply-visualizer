@@ -139,7 +139,13 @@ const schemas = {
   colorImageData: { fileIndex: index, fileName: string, data: binary },
   defaultDepthSettings: { settings: object },
   mtlData: { fileIndex: index, data: object },
-  calibrationFileSelected: { fileIndex: index, fileName: string, content: string },
+  // `data` carries the raw bytes for binary calibration (COLMAP cameras.bin).
+  calibrationFileSelected: {
+    fileIndex: index,
+    fileName: string,
+    content: string,
+    data: optional(binary),
+  },
   poseData: { data: object },
 } as const;
 type Schemas = typeof schemas;

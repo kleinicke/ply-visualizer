@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import type { SpatialData } from '../interfaces';
 import type { FileEntry } from '../state/fileEntries';
-import { objFaceCorners, objTriangleStarts, type ObjFileData } from '../formats/meshSpatialData';
+import {
+  objFaceCorners,
+  objHasVertexNormals,
+  objTriangleStarts,
+  type ObjFileData,
+} from '../formats/meshSpatialData';
 
 import { createOptimizedPointCloud } from './PointCloudRenderer';
 
@@ -132,7 +137,16 @@ export function buildFileObject(
             g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
             g.setIndex(indices);
             g.computeVertexNormals();
-            const m = own(new THREE.MeshBasicMaterial({ color: 0x808080, side: THREE.DoubleSide }));
+            // Lit like every other mesh unless the unlit toggle chose a basic material.
+            const m = own(
+              material instanceof THREE.MeshLambertMaterial
+                ? new THREE.MeshLambertMaterial({
+                    color: 0x808080,
+                    side: THREE.DoubleSide,
+                    flatShading: true,
+                  })
+                : new THREE.MeshBasicMaterial({ color: 0x808080, side: THREE.DoubleSide })
+            );
             group.add(tag(new THREE.Mesh(g, m), part.material));
           }
           if (part.lines.length) {
@@ -164,20 +178,15 @@ export function buildFileObject(
         entry.resources.materialGroup = group;
         entry.resources.materialMeshes = [...group.children];
       } else {
-        const m = own(
-          new THREE.MeshBasicMaterial({
-            color: 0x808080,
-            side: THREE.DoubleSide,
-            vertexColors: data.hasColors,
-          })
-        );
-        if (objData.normalsArray) {
-          // The viewer has always paired the n-th `vn` with the n-th vertex.
-          const normals = new Float32Array(data.vertexCount * 3);
-          normals.set(objData.normalsArray.subarray(0, normals.length));
-          geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+        // The same material as every other mesh, so lighting, colour modes
+        // and the unlit toggle apply to OBJ too.
+        if (objHasVertexNormals(data)) {
+          // Pair the n-th `vn` with the n-th vertex; the material shades
+          // smoothly. Otherwise the corners index normals separately, and the
+          // lit material shades each face flat rather than with wrong normals.
+          geometry.setAttribute('normal', new THREE.BufferAttribute(objData.normalsArray!, 3));
         }
-        root = new THREE.Mesh(geometry, m);
+        root = new THREE.Mesh(geometry, material);
         tag(root);
       }
     } else {

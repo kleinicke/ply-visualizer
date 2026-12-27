@@ -402,6 +402,7 @@ export class WebPointCloudEditorProvider
                 type: 'calibrationFileSelected',
                 ...common,
                 content: new TextDecoder().decode(data),
+                data,
               }
         );
         break;
