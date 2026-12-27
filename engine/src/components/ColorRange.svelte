@@ -96,7 +96,6 @@
     display: flex;
     gap: 4px;
     align-items: center;
-    flex-basis: 100%;
     margin-top: 4px;
     font-size: 10px;
   }
