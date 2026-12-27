@@ -130,6 +130,15 @@ export function validateSpatialData(value: unknown): asserts value is SpatialDat
     if (indices.length > 0) {
       checkIndex(max);
     }
+    const points = data.pointIndicesArray;
+    if (points != null) {
+      if (!(points instanceof Uint32Array)) {
+        fail('pointIndicesArray', 'must be Uint32Array');
+      }
+      for (let i = 0; i < points.length; i++) {
+        checkIndex(points[i]);
+      }
+    }
   } else if (data.sceneModel) {
     // Native loaders preserve their original scene. faceCount summarizes that
     // scene; the wrapper's positions are only a bounds/selection snapshot.

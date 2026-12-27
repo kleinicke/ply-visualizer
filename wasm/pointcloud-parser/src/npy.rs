@@ -1016,8 +1016,113 @@ fn npy_color_rgba_inner(data: &[u8], name: &str) -> Result<NpyColorRgba, String>
     })
 }
 
+/// Columns of an `(N, 4)` or `(N, 6)` point array beyond x, y and z.
+#[wasm_bindgen]
+#[cfg_attr(test, derive(Debug))]
+pub struct NpyPointColumns {
+    positions: Vec<f32>,
+    colors: Vec<u8>,
+    intensity: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl NpyPointColumns {
+    pub fn take_positions(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.positions)
+    }
+    /// RGB bytes per point; empty for four columns.
+    pub fn take_colors(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.colors)
+    }
+    /// Intensity per point; empty for six columns.
+    pub fn take_intensity(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.intensity)
+    }
+}
+
+/// Split the rows of a C-ordered `(N, columns)` array the way stacked point
+/// arrays are written (`np.hstack` of points with intensity or colours, as
+/// KITTI-style scans and Open3D exports have it): four columns are x, y, z,
+/// intensity; six are x, y, z, r, g, b. Colours within 0..1 everywhere are
+/// the unit convention and scale to bytes; otherwise they are 0..255 values.
+#[wasm_bindgen]
+pub fn npy_point_columns(values: &[f32], columns: u32) -> Result<NpyPointColumns, JsValue> {
+    npy_point_columns_inner(values, columns as usize).map_err(|e| JsValue::from_str(&e))
+}
+
+fn npy_point_columns_inner(values: &[f32], columns: usize) -> Result<NpyPointColumns, String> {
+    if !matches!(columns, 4 | 6) || values.len() % columns != 0 {
+        return Err(format!(
+            "NPY point rows must have 4 or 6 columns, not {columns} ({} values)",
+            values.len()
+        ));
+    }
+    let rows = values.chunks_exact(columns);
+    let positions = rows
+        .clone()
+        .flat_map(|row| row[..3].iter().copied())
+        .collect();
+    if columns == 4 {
+        return Ok(NpyPointColumns {
+            positions,
+            colors: Vec::new(),
+            intensity: rows.map(|row| row[3]).collect(),
+        });
+    }
+    let unit = rows
+        .clone()
+        .flat_map(|row| row[3..].iter())
+        .all(|v| !(*v > 1.0));
+    let colors = rows
+        .flat_map(|row| row[3..].iter())
+        .map(|v| {
+            let v = if unit { v * 255.0 } else { *v };
+            // NaN clamps to 0 through the saturating cast.
+            v.round().clamp(0.0, 255.0) as u8
+        })
+        .collect();
+    Ok(NpyPointColumns {
+        positions,
+        colors,
+        intensity: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stacked_point_columns_split_into_points_and_attributes() {
+        let four = npy_point_columns_inner(&[1.0, 2.0, 3.0, 0.5, 4.0, 5.0, 6.0, 9.0], 4).unwrap();
+        assert_eq!(four.positions, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(four.intensity, vec![0.5, 9.0]);
+        assert!(four.colors.is_empty());
+        // Unit colours scale; one value above 1 makes the whole array bytes.
+        let unit = npy_point_columns_inner(&[0.0, 0.0, 0.0, 1.0, 0.5, 0.0], 6).unwrap();
+        assert_eq!(unit.colors, vec![255, 128, 0]);
+        let bytes = npy_point_columns_inner(
+            &[
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.5,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                200.0,
+                300.0,
+                f32::NAN,
+            ],
+            6,
+        )
+        .unwrap();
+        assert_eq!(bytes.colors, vec![1, 1, 0, 200, 255, 0]);
+        assert_eq!(bytes.positions.len(), 6);
+        assert!(npy_point_columns_inner(&[0.0; 10], 5).is_err());
+        assert!(npy_point_columns_inner(&[0.0; 10], 6).is_err());
+    }
+
     use super::*;
 
     #[test]

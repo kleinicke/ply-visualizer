@@ -420,6 +420,9 @@ async function decode(job: DecodeJob): Promise<unknown> {
   }
 }
 
+/** The point data a LAS/LAZ plan first searches for the first GPS time. */
+const LAS_FIRST_GPS_PROBE_BYTES = 1024 * 1024;
+
 function plan(wasm: RowWasm, job: PlanJob): string | E57PlanResult {
   if (job.kind === 'lasPlan') {
     // From the file's two ends: the point data is not copied into wasm
@@ -431,13 +434,34 @@ function plan(wasm: RowWasm, job: PlanJob): string | E57PlanResult {
       bytes.subarray(Math.max(0, fileLen - 8)),
       fileLen
     );
-    return wasm.las_range_plan_from_ends(
-      bytes.subarray(0, Math.min(fileLen, headEnd + LAS_GPS_PROBE_BYTES)),
-      bytes.subarray(tailStart),
-      tailStart,
-      fileLen,
-      job.parts
-    );
+    const planWith = (probe: number) =>
+      wasm.las_range_plan_from_ends(
+        bytes.subarray(0, Math.min(fileLen, headEnd + probe)),
+        bytes.subarray(tailStart),
+        tailStart,
+        fileLen,
+        job.parts
+      );
+    // The crate copies the window it is given twice, and wasm memory never
+    // shrinks: with the full window this worker kept 34 MB through the decode
+    // that followed. The first finite GPS time is almost always the first
+    // point's, so a small window answers first; only a file it cannot answer
+    // for is planned again with the full one. The search stops at the first
+    // finite time either way, so both windows plan alike.
+    try {
+      const plan = planWith(LAS_FIRST_GPS_PROBE_BYTES);
+      const { gpsOffset, metadata } = JSON.parse(plan) as {
+        gpsOffset: number | null;
+        metadata: { pointFormat?: number };
+      };
+      // Formats 0 and 2 have no GPS time, so there is nothing to find.
+      if (gpsOffset !== null || metadata.pointFormat === 0 || metadata.pointFormat === 2) {
+        return plan;
+      }
+    } catch {
+      // The window ended inside the points the search had to read.
+    }
+    return planWith(LAS_GPS_PROBE_BYTES);
   }
   const plan = wasm.e57_scan_plan(job.bytes, job.parts);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };

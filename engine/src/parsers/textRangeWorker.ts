@@ -9,14 +9,17 @@ import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcl
 import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
 import {
   decodeMesh,
+  findStlShareRepeats,
+  mergeStlPartsWithFirsts,
   meshBuffers,
   openObjPieces,
-  openStlMerge,
   openStlPart,
+  splitStlPart,
   weldStlRange,
   type MeshKind,
   type MeshWasm,
   type StlPart,
+  type StlPartShare,
 } from './meshDecode';
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
 import {
@@ -124,9 +127,10 @@ export interface MeshPiecesOpenRequest {
   /**
    * A facet range of a binary STL welded from the pieces instead
    * (`openStlPart`): `head` is the file's first 84 bytes, and the pieces hold
-   * exactly `count` facet records. Answered with `stlPart`.
+   * exactly `count` facet records. Answered with `stlPart` and `stlShares`
+   * (see `StlPartRequest`).
    */
-  stlPart?: { head: Uint8Array; count: number };
+  stlPart?: { head: Uint8Array; count: number; buckets: number };
 }
 
 /** The next piece of a `meshPiecesOpen` stream, or its end. Not answered itself. */
@@ -139,7 +143,11 @@ export interface MeshPiecesRequest {
   abort?: boolean;
 }
 
-/** One facet range of a binary STL, welded on its own (`weldStlRange`). */
+/**
+ * One facet range of a binary STL, welded on its own (`weldStlRange`), and
+ * its vertices split into `buckets` hash ranges for the `stlRepeats`
+ * requests (`splitStlPart`). Answered with `stlPart` and `stlShares`.
+ */
 export interface StlPartRequest {
   type: 'stlPart';
   id: number;
@@ -148,28 +156,37 @@ export interface StlPartRequest {
   /** Exactly `count` facet records. */
   bytes: Uint8Array;
   count: number;
+  buckets: number;
 }
 
 /**
- * The welded ranges of a binary STL joined as they are handed over, in file
- * order (`openStlMerge`): answered once, under this id, after the
- * `stlMergeAdd` message with `end` (or at the first error).
+ * Hash range `bucket` of `buckets` of a binary STL's welded ranges: each
+ * range's share of it in file order, with the range's first flat vertex
+ * number (`findStlShareRepeats`). Answered with `repeats`.
  */
-export interface StlMergeOpenRequest {
-  type: 'stlMergeOpen';
+export interface StlRepeatsRequest {
+  type: 'stlRepeats';
+  id: number;
+  bucket: number;
+  buckets: number;
+  /** The welded ranges' vertices between them. */
+  vertices: number;
+  shares: (StlPartShare & { base: number })[];
+}
+
+/**
+ * The welded ranges of a binary STL, in file order, joined once every hash
+ * range's repeats are in `firsts` (`mergeStlPartsWithFirsts`). Answered with
+ * `mesh`.
+ */
+export interface StlFirstsMergeRequest {
+  type: 'stlFirstsMerge';
   id: number;
   head: Uint8Array;
   facets: number;
-}
-
-/** The next range of a `stlMergeOpen` merge, or its end. Not answered itself. */
-export interface StlMergeAddRequest {
-  type: 'stlMergeAdd';
-  id: number;
-  part?: StlPart;
-  end?: boolean;
-  /** Give the merge up (a range failed); answered with an error. */
-  abort?: boolean;
+  parts: StlPart[];
+  firsts: Uint32Array;
+  repeats: number;
 }
 
 /**
@@ -292,8 +309,8 @@ export type PoolRequest =
   | MeshPiecesOpenRequest
   | MeshPiecesRequest
   | StlPartRequest
-  | StlMergeOpenRequest
-  | StlMergeAddRequest
+  | StlRepeatsRequest
+  | StlFirstsMergeRequest
   | LasEndsRequest
   | LasPlanRequest
   | LasRangeRequest
@@ -341,6 +358,10 @@ export interface TextRangeReply {
   part?: PcdRangePart;
   mesh?: unknown;
   stlPart?: StlPart;
+  /** The `stlPart`'s vertices by hash range (`StlPartRequest`). */
+  stlShares?: StlPartShare[];
+  /** A hash range's repeats as flat-number pairs (`StlRepeatsRequest`). */
+  repeats?: Uint32Array;
   plan?: string;
   las?: LasRangePart;
   /** `[headEnd, tailStart]` of a LAS/LAZ file (`LasEndsRequest`). */
@@ -669,16 +690,36 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
         message.count
       );
       releaseBytes(message.bytes);
-      workerScope.postMessage(
-        { id: message.id, ok: true, stlPart } satisfies TextRangeReply,
-        [stlPart.positions, stlPart.normals, stlPart.colors, stlPart.indices].map(
-          array => array.buffer
-        )
-      );
+      const { reply, transfer } = stlPartReply(message.id, stlPart, message.buckets);
+      workerScope.postMessage(reply, transfer);
       return;
     }
-    if (message.type === 'stlMergeOpen' || message.type === 'stlMergeAdd') {
-      stlMerge(message);
+    if (message.type === 'stlRepeats') {
+      const repeats = findStlShareRepeats(
+        wasm as unknown as MeshWasm,
+        message.bucket,
+        message.buckets,
+        message.vertices,
+        message.shares
+      );
+      workerScope.postMessage({ id: message.id, ok: true, repeats } satisfies TextRangeReply, [
+        repeats.buffer,
+      ]);
+      return;
+    }
+    if (message.type === 'stlFirstsMerge') {
+      const mesh = mergeStlPartsWithFirsts(
+        wasm as unknown as MeshWasm,
+        message.head,
+        message.facets,
+        message.parts,
+        message.firsts,
+        message.repeats
+      );
+      workerScope.postMessage(
+        { id: message.id, ok: true, mesh } satisfies TextRangeReply,
+        meshBuffers(mesh)
+      );
       return;
     }
     if (message.type === 'mesh') {
@@ -774,15 +815,7 @@ function meshPieces(message: MeshPiecesOpenRequest | MeshPiecesRequest): void {
       const part = openStlPart(wasm as unknown as MeshWasm, stlPart.head, stlPart.count);
       pieceStreams.set(id, {
         push: bytes => part.push(bytes),
-        finish: () => {
-          const welded = part.finish();
-          return {
-            reply: { id, ok: true, stlPart: welded },
-            transfer: [welded.positions, welded.normals, welded.colors, welded.indices].map(
-              array => array.buffer
-            ),
-          };
-        },
+        finish: () => stlPartReply(id, part.finish(), stlPart.buckets),
         free: part.free,
       });
       return;
@@ -824,52 +857,20 @@ function meshPieces(message: MeshPiecesOpenRequest | MeshPiecesRequest): void {
   }
 }
 
-/** Open `stlMergeOpen` merges by request id. */
-const stlMerges = new Map<number, ReturnType<typeof openStlMerge>>();
-
-function stlMerge(message: StlMergeOpenRequest | StlMergeAddRequest): void {
-  const fail = (error: unknown) => {
-    stlMerges.get(message.id)?.free();
-    stlMerges.delete(message.id);
-    workerScope.postMessage({
-      id: message.id,
-      ok: false,
-      error: error instanceof Error ? error.message : String(error),
-    } satisfies TextRangeReply);
+/** A welded STL range's reply: the part, and its vertices by hash range. */
+function stlPartReply(
+  id: number,
+  stlPart: StlPart,
+  buckets: number
+): { reply: TextRangeReply; transfer: ArrayBuffer[] } {
+  const stlShares = splitStlPart(wasm as unknown as MeshWasm, stlPart.positions, buckets);
+  return {
+    reply: { id, ok: true, stlPart, stlShares },
+    transfer: [
+      ...[stlPart.positions, stlPart.normals, stlPart.colors, stlPart.indices],
+      ...stlShares.flatMap(share => [share.positions, share.vertices]),
+    ].map(array => array.buffer as ArrayBuffer),
   };
-  if (message.type === 'stlMergeOpen') {
-    try {
-      stlMerges.set(
-        message.id,
-        openStlMerge(wasm as unknown as MeshWasm, message.head, message.facets)
-      );
-    } catch (error) {
-      fail(error);
-    }
-    return;
-  }
-  const merge = stlMerges.get(message.id);
-  if (!merge) {
-    return; // already failed and answered
-  }
-  try {
-    if (message.abort) {
-      throw new Error('STL range failed');
-    }
-    if (message.part) {
-      merge.add(message.part);
-    }
-    if (message.end) {
-      stlMerges.delete(message.id);
-      const mesh = merge.finish();
-      workerScope.postMessage(
-        { id: message.id, ok: true, mesh } satisfies TextRangeReply,
-        meshBuffers(mesh)
-      );
-    }
-  } catch (error) {
-    fail(error);
-  }
 }
 
 /** Free a request's bytes now if they own their whole buffer. */

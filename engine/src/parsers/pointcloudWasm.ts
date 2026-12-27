@@ -16,6 +16,7 @@
  */
 
 import { takeConsumable } from '../utils/consumableBytes';
+import { RobustSampler, type RobustExtents } from '../visualization/robustSample';
 import {
   allocatePlyOutputs,
   blobPieceReader,
@@ -163,6 +164,15 @@ interface PointcloudWasm {
   ): { width: number; height: number; take_rgba(): Uint8Array; free(): void };
   npy_layout?(header: Uint8Array, totalLength: number): string;
   npy_convert?(descr: string, body: Uint8Array): Float32Array;
+  npy_point_columns?(
+    values: Float32Array,
+    columns: number
+  ): {
+    take_positions(): Float32Array;
+    take_colors(): Uint8Array;
+    take_intensity(): Float32Array;
+    free?(): void;
+  };
   /** Present only in the browser build, where the loader attaches it. */
   memory?: WebAssembly.Memory;
 }
@@ -279,7 +289,7 @@ export interface RowPlan {
   start: number;
   /** Declared point count (PLY, PCD); 0 when the format has none. */
   expected: number;
-  /** Drop rows with a non-finite position (PLY), counting them as read. */
+  /** Drop rows with a non-finite position, counting them as read. */
   skipNonFinite?: boolean;
 }
 
@@ -651,12 +661,7 @@ function parseRowsInChunks(
   if (!planJson) {
     return null;
   }
-  const plan = JSON.parse(planJson) as {
-    layout: number[];
-    color: number;
-    start: number;
-    expected: number;
-  };
+  const plan = JSON.parse(planJson) as RowPlan;
   if (plan.start !== 0 || plan.expected !== 0) {
     return null;
   }
@@ -671,7 +676,8 @@ function parseRowsInChunks(
   const stream = wasm.row_stream(
     Uint8Array.from(plan.layout),
     plan.color,
-    Math.min(rowsHint, 2 ** 32 - 1)
+    Math.min(rowsHint, 2 ** 32 - 1),
+    plan.skipNonFinite
   );
   let raw: RawResult;
   try {
@@ -852,6 +858,11 @@ export interface PlyParseResult {
    * tracked it; see `decoderBox` before trusting it as `Math.min`'s result.
    */
   positionBox?: Float32Array;
+  /**
+   * `robustPointExtents(positionsArray)`, where the decoder sampled the
+   * points as it wrote them (`RobustSampler`); undefined where it did not.
+   */
+  robustExtents?: RobustExtents | null;
 }
 
 /**
@@ -1128,7 +1139,8 @@ function plyStreamResult(
   stream: RawPlyStream,
   out: PlyOutputs,
   count: number,
-  positionBox: Float32Array
+  positionBox: Float32Array,
+  robust?: RobustSampler
 ): PlyParseResult {
   const header = JSON.parse(stream.metadata_json) as {
     format: PlyParseResult['format'];
@@ -1159,6 +1171,7 @@ function plyStreamResult(
     version: header.version,
     comments: header.comments,
     positionBox,
+    ...(robust ? { robustExtents: robust.extents() } : {}),
   };
 }
 
@@ -1411,6 +1424,7 @@ export async function parsePlyFromRanges(
         throw new Error('PLY header read differently by the decoder');
       }
       const out = allocatePlyOutputs(first, count);
+      const robust = new RobustSampler(count);
       const ranges = recordRanges(count, parts);
       const responses = early ?? fetchRecords(dataStart, stride, count);
       const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
@@ -1430,7 +1444,8 @@ export async function parsePlyFromRanges(
               firstRecord,
               records,
               new Uint8Array(0),
-              reader
+              reader,
+              (at, n) => robust.take(out.positions, at, n)
             );
           } catch (error) {
             stop.abort();
@@ -1454,7 +1469,7 @@ export async function parsePlyFromRanges(
         const kept = dropNonFiniteVertices(out, count);
         return plyStreamResult(first, kept.out, kept.count, kept.box);
       }
-      return plyStreamResult(first, out, count, mergedBox(streams));
+      return plyStreamResult(first, out, count, mergedBox(streams), robust);
     } finally {
       for (const stream of opened) {
         stream.free?.();
@@ -1496,6 +1511,7 @@ export async function parsePlyFromPushedRecords(
     }
     const count = stream.vertex_count;
     const out = allocatePlyOutputs(stream, count);
+    const robust = new RobustSampler(count);
     const decoded = await decodeRecordsInto(
       wasm.memory,
       stream,
@@ -1503,7 +1519,8 @@ export async function parsePlyFromPushedRecords(
       0,
       count,
       head.subarray(headerEnd),
-      reader
+      reader,
+      (at, n) => robust.take(out.positions, at, n)
     );
     if (decoded !== count) {
       throw truncatedError(count, decoded);
@@ -1512,7 +1529,7 @@ export async function parsePlyFromPushedRecords(
       const kept = dropNonFiniteVertices(out, count);
       return plyStreamResult(stream, kept.out, kept.count, kept.box);
     }
-    return plyStreamResult(stream, out, count, mergedBox([stream]));
+    return plyStreamResult(stream, out, count, mergedBox([stream]), robust);
   } finally {
     stream.free?.();
   }
@@ -1571,6 +1588,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
     }
     const ranges = recordRanges(count, Math.max(1, parts));
     const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
+    const robust = new RobustSampler(count);
     // Settled, not raced: no range may still be writing into a stream after
     // this function frees it.
     const settled = await Promise.allSettled(
@@ -1585,7 +1603,8 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
           firstRecord,
           records,
           new Uint8Array(0),
-          reader
+          reader,
+          (at, n) => robust.take(out.positions, at, n)
         );
       })
     );
@@ -1603,7 +1622,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
       const kept = dropNonFiniteVertices(out, count);
       return plyStreamResult(first, kept.out, kept.count, kept.box);
     }
-    return plyStreamResult(first, out, count, mergedBox(streams));
+    return plyStreamResult(first, out, count, mergedBox(streams), robust);
   } finally {
     for (const reader of readers) {
       void reader.cancel().catch(() => undefined);
@@ -1637,6 +1656,7 @@ async function streamPlyVertices(
     );
   }
   const out = allocatePlyOutputs(stream, count);
+  const robust = new RobustSampler(count);
   const decoded = await decodeRecordsInto(
     wasm.memory!,
     stream,
@@ -1644,7 +1664,8 @@ async function streamPlyVertices(
     0,
     count,
     prefix.subarray(stream.data_start),
-    reader
+    reader,
+    (at, n) => robust.take(out.positions, at, n)
   );
   // Whatever follows the vertices (an element the viewer ignores) is not
   // needed; stop the transfer rather than read it.
@@ -1656,7 +1677,7 @@ async function streamPlyVertices(
     const kept = dropNonFiniteVertices(out, count);
     return plyStreamResult(stream, kept.out, kept.count, kept.box);
   }
-  return plyStreamResult(stream, out, count, stream.bbox());
+  return plyStreamResult(stream, out, count, stream.bbox(), robust);
 }
 
 /**
@@ -2213,11 +2234,44 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
 
 /**
  * True when the array is a point list rather than an image: NumPy carries no
- * hint of its own, so the shape ending in 3 (`(N,3)`, `(H,W,3)`, and so on) is
- * the whole test - the same one the TypeScript parser used.
+ * hint of its own, so the shape decides. A last dimension of 3 (`(N,3)`,
+ * `(H,W,3)`, and so on) is a point list, as is a stacked `(N,4)` (with
+ * intensity) or `(N,6)` (with colour) list - longer than it is wide, which a
+ * depth image four or six pixels across never is.
  */
 export function isNpyPointCloudShape(shape: number[]): boolean {
-  return shape.length >= 1 && shape[shape.length - 1] === 3;
+  const last = shape[shape.length - 1];
+  if (shape.length >= 1 && last === 3) {
+    return true;
+  }
+  return shape.length === 2 && (last === 4 || last === 6) && shape[0] > last;
+}
+
+/**
+ * A point-list array as positions with its colour or intensity columns:
+ * `(N,4)` and `(N,6)` arrays are split in Rust (`npy_point_columns`); every
+ * other point array already holds positions only.
+ */
+export async function npyPointRows(array: NpyArray): Promise<NpyArray> {
+  const columns = array.shape[array.shape.length - 1];
+  if (columns === 3 || array.colors || array.intensity) {
+    return array;
+  }
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.npy_point_columns) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  const split = wasm.npy_point_columns(array.values, columns);
+  const colors = split.take_colors();
+  const intensity = split.take_intensity();
+  const result: NpyArray = {
+    ...array,
+    values: split.take_positions(),
+    colors: colors.length ? colors : null,
+    intensity: intensity.length ? intensity : null,
+  };
+  split.free?.();
+  return result;
 }
 
 export async function parseTextTableWasm(

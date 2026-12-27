@@ -108,3 +108,46 @@ test('a one-dimensional shape parses; the trailing comma used to throw', async (
   expect(array.dtype).toBe('<f4');
   expect(array.values).toEqual([1.5, 2.5, 3.5]);
 });
+
+test('stacked (N,4) and (N,6) point lists read with intensity and colour', async ({ page }) => {
+  // np.hstack of points with intensity or 0..1 colours, as KITTI-style scans
+  // and Open3D exports write them; they used to open as a depth image.
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  const result = await page.evaluate(async () => {
+    const { isNpyPointCloudShape, npyPointRows } = (window as any).__plyNpy;
+    const npy = (columns: number, values: number[]) => {
+      let header = `{'descr': '<f4', 'fortran_order': False, 'shape': (${values.length / columns}, ${columns}), }`;
+      header = header.padEnd(117, ' ') + '\n';
+      const bytes = new Uint8Array(10 + header.length + values.length * 4);
+      bytes.set([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, header.length, 0]);
+      bytes.set(new TextEncoder().encode(header), 10);
+      new Float32Array(bytes.buffer, 10 + header.length).set(values);
+      return bytes;
+    };
+    const rows = (n: number, extra: number[]) =>
+      Array.from({ length: n }, (_, i) => [i, i + 1, i + 2, ...extra]).flat();
+    const { readNpyWasm } = (window as any).__plyNpy;
+    const four = await npyPointRows(await readNpyWasm(npy(4, rows(8, [0.25]))));
+    const six = await npyPointRows(await readNpyWasm(npy(6, rows(8, [1, 0.5, 0]))));
+    return {
+      shapes: [
+        [8, 4],
+        [8, 6],
+        [4, 4],
+        [3, 6],
+        [8, 5],
+      ].map(isNpyPointCloudShape),
+      fourPositions: Array.from(four.values as Float32Array).slice(0, 6),
+      fourIntensity: Array.from(four.intensity as Float32Array).slice(0, 2),
+      sixCount: (six.values as Float32Array).length,
+      sixColors: Array.from(six.colors as Uint8Array).slice(0, 3),
+    };
+  });
+  // Square or wider arrays stay depth images.
+  expect(result.shapes).toEqual([true, true, false, false, false]);
+  expect(result.fourPositions).toEqual([0, 1, 2, 1, 2, 3]);
+  expect(result.fourIntensity).toEqual([0.25, 0.25]);
+  expect(result.sixCount).toBe(24);
+  expect(result.sixColors).toEqual([255, 128, 0]);
+});

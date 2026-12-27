@@ -91,66 +91,129 @@ interface E57Job {
   records: number;
 }
 
-/** The parts joined; each part's buffer (transferred from its worker) is freed once copied. */
-function concatAny<T extends ScalarArray>(parts: T[]): T {
-  const out = new (parts[0].constructor as new (length: number) => T)(
-    parts.reduce((sum, part) => sum + part.length, 0)
-  );
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part as never, offset);
-    offset += part.length;
-    releaseBuffer(part.buffer);
+/** `array` cut to `length` elements in a buffer of its own; the longer one is released. */
+function shrink<T extends ScalarArray>(array: T, length: number): T {
+  if (length === array.length) {
+    return array;
   }
-  return out;
+  const make = array.constructor as new (buffer: ArrayBuffer) => T;
+  const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  return typeof buffer.transfer === 'function'
+    ? new make(buffer.transfer(length * array.BYTES_PER_ELEMENT))
+    : (array.slice(0, length) as T);
 }
 
 /**
- * Join the parts of one E57 scan, decoded on separate workers from
+ * Joins the parts of one E57 scan, decoded on separate workers from
  * consecutive record ranges, into what the whole-scan decode gives: arrays in
  * record order, invalid-record counts summed, and the box over the non-empty
  * parts (the decoder reports an empty one as zeros).
+ *
+ * Parts are added in record order as they arrive, each copied into arrays
+ * sized for the scan's records and then released, so the load never holds
+ * every part and the joined scan together (Station018.e57: ~90 MB less at
+ * the peak). Records the decoder drops as invalid are cut off at the end.
  */
-export function mergeE57Parts(parts: WasmLidarCloud[]): WasmLidarCloud {
-  if (parts.length === 1) {
-    return parts[0];
-  }
-  const [first] = parts;
-  const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-  for (const part of parts) {
-    if (part.vertexCount === 0) {
-      continue;
+export class E57PartJoin {
+  private first: WasmLidarCloud | null = null;
+  private positions: Float32Array | null = null;
+  private colors: Uint8Array | null = null;
+  private scalars: Record<string, ScalarArray> = {};
+  private count = 0;
+  private invalid = 0;
+  private parts = 0;
+  private readonly bbox = new Float32Array([
+    Infinity,
+    Infinity,
+    Infinity,
+    -Infinity,
+    -Infinity,
+    -Infinity,
+  ]);
+
+  /** `records`: the scan's record count, which no part's points exceed in sum. */
+  constructor(private readonly records: number) {}
+
+  add(part: WasmLidarCloud): void {
+    this.parts++;
+    if (!this.first) {
+      this.first = part;
+      return;
     }
-    for (let axis = 0; axis < 3; axis++) {
-      bbox[axis] = Math.min(bbox[axis], part.bbox[axis]);
-      bbox[axis + 3] = Math.max(bbox[axis + 3], part.bbox[axis + 3]);
+    if (this.parts === 2) {
+      // A scan of one part is returned as it is; only a second one needs arrays.
+      const first = this.first;
+      this.positions = new Float32Array(this.records * 3);
+      this.colors = first.colorsArray ? new Uint8Array(this.records * 3) : null;
+      for (const [name, values] of Object.entries(first.scalarFields)) {
+        this.scalars[name] = new (values.constructor as new (length: number) => ScalarArray)(
+          this.records
+        );
+      }
+      this.append(first);
     }
+    this.append(part);
   }
-  if (!Number.isFinite(bbox[0])) {
-    bbox.fill(0);
+
+  private append(part: WasmLidarCloud): void {
+    const n = part.vertexCount;
+    if (
+      this.count + n > this.records ||
+      part.positionsArray.length !== n * 3 ||
+      (this.colors && part.colorsArray?.length !== n * 3)
+    ) {
+      throw new Error('E57 part does not fit its scan');
+    }
+    const copy = (into: ScalarArray, values: ScalarArray | null | undefined, width: number) => {
+      if (!values || values.length !== n * width) {
+        throw new Error('E57 part does not fit its scan');
+      }
+      into.set(values as never, this.count * width);
+      releaseBuffer(values.buffer);
+    };
+    for (const [name, into] of Object.entries(this.scalars)) {
+      copy(into, part.scalarFields[name], 1);
+    }
+    copy(this.positions!, part.positionsArray, 3);
+    if (this.colors) {
+      copy(this.colors, part.colorsArray, 3);
+    }
+    if (n > 0) {
+      for (let axis = 0; axis < 3; axis++) {
+        this.bbox[axis] = Math.min(this.bbox[axis], part.bbox[axis]);
+        this.bbox[axis + 3] = Math.max(this.bbox[axis + 3], part.bbox[axis + 3]);
+      }
+    }
+    this.invalid += Number(part.metadata.invalidCartesianRecords ?? 0);
+    this.count += n;
   }
-  const scalarFields: Record<string, ScalarArray> = {};
-  for (const name of Object.keys(first.scalarFields)) {
-    scalarFields[name] = concatAny(parts.map(part => part.scalarFields[name]));
+
+  finish(): WasmLidarCloud {
+    const first = this.first;
+    if (!first) {
+      throw new Error('E57 scan has no parts');
+    }
+    if (this.parts === 1) {
+      return first;
+    }
+    if (!Number.isFinite(this.bbox[0])) {
+      this.bbox.fill(0);
+    }
+    const scalarFields: Record<string, ScalarArray> = {};
+    for (const [name, values] of Object.entries(this.scalars)) {
+      scalarFields[name] = shrink(values, this.count);
+    }
+    return {
+      ...first,
+      vertexCount: this.count,
+      positionsArray: shrink(this.positions!, this.count * 3),
+      colorsArray: this.colors ? shrink(this.colors, this.count * 3) : null,
+      intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+      scalarFields,
+      metadata: { ...first.metadata, invalidCartesianRecords: this.invalid },
+      bbox: this.bbox,
+    };
   }
-  return {
-    ...first,
-    vertexCount: parts.reduce((sum, part) => sum + part.vertexCount, 0),
-    positionsArray: concatAny(parts.map(part => part.positionsArray)),
-    colorsArray: first.colorsArray
-      ? concatAny(parts.map(part => part.colorsArray as Uint8Array))
-      : null,
-    intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
-    scalarFields,
-    metadata: {
-      ...first.metadata,
-      invalidCartesianRecords: parts.reduce(
-        (sum, part) => sum + Number(part.metadata.invalidCartesianRecords ?? 0),
-        0
-      ),
-    },
-    bbox,
-  };
 }
 
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
@@ -179,7 +242,13 @@ export function sharedBytes(bytes: Uint8Array): Uint8Array {
 }
 
 async function planInWorker<T>(kind: PlanJob['kind'], bytes: Uint8Array, parts: number) {
-  const [result] = await runParseJobs<T>([{ message: { kind, bytes, parts } satisfies PlanJob }]);
+  // The E57 plan reads the whole file through wasm memory, which never
+  // shrinks: a worker kept for the scans would hold a file-sized heap
+  // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
+  // while the scans decode; its replacement starts from the shared module.
+  const [result] = await runParseJobs<T>([
+    { message: { kind, bytes, parts } satisfies PlanJob, retire: kind === 'e57Plan' },
+  ]);
   return result;
 }
 
@@ -322,7 +391,34 @@ export async function parallelParseE57(
     // Largest jobs first, so the longest does not start last.
     const order = jobs.map((_, at) => at);
     order.sort((a, b) => jobs[b].records - jobs[a].records);
-    const decoded = await runParseJobs<E57ScanResult>(
+    // Jobs are in scan order and, within a scan, in record order. Results
+    // are taken in that order as they arrive; a part is copied into its
+    // scan's join and dropped (E57PartJoin), a whole scan kept as it is.
+    const byScan: Array<{
+      join: E57PartJoin | null;
+      scan: WasmLidarCloud | null;
+      errors: string[];
+    }> = [];
+    const waiting = new Map<number, E57ScanResult>();
+    let next = 0;
+    const take = (at: number, result: E57ScanResult) => {
+      const job = jobs[at];
+      if (job.part && !result.scan) {
+        // The crate can only decode whole scans: let the sequential decoder.
+        throw new Error(result.errors[0] ?? 'E57 part failed');
+      }
+      if (at === 0 || jobs[at - 1].index !== job.index) {
+        byScan.push({
+          join: job.part ? new E57PartJoin(plan.scans[job.index].records) : null,
+          scan: job.part ? null : result.scan,
+          errors: [],
+        });
+      }
+      const group = byScan.at(-1)!;
+      group.join?.add(result.scan!);
+      group.errors.push(...result.errors);
+    };
+    await runParseJobs<E57ScanResult>(
       order.map(at => {
         const { index, part, start, end } = jobs[at];
         const message: E57ScanJob = {
@@ -347,30 +443,20 @@ export async function parallelParseE57(
         };
         return { message };
       }),
-      workers
+      workers,
+      (position, result) => {
+        waiting.set(order[position], result);
+        while (waiting.has(next)) {
+          const result = waiting.get(next)!;
+          waiting.delete(next);
+          take(next++, result);
+        }
+      },
+      true
     );
-    const byJob: E57ScanResult[] = new Array(jobs.length);
-    order.forEach((at, position) => {
-      byJob[at] = decoded[position];
-    });
-    // Jobs are in scan order and, within a scan, in record order.
-    const grouped: Array<{ scans: Array<WasmLidarCloud | null>; errors: string[] }> = [];
-    byJob.forEach((result, at) => {
-      if (jobs[at].part && !result.scan) {
-        // The crate can only decode whole scans: let the sequential decoder.
-        throw new Error(result.errors[0] ?? 'E57 part failed');
-      }
-      if (at > 0 && jobs[at - 1].index === jobs[at].index) {
-        grouped.at(-1)!.scans.push(result.scan);
-        grouped.at(-1)!.errors.push(...result.errors);
-      } else {
-        grouped.push({ scans: [result.scan], errors: [...result.errors] });
-      }
-    });
-    const byScan: E57ScanResult[] = grouped.map(({ scans, errors }) => ({
-      scan: scans[0] ? mergeE57Parts(scans as WasmLidarCloud[]) : null,
-      errors,
-    }));
+    for (const group of byScan) {
+      group.scan = group.join ? group.join.finish() : group.scan;
+    }
 
     const scans: WasmLidarCloud[] = [];
     const errors: string[] = [];

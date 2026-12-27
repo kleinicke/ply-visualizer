@@ -4,7 +4,10 @@ import {
   compactTypedArrayViews,
   registerWebviewTransport,
   sendToWebview,
+  PIECE_BYTES,
+  PIECES_IN_FLIGHT,
   splitLargeBuffers,
+  transportPieces,
 } from '../../providerHandlers/webviewTransport';
 import { createWebviewReadyGate } from '../../providerHandlers/webviewReadyGate';
 import { receiveTransportMessage } from '../../../engine/src/hosts/transportPieces';
@@ -14,8 +17,8 @@ function roundTrip<T>(message: T, sizes = { min: 64, piece: 100 }): T {
   const posted: unknown[] = [];
   const outgoing = splitLargeBuffers(
     message,
-    (id, offset, total, data) => posted.push({ type: 'transportPiece', id, offset, total, data }),
-    sizes
+    (id, buffer) => posted.push(...transportPieces(id, buffer, sizes.piece)),
+    sizes.min
   );
   posted.push(outgoing);
   let result: unknown;
@@ -100,8 +103,8 @@ suite('Webview transport', () => {
     const posted: unknown[] = [];
     const outgoing = splitLargeBuffers(
       { type: 'pcdData', data: new Float32Array(100) },
-      (id, offset, total, data) => posted.push({ type: 'transportPiece', id, offset, total, data }),
-      { min: 64, piece: 100 }
+      (id, buffer) => posted.push(...transportPieces(id, buffer, 100)),
+      64
     );
     posted.pop();
     for (const piece of posted) {
@@ -113,10 +116,16 @@ suite('Webview transport', () => {
 
   test('pieces are posted before their message, and messages keep their order', async () => {
     const sent: string[] = [];
+    let unconfirmed = 0;
+    let mostUnconfirmed = 0;
     const panel = {
       webview: {
         postMessage: async (message: { type: string; id?: string }) => {
           sent.push(message.type);
+          unconfirmed++;
+          mostUnconfirmed = Math.max(mostUnconfirmed, unconfirmed);
+          await new Promise(resolve => setTimeout(resolve, 0));
+          unconfirmed--;
           return true;
         },
       },
@@ -124,14 +133,72 @@ suite('Webview transport', () => {
     const ready = createWebviewReadyGate();
     registerWebviewTransport(panel, ready, () => 0);
     ready.markReady();
-    const large = sendToWebview(panel, { type: 'depthData', data: new ArrayBuffer(40 << 20) });
+    const bytes = 40 << 20;
+    const large = sendToWebview(panel, { type: 'depthData', data: new ArrayBuffer(bytes) });
     const small = sendToWebview(panel, { type: 'backgroundOperationComplete' });
     assert.strictEqual(await large, true);
     assert.strictEqual(await small, true);
     assert.deepStrictEqual(sent, [
-      ...Array<string>(5).fill('transportPiece'),
+      ...Array<string>(Math.ceil(bytes / PIECE_BYTES)).fill('transportPiece'),
       'depthData',
       'backgroundOperationComplete',
     ]);
+    // Pieces wait for earlier ones to reach the workbench (a few at a time).
+    assert.ok(
+      mostUnconfirmed <= PIECES_IN_FLIGHT + 1,
+      `${mostUnconfirmed} posts were unconfirmed at once`
+    );
+
+    // Once the pieces are out, later messages are posted as before.
+    sent.length = 0;
+    assert.strictEqual(await sendToWebview(panel, { type: 'backgroundOperationComplete' }), true);
+    assert.deepStrictEqual(sent, ['backgroundOperationComplete']);
+  });
+
+  test('a whole message keeps its buffers and its place in the order', async () => {
+    const sent: Array<{ type: string; data?: unknown }> = [];
+    const panel = {
+      webview: {
+        postMessage: async (message: { type: string; data?: unknown }) => {
+          sent.push(message);
+          await new Promise(resolve => setTimeout(resolve, 0));
+          return true;
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    const ready = createWebviewReadyGate();
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    const data = new ArrayBuffer(40 << 20);
+    const large = sendToWebview(panel, { type: 'depthData', data: new ArrayBuffer(40 << 20) });
+    const whole = sendToWebview(panel, { type: 'plyBytesChunk', data }, { whole: true });
+    assert.strictEqual(await large, true);
+    assert.strictEqual(await whole, true);
+    assert.deepStrictEqual(
+      sent.slice(-2).map(message => message.type),
+      ['depthData', 'plyBytesChunk']
+    );
+    assert.strictEqual(sent[sent.length - 1].data, data);
+  });
+
+  test('stops posting pieces once the page is gone', async () => {
+    let posts = 0;
+    const panel = {
+      webview: {
+        postMessage: async () => {
+          posts++;
+          return false;
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    const ready = createWebviewReadyGate();
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    const bytes = 40 << 20;
+    assert.strictEqual(
+      await sendToWebview(panel, { type: 'depthData', data: new ArrayBuffer(bytes) }),
+      false
+    );
+    assert.ok(posts < Math.ceil(bytes / PIECE_BYTES), `${posts} pieces posted to a closed page`);
   });
 });

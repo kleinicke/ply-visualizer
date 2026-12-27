@@ -10,6 +10,7 @@ import { resetAgentAlignment, agentAlignmentBusy } from './agentAlignment';
 import { setAgentPointSizeMode } from './agentPointSizing';
 import { uiState } from '../state/ui.svelte';
 import type { SpatialData } from '../interfaces';
+import { PerfTimer } from '../utils/perfLog';
 
 const arrows = new WeakMap<ControlHost, THREE.Group>();
 const revisions = new WeakMap<ControlHost, number>();
@@ -45,7 +46,7 @@ function cloud(points: number[][], colors: number[][] | undefined, name: string)
   };
 }
 
-async function load(host: ControlHost, a: Record<string, any>) {
+async function load(host: ControlHost, a: Record<string, any>, receivedAt: number) {
   if (agentAlignmentBusy(host)) {
     throw new Error('Alignment is running; wait before replacing or appending geometry');
   }
@@ -56,9 +57,16 @@ async function load(host: ControlHost, a: Record<string, any>) {
     host.setOpenGLCameraConvention();
   }
   const prepared: SpatialData[] = [];
-  const files = (a.files ?? []).map(
-    (f: any) => new File([Uint8Array.from(atob(f.base64), c => c.charCodeAt(0))], f.name)
-  );
+  const posted: { name: string; bytes: Uint8Array<ArrayBuffer> }[] = a.files ?? [];
+  // Depth assets are read in place below; a File would copy them first.
+  const files = a.depth ? [] : posted.map(f => new File([f.bytes], f.name));
+  // One PERF line, as the editor writes for a depth image it opens.
+  const perf = a.depth ? new PerfTimer('depth', a.loadStartedAt, a.postedAt, receivedAt) : null;
+  if (perf) {
+    perf.file(posted[a.depth.roles?.depth]?.name);
+    perf.note('MB', (posted.reduce((n, f) => n + f.bytes.byteLength, 0) / 1048576).toFixed(2));
+    perf.note('mode', 'agent');
+  }
   if (!a.depth) {
     for (const file of files) {
       const type = await detectFileTypeWithContent(
@@ -71,7 +79,19 @@ async function load(host: ControlHost, a: Record<string, any>) {
     }
   }
   if (a.depth) {
-    prepared.push(await projectAgentDepth(a.depth, files));
+    const assets = posted.map(f => ({
+      name: f.name,
+      arrayBuffer: async () =>
+        f.bytes.byteOffset === 0 && f.bytes.byteLength === f.bytes.buffer.byteLength
+          ? f.bytes.buffer
+          : f.bytes.slice().buffer,
+    }));
+    prepared.push(
+      await projectAgentDepth(a.depth, assets, {
+        project: (decoded, name, params) => host.projectDecodedDepth(decoded, name, params),
+        perf: perf ?? undefined,
+      })
+    );
   }
   if (a.points) {
     prepared.push(cloud(a.points, a.colors, 'Points'));
@@ -109,6 +129,14 @@ async function load(host: ControlHost, a: Record<string, any>) {
     }
     if (prepared.length) {
       await host.displayFiles(prepared);
+    }
+    if (perf) {
+      perf.mark('geometry+display');
+      perf.note('verts', prepared[0].vertexCount);
+      void host.presentedFrame().then(() => {
+        perf.mark('first-frame');
+        perf.summary();
+      });
     }
     if (files.length && !a.depth) {
       // Browser loader is the shared decoder; it renders into this host's scene.
@@ -175,6 +203,7 @@ async function load(host: ControlHost, a: Record<string, any>) {
 }
 
 export async function handleNativeAgentRequest(host: ControlHost, message: any): Promise<void> {
+  const receivedAt = Date.now();
   try {
     // Existing editor loads use the ordinary message pipeline. Wait for their
     // geometry/GPU work before acting on object indices or capturing evidence.
@@ -189,7 +218,7 @@ export async function handleNativeAgentRequest(host: ControlHost, message: any):
     // uploads geometry, so bring it back first (the executor does too).
     await host.gpuResidency?.ensureResident();
     if (message.operation === 'native_load') {
-      await load(host, message.arguments);
+      await load(host, message.arguments, receivedAt);
     }
     document.documentElement.dataset.sessionRevision = String(revisions.get(host) ?? 0);
     const reply = await executeAgentCommand(host as unknown as AgentViewerHost, {

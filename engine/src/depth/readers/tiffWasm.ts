@@ -12,6 +12,8 @@
  * decode failure on an available module is a genuine error and propagates.
  */
 
+import { tiffHeaderBytes } from './tiffDirectories';
+
 // Provided by media/wasm/tiff_wasm.js (no-modules build). Lexical global.
 declare const wasm_bindgen: any;
 
@@ -322,7 +324,7 @@ export async function tiffGdalNodata(bytes: Uint8Array): Promise<number | undefi
   if (!ok || typeof wasmApi?.tiff_gdal_nodata !== 'function') {
     return undefined;
   }
-  return wasmApi.tiff_gdal_nodata(bytes) ?? undefined;
+  return wasmApi.tiff_gdal_nodata(tiffHeaderBytes(bytes)) ?? undefined;
 }
 
 /** Null when the module is not ready or the file is not a plain strip layout. */
@@ -331,7 +333,7 @@ export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
   if (!ready || typeof wasmApi?.tiff_strip_plan !== 'function') {
     return null;
   }
-  const plan = wasmApi.tiff_strip_plan(bytes);
+  const plan = wasmApi.tiff_strip_plan(tiffHeaderBytes(bytes));
   if (!plan) {
     return null;
   }

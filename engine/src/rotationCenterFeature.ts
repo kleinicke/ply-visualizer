@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RotationCenterManager } from './RotationCenterManager';
+import type { EDLPass } from './postprocessing/EDLPass';
 
 export interface RotationCenterFeatureHost {
   controls: { target: THREE.Vector3; update(): void } & Partial<{
@@ -13,13 +14,73 @@ export interface RotationCenterFeatureHost {
 }
 
 interface RotationCenterFeedback {
-  geometry: THREE.SphereGeometry;
-  material: THREE.MeshBasicMaterial;
   sphere: THREE.Mesh;
   timeout: ReturnType<typeof setTimeout> | null;
 }
 
 const feedbackByHost = new WeakMap<RotationCenterFeatureHost, RotationCenterFeedback>();
+
+/**
+ * One marker sphere per viewer, kept for its lifetime: a material disposed
+ * after every pick also released its shader program, and the first pick of a
+ * viewer compiled it in the frame that showed the new rotation centre.
+ */
+const markerByHost = new WeakMap<
+  RotationCenterFeatureHost,
+  { geometry: THREE.SphereGeometry; material: THREE.MeshBasicMaterial }
+>();
+
+function feedbackMarker(host: RotationCenterFeatureHost): THREE.Mesh {
+  let marker = markerByHost.get(host);
+  if (!marker) {
+    marker = {
+      geometry: new THREE.SphereGeometry(0.01, 8, 6),
+      material: new THREE.MeshBasicMaterial({
+        color: 0xff0000,
+        transparent: true,
+        opacity: 0.8,
+      }),
+    };
+    markerByHost.set(host, marker);
+  }
+  const sphere = new THREE.Mesh(marker.geometry, marker.material);
+  sphere.name = 'rotation-center-feedback';
+  return sphere;
+}
+
+/**
+ * Compile the marker's program in an idle moment after the viewer starts, as
+ * `precompileAxes` does for the axes, so the first double-click does not.
+ */
+export function precompileRotationCenterFeedback(
+  renderer: THREE.WebGLRenderer,
+  host: RotationCenterFeatureHost,
+  edl: Pick<EDLPass, 'sceneRenderTarget' | 'asScene'> | null
+): void {
+  const sphere = feedbackMarker(host);
+  const previous = renderer.getRenderTarget();
+  const compile = (target: THREE.WebGLRenderTarget | null) => {
+    renderer.setRenderTarget(target);
+    renderer.compile(sphere, host.camera, host.scene);
+  };
+  try {
+    compile(null);
+    edl?.asScene(renderer, () => compile(edl.sceneRenderTarget));
+  } catch (error) {
+    console.warn('Rotation centre marker precompile failed:', error);
+  } finally {
+    renderer.setRenderTarget(previous);
+  }
+}
+
+/** Viewer disposal: remove the marker and release its GPU resources. */
+export function disposeRotationCenterFeedback(host: RotationCenterFeatureHost): void {
+  removeRotationCenterFeedback(host);
+  const marker = markerByHost.get(host);
+  marker?.geometry.dispose();
+  marker?.material.dispose();
+  markerByHost.delete(host);
+}
 
 export function removeRotationCenterFeedback(
   host: RotationCenterFeatureHost,
@@ -34,8 +95,6 @@ export function removeRotationCenterFeedback(
     clearTimeout(feedback.timeout);
   }
   host.scene.remove(feedback.sphere);
-  feedback.geometry.dispose();
-  feedback.material.dispose();
   feedbackByHost.delete(host);
 }
 
@@ -102,22 +161,13 @@ export function showRotationCenterFeedback(
   removeRotationCenterFeedback(host);
 
   // Create a temporary visual indicator at the rotation center
-  const geometry = new THREE.SphereGeometry(0.01, 8, 6);
-  const material = new THREE.MeshBasicMaterial({
-    color: 0xff0000,
-    transparent: true,
-    opacity: 0.8,
-  });
-  const sphere = new THREE.Mesh(geometry, material);
-  sphere.name = 'rotation-center-feedback';
+  const sphere = feedbackMarker(host);
   sphere.position.copy(point);
 
   host.scene.add(sphere);
 
   // Remove the indicator after 2 seconds
   const feedback: RotationCenterFeedback = {
-    geometry,
-    material,
     sphere,
     timeout: null,
   };

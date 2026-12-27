@@ -93,3 +93,40 @@ test('pushed PLY records decode exactly as the in-memory bytes', async ({ page }
   expect(result.short).toMatch(/truncated/);
   expect(result.leftover).toBeNull();
 });
+
+test('pushed PLY records carry the robust extents of their positions', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const pushed = (window as any).__plyPushed;
+    const n = 400_009;
+    const header =
+      'ply\nformat binary_little_endian 1.0\n' +
+      `element vertex ${n}\nproperty float x\nproperty float y\nproperty float z\n` +
+      'property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n';
+    const stride = 15;
+    const head = new TextEncoder().encode(header);
+    const bytes = new Uint8Array(head.length + n * stride);
+    bytes.set(head);
+    const view = new DataView(bytes.buffer);
+    let seed = 7;
+    const random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32) * 2 - 1;
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 3; k++) {
+        // A few far-off points, as structure-from-motion clouds have.
+        view.setFloat32(head.length + i * stride + k * 4, random() * (i % 997 ? 10 : 1e5), true);
+      }
+    }
+    pushed.start({ id: 'r', fileUri: 'r.ply', head: bytes.slice(0, head.length).buffer });
+    for (let at = head.length; at < bytes.length; at += 777_777) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      pushed.chunk({ id: 'r', data: bytes.slice(at, Math.min(bytes.length, at + 777_777)).buffer });
+    }
+    pushed.end({ id: 'r' });
+    const parsed = await pushed.take('r.ply');
+    return {
+      sampled: parsed.robustExtents,
+      measured: pushed.robustPointExtents(parsed.positionsArray),
+    };
+  });
+  expect(result.sampled).toHaveLength(6);
+  expect(result.sampled).toEqual(result.measured);
+});
