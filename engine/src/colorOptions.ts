@@ -98,7 +98,10 @@ export function getPointCloudColorOptions(
     );
   }
   for (const fieldName of getExtraScalarFieldNames(data)) {
-    if (isClassField(fieldName, data.scalarFields?.[fieldName])) {
+    // A LAS classification is a byte, known before its values are decoded; the
+    // host decodes other class fields when it opens a file (`lasStream.ts`).
+    const values = data.scalarFields?.[fieldName];
+    if (values ? isClassField(fieldName, values) : fieldName === 'classification') {
       options.push({ value: `scalar:${fieldName}:classes`, label: `${fieldName} (Classes)` });
     }
     options.push(

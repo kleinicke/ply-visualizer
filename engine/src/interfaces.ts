@@ -125,6 +125,11 @@ export interface SpatialData {
    * type that holds them exactly (`compactScalarFields`).
    */
   scalarFields?: Record<string, ScalarArray>;
+  /**
+   * Every scalar field of a LAZ opened without some of them, in file order.
+   * Those not in `scalarFields` are decoded on demand (`deferredFields.ts`).
+   */
+  deferredScalarFields?: { sourceId: string; names: string[] };
   useTypedArrays?: boolean;
   /** Full source point count (can differ from vertexCount for filtered invalid records). */
   sourcePointCount?: number;

@@ -135,10 +135,12 @@ terminate an active conversion without killing another file's work. Main-thread
 fallback checks cancellation between phases; synchronous WASM on that path
 cannot be interrupted mid-call. Decoded geometry is checked by
 `visualization/validateSpatialData.ts` before GPU allocation (counts, attribute
-lengths/types and face bounds). Depth source bytes belong to
-`SpatialData.depthSource`. Depth inputs and calibration selection live in
-`entry.state.depthForm`; bind components to that state rather than reading or
-restoring input values through DOM IDs.
+lengths/types and face bounds). A LAZ of point formats 6-10 opened in VS Code
+with colours or intensity holds only these and positions; code that reads
+another `scalarFields` entry awaits `loadScalarFields` (`deferredFields.ts`)
+first. Depth source bytes belong to `SpatialData.depthSource`. Depth inputs and
+calibration selection live in `entry.state.depthForm`; bind components to that
+state rather than reading or restoring input values through DOM IDs.
 
 `engine/src/interfaces.ts` owns the spatial data contract. Format detection,
 decoding and raw-byte delivery policy belong in `formats/builtinFormats.ts`;
