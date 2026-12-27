@@ -3017,6 +3017,7 @@
     "test:python-viewer": "python3 -m unittest discover -s packages/python/tests -v",
     "vscode:prepublish": "npm run clean && npm run compile",
     "compile": "webpack",
+    "compile:debug": "webpack --config webpack.debug.config.js --stats errors-warnings",
     "build:wasm": "node scripts/build-wasm.mjs",
     "compile:tests": "tsc",
     "compile:all": "npm run compile && npm run compile:tests",

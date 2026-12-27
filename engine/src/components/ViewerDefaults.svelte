@@ -228,12 +228,17 @@
       max="100"
       step="1"
       value={viewerDefaultsState.background}
-      title="Double-click to reset"
+      title="Double-click to restore {BUILT_IN_DEFAULTS.background}%"
       onchange={onBackground}
       ondblclick={resetBackground}
     />
     <span class="default-value">{Math.round(viewerDefaultsState.background)}%</span>
   </div>
+  {#if viewerDefaultsState.background !== BUILT_IN_DEFAULTS.background}
+    <button id="default-background-reset" class="control-button" onclick={resetBackground}>
+      Back to {BUILT_IN_DEFAULTS.background}% background
+    </button>
+  {/if}
   <div class="default-row">
     <label for="default-length-unit">Unit of distances</label>
     <select
@@ -331,7 +336,8 @@
   .size-note {
     margin-top: 4px;
   }
-  #default-point-size-automatic {
+  #default-point-size-automatic,
+  #default-background-reset {
     margin: 6px 0 4px;
   }
   .inline-action {
