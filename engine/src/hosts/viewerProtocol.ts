@@ -121,6 +121,8 @@ const schemas = {
   largeFileChunk: { chunkIndex: index, startIndex: index },
   largeFileComplete: { fileName: string },
   cancelLargeFile: { fileName: string },
+  scalarFieldRange: { requestId: string, startIndex: index, vertexCount: index, lasRange: object },
+  scalarFieldsDone: { requestId: string, error: optional(string) },
   // The bytes (with the URI to read the file again), or only a URI to fetch.
   depthData: { data: optional(binary), fileUri: optional(string), fileName: string },
   objData: { data: object },
@@ -150,6 +152,7 @@ const schemas = {
   savePlyFileResult: { success: boolean },
   colorImageData: { fileIndex: index, fileName: string, data: binary },
   defaultDepthSettings: { settings: object },
+  viewerDefaults: { defaults: object },
   mtlData: { fileIndex: index, data: object },
   // `data` carries the raw bytes for binary calibration (COLMAP cameras.bin).
   calibrationFileSelected: {

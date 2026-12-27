@@ -1,4 +1,5 @@
 import { registerWebFileCommands } from './commands';
+import { resetStoredSettings } from '../viewerDefaults';
 import * as vscode from 'vscode';
 import { WebPointCloudEditorProvider } from './provider';
 
@@ -26,6 +27,7 @@ export function activate(context: vscode.ExtensionContext) {
   };
   for (const name of [
     'openFile',
+    'convertDepthImageToPointCloud',
     'convertTifToPointCloud',
     'convertDepthToPointCloud',
     'convertNpyToPointCloud',
@@ -51,8 +53,7 @@ export function activate(context: vscode.ExtensionContext) {
         'Reset'
       )) === 'Reset'
     ) {
-      await context.globalState.update('defaultDepthSettings', undefined);
-      await context.globalState.update('defaultCameraConvention', undefined);
+      await resetStoredSettings(context);
     }
   });
   // These commands depend on local filesystem scanning or native extraction.

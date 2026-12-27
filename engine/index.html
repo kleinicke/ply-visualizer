@@ -154,66 +154,30 @@
 
         <!-- Info Tab -->
         <div id="info-tab" class="tab-panel">
+          <nav class="panel-section site-links" aria-label="Help and about">
+            <a href="https://3d.f-kleinicke.de/guide.html" target="_blank" rel="noreferrer">Help</a>
+            <a href="https://f-kleinicke.de/" target="_blank" rel="noreferrer">About</a>
+          </nav>
+          <div class="panel-section">
+            <h4>Defaults for new files</h4>
+            <!-- ViewerDefaults Svelte component mounts here -->
+            <div id="viewer-defaults-mount"></div>
+          </div>
           <div class="panel-section">
             <h4>Statistics</h4>
             <!-- Stats Svelte component mounts here -->
             <div id="file-stats-mount"></div>
           </div>
-          <div class="panel-section">
-            <h4>Important Shortcuts</h4>
-            <div class="shortcuts-list">
-              <div
-                class="shortcut-item"
-                style="
-                  background-color: rgba(255, 193, 7, 0.1);
-                  padding: 6px;
-                  margin-bottom: 4px;
-                  border-radius: 3px;
-                  border-left: 3px solid #ffc107;
-                "
-              >
-                <span class="shortcut-key"
-                  >Shift + <br />
-                  Double-click</span
-                >
-                <span class="shortcut-desc">Add a measurement point (the first measures from the rotation center)</span>
-              </div>
-              <div
-                class="shortcut-item"
-                style="
-                  background-color: rgba(255, 193, 7, 0.1);
-                  padding: 6px;
-                  margin-bottom: 4px;
-                  border-radius: 3px;
-                  border-left: 3px solid #ffc107;
-                "
-              >
-                <span class="shortcut-key">W</span>
-                <span class="shortcut-desc">Set rotation center to world origin</span>
-              </div>
-              <div
-                class="shortcut-item"
-                style="
-                  background-color: rgba(255, 193, 7, 0.1);
-                  padding: 6px;
-                  margin-bottom: 4px;
-                  border-radius: 3px;
-                  border-left: 3px solid #ffc107;
-                "
-              >
-                <span class="shortcut-key">G</span>
-                <span class="shortcut-desc"
-                  >Toggle gamma correction <br />(makes point clouds brighter)</span
-                >
-              </div>
-            </div>
-          </div>
           <div id="keyboard-shortcuts" class="panel-section">
-            <h4>All Keyboard Shortcuts</h4>
+            <h4>Keyboard Shortcuts</h4>
             <div class="shortcuts-list">
               <div class="shortcut-item">
                 <span class="shortcut-key">Double-click</span>
                 <span class="shortcut-desc">Set rotation center</span>
+              </div>
+              <div class="shortcut-item">
+                <span class="shortcut-key">Shift + Double-click</span>
+                <span class="shortcut-desc">Add a measurement point (the first measures from the rotation center)</span>
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">Shift + Click</span>
@@ -237,7 +201,7 @@
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">A</span>
-                <span class="shortcut-desc">Toggle axes</span>
+                <span class="shortcut-desc">Show or hide axes</span>
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">V</span>
@@ -273,7 +237,7 @@
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">G</span>
-                <span class="shortcut-desc">Toggle gamma correction</span>
+                <span class="shortcut-desc">Gamma correction on or off (makes point clouds brighter)</span>
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">U</span>
@@ -316,10 +280,8 @@
     </div>
     <div id="viewer-container" role="main" aria-label="3D view">
       <canvas id="three-canvas"></canvas>
-      <!-- Navigation buttons at bottom right -->
+      <!-- Legal links at bottom right: always on the page, never only in a menu -->
       <div class="bottom-right-nav">
-        <a href="https://3d.f-kleinicke.de/guide.html" class="nav-button">Help</a>
-        <a href="https://f-kleinicke.de/" class="nav-button">About</a>
         <a href="https://f-kleinicke.de/impressum.html" class="nav-button">Impressum</a>
         <a href="https://f-kleinicke.de/datenschutz.html" class="nav-button">Datenschutz</a>
       </div>

@@ -33,27 +33,6 @@ export const EXPERIMENTS = [
     hosts: ALL,
   },
   {
-    key: 'unifiedConvertCommand',
-    title: 'One convert command',
-    summary:
-      'The explorer menu shows one "Convert Depth Image to Point Cloud" for TIFF, PFM, NPY/NPZ, PNG and EXR instead of five format-named commands.',
-    hosts: ['vscode'],
-  },
-  {
-    key: 'earlyDepthCheck',
-    title: 'Check depth images before the camera form',
-    summary:
-      'A depth image with a valid header but damaged pixels is decoded once before the camera form, so the error comes first instead of after you fill in the form.',
-    hosts: ALL,
-  },
-  {
-    key: 'clearModelErrors',
-    title: 'Plain errors for broken glTF/GLB',
-    summary:
-      'A truncated or non-glTF .glb/.gltf says what is wrong ("only 1 byte", "not a GLB file") instead of a low-level DataView message.',
-    hosts: ALL,
-  },
-  {
     key: 'edlLabelsMatchText',
     title: 'Eye Dome Lighting buttons named as shown',
     summary:

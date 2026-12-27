@@ -1,7 +1,7 @@
 import type { BufferGeometry } from 'three';
 import type { SpatialData } from '../interfaces';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
-import { knownLengthUnit, plainNumber } from './lengthUnit';
+import { plainNumber, unitLabel, type LengthUnit } from './lengthUnit';
 
 /** Whether a mesh is closed, computed by wasm/pointcloud-parser/src/mesh_check.rs. */
 export interface MeshCheck {
@@ -63,11 +63,10 @@ const count = (n: number, one: string, many: string) =>
 /** The rows the Info tab shows. A volume only exists for a closed mesh. */
 export function describeMeshCheck(
   check: MeshCheck,
-  data: SpatialData
+  unit: LengthUnit | null
 ): { label: string; value: string }[] {
-  const unit = knownLengthUnit(data);
   const measure = (value: number, power: '²' | '³') =>
-    `${plainNumber(value)} ${unit ? unit + power : `(file units${power})`}`;
+    `${plainNumber(value)} ${unit ? unitLabel(unit) + power : `(file units${power})`}`;
   const problems = [
     check.openEdges && count(check.openEdges, 'open edge', 'open edges'),
     check.sharedEdges &&

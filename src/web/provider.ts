@@ -7,6 +7,7 @@ import {
 import { isSceneModel, isModelCompanion } from '../../engine/src/models/modelFormats';
 import * as vscode from 'vscode';
 import { experimentSettings, renderWebviewHtml } from '../webviewHtml';
+import { viewerDefaultsSync } from '../viewerDefaults';
 import { createWebviewReadyGate } from '../providerHandlers/webviewReadyGate';
 import { readHostMessage } from '../../engine/src/hosts/hostProtocol';
 import { decodeCadInWebHost } from './cad';
@@ -17,6 +18,7 @@ interface Viewer {
   initial: Promise<void>;
   sources: Map<string, vscode.Uri>;
   sequence: Set<string>;
+  sendDefaults(message: { type: 'viewerDefaults'; defaults: object }): void;
   pending: Map<string, { resolve(value: unknown): void; reject(error: Error): void }>;
 }
 
@@ -51,9 +53,12 @@ export class WebPointCloudEditorProvider
       sources: new Map(),
       sequence: new Set(),
       pending: new Map(),
+      sendDefaults: message => {
+        void ready.wait().then(live => live && panel.webview.postMessage(message));
+      },
     };
     this.viewers.set(key, viewer);
-    const subscriptions: vscode.Disposable[] = [];
+    const subscriptions: vscode.Disposable[] = [viewerDefaultsSync.attach(viewer.sendDefaults)];
     const bootTimer = setTimeout(() => {
       ready.dispose();
       void vscode.window.showErrorMessage(
@@ -355,6 +360,9 @@ export class WebPointCloudEditorProvider
           'workbench.action.openSettings',
           'plyViewer.experiments'
         );
+        break;
+      case 'saveViewerDefaults':
+        await viewerDefaultsSync.save(message.defaults, viewer.sendDefaults);
         break;
       case 'requestDefaultDepthSettings':
         await post({

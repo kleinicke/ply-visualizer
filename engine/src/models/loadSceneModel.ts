@@ -1,8 +1,7 @@
-import { experimentOn } from '../experiments';
-import { gltfProblem } from './gltfProblem';
 import * as THREE from 'three';
 import { readRemoteModelResource } from './remoteModelResource';
 import { SceneModel, modelSpatialData } from './sceneModel';
+import { gltfProblem, parseGltfJson } from './gltfProblem';
 import { cadFormatForExtension, type CadDecoder } from './cadTypes';
 
 export interface ModelResource {
@@ -38,7 +37,7 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
   // model would otherwise be decoded into a string as large as the file.
   const text = () => new TextDecoder().decode(source.bytes);
   if (/\.gltf$/i.test(source.fileName)) {
-    json = JSON.parse(text());
+    json = parseGltfJson(text());
   } else if (/\.glb$/i.test(source.fileName)) {
     const view = new DataView(
       source.bytes.buffer,
@@ -46,7 +45,7 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
       source.bytes.byteLength
     );
     const length = view.getUint32(12, true);
-    json = JSON.parse(new TextDecoder().decode(source.bytes.subarray(20, 20 + length)));
+    json = parseGltfJson(new TextDecoder().decode(source.bytes.subarray(20, 20 + length)));
   }
   // The inline MCP host deliberately forbids workers, including blob workers.
   // Three's Draco decoder requires one, so report the limitation before it can
@@ -167,11 +166,9 @@ function revokeAll(urls: Map<string, string>): () => void {
 }
 
 export async function loadSceneModel(source: ModelSource) {
-  if (experimentOn('clearModelErrors')) {
-    const problem = gltfProblem(source.fileName, source.bytes);
-    if (problem) {
-      throw new Error(problem);
-    }
+  const problem = gltfProblem(source.fileName, source.bytes);
+  if (problem) {
+    throw new Error(problem);
   }
   const manager = new THREE.LoadingManager();
   const resources = await prepareResources(source, manager);

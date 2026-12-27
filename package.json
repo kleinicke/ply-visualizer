@@ -91,24 +91,6 @@
           "order": 901,
           "description": "Design experiment: Page heading and landmarks. Adds a screen-reader heading and marks the welcome card and the loading and error overlays as regions. Nothing changes visually. Off keeps the current design. See docs/experiments.md."
         },
-        "plyViewer.experiments.unifiedConvertCommand": {
-          "type": "boolean",
-          "default": false,
-          "order": 902,
-          "description": "Design experiment: One convert command. The explorer menu shows one \"Convert Depth Image to Point Cloud\" for TIFF, PFM, NPY/NPZ, PNG and EXR instead of five format-named commands. Off keeps the current design. See docs/experiments.md."
-        },
-        "plyViewer.experiments.earlyDepthCheck": {
-          "type": "boolean",
-          "default": false,
-          "order": 905,
-          "description": "Design experiment: Check depth images before the camera form. A depth image with a valid header but damaged pixels is decoded once before the camera form, so the error comes first instead of after you fill in the form. Off keeps the current design. See docs/experiments.md."
-        },
-        "plyViewer.experiments.clearModelErrors": {
-          "type": "boolean",
-          "default": false,
-          "order": 906,
-          "description": "Design experiment: Plain errors for broken glTF/GLB. A truncated or non-glTF .glb/.gltf says what is wrong (\"only 1 byte\", \"not a GLB file\") instead of a low-level DataView message. Off keeps the current design. See docs/experiments.md."
-        },
         "plyViewer.experiments.edlLabelsMatchText": {
           "type": "boolean",
           "default": false,
@@ -120,6 +102,115 @@
           "default": false,
           "order": 908,
           "description": "Design experiment: Welcome card clear of the panel. At 200% page zoom or in a narrow window, the welcome card moves beside or below the panel instead of under it. Off keeps the current design. See docs/experiments.md."
+        },
+        "plyViewer.defaults.pointSizeMode": {
+          "type": "string",
+          "order": 1,
+          "enum": [
+            "automatic",
+            "pixels",
+            "scene"
+          ],
+          "enumDescriptions": [
+            "The smallest visible size, or the size the file format recommends.",
+            "`#plyViewer.defaults.pointSize#` in pixels on screen, with the whole point cloud in view.",
+            "`#plyViewer.defaults.pointSize#` in the units of the file's coordinates, as in the viewer's Point Size slider."
+          ],
+          "default": "automatic",
+          "description": "How large the points of a newly opened point cloud are. Also under Info > Defaults for new files in the viewer."
+        },
+        "plyViewer.defaults.pointSize": {
+          "type": "number",
+          "order": 2,
+          "exclusiveMinimum": 0,
+          "default": 3,
+          "markdownDescription": "Point size for newly opened point clouds, in the unit chosen in `#plyViewer.defaults.pointSizeMode#`. Not used while that is `automatic`."
+        },
+        "plyViewer.defaults.orientation": {
+          "type": "string",
+          "order": 3,
+          "enum": [
+            "last-used",
+            "y-up",
+            "y-down",
+            "z-up"
+          ],
+          "enumDescriptions": [
+            "The convention last chosen with V or B in the viewer.",
+            "Y up (OpenGL).",
+            "Y down (OpenCV).",
+            "Z up."
+          ],
+          "default": "last-used",
+          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up."
+        },
+        "plyViewer.defaults.controls": {
+          "type": "string",
+          "order": 4,
+          "enum": [
+            "legacy-trackball",
+            "trackball",
+            "orbit",
+            "arcball"
+          ],
+          "default": "legacy-trackball",
+          "description": "Mouse controls for newly opened files."
+        },
+        "plyViewer.defaults.eyeDomeLighting": {
+          "type": "string",
+          "order": 5,
+          "enum": [
+            "auto",
+            "all",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Shade point clouds drawn in one color.",
+            "Shade everything.",
+            "No Eye Dome Lighting."
+          ],
+          "default": "auto",
+          "description": "Eye Dome Lighting for newly opened files."
+        },
+        "plyViewer.defaults.background": {
+          "type": "number",
+          "order": 6,
+          "minimum": 0,
+          "maximum": 100,
+          "default": 13,
+          "description": "Background brightness for newly opened files, from 0 (black) to 100 (white)."
+        },
+        "plyViewer.defaults.gammaCorrection": {
+          "type": "boolean",
+          "order": 7,
+          "default": false,
+          "description": "Open files with gamma correction on, which makes point cloud colors brighter."
+        },
+        "plyViewer.defaults.lengthUnit": {
+          "type": "string",
+          "order": 8,
+          "enum": [
+            "automatic",
+            "m",
+            "cm",
+            "mm",
+            "ft",
+            "us-ft",
+            "in",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Metres for scans, plain numbers for mesh formats.",
+            "Metres.",
+            "Centimetres.",
+            "Millimetres.",
+            "Feet (international).",
+            "US survey feet.",
+            "Inches.",
+            "Plain numbers without a unit."
+          ],
+          "default": "automatic",
+          "description": "Unit shown for distances in files that do not name one. It only labels the numbers and converts nothing."
         }
       }
     },
@@ -297,6 +388,11 @@
         "category": "3D Visualizer"
       },
       {
+        "command": "plyViewer.convertDepthImageToPointCloud",
+        "title": "Convert Depth Image to Point Cloud",
+        "category": "3D Visualizer"
+      },
+      {
         "command": "plyViewer.convertTifToPointCloud",
         "title": "Convert TIFF to Point Cloud",
         "category": "3D Visualizer"
@@ -324,11 +420,6 @@
       {
         "command": "plyViewer.convertExrToPointCloud",
         "title": "Convert EXR Depth to Point Cloud",
-        "category": "3D Visualizer"
-      },
-      {
-        "command": "plyViewer.convertDepthImageToPointCloud",
-        "title": "Convert Depth Image to Point Cloud",
         "category": "3D Visualizer"
       },
       {
@@ -387,60 +478,31 @@
           "group": "2_3d@2"
         },
         {
-          "command": "plyViewer.convertTifToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .tif || resourceExtname == .tiff)",
-          "group": "2_3d@3"
-        },
-        {
-          "command": "plyViewer.convertDepthToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .pfm)",
-          "group": "2_3d@4"
-        },
-        {
-          "command": "plyViewer.convertNpyToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .npy || resourceExtname == .npz)",
-          "group": "2_3d@5"
-        },
-        {
-          "command": "plyViewer.convertPngToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .png)",
-          "group": "2_3d@6"
-        },
-        {
-          "command": "plyViewer.convertExrToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .exr)",
-          "group": "2_3d@7"
-        },
-        {
           "command": "plyViewer.convertDepthImageToPointCloud",
-          "when": "config.plyViewer.experiments.unifiedConvertCommand && (resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr)",
+          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
           "group": "2_3d@3"
         }
       ],
       "commandPalette": [
         {
-          "command": "plyViewer.convertDepthImageToPointCloud",
-          "when": "config.plyViewer.experiments.unifiedConvertCommand"
-        },
-        {
           "command": "plyViewer.convertTifToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertDepthToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertNpyToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertPngToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertExrToPointCloud",
-          "when": "!config.plyViewer.experiments.unifiedConvertCommand"
+          "when": "false"
         }
       ]
     },

@@ -72,7 +72,15 @@ export function toggleEDL(host: EDLHost): void {
     return;
   }
   const current = EDL_MODE_ORDER.indexOf(host.edlMode);
-  host.edlMode = EDL_MODE_ORDER[(current + 1) % EDL_MODE_ORDER.length];
+  setEDLMode(host, EDL_MODE_ORDER[(current + 1) % EDL_MODE_ORDER.length]);
+}
+
+export function setEDLMode(host: EDLHost, mode: EDLMode): void {
+  if (!host.effectComposer) {
+    host.showStatus('Eye Dome Lighting is not available on the WebGPU backend');
+    return;
+  }
+  host.edlMode = mode;
   host.edlEnabled = host.edlMode !== 'off';
   viewerState.edlEnabled = host.edlEnabled;
   viewerState.edlMode = host.edlMode;

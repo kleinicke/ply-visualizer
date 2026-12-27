@@ -1,5 +1,6 @@
 import { setFallbackLog } from './providerHandlers/decodeFallback';
 import { experimentSettings, renderWebviewHtml } from './webviewHtml';
+import { viewerDefaultsSync } from './viewerDefaults';
 import { pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
@@ -40,6 +41,7 @@ import {
   handleRegistrationRequest,
   cancelRegistrationRequest,
 } from './providerHandlers/registration';
+import { sendScalarFields } from './providerHandlers/lasStream';
 import {
   loadDocumentContent,
   sendDepthImage,
@@ -228,7 +230,11 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         });
       }
     });
+    const sendDefaults = (message: { type: 'viewerDefaults'; defaults: object }) =>
+      void sendToWebview(webviewPanel, message);
+    const defaultsSync = viewerDefaultsSync.attach(sendDefaults);
     webviewPanel.onDidDispose(() => {
+      defaultsSync.dispose();
       visibility.dispose();
       experiments.dispose();
       sequenceReader.dispose();
@@ -341,6 +347,15 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         case 'registrationRequest':
           await handleRegistrationRequest(webviewPanel, message);
           break;
+        case 'scalarFieldsRequest':
+          {
+            const startedAt = performance.now();
+            await sendScalarFields(webviewPanel, message);
+            this.logPerf(
+              `⏱️ PERF[laz/fields] decode+send ${(performance.now() - startedAt).toFixed(1)}ms for ${message.fields.join(', ')}`
+            );
+          }
+          break;
         case 'volume:reextract':
           if (typeof message.sessionId !== 'string' || !message.sessionId) {
             await sendToWebview(webviewPanel, {
@@ -437,6 +452,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
             'workbench.action.openSettings',
             'plyViewer.experiments'
           );
+          break;
+        case 'saveViewerDefaults':
+          await viewerDefaultsSync.save(message.defaults, sendDefaults);
           break;
         case 'requestDefaultDepthSettings':
           await this.handleRequestDefaultDepthSettings(webviewPanel);

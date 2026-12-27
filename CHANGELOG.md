@@ -26,6 +26,8 @@
 - Double-clicking a point lists its coordinates, color, intensity and other
   stored values in the Info tab, with a button to copy the coordinates.
   Georeferenced clouds show the real coordinates.
+- Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
+  time, classification and the other attributes load when you first use them.
 - Color LAS classes and segmentation labels with one distinct color per value:
   choose **(Classes)** in the Color selector.
 - The legend shows a color ramp with the smallest and largest value, or the
@@ -48,6 +50,22 @@
 - Show or hide single classes of a cloud in class colors, for example only the
   ground.
 - Save a screenshot with 2 or 4 times the pixels per side.
+- One command, **Convert Depth Image to Point Cloud**, replaces the separate ones
+  for TIFF, PFM, NPY/NPZ, PNG and EXR. Shortcuts set for those keep working.
+- Say in plain words what is wrong with a cut off or damaged GLB or glTF file,
+  and report a damaged depth image before asking for camera parameters.
+- **Defaults for new files** in the Info tab: choose the point size, camera
+  orientation, mouse controls, Eye Dome Lighting, background and gamma
+  correction every file opens with. The star beside a point size or the
+  background makes the current value the default.
+- Choose the unit of distances for files that name none, for one view or as a
+  default: metres, centimetres, millimetres, feet, US survey feet or inches.
+- LAS and LAZ files whose coordinate system is in feet read in feet. Their
+  distances used to be labelled as metres.
+- The axes and camera buttons say **Show** or **Hide**, whichever they do next,
+  instead of Toggle or always Show.
+- Lighting labels and loading errors say mesh or 3D data instead of PLY, because
+  they apply to every mesh or file format.
 
 ## [1.9.0] - 2026-10-21
 

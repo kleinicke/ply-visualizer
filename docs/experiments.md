@@ -18,14 +18,11 @@ the VS Code settings and the registry agree.
 
 ## The switches
 
-| Switch                  | Hosts   | What changes                                                                                                                                                                                             | Where to look                                      |
-| ----------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `pageLandmarks`         | all     | A hidden "3D Visualizer" heading; the welcome card and the loading and error overlays become named regions. Nothing visible.                                                                             | Screen reader or the accessibility tree.           |
-| `unifiedConvertCommand` | VS Code | The explorer context menu shows one "Convert Depth Image to Point Cloud" for TIFF, PFM, NPY/NPZ, PNG and EXR instead of five format-named entries.                                                       | Right-click a depth image in the explorer.         |
-| `earlyDepthCheck`       | all     | A depth image with a valid header but damaged pixels is decoded before the camera form, so the error appears first instead of after you fill in the form. Costs one extra decode for large depth images. | Open a truncated depth TIFF/PFM/NPY.               |
-| `clearModelErrors`      | all     | A truncated or non-glTF `.glb`/`.gltf` says what is wrong ("only 1 byte", "not a GLB file") instead of "Offset is outside the bounds of the DataView".                                                   | Open a 1-byte `.glb`.                              |
-| `edlLabelsMatchText`    | all     | Screen readers read the Eye Dome Lighting buttons by their visible text plus the shortcut E. Nothing visible.                                                                                            | Screen reader.                                     |
-| `zoomSafeLayout`        | all     | At 200% page zoom or in a narrow window, the welcome card moves beside or below the panel instead of under it.                                                                                           | Zoom to 200% or narrow the window to about 640 px. |
+| Switch               | Hosts | What changes                                                                                                                 | Where to look                                      |
+| -------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `pageLandmarks`      | all   | A hidden "3D Visualizer" heading; the welcome card and the loading and error overlays become named regions. Nothing visible. | Screen reader or the accessibility tree.           |
+| `edlLabelsMatchText` | all   | Screen readers read the Eye Dome Lighting buttons by their visible text plus the shortcut E. Nothing visible.                | Screen reader.                                     |
+| `zoomSafeLayout`     | all   | At 200% page zoom or in a narrow window, the welcome card moves beside or below the panel instead of under it.               | Zoom to 200% or narrow the window to about 640 px. |
 
 ## Already decided
 

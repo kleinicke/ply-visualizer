@@ -1,30 +1,56 @@
+const GLB_HEADER = 12;
+const CHUNK_HEADER = 8;
+
+const ascii = (bytes: Uint8Array, start: number, end: number) =>
+  String.fromCharCode(...bytes.subarray(start, end));
+
+const count = (bytes: number) => `${bytes} byte${bytes === 1 ? '' : 's'}`;
+
 /**
- * Design experiment `clearModelErrors`: what is wrong with a glTF/GLB that
- * cannot be one, said before the loader fails on it with a DataView message.
+ * What is certainly wrong with the bytes of a `.glb` or `.gltf`, in plain
+ * words, or null when the loader should try it. The loader itself would fail
+ * with "Offset is outside the bounds of the DataView" or a JSON parser's
+ * message. Shown after "Failed to load NAME:", so the name is not repeated.
  */
 export function gltfProblem(fileName: string, bytes: Uint8Array): string | null {
-  const extension = fileName.split('.').pop()!.toLowerCase();
   const size = bytes.byteLength;
-  const bytesText = `${size} byte${size === 1 ? '' : 's'}`;
-  if (extension === 'glb') {
-    if (size < 12) {
-      return `${fileName} is only ${bytesText} long. A GLB file starts with a 12-byte header, so this one is empty or cut short.`;
-    }
-    const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
-    if (magic !== 'glTF') {
-      return `${fileName} is not a binary glTF (GLB) file: it does not start with "glTF".`;
-    }
-    const declared = new DataView(bytes.buffer, bytes.byteOffset, 12).getUint32(8, true);
-    if (declared > size) {
-      return `${fileName} is cut short: its header announces ${declared} bytes, but the file has ${size}.`;
-    }
-  } else if (extension === 'gltf') {
+  if (/\.gltf$/i.test(fileName)) {
     const start = new TextDecoder().decode(bytes.subarray(0, 64)).trimStart();
-    if (!start.startsWith('{')) {
-      return size === 0
-        ? `${fileName} is empty.`
-        : `${fileName} is not a glTF file: glTF is JSON and starts with "{".`;
-    }
+    return start.startsWith('{')
+      ? null
+      : 'This is not a glTF file: glTF is JSON text and starts with "{".';
+  }
+  if (!/\.glb$/i.test(fileName)) {
+    return null;
+  }
+  if (size >= 4 && ascii(bytes, 0, 4) !== 'glTF') {
+    return 'This is not a binary glTF (GLB) file: it does not start with "glTF".';
+  }
+  if (size < GLB_HEADER + CHUNK_HEADER) {
+    return `The file is only ${count(size)} long, which is too short for a GLB file. Copy or download it again.`;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, size);
+  const declared = view.getUint32(8, true);
+  if (declared > size) {
+    return `The file is cut short: its header declares ${count(declared)}, but it has ${count(size)}. Copy or download it again.`;
+  }
+  // Version 1 files have another layout, which the loader refuses by name.
+  if (
+    view.getUint32(4, true) >= 2 &&
+    view.getUint32(GLB_HEADER, true) > size - GLB_HEADER - CHUNK_HEADER
+  ) {
+    return 'The file is damaged: its scene description runs past the end of the file.';
   }
   return null;
+}
+
+/** The scene description, or an error in plain words when its JSON is broken. */
+export function parseGltfJson(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(
+      'The file is damaged or cut short: its scene description (JSON) cannot be read.'
+    );
+  }
 }

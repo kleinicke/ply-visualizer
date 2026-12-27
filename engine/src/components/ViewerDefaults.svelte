@@ -1,0 +1,329 @@
+<script lang="ts">
+  import { BUILT_IN_DEFAULTS, VIEWER_DEFAULT_KEYS } from '../hosts/viewerDefaults';
+  import type { ViewerDefaults } from '../hosts/viewerDefaults';
+  import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
+  import { filesState } from '../state/files.svelte';
+  import { LENGTH_UNIT_CHOICES } from '../utils/lengthUnit';
+  import { pointSizeText } from '../utils/pointSizeText';
+  import { parseUserNumber } from '../utils/userNumber';
+  import {
+    changeViewerDefaults,
+    cloudsWithOwnSize,
+    defaultSizeIn,
+    resetViewerDefaults,
+    useDefaultSizeEverywhere,
+    type ViewerDefaultsHost,
+  } from '../viewerDefaultsFeature';
+
+  let { host }: { host: ViewerDefaultsHost } = $props();
+
+  const changed = $derived(
+    VIEWER_DEFAULT_KEYS.some(
+      key =>
+        viewerDefaultsState[key] !== BUILT_IN_DEFAULTS[key] &&
+        // A leftover number means nothing while the size is automatic.
+        !(key === 'pointSize' && viewerDefaultsState.pointSizeMode === 'automatic'),
+    ),
+  );
+
+  function choose(key: keyof ViewerDefaults) {
+    return (event: Event) =>
+      changeViewerDefaults(host, { [key]: (event.target as HTMLSelectElement).value });
+  }
+
+  // Sizes in the file's units span clouds from millimetres to kilometres, so
+  // that slider is logarithmic: its position is the power of ten.
+  const SCENE_MIN = -4;
+  const SCENE_MAX = 1;
+  const mode = $derived(viewerDefaultsState.pointSizeMode);
+  const automatic = $derived(mode === 'automatic');
+  const inScene = $derived(mode === 'scene');
+  const position = $derived(
+    automatic
+      ? 1
+      : inScene
+        ? Math.log10(viewerDefaultsState.pointSize)
+        : viewerDefaultsState.pointSize,
+  );
+  const sizeText = $derived(
+    automatic
+      ? 'Auto'
+      : inScene
+        ? pointSizeText(viewerDefaultsState.pointSize)
+        : String(Number(viewerDefaultsState.pointSize.toFixed(1))),
+  );
+  const ownSizes = $derived((filesState.entries, cloudsWithOwnSize(host).length));
+
+  /** Moving the slider away from automatic starts in pixels, which suit clouds of any scale. */
+  function movePointSize(event: Event, save: boolean) {
+    const value = parseFloat((event.target as HTMLInputElement).value);
+    changeViewerDefaults(
+      host,
+      inScene
+        ? { pointSize: Number((10 ** value).toPrecision(2)) }
+        : { pointSizeMode: 'pixels', pointSize: value },
+      true,
+      save,
+    );
+  }
+
+  function typePointSize(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const pointSize = parseUserNumber(input.value);
+    if (pointSize > 0) {
+      changeViewerDefaults(host, { pointSizeMode: inScene ? 'scene' : 'pixels', pointSize });
+    } else {
+      input.value = sizeText;
+    }
+  }
+
+  function changeUnit(event: Event) {
+    const unit = (event.target as HTMLSelectElement).value as 'pixels' | 'scene';
+    const same = defaultSizeIn(host, unit);
+    changeViewerDefaults(host, {
+      pointSizeMode: unit,
+      pointSize:
+        unit === 'scene'
+          ? Number((same ?? 0.01).toPrecision(3))
+          : Math.min(20, Math.max(1, Math.round((same ?? BUILT_IN_DEFAULTS.pointSize) * 2) / 2)),
+    });
+  }
+
+  function backToAutomatic(event: MouseEvent) {
+    event.preventDefault();
+    changeViewerDefaults(host, {
+      pointSizeMode: 'automatic',
+      pointSize: BUILT_IN_DEFAULTS.pointSize,
+    });
+  }
+
+  function onBackground(event: Event) {
+    changeViewerDefaults(host, {
+      background: parseFloat((event.target as HTMLInputElement).value),
+    });
+  }
+
+  function resetBackground(event: MouseEvent) {
+    event.preventDefault();
+    changeViewerDefaults(host, { background: BUILT_IN_DEFAULTS.background });
+  }
+</script>
+
+<div id="viewer-defaults" class="viewer-defaults">
+  <p class="setting-description">
+    Every file you open from now on starts with these. You also see each change right away in the
+    file that is open.
+  </p>
+  <div class="default-row">
+    <label for="default-point-size">Point size</label>
+    <input
+      id="default-point-size"
+      class="control-input size-field"
+      type="text"
+      inputmode="decimal"
+      aria-label="Default point size value"
+      value={sizeText}
+      onfocus={event => (event.target as HTMLInputElement).select()}
+      onchange={typePointSize}
+    />
+  </div>
+  <div class="default-row slider-row">
+    <input
+      id="default-point-size-slider"
+      type="range"
+      aria-label="Default point size"
+      min={inScene ? SCENE_MIN : 1}
+      max={inScene ? SCENE_MAX : 20}
+      step={inScene ? 0.02 : 0.5}
+      value={position}
+      aria-valuetext={automatic ? 'Automatic' : `${sizeText} ${inScene ? 'file units' : 'pixels'}`}
+      title="Double-click for the automatic size"
+      oninput={event => movePointSize(event, false)}
+      onchange={event => movePointSize(event, true)}
+      ondblclick={backToAutomatic}
+    />
+  </div>
+  {#if automatic}
+    <p class="setting-description size-note">
+      Automatic draws the smallest visible points. Move the slider to choose a size.
+    </p>
+  {:else}
+    <div class="default-row">
+      <label for="default-point-size-unit">Measured in</label>
+      <select
+        id="default-point-size-unit"
+        class="control-input"
+        value={mode}
+        onchange={changeUnit}
+      >
+        <option value="pixels">Pixels on screen</option>
+        <option value="scene">Units of the file</option>
+      </select>
+    </div>
+    <p class="setting-description size-note">
+      {inScene
+        ? 'The same number as Point Size in the Files tab, for example 0.01 for 1 cm in a file in metres.'
+        : 'With the whole cloud in view, so small and large clouds look alike. Points grow as you zoom in.'}
+    </p>
+    <button id="default-point-size-automatic" class="control-button" onclick={backToAutomatic}>
+      Back to automatic size
+    </button>
+  {/if}
+  {#if ownSizes > 0}
+    <p id="own-point-sizes" class="setting-description size-note">
+      {ownSizes === 1 ? '1 open cloud keeps its own size.' : `${ownSizes} open clouds keep their own sizes.`}
+      <button class="inline-action" onclick={() => useDefaultSizeEverywhere(host)}>
+        Use the default there too
+      </button>
+    </p>
+  {/if}
+  <div class="default-row">
+    <label for="default-orientation">Camera orientation</label>
+    <select
+      id="default-orientation"
+      class="control-input"
+      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define"
+      value={viewerDefaultsState.orientation}
+      onchange={choose('orientation')}
+    >
+      <option value="last-used">Last used (V / B)</option>
+      <option value="y-up">Y up (OpenGL)</option>
+      <option value="y-down">Y down (OpenCV)</option>
+      <option value="z-up">Z up</option>
+    </select>
+  </div>
+  <div class="default-row">
+    <label for="default-controls">Mouse controls</label>
+    <select
+      id="default-controls"
+      class="control-input"
+      value={viewerDefaultsState.controls}
+      onchange={choose('controls')}
+    >
+      <option value="legacy-trackball">Legacy Trackball</option>
+      <option value="trackball">Trackball</option>
+      <option value="orbit">Orbit</option>
+      <option value="arcball">Arcball</option>
+    </select>
+  </div>
+  <div class="default-row">
+    <label for="default-edl">Eye Dome Lighting</label>
+    <select
+      id="default-edl"
+      class="control-input"
+      value={viewerDefaultsState.eyeDomeLighting}
+      onchange={choose('eyeDomeLighting')}
+    >
+      <option value="auto">Auto</option>
+      <option value="all">All</option>
+      <option value="off">Off</option>
+    </select>
+  </div>
+  <div class="default-row">
+    <label for="default-background">Background</label>
+    <input
+      id="default-background"
+      type="range"
+      min="0"
+      max="100"
+      step="1"
+      value={viewerDefaultsState.background}
+      title="Double-click to reset"
+      onchange={onBackground}
+      ondblclick={resetBackground}
+    />
+    <span class="default-value">{Math.round(viewerDefaultsState.background)}%</span>
+  </div>
+  <div class="default-row">
+    <label for="default-length-unit">Unit of distances</label>
+    <select
+      id="default-length-unit"
+      class="control-input"
+      title="For files that do not name their unit. Automatic: metres for scans, plain numbers for mesh formats. Numbers are not converted."
+      value={viewerDefaultsState.lengthUnit}
+      onchange={choose('lengthUnit')}
+    >
+      {#each LENGTH_UNIT_CHOICES as { value, label } (value)}
+        <option {value}>{label}</option>
+      {/each}
+    </select>
+  </div>
+  <div class="default-row">
+    <label for="default-gamma">Gamma correction (brighter colors)</label>
+    <input
+      id="default-gamma"
+      type="checkbox"
+      checked={viewerDefaultsState.gammaCorrection}
+      onchange={event =>
+        changeViewerDefaults(host, {
+          gammaCorrection: (event.target as HTMLInputElement).checked,
+        })}
+    />
+  </div>
+  {#if changed}
+    <button id="reset-viewer-defaults" class="control-button" onclick={() => resetViewerDefaults(host)}>
+      Reset defaults
+    </button>
+  {/if}
+</div>
+
+<style>
+  .default-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+    margin-top: 6px;
+    font-size: 11px;
+  }
+  .default-row label {
+    flex: 0 0 38%;
+    color: var(--vscode-foreground);
+  }
+  .default-row select,
+  .default-row input[type='text'],
+  .default-row input[type='range'] {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .default-row input.size-field[type='text'] {
+    flex: 0 0 56px;
+    padding: 4px 6px;
+    text-align: right;
+  }
+  .slider-row {
+    margin-top: 0;
+  }
+  .default-row label[for='default-point-size'] {
+    flex: 1;
+  }
+  .size-note {
+    margin-top: 4px;
+  }
+  #default-point-size-automatic {
+    margin: 6px 0 4px;
+  }
+  .inline-action {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--vscode-textLink-foreground);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .default-row label[for='default-gamma'] {
+    flex: 1;
+  }
+  .default-row input[type='checkbox'] {
+    margin: 0;
+  }
+  .default-value {
+    min-width: 32px;
+    text-align: right;
+  }
+  #reset-viewer-defaults {
+    margin-top: 10px;
+  }
+</style>

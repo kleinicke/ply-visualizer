@@ -28,7 +28,7 @@ export interface FileItemHost {
   getTransformationMatrixAsArray(index: number): number[];
   hasIntensityData(data: SpatialData): boolean;
   isDepthDerivedFile(data: SpatialData): boolean;
-  onFileColorModeChange(index: number, mode: string): void;
+  onFileColorModeChange(index: number, mode: string): void | Promise<void>;
   requestLoadMtl(index: number): void;
   requestRemoveFile(index: number): void;
   requestRender(): void;
@@ -42,6 +42,7 @@ export interface FileItemHost {
   toggleFileVisibility(index: number): void;
   toggleUniversalRenderMode(index: number, mode: string): void;
   updatePointSize(index: number, size: number): void;
+  usePointSizeAsDefault(size: number): void;
   updatePoseAppearance(index: number): void;
   updatePoseLabels(index: number): void;
   updatePoseScaling(index: number): void;

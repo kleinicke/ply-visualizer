@@ -27,6 +27,8 @@ interface DepthWorkerRequest {
   streamPositions?: boolean;
   /** `decoded` is used for this one projection and not cached (the agent tools). */
   transient?: boolean;
+  /** Decode and cache the image, project nothing (`DepthWorkerClient.checkDecodes`). */
+  decodeOnly?: boolean;
   /** Keep each point's source pixel even without a colour image. */
   pixelCoords?: boolean;
 }
@@ -190,6 +192,18 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
     const decodeStart = performance.now();
     const decoded = await getDecodedDepth(message);
     const decodeMs = performance.now() - decodeStart;
+
+    if (message.decodeOnly) {
+      const response: DepthWorkerSuccess = {
+        id: message.id,
+        ok: true,
+        result: { vertices: new Float32Array(0), pointCount: 0 },
+        evicted: evictedSinceReply,
+      };
+      evictedSinceReply = [];
+      (self as any).postMessage(response);
+      return;
+    }
 
     const projectStart = performance.now();
     if (!robustExtentsWarm) {
