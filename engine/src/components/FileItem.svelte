@@ -1,5 +1,6 @@
 <script lang="ts">
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
+  import CopcStatus from './CopcStatus.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
   import { pointSizeText } from '../utils/pointSizeText';
@@ -600,6 +601,7 @@
   <div class="file-item-content" id={`file-content-${index}`} style="display: {collapsed ? 'none' : 'block'}">
     {#if kind === 'pointcloud' && data}
       <div class="file-info">{data.vertexCount.toLocaleString()} vertices, {data.faceCount.toLocaleString()} faces{data.isGaussianSplat ? ' · 3DGS' : ''}</div>
+      {#if data.copcScan}<CopcStatus entryId={row.entry.id} />{/if}
 
       {#if isDepthDerivedFile}
         <DepthSettingsPanel {host} fileIndex={index} {data} />

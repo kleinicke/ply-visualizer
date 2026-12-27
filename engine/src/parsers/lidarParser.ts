@@ -230,6 +230,33 @@ export function setParallelLidarDecoder(decoder: ParallelLidarDecoder | null): v
   parallelLidarDecoder = decoder;
 }
 
+/**
+ * Opens a LAS/LAZ too large to hold whole as a streamed scan, or resolves null
+ * for every other file (`copc/openCopc.ts`). Registered by the page.
+ */
+export type StreamedLidarOpener = (
+  source: Uint8Array | Blob,
+  fileName: string
+) => Promise<SpatialData | null>;
+
+let streamedLidarOpener: StreamedLidarOpener | null = null;
+
+export function setStreamedLidarOpener(opener: StreamedLidarOpener | null): void {
+  streamedLidarOpener = opener;
+}
+
+/** The streamed scan, else the workers' decode, else null for the one-worker decoder. */
+async function openOnWorkers(
+  source: Uint8Array | Blob,
+  extension: 'las' | 'laz' | 'e57',
+  fileName: string
+): Promise<SpatialData[] | null> {
+  const streamed = extension === 'e57' ? null : await streamedLidarOpener?.(source, fileName);
+  return streamed
+    ? [streamed]
+    : ((await parallelLidarDecoder?.(source, extension, fileName)) ?? null);
+}
+
 /** Identifies a File across copies of it (a file input's File is not the host's object). */
 const fileKey = (file: File) => `${file.name}\0${file.size}\0${file.lastModified}`;
 
@@ -247,7 +274,7 @@ export function predecodeLidarFile(file: File, extension: 'las' | 'laz' | 'e57')
   if (!parallelLidarDecoder) {
     return;
   }
-  const scans = parallelLidarDecoder(file, extension, file.name);
+  const scans = openOnWorkers(file, extension, file.name);
   // Its failure is the viewer's decode's to report, when it takes this.
   scans.catch(() => undefined);
   heldDecode = { key: fileKey(file), scans };
@@ -274,8 +301,8 @@ export async function parseLidarFile(
     if (scans) {
       return scans;
     }
-  } else if (parallelLidarDecoder) {
-    const scans = await parallelLidarDecoder(source, extension, fileName);
+  } else {
+    const scans = await openOnWorkers(source, extension, fileName);
     if (scans) {
       return scans;
     }

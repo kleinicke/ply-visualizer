@@ -232,6 +232,16 @@ export interface LasRangeRequest {
   gpsOffset: number;
 }
 
+/** One node of a COPC octree (`parse_copc_node`): its bytes, and the file up to its points. */
+export interface CopcNodeRequest {
+  type: 'copcNode';
+  id: number;
+  head: Uint8Array;
+  body: Uint8Array;
+  points: number;
+  gpsOffset: number;
+}
+
 export type { LasRangePart };
 
 /** Plan an E57 split by scan, and read its images, as the extension host's `e57Plan` does. */
@@ -297,6 +307,7 @@ export interface StonexColourRequest {
 }
 
 export type PoolRequest =
+  | CopcNodeRequest
   | StonexDecodeRequest
   | StonexColourRequest
   | NrrdRequest
@@ -625,6 +636,16 @@ async function lasRange(message: LasRangeRequest): Promise<void> {
   );
 }
 
+function copcNode(message: CopcNodeRequest): void {
+  const las = takeLasRange(
+    wasm.parse_copc_node(message.head, message.body, message.points, message.gpsOffset)
+  );
+  workerScope.postMessage(
+    { id: message.id, ok: true, las } satisfies TextRangeReply,
+    lasRangeTransferables(las)
+  );
+}
+
 workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>) => {
   const message = event.data;
   if (message.type === 'initialize') {
@@ -703,6 +724,10 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     }
     if (message.type === 'e57Scan') {
       await e57Scan(message);
+      return;
+    }
+    if (message.type === 'copcNode') {
+      copcNode(message);
       return;
     }
     if (message.type === 'lasRange') {

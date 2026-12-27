@@ -21,6 +21,8 @@ export interface ViewerDefaults {
   gammaCorrection: boolean;
   /** For files that name no unit. `automatic`: metres for scans, none for meshes. */
   lengthUnit: LengthUnitChoice;
+  /** Large COPC scans that would open whole load only the visible detail instead. */
+  streamCopc: boolean;
 }
 
 export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
@@ -32,6 +34,7 @@ export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
   background: 13,
   gammaCorrection: false,
   lengthUnit: 'automatic',
+  streamCopc: false,
 };
 
 export const VIEWER_DEFAULT_KEYS = Object.keys(BUILT_IN_DEFAULTS) as (keyof ViewerDefaults)[];
@@ -53,7 +56,7 @@ export function normalizeViewerDefaults(raw: unknown): ViewerDefaults {
       result[key] = stored[key];
     }
   }
-  const { pointSize, background, gammaCorrection } = stored;
+  const { pointSize, background, gammaCorrection, streamCopc } = stored;
   if (typeof pointSize === 'number' && Number.isFinite(pointSize) && pointSize > 0) {
     result.pointSize = pointSize;
   }
@@ -62,6 +65,9 @@ export function normalizeViewerDefaults(raw: unknown): ViewerDefaults {
   }
   if (typeof gammaCorrection === 'boolean') {
     result.gammaCorrection = gammaCorrection;
+  }
+  if (typeof streamCopc === 'boolean') {
+    result.streamCopc = streamCopc;
   }
   return result as unknown as ViewerDefaults;
 }

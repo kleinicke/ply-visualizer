@@ -61,6 +61,18 @@ Lighting defaults to Auto; **E** cycles Auto, All, and Off. Brightness and gamma
 controls affect presentation, so check these before interpreting unusually dark
 or bright source colors.
 
+## Scans larger than memory
+
+A cloud-optimized scan (COPC, usually named `.copc.laz`) with more than about
+250 million points loads only what the current view shows. The whole scan
+appears coarsely first, and zooming in loads more points there. The file's panel
+says how many of its points are loaded and whether this view is complete.
+Measuring, aligning and saving use the loaded points only.
+
+Smaller scans open whole. To load only the visible detail of COPC scans from 20
+million points too, which shows them sooner, tick **Load only visible detail of
+large COPC scans** under **Info → Defaults for new files**.
+
 ## Multiple objects and transforms
 
 Add the files you want to inspect together. Toggle individual visibility, or

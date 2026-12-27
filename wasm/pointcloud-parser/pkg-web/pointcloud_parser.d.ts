@@ -2,6 +2,64 @@
 /* eslint-disable */
 
 /**
+ * The nodes a view needs, coarse and near ones first.
+ */
+export class CopcSelection {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_nodes(): Uint32Array;
+    /**
+     * Hierarchy pages to read for this view, as (offset, size) pairs.
+     */
+    take_pages(): Float64Array;
+    /**
+     * Whether the point budget cut the selection short of the view's detail.
+     */
+    readonly limited: boolean;
+}
+
+/**
+ * The octree of one COPC file, as far as its hierarchy pages have been read.
+ */
+export class CopcTree {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Add one hierarchy page, read from `offset`.
+     *
+     * # Errors
+     * Fails on entries no octree could hold.
+     */
+    add_page(offset: number, bytes: Uint8Array | number[]): void;
+    /**
+     * Open a file from its first bytes, up to the point data.
+     *
+     * # Errors
+     * Fails when the file is not COPC, or its header is damaged.
+     */
+    constructor(head: Uint8Array | number[], file_len: number);
+    /**
+     * Byte offset, byte size and point count of each of the `nodes`.
+     */
+    node_ranges(nodes: Uint32Array | number[]): Float64Array;
+    /**
+     * What the reader needs to know about the file, as JSON (`CopcPlan`).
+     *
+     * # Errors
+     * Never in practice; the plan is plain data.
+     */
+    plan_json(): string;
+    /**
+     * The nodes to show from `eye` through the frustum `planes` (six inward
+     * planes, four numbers each), both relative to the source origin.
+     * `pixels` is how many pixels one unit covers at distance one; detail is
+     * refined until points lie `min_gap` pixels apart or `budget` is reached.
+     */
+    select(eye: Float64Array | number[], planes: Float64Array | number[], pixels: number, min_gap: number, budget: number): CopcSelection;
+}
+
+/**
  * An embedded E57 JPEG/PNG representation and its optional PNG validity mask.
  * Encoded bytes are kept encoded across the WASM boundary so callers can
  * decode one image at a time instead of retaining every full-resolution RGB
@@ -1162,6 +1220,15 @@ export function parse_colmap_images(data: Uint8Array | number[]): string;
 export function parse_colmap_points3d(data: Uint8Array | number[]): PointCloudResult;
 
 /**
+ * Decode one octree node. `head` is the file up to its point data, `body` the
+ * node's bytes, `gps_offset` the plan's (NaN when it has none).
+ *
+ * # Errors
+ * Fails on corrupt data.
+ */
+export function parse_copc_node(head: Uint8Array | number[], body: Uint8Array | number[], points: number, gps_offset: number): LasRangeResult;
+
+/**
  * Decode every scan and image of an E57.
  *
  * # Errors
@@ -1501,6 +1568,8 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_copcselection_free: (a: number, b: number) => void;
+    readonly __wbg_copctree_free: (a: number, b: number) => void;
     readonly __wbg_e57imageresult_free: (a: number, b: number) => void;
     readonly __wbg_e57scanjobresult_free: (a: number, b: number) => void;
     readonly __wbg_get_meshcheck_closed: (a: number) => number;
@@ -1561,6 +1630,14 @@ export interface InitOutput {
     readonly cloud_position_conditioning: (a: number, b: number, c: number) => number;
     readonly coarse_align: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly combine_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly copcselection_limited: (a: number) => number;
+    readonly copcselection_take_nodes: (a: number) => [number, number];
+    readonly copcselection_take_pages: (a: number) => [number, number];
+    readonly copctree_add_page: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly copctree_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly copctree_node_ranges: (a: number, b: number, c: number) => [number, number];
+    readonly copctree_plan_json: (a: number) => [number, number, number, number];
+    readonly copctree_select: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly dealloc: (a: number, b: number) => void;
     readonly e57_images_from: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly e57_images_only: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -1704,6 +1781,7 @@ export interface InitOutput {
     readonly parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];
     readonly parse_colmap_images: (a: number, b: number) => [number, number, number, number];
     readonly parse_colmap_points3d: (a: number, b: number) => [number, number, number];
+    readonly parse_copc_node: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly parse_e57: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_e57_scan: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly parse_float_records: (a: number, b: number, c: number) => [number, number, number];
