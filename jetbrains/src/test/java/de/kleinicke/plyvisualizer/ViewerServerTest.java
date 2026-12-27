@@ -42,6 +42,24 @@ public class ViewerServerTest {
         } finally { ViewerSessionStorage.clear(); Files.deleteIfExists(source); }
     }
 
+    @Test public void restoresPreferencesSavedBeforeAnIdeRestart() {
+        String[] settings = { null };
+        ViewerSessionStorage.clear();
+        try {
+            ViewerSessionStorage.persistWith(() -> settings[0], json -> settings[0] = json);
+            ViewerSessionStorage.snapshot("{\"size\":\"0.02\"}");
+            ViewerSessionStorage.clear();
+            ViewerSessionStorage.persistWith(() -> settings[0], json -> settings[0] = json);
+            assertEquals("{\"size\":\"0.02\"}", ViewerSessionStorage.snapshot());
+            // Damaged settings are ignored, and never replace what is in use.
+            ViewerSessionStorage.persistWith(() -> "not json", json -> { });
+            assertEquals("{\"size\":\"0.02\"}", ViewerSessionStorage.snapshot());
+            ViewerSessionStorage.clear();
+            ViewerSessionStorage.persistWith(() -> "not json", json -> { });
+            assertNull(ViewerSessionStorage.snapshot());
+        } finally { ViewerSessionStorage.persistWith(() -> null, json -> { }); ViewerSessionStorage.clear(); }
+    }
+
     @Test public void servesOnlyModelCompanionsInsideTheModelFolder() throws Exception {
         Path root = Files.createTempDirectory("viewer-companions-");
         Path folder = Files.createDirectory(root.resolve("model"));

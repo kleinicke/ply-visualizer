@@ -2,7 +2,8 @@
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
-  import { formatDistance, plainNumber } from '../utils/lengthUnit';
+  import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
+  import { formatDistance, LENGTH_UNIT_CHOICES, plainNumber, unitLabel } from '../utils/lengthUnit';
 
   let { host }: { host: any } = $props();
 
@@ -16,7 +17,6 @@
   let gammaEnabled = $state(!host.convertSrgbToLinear);
   // svelte-ignore state_referenced_locally
   let rotationCenterMode = $state(host.rotationCenterManager.getMode());
-  // svelte-ignore state_referenced_locally
   // svelte-ignore state_referenced_locally
   let pointRenderingImplementation = $state(host.pointRenderingImplementation);
 
@@ -46,11 +46,15 @@
 
   function resetBackground(e: MouseEvent) {
     e.preventDefault();
-    host.backgroundBrightness = 13;
-    viewerState.backgroundBrightness = 13;
+    host.backgroundBrightness = viewerDefaultsState.background;
+    viewerState.backgroundBrightness = viewerDefaultsState.background;
     host.applyBackgroundBrightness();
     host.requestRender();
   }
+
+  const isDefaultBackground = $derived(
+    Math.round(viewerState.backgroundBrightness) === Math.round(viewerDefaultsState.background),
+  );
 
   function backgroundLabel(value: number): string {
     const channel = Math.max(0, Math.min(255, Math.round((value / 100) * 255)));
@@ -317,11 +321,24 @@
         ondblclick={resetBackground}
         title="Double-click to reset"
       />
-      <span
-        id="background-brightness-value"
-        style="font-size: 11px; min-width: 88px; text-align: right;"
-        >{backgroundLabel(viewerState.backgroundBrightness)}</span
-      >
+      <div style="display: flex; align-items: center; font-size: 11px;">
+        <button
+          id="background-default-star"
+          type="button"
+          class="default-star"
+          class:active={isDefaultBackground}
+          aria-pressed={isDefaultBackground}
+          title={isDefaultBackground
+            ? 'This is the default background (Info → Defaults for new files)'
+            : 'Use this background for every file opened from now on'}
+          onclick={() => host.useBackgroundAsDefault()}
+          >{isDefaultBackground ? '★' : '☆'}
+          <span style="font-size: 11px;">{isDefaultBackground ? 'Default' : 'Use as default'}</span></button
+        >
+        <span id="background-brightness-value" style="flex: 1; min-width: 88px; text-align: right;"
+          >{backgroundLabel(viewerState.backgroundBrightness)}</span
+        >
+      </div>
     </div>
     <p class="setting-description" style="margin-top: 0;">
       Brightness adjusts the rendered geometry. Background adjusts only the neutral backdrop. Double-click a slider to reset it.
@@ -434,6 +451,27 @@
     <button id="set-rotation-origin" class="control-button" onclick={onSetRotationOrigin}>
       Set Rotation Center to Origin <span class="button-shortcut">W</span>
     </button>
+  </div>
+  <div class="control-group" style="margin-top: 8px;">
+    <label for="length-unit" style="font-size: 11px;">Unit of distances:</label>
+    {#if measurementState.unitNamedByFiles}
+      <span id="length-unit-of-file" style="font-size: 11px;">
+        {measurementState.unit ? unitLabel(measurementState.unit) : 'mixed or unknown'} (named by the file)
+      </span>
+    {:else}
+      <select
+        id="length-unit"
+        class="control-input"
+        style="flex: 1; min-width: 0;"
+        value={measurementState.unitChoice}
+        title="For files that do not name their unit. Automatic: metres for scans, plain numbers for mesh formats. Numbers are not converted."
+        onchange={event => host.setLengthUnit((event.target as HTMLSelectElement).value)}
+      >
+        {#each LENGTH_UNIT_CHOICES as { value, label } (value)}
+          <option {value}>{label}</option>
+        {/each}
+      </select>
+    {/if}
   </div>
   <p class="setting-description">
     Touch is independent of the selected mouse controls: drag with one finger to orbit while

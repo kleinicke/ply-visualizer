@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
+  import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
@@ -296,25 +298,34 @@
     syncMaxSplatSizeControls(host.splatMode.resetMaxSplatSize(index));
   }
 
-  const recommendedPointSize = $derived(
-    kind === 'pointcloud' &&
-      typeof (data as any)?.metadata?.recommendedPointSize === 'number' &&
-      (data as any).metadata.recommendedPointSize > 0
-      ? (data as any).metadata.recommendedPointSize
-      : 0.001,
-  );
+  const openingPointSize = $derived(row.entry.state.openingPointSize);
   const pointSize = $derived(
     kind === 'pose'
       ? (row.entry.state.pointSize ?? 0.02)
       : kind === 'camera'
         ? (row.entry.state.pointSize ?? 1.0)
-        : row.entry.state.pointSize || recommendedPointSize,
+        : row.entry.state.pointSize || openingPointSize,
   );
-  const sizePrecision = $derived(kind === 'pose' ? 3 : kind === 'camera' ? 1 : 4);
-  const pointSizeSliderMax = $derived(Math.max(0.1, recommendedPointSize * 4));
+  const sizeText = (value: number): string =>
+    kind === 'pose'
+      ? value.toFixed(3)
+      : kind === 'camera'
+        ? value.toFixed(1)
+        : pointSizeText(value);
+  const pointSizeSliderMax = $derived(Math.max(0.1, openingPointSize * 4));
 
   function defaultPointSize(): number {
-    return kind === 'pose' ? 0.02 : kind === 'camera' ? 1.0 : recommendedPointSize;
+    return kind === 'pose' ? 0.02 : kind === 'camera' ? 1.0 : openingPointSize;
+  }
+
+  const isDefaultPointSize = $derived(
+    viewerDefaultsState.pointSizeMode !== 'automatic' &&
+      row.entry.state.pointSize === row.entry.state.openingPointSize,
+  );
+
+  /** Other open clouds keep their size: only files opened from now on follow. */
+  function usePointSizeAsDefault() {
+    host.usePointSizeAsDefault(pointSize);
   }
 
   let sizeShiftToAll = false;
@@ -325,7 +336,7 @@
     const slider = document.getElementById(`size-${fileIndex}`) as HTMLInputElement | null;
     const input = document.getElementById(`size-input-${fileIndex}`) as HTMLInputElement | null;
     if (slider) slider.value = String(value);
-    if (input) input.value = value.toFixed(sizePrecision);
+    if (input) input.value = sizeText(value);
   }
 
   function setPointSize(value: number, applyToAll = false) {
@@ -371,7 +382,7 @@
       setPointSize(newSize);
     } else {
       const currentSize = row.entry.state.pointSize || defaultPointSize();
-      input.value = currentSize.toFixed(sizePrecision);
+      input.value = sizeText(currentSize);
     }
   }
 
@@ -669,12 +680,25 @@
             id={`size-input-${index}`}
             class="size-input"
             aria-label="Point size value"
-            value={pointSize.toFixed(4)}
+            value={sizeText(pointSize)}
             style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
             onblur={onSizeInputCommit}
             onkeydown={onSizeInputKeydown}
             onfocus={onSizeInputFocus}
           />
+          {#if data?.faceCount === 0}
+            <button
+              type="button"
+              class="default-star"
+              class:active={isDefaultPointSize}
+              aria-pressed={isDefaultPointSize}
+              aria-label="Use this point size for new files"
+              title={isDefaultPointSize
+                ? 'This is the default point size (Info → Defaults for new files)'
+                : 'Use this point size for every point cloud opened from now on'}
+              onclick={usePointSizeAsDefault}>{isDefaultPointSize ? '★' : '☆'}</button
+            >
+          {/if}
         </div>
       {/if}
 

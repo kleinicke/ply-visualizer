@@ -1,4 +1,5 @@
 import { requiresImportOptions } from '../engine/src/fileHandler';
+import { resetStoredSettings } from './viewerDefaults';
 import { registerNativeAgentTools } from './agent/tools';
 import { registerRemoteFileCommand } from './remoteFileCommand';
 import * as vscode from 'vscode';
@@ -207,8 +208,7 @@ export function activate(context: vscode.ExtensionContext) {
         );
 
         if (response === 'Reset Settings') {
-          // Clear all stored settings from globalState
-          await context.globalState.update('defaultDepthSettings', undefined);
+          await resetStoredSettings(context);
 
           vscode.window.showInformationMessage(
             '3D Visualizer settings have been reset to defaults. Restart VS Code for a completely fresh start.'

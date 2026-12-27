@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { VIEWER_INBOX_SCRIPT } from '../engine/src/hosts/viewerInbox';
+import { readViewerDefaults } from './viewerDefaults';
 
 export function renderWebviewHtml(
   html: string,
@@ -114,6 +115,8 @@ export function renderWebviewHtml(
   const useWebGPU = vscode.workspace
     .getConfiguration('plyViewer')
     .get<boolean>('experimentalWebGPU', false);
+  // Named here so the first file already opens with the user's defaults.
+  const defaults = `window.__PLY_VIEWER_DEFAULTS__ = ${JSON.stringify(readViewerDefaults())};\n      `;
   // A local binary PLY is fetched by the page itself; naming it here lets
   // that fetch start while the viewer boots (see startPlyPrefetch).
   const prefetch = plyPrefetchUri
@@ -130,7 +133,7 @@ export function renderWebviewHtml(
     : '';
   html = html.replace(
     /window\.__TIFF_WASM_URL__ = '/,
-    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${gate}${prefetch}window.__TIFF_WASM_URL__ = '`
+    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${defaults}${gate}${prefetch}window.__TIFF_WASM_URL__ = '`
   );
   html = html.replace(/src="bundle\.js"/, `nonce="${nonce}" src="${scriptUri}"`);
 

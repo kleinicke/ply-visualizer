@@ -664,6 +664,22 @@ button:focus-visible {
   color: var(--vscode-descriptionForeground);
 }
 
+.default-star {
+  flex: none;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.default-star:hover,
+.default-star.active {
+  color: var(--vscode-foreground);
+}
+
 .size-slider {
   flex: 1;
   height: 6px;
