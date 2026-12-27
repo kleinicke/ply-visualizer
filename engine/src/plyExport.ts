@@ -49,6 +49,12 @@ export interface PlyExportHost {
   fileEntries?: { readonly all: readonly { readonly state: { colorMode: string } }[] };
 }
 
+/** The suggested name: what is saved is a PLY, whichever format it was opened from. */
+function plyFileName(name: string): string {
+  // Not every dot starts an extension: a scan may be called "Station 1.2".
+  return /\.ply$/i.test(name) ? name : `${name.replace(/\.(?=\w*[a-z])\w+$/i, '')}.ply`;
+}
+
 export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promise<void> {
   try {
     if (fileIndex < 0 || fileIndex >= host.spatialFiles.length) {
@@ -70,7 +76,7 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     const plyContent = generatePlyFileContent(host, spatialData, fileIndex, writer);
 
     // Use VS Code save dialog instead of automatic download
-    const defaultFileName = spatialData.fileName || `pointcloud_${fileIndex + 1}.ply`;
+    const defaultFileName = plyFileName(spatialData.fileName || `pointcloud_${fileIndex + 1}`);
 
     host.vscode.postMessage({
       type: 'savePlyFile',

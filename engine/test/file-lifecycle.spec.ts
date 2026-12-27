@@ -548,3 +548,49 @@ test("an added OBJ is painted with its own materials, not the first file's", asy
   });
   expect(colors).toEqual(['ff0000', '0000ff']);
 });
+
+test('an STL keeps its own name in VS Code and is saved as a .ply', async ({ page }) => {
+  await openAsVSCode(page);
+  await page.evaluate(() =>
+    window.postMessage(
+      {
+        type: 'stlData',
+        fileName: 'part.stl',
+        data: {
+          format: 'binary',
+          header: '',
+          vertexCount: 3,
+          triangleCount: 1,
+          positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+          indicesArray: new Uint32Array([0, 1, 2]),
+          normalsArray: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          colorsArray: null,
+          hasColors: false,
+          sourceHasColors: false,
+        },
+      },
+      '*'
+    )
+  );
+  await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
+  await expect(page.locator('.file-item').first()).toContainText('part.stl');
+  const names = await page.evaluate(async () => {
+    const viewer = (window as any).visualizer;
+    const saved: string[] = [];
+    viewer.vscode.postMessage = (message: any) => {
+      if (message.type === 'savePlyFile') {
+        saved.push(message.defaultFileName);
+      }
+    };
+    for (const name of ['part.stl', 'Station 1.2', 'cloud.PLY']) {
+      viewer.spatialFiles[0].fileName = name;
+      const count = saved.length;
+      viewer.savePlyFile(0);
+      while (saved.length === count) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    return saved;
+  });
+  expect(names).toEqual(['part.ply', 'Station 1.2.ply', 'cloud.PLY']);
+});

@@ -90,6 +90,9 @@
   colours, and an added or dropped OBJ gets its own materials.
 - VS Code: ASCII PCD files keep extra columns such as `ring` when opened, and a
   file that cannot be added is reported in the viewer instead of a popup.
+- VS Code lists an STL file under its own name instead of `<name>_mesh.ply`.
+- Saving any file as PLY suggests a name that ends in `.ply`; a point cloud
+  opened from `scan.xyz` used to suggest `scan.xyz`.
 - JSON poses may contain `-Infinity`, which reads as a missing coordinate.
 - Website and JetBrains: a PCD file's `VIEWPOINT` now places the cloud, as it
   already did in VS Code, and JSON poses may contain `NaN` and `Infinity`.
