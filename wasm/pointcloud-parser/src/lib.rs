@@ -2108,7 +2108,9 @@ impl StreamParser {
                 HeaderState::Ready(header) => {
                     let data_start = header.data_start;
                     self.expected = header.count;
-                    self.builder = Some(header.builder(header.count.max(1024)));
+                    // The count is only a claim: reserve no more than a large file
+                    // needs, so that a corrupt one does not fail the allocation.
+                    self.builder = Some(header.builder(header.count.clamp(1024, 1 << 23)));
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
                     self.process_data(&buf[data_start..]);

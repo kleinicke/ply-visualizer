@@ -230,6 +230,18 @@ suite('Parallel text point-cloud parse', function () {
     }
   });
 
+  test('an ASCII PLY that declares far more rows than it holds shows those it has', async () => {
+    const file = path.join(dir, 'huge.ply');
+    fs.writeFileSync(
+      file,
+      'ply\nformat ascii 1.0\nelement vertex 2000000000\nproperty float x\nproperty float y\n' +
+        'property float z\nend_header\n1 2 3\n4 5 6\n'
+    );
+    const parsed = (await streamParseFile(file, 'ply'))!;
+    assert.deepStrictEqual(Array.from(parsed.positionsArray), [1, 2, 3, 4, 5, 6]);
+    assert.strictEqual(parsed.declaredPointCount, 2_000_000_000);
+  });
+
   test('dropped NaN rows in a slice past the declared count fall back', async () => {
     // Which of the slice's rows were dropped is unknown, so it cannot be cut
     // exactly at the declared count; the sequential parser counts row by row.
