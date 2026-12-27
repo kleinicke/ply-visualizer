@@ -39,6 +39,7 @@ import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
 import { emptyFileMessage } from './utils/loadMessages';
 import { depthImageProblem } from './depth/depthSignature';
+import { depthFailureText } from './depth/depthDecodeError';
 import { uiState } from './state/ui.svelte';
 import type { FilmManager } from './film/FilmManager';
 
@@ -78,6 +79,10 @@ export interface BrowserFileDragDropHost {
   deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
   promptForCameraParameters(fileName: string): Promise<CameraParams | null>;
+  /** Rejects with a `DepthDecodeError` when the image's pixels cannot be read. */
+  checkDepthDecodes(depthData: ArrayBuffer, fileName: string): Promise<void>;
+  /** Drops the image `checkDepthDecodes` decoded when no conversion follows. */
+  forgetDepthSource(depthData: ArrayBuffer): void;
   /** The depth worker, shared with images opened in VS Code. */
   processDepthToPointCloud(
     depthData: ArrayBuffer,
@@ -1169,12 +1174,18 @@ export async function handleBrowserFiles(
         continue;
       }
       try {
+        if (!isWebExtension) {
+          // Damaged pixels behind a valid header, too, are reported before
+          // the form. The conversion below reuses the decoded image.
+          await host.checkDepthDecodes(depthFile.data.buffer, depthFile.name);
+        }
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
           ? { ...host.defaultDepthSettings }
           : await host.promptForCameraParameters(depthFile.name);
         if (!params) {
           console.log(`⏭️ Skipping ${depthFile.name} - camera parameters cancelled`);
+          host.forgetDepthSource(depthFile.data.buffer);
           continue;
         }
         const parse = await convertDepthToUnified(
@@ -1219,7 +1230,7 @@ export async function handleBrowserFiles(
         });
       } catch (error) {
         console.error(`❌ Error processing depth image ${depthFile.name}:`, error);
-        host.showError(`Failed to process depth image ${depthFile.name}: ${errorText(error)}`);
+        host.showError(depthFailureText(`Failed to process depth image ${depthFile.name}`, error));
       }
     }
 
