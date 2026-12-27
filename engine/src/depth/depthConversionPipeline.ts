@@ -1,4 +1,3 @@
-import { fetchInRanges, RANGED_FETCH_MIN_BYTES } from '../utils/rangedFetch';
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
 import { depthImageProblem } from './depthSignature';
@@ -54,50 +53,12 @@ export interface DepthConversionPipelineHost {
   triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
   /** Warm the conversion path while the camera parameters are being chosen. */
   prepareDepthConversion?(fileName: string): void;
+  /** Resolves when the frame showing the new file is on screen (see presentedFrame.ts). */
+  presentedFrame?(): Promise<void>;
 }
 
-let depthPrefetch: { uri: string; bytes: Promise<ArrayBuffer> } | null = null;
-
-/**
- * Start fetching the depth image this webview was opened for, while the viewer
- * boots (the extension names it in `__DEPTH_PREFETCH__`). The extension then
- * sends only the URI; posting the bytes after the viewer was ready used to put
- * the whole transfer behind the boot.
- */
-export function startDepthPrefetch(uri: unknown, size?: unknown): void {
-  if (typeof uri !== 'string' || !uri || depthPrefetch) {
-    return;
-  }
-  const whole = () =>
-    fetch(uri).then(response => {
-      if (!response.ok) {
-        throw new Error(`fetch failed: ${response.status}`);
-      }
-      return response.arrayBuffer();
-    });
-  // A large image arrives faster as concurrent ranges (see fetchInRanges).
-  const bytes =
-    typeof size === 'number' && Number.isFinite(size) && size >= RANGED_FETCH_MIN_BYTES
-      ? fetchInRanges(uri, size).catch(error => {
-          console.warn('[depth] ranged prefetch failed, fetching whole:', error);
-          return whole();
-        })
-      : whole();
-  bytes.catch(() => undefined);
-  depthPrefetch = { uri, bytes };
-}
-
-/** The prefetched bytes for `uri`, or a fresh fetch; null when neither works. */
+/** A depth image named only by its URI; null when the page cannot fetch it. */
 async function fetchDepthBytes(uri: string): Promise<ArrayBuffer | null> {
-  const prefetched = depthPrefetch?.uri === uri ? depthPrefetch.bytes : null;
-  depthPrefetch = null;
-  try {
-    if (prefetched) {
-      return await prefetched;
-    }
-  } catch {
-    // Fall through to one more attempt.
-  }
   try {
     const response = await fetch(uri);
     return response.ok ? await response.arrayBuffer() : null;
@@ -129,6 +90,14 @@ export async function handleDepthData(
   }
   if (!firstBytes && message.data instanceof ArrayBuffer) {
     firstBytes = new Uint8Array(message.data);
+    if (typeof message.fileUri === 'string' && message.fileUri) {
+      // Posted bytes of a file the page can read again (see depthBytes.ts).
+      message = {
+        ...message,
+        data: depthBytesFromUri(message.fileUri, message.data),
+        byteLength: message.data.byteLength,
+      };
+    }
   } else if (!firstBytes && ArrayBuffer.isView(message.data)) {
     const view = message.data as ArrayBufferView;
     firstBytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
@@ -311,7 +280,7 @@ export async function processDepthWithDefaults(
       : fileName.toLowerCase().match(/\.np[yz]$/)
         ? 'NPY'
         : 'TIF';
-  const scaleInfo = isPng ? `, scale factor ${defaultSettings.pngScaleFactor}` : '';
+  const scaleInfo = isPng ? `, ${defaultSettings.pngScaleFactor} stored steps per metre` : '';
   const fyInfo = defaultSettings.fy ? ` / fy=${defaultSettings.fy}` : '';
   host.showStatus(
     `Converting ${fileTypeLabel} depth image: ${defaultSettings.cameraModel} camera, fx=${defaultSettings.fx}${fyInfo}px, ${defaultSettings.depthType} depth${scaleInfo}...`
@@ -433,7 +402,7 @@ export async function processDepthWithParams(
       `fx: ${cameraParams.fx}px${cameraParams.fy ? `, fy: ${cameraParams.fy}px` : ''}`,
       ...(cameraParams.baseline ? [`Baseline: ${cameraParams.baseline}mm`] : []),
       ...(cameraParams.pngScaleFactor
-        ? [`Scale factor: scale=${cameraParams.pngScaleFactor}`]
+        ? [`PNG stored steps per metre: scale=${cameraParams.pngScaleFactor}`]
         : []),
     ],
   };
@@ -487,8 +456,14 @@ export async function processDepthWithParams(
   const assignedIndex = spatialData.fileIndex!;
   perf.mark('geometry+display');
   perf.note('verts', result.pointCount);
+  // The total ends where the user sees the cloud: the frame that uploads its
+  // buffers is drawn after this point, and for tens of millions of points it
+  // is no small part of the wait. Reported without holding up the rest.
   // The file name is already in the PERF[kind name] tag; no need to repeat it.
-  perf.summary();
+  void (host.presentedFrame?.() ?? Promise.resolve()).then(() => {
+    perf.mark('first-frame');
+    perf.summary();
+  });
 
   // A freshly converted depth file opens its settings: the numbers that
   // produced it are the ones most likely to need changing. Recorded as state

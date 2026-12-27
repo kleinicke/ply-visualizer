@@ -463,7 +463,24 @@ fn looks_like_ascii_stl_of(head: &[u8], total_len: usize) -> bool {
             .is_some_and(|rest| {
                 rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
             });
-    solid && head_text.contains("facet normal") && !is_binary_stl_of(head, total_len)
+    if !solid || is_binary_stl_of(head, total_len) {
+        return false;
+    }
+    // Any whitespace may separate `facet` and `normal`. A solid name longer
+    // than the head hides the first facet; text throughout still says ASCII.
+    let facet = head_text
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| pair == ["facet", "normal"]);
+    facet || (head.len() >= 1024 && is_text(&head[..1024]))
+}
+
+/// Whether every byte is printable ASCII or ordinary whitespace.
+fn is_text(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
 }
 
 /// Parse an STL file, binary or ASCII.
@@ -854,6 +871,215 @@ impl StlMerge {
     }
 }
 
+/// The hash range of a weld key, out of `buckets`. The welding table indexes
+/// by the low bits of the same hash; the range takes the top ones.
+#[inline]
+fn weld_bucket(key: Key32, buckets: u32) -> u32 {
+    ((IndexTable32::hash(key) as u64 * u64::from(buckets)) >> 32) as u32
+}
+
+/// One hash range of the vertices of a binary STL's welded parts, deduplicated
+/// across the parts: [`StlMerge`]'s re-weld, split by key so that several
+/// threads share it. A part's vertices are already unique within the part, so
+/// a vertex repeats one in an earlier part or none.
+///
+/// Every range scans the parts' vertices in file order - part by part, each
+/// part in its own order - and keeps only the keys in its range. The flat
+/// numbering of that order is what [`StlFirstsMerge`] reads: a vertex that
+/// repeats an earlier one is answered with the earlier one's flat number, so
+/// its first occurrence, which is the vertex the sequential merge would give
+/// it, is known without a shared table.
+#[wasm_bindgen]
+pub struct StlVertexRange {
+    bucket: u32,
+    buckets: u32,
+    /// The range's vertices so far, for the table's key reads.
+    positions: Vec<f32>,
+    /// The flat number of each of them.
+    flat: Vec<u32>,
+    map: IndexTable32,
+    /// The flat number of the next vertex scanned.
+    scanned: u32,
+}
+
+/// Range `bucket` of `buckets` of the vertices of a binary STL's parts, of
+/// which there are `vertices` between them (to size the range's table).
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_vertex_range(bucket: u32, buckets: u32, vertices: u32) -> StlVertexRange {
+    let expected = vertices as usize / buckets.max(1) as usize + 16;
+    StlVertexRange {
+        bucket,
+        buckets: buckets.max(1),
+        positions: Vec::with_capacity(expected * 3),
+        flat: Vec::with_capacity(expected),
+        map: IndexTable32::for_vertices(expected),
+        scanned: 0,
+    }
+}
+
+#[wasm_bindgen]
+impl StlVertexRange {
+    /// The next vertices in file order, as xyz triples (any number of whole
+    /// vertices at a time). Returns a pair for each of them in this range
+    /// that repeats an earlier vertex: its flat number, and the earlier
+    /// vertex's flat number plus one.
+    pub fn scan(&mut self, positions: &[f32]) -> Vec<u32> {
+        let mut repeats = Vec::new();
+        for xyz in positions.chunks_exact(3) {
+            let flat = self.scanned;
+            self.scanned += 1;
+            let key = Key32([
+                weld_bits32(xyz[0]),
+                weld_bits32(xyz[1]),
+                weld_bits32(xyz[2]),
+            ]);
+            if weld_bucket(key, self.buckets) != self.bucket {
+                continue;
+            }
+            let next = self.flat.len() as u32;
+            let local = self.map.index_of(key, next, &self.positions);
+            if local == next {
+                self.positions.extend_from_slice(xyz);
+                self.flat.push(flat);
+            } else {
+                repeats.push(flat);
+                repeats.push(self.flat[local as usize] + 1);
+            }
+        }
+        repeats
+    }
+}
+
+/// [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
+/// found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
+/// new or the flat number plus one of the vertex it repeats. No key is hashed;
+/// the mesh is the same, buffer for buffer.
+#[wasm_bindgen]
+pub struct StlFirstsMerge {
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    colors: Vec<u8>,
+    colored: bool,
+    indices: Vec<u32>,
+    /// The merged vertex of every flat vertex added so far.
+    merged_of: Vec<u32>,
+    header: String,
+    count: usize,
+    has_colors: bool,
+}
+
+/// A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+/// holds; its parts have `vertices` vertices between them, `unique` of them
+/// new.
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_firsts_merge(head: &[u8], facets: u32, vertices: u32, unique: u32) -> StlFirstsMerge {
+    let (facets, vertices, unique) = (facets as usize, vertices as usize, unique as usize);
+    StlFirstsMerge {
+        positions: Vec::with_capacity(unique * 3),
+        normals: Vec::with_capacity(unique * 3),
+        colors: Vec::new(),
+        colored: false,
+        indices: Vec::with_capacity(facets * 3),
+        merged_of: Vec::with_capacity(vertices),
+        header: stl_header_text(head),
+        count: facets,
+        has_colors: false,
+    }
+}
+
+#[wasm_bindgen]
+impl StlFirstsMerge {
+    /// The next part's welded buffers and its stretch of `firsts`; `colors`
+    /// is empty for a part without a coloured facet.
+    pub fn add_part(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        colors: &[u8],
+        indices: &[u32],
+        firsts: &[u32],
+    ) -> Result<(), JsValue> {
+        self.add_part_native(positions, normals, colors, indices, firsts)
+            .map_err(|message| JsValue::from_str(&message))
+    }
+
+    /// The welded mesh of the whole file.
+    #[must_use]
+    pub fn finish(self) -> MeshResult {
+        MeshResult {
+            positions: self.positions,
+            normals: self.normals,
+            colors: self.colors,
+            indices: self.indices,
+            has_normals: true,
+            has_colors: self.colored,
+            metadata: stl_metadata("binary", &self.header, self.count, self.has_colors),
+        }
+    }
+}
+
+impl StlFirstsMerge {
+    fn add_part_native(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        colors: &[u8],
+        indices: &[u32],
+        firsts: &[u32],
+    ) -> Result<(), String> {
+        let colored = !colors.is_empty();
+        if !positions.len().is_multiple_of(3)
+            || normals.len() != positions.len()
+            || (colored && colors.len() != positions.len())
+            || firsts.len() * 3 != positions.len()
+        {
+            return Err("STL part buffers disagree in length".to_string());
+        }
+        self.has_colors |= colored;
+        // As the sequential welder: the vertices before the first coloured
+        // facet are grey, and so is every vertex an uncoloured part adds.
+        if colored && !self.colored {
+            self.colored = true;
+            self.colors.reserve_exact(self.positions.capacity());
+            self.colors.resize(self.positions.len(), STL_GREY);
+        }
+        let base = self.merged_of.len();
+        for (vertex, &first) in firsts.iter().enumerate() {
+            let merged = if first == 0 {
+                let at = vertex * 3;
+                let merged = (self.positions.len() / 3) as u32;
+                self.positions.extend_from_slice(&positions[at..at + 3]);
+                self.normals.extend_from_slice(&normals[at..at + 3]);
+                if self.colored {
+                    if colored {
+                        self.colors.extend_from_slice(&colors[at..at + 3]);
+                    } else {
+                        self.colors.extend([STL_GREY; 3]);
+                    }
+                }
+                merged
+            } else {
+                match self.merged_of.get(first as usize - 1) {
+                    Some(&merged) => merged,
+                    None => return Err(format!("STL vertex {first} repeats a later one")),
+                }
+            };
+            self.merged_of.push(merged);
+        }
+        let remap = &self.merged_of[base..];
+        self.indices.reserve(indices.len());
+        for &local in indices {
+            let Some(&vertex) = remap.get(local as usize) else {
+                return Err(format!("STL part index {local} out of range"));
+            };
+            self.indices.push(vertex);
+        }
+        Ok(())
+    }
+}
+
 /// `parseFloat` semantics: the longest numeric prefix, NaN when there is none.
 #[inline]
 fn parse_float_prefix(token: &[u8]) -> f64 {
@@ -876,8 +1102,18 @@ fn tokens(line: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|token| !token.is_empty())
 }
 
-fn starts_with_ignore_case(line: &[u8], prefix: &[u8]) -> bool {
-    line.len() >= prefix.len() && line[..prefix.len()].eq_ignore_ascii_case(prefix)
+/// Whether `line` opens with these words, in any case and spacing.
+fn keywords(line: &[u8], words: &[&[u8]]) -> bool {
+    let mut it = tokens(line);
+    words.iter().all(|word| {
+        it.next()
+            .is_some_and(|token| token.eq_ignore_ascii_case(word))
+    })
+}
+
+/// A `facet normal` line, whatever whitespace separates the two words.
+fn is_facet_line(line: &[u8]) -> bool {
+    keywords(line, &[b"facet", b"normal"])
 }
 
 fn contains_ignore_case(line: &[u8], needle: &[u8]) -> bool {
@@ -909,7 +1145,7 @@ fn ascii_facet(lines: &[&[u8]]) -> Option<([f32; 3], [[f64; 3]; 3])> {
         return None;
     }
     let n = keyword_triple(lines[0], &[b"facet", b"normal"])?;
-    if !contains_ignore_case(lines[1], b"outer loop") {
+    if !keywords(lines[1], &[b"outer", b"loop"]) {
         return None;
     }
     let a = keyword_triple(lines[2], &[b"vertex"])?;
@@ -926,8 +1162,8 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
     let mut cursor = 0usize;
     let mut header = String::new();
     if let Some(first) = lines.first() {
-        if starts_with_ignore_case(first, b"solid ") {
-            header = String::from_utf8_lossy(&first[6..]).trim().to_string();
+        if keywords(first, &[b"solid"]) {
+            header = String::from_utf8_lossy(&first[5..]).trim().to_string();
             cursor = 1;
         }
     }
@@ -935,7 +1171,7 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
     let mut count = 0usize;
     while cursor < lines.len() {
         let line = lines[cursor];
-        if starts_with_ignore_case(line, b"facet normal") {
+        if is_facet_line(line) {
             if let Some((normal, corners)) = ascii_facet(&lines[cursor..]) {
                 for corner in &corners {
                     let key = Key64([
@@ -1145,6 +1381,17 @@ enum OffPhase {
     Body,
 }
 
+/// A text OFF line split into its data and its `#` comment (if any), both
+/// trimmed. A line whose data is empty is not a row.
+#[inline]
+fn off_line_parts(line: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let line = line.trim_ascii();
+    match line.iter().position(|&b| b == b'#') {
+        Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
+        None => (line, None),
+    }
+}
+
 /// A text OFF, a data line at a time, so the whole file and a list of its
 /// lines never need to sit in WebAssembly memory together with the mesh.
 struct OffText {
@@ -1202,14 +1449,7 @@ impl OffText {
     /// line (Geomview allows them anywhere); those before the counts are kept
     /// for the metadata panel.
     fn line(&mut self, line: &[u8]) -> Result<(), String> {
-        let line = line.trim_ascii();
-        if line.is_empty() {
-            return Ok(());
-        }
-        let (content, comment) = match line.iter().position(|&b| b == b'#') {
-            Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
-            None => (line, None),
-        };
+        let (content, comment) = off_line_parts(line);
         if let Some(comment) = comment.filter(|_| self.seen < 2) {
             self.comments
                 .push(String::from_utf8_lossy(comment).trim().to_string());
@@ -1684,6 +1924,293 @@ impl OffStream {
     }
 }
 
+// A large text OFF on several threads.
+//
+// Every row after the counts is independent once its row number is known:
+// rows below the vertex count are vertices, the next ones faces. So the file
+// is cut at line starts, each range's rows are counted ([`off_count_rows`]),
+// and with those counts every range is parsed on its own
+// ([`off_parse_range`]) - the same `OffText` row code, started at its first
+// row - and the ranges are joined in file order ([`OffMerge`]). Face indices
+// are already global and colours are decided only once everything is seen,
+// so the join is a concatenation followed by the sequential parser's own
+// `finish`. The result is the [`parse_off`] mesh, buffer for buffer.
+//
+// A range that fails is not reported: the caller decodes the whole file
+// sequentially instead, which gives the error with its line number.
+
+/// Where the rows of a text OFF start: the byte after the line that completes
+/// its header (keyword and counts), when `head` - the file's first bytes -
+/// holds that line. -1 for a binary OFF, a malformed header or a header that
+/// does not end inside `head`.
+#[wasm_bindgen]
+#[must_use]
+pub fn off_text_plan(head: &[u8]) -> f64 {
+    if off_binary_header(head).is_some() {
+        return -1.0;
+    }
+    let mut text = OffText::new(0);
+    let mut at = 0usize;
+    while let Some(end) = head[at..].iter().position(|&b| b == b'\n') {
+        if text.line(&head[at..at + end]).is_err() {
+            return -1.0;
+        }
+        at += end + 1;
+        if matches!(text.phase, OffPhase::Body) {
+            return at as f64;
+        }
+    }
+    -1.0
+}
+
+/// The rows (lines with data, not only whitespace or a comment) in `range`,
+/// which starts at a line start and ends at one or at the end of the file.
+#[wasm_bindgen]
+#[must_use]
+pub fn off_count_rows(range: &[u8]) -> u32 {
+    range
+        .split(|&b| b == b'\n')
+        .filter(|line| !off_line_parts(line).0.is_empty())
+        .count() as u32
+}
+
+impl OffText {
+    /// A parser past the header `head` (the file's bytes before the first
+    /// row, from [`off_text_plan`]), positioned at body row `first_row`.
+    /// Buffers are sized for `rows` rows from there.
+    fn at_row(head: &[u8], first_row: usize, rows: usize) -> Result<OffText, String> {
+        let mut text = OffText::new(0);
+        for line in head.split(|&b| b == b'\n') {
+            text.line(line)?;
+        }
+        let Some(header) = text.header.as_ref() else {
+            return Err("OFF range: the header is incomplete".into());
+        };
+        let (vertices, faces) = (header.vertex_count, header.face_count);
+        let vertex_rows = vertices.saturating_sub(first_row).min(rows);
+        let face_rows = (first_row + rows)
+            .min(vertices + faces)
+            .saturating_sub(first_row.max(vertices));
+        let mesh = &mut text.mesh;
+        mesh.positions = Vec::with_capacity(vertex_rows * 3);
+        if mesh.has_normals {
+            mesh.normals = Vec::with_capacity(vertex_rows * 3);
+        }
+        if mesh.has_colors {
+            text.color_tokens.reserve_exact(vertex_rows * 3);
+        }
+        // At least one triangle per face; polygons grow it.
+        mesh.indices = Vec::with_capacity(face_rows * 3);
+        text.seen += first_row;
+        text.vertices_read = first_row.min(vertices);
+        text.faces_read = first_row - text.vertices_read;
+        Ok(text)
+    }
+}
+
+/// Rows `[first_row, first_row + rows)` of a text OFF's body, parsed on
+/// their own: `head` is the file before its first row and `range` holds
+/// exactly those rows (blank and comment lines included).
+///
+/// # Errors
+/// When a row is malformed, as [`parse_off`] would at that line.
+#[wasm_bindgen]
+pub fn off_parse_range(
+    head: &[u8],
+    range: &[u8],
+    first_row: u32,
+    rows: u32,
+) -> Result<OffPart, JsValue> {
+    off_parse_range_native(head, range, first_row as usize, rows as usize)
+        .map_err(|message| JsValue::from_str(&message))
+}
+
+fn off_parse_range_native(
+    head: &[u8],
+    range: &[u8],
+    first_row: usize,
+    rows: usize,
+) -> Result<OffPart, String> {
+    let mut text = OffText::at_row(head, first_row, rows)?;
+    // Only a range starting at the first rows can add to the header's comments.
+    let head_comments = text.comments.len();
+    for line in range.split(|&b| b == b'\n') {
+        text.line(line)?;
+    }
+    let mut flags = 0u8;
+    if text.fractional_colors {
+        flags |= OFF_FRACTIONAL_COLORS;
+    }
+    if text.every_face_colored {
+        flags |= OFF_EVERY_FACE_COLORED;
+    }
+    if text.fractional_face_colors {
+        flags |= OFF_FRACTIONAL_FACE_COLORS;
+    }
+    Ok(OffPart {
+        positions: text.mesh.positions,
+        normals: text.mesh.normals,
+        color_tokens: text.color_tokens,
+        indices: text.mesh.indices,
+        triangle_colors: text.triangle_colors.into_iter().flatten().collect(),
+        flags,
+        comments: text.comments.split_off(head_comments),
+    })
+}
+
+const OFF_FRACTIONAL_COLORS: u8 = 1;
+const OFF_EVERY_FACE_COLORED: u8 = 2;
+const OFF_FRACTIONAL_FACE_COLORS: u8 = 4;
+
+/// One range of a text OFF ([`off_parse_range`]), for [`OffMerge`]. Vertex
+/// and face colours are kept as written, since their scale is decided over
+/// the whole file.
+#[wasm_bindgen]
+pub struct OffPart {
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    color_tokens: Vec<f64>,
+    indices: Vec<u32>,
+    triangle_colors: Vec<f64>,
+    flags: u8,
+    comments: Vec<String>,
+}
+
+#[wasm_bindgen]
+impl OffPart {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn flags(&self) -> u8 {
+        self.flags
+    }
+    /// Comments the range read (only rows near the header keep them), as JSON.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn comments_json(&self) -> String {
+        serde_json::to_string(&self.comments).unwrap_or_else(|_| "[]".into())
+    }
+    pub fn take_positions(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.positions)
+    }
+    pub fn take_normals(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.normals)
+    }
+    pub fn take_color_tokens(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.color_tokens)
+    }
+    pub fn take_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.indices)
+    }
+    pub fn take_triangle_colors(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.triangle_colors)
+    }
+}
+
+/// The ranges of a text OFF joined, in file order, into the [`parse_off`]
+/// mesh. Made by [`off_merge`].
+#[wasm_bindgen]
+pub struct OffMerge {
+    text: OffText,
+}
+
+/// A join for the text OFF of `total_len` bytes whose header is `head`.
+///
+/// # Errors
+/// When `head` is not a complete OFF header.
+#[wasm_bindgen]
+pub fn off_merge(head: &[u8], total_len: f64) -> Result<OffMerge, JsValue> {
+    let mut text = OffText::new(if total_len.is_finite() && total_len > 0.0 {
+        total_len.min(usize::MAX as f64) as usize
+    } else {
+        0
+    });
+    for line in head.split(|&b| b == b'\n') {
+        text.line(line)
+            .map_err(|message| JsValue::from_str(&message))?;
+    }
+    if text.header.is_none() {
+        return Err(JsValue::from_str("OFF merge: the header is incomplete"));
+    }
+    Ok(OffMerge { text })
+}
+
+#[wasm_bindgen]
+impl OffMerge {
+    /// The next range's buffers, as [`OffPart`] gave them.
+    ///
+    /// # Errors
+    /// When `comments_json` is not a JSON list of strings.
+    #[allow(clippy::too_many_arguments)] // One flat call per range across the wasm boundary.
+    pub fn add_part(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        color_tokens: &[f64],
+        indices: &[u32],
+        triangle_colors: &[f64],
+        flags: u8,
+        comments_json: &str,
+    ) -> Result<(), JsValue> {
+        let comments: Vec<String> = serde_json::from_str(comments_json)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        self.add_native(
+            positions,
+            normals,
+            color_tokens,
+            indices,
+            triangle_colors,
+            flags,
+            comments,
+        );
+        Ok(())
+    }
+
+    /// The joined mesh.
+    ///
+    /// # Errors
+    /// As [`parse_off`].
+    pub fn finish(self) -> Result<MeshResult, JsValue> {
+        self.text
+            .finish()
+            .map_err(|message| JsValue::from_str(&message))
+    }
+}
+
+impl OffMerge {
+    #[allow(clippy::too_many_arguments)] // Mirrors `add_part`.
+    fn add_native(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        color_tokens: &[f64],
+        indices: &[u32],
+        triangle_colors: &[f64],
+        flags: u8,
+        comments: Vec<String>,
+    ) {
+        let text = &mut self.text;
+        text.mesh.positions.extend_from_slice(positions);
+        text.mesh.normals.extend_from_slice(normals);
+        text.color_tokens.extend_from_slice(color_tokens);
+        text.mesh.indices.extend_from_slice(indices);
+        text.comments.extend(comments);
+        text.fractional_colors |= flags & OFF_FRACTIONAL_COLORS != 0;
+        // The sequential parser stops collecting face colours at the first
+        // face without them, and then drops them all.
+        text.every_face_colored &= flags & OFF_EVERY_FACE_COLORED != 0;
+        if text.every_face_colored {
+            text.fractional_face_colors |= flags & OFF_FRACTIONAL_FACE_COLORS != 0;
+            text.triangle_colors.extend(
+                triangle_colors
+                    .chunks_exact(3)
+                    .map(|rgb| [rgb[0], rgb[1], rgb[2]]),
+            );
+        } else {
+            text.triangle_colors = Vec::new();
+        }
+    }
+}
+
 /// [`parse_off`] for native callers and tests.
 ///
 /// # Errors
@@ -1857,12 +2384,14 @@ mod tests {
         }
     }
 
-    /// The extension's parallel path: `parts` facet ranges welded apart,
-    /// each pushed in pieces of `piece` bytes, then merged in order.
-    fn parse_stl_split(data: &[u8], parts: usize, piece: usize) -> Option<MeshResult> {
+    type WeldedPart = (Vec<f32>, Vec<f32>, Vec<u8>, Vec<u32>);
+
+    /// `parts` facet ranges welded apart, each pushed in pieces of `piece`
+    /// bytes, and the file's facet count.
+    fn weld_stl_parts(data: &[u8], parts: usize, piece: usize) -> Option<(Vec<WeldedPart>, usize)> {
         let head = &data[..data.len().min(1024)];
         let facets = binary_stl_facets(head, data.len() as f64)? as usize;
-        let welded: Vec<_> = (0..parts)
+        let welded = (0..parts)
             .map(|part| {
                 let (first, end) = (facets * part / parts, facets * (part + 1) / parts);
                 let mut stream = stl_part_stream(head, (end - first) as u32);
@@ -1878,6 +2407,13 @@ mod tests {
                 )
             })
             .collect();
+        Some((welded, facets))
+    }
+
+    /// The page's parallel path: the welded parts merged in order.
+    fn parse_stl_split(data: &[u8], parts: usize, piece: usize) -> Option<MeshResult> {
+        let head = &data[..data.len().min(1024)];
+        let (welded, facets) = weld_stl_parts(data, parts, piece)?;
         // Odd splits merge as parts finish: no vertex count up front.
         let vertices = if parts % 2 == 1 {
             0
@@ -1889,6 +2425,49 @@ mod tests {
             merge
                 .add_part_native(positions, normals, colors, indices)
                 .unwrap();
+        }
+        Some(merge.finish())
+    }
+
+    /// The extension's parallel path: the welded parts' repeats found in
+    /// `buckets` hash ranges, handed `scan` vertices at a time, then the
+    /// parts joined with them.
+    fn parse_stl_by_ranges(
+        data: &[u8],
+        parts: usize,
+        buckets: u32,
+        scan: usize,
+    ) -> Option<MeshResult> {
+        let head = &data[..data.len().min(1024)];
+        let (welded, facets) = weld_stl_parts(data, parts, 4096)?;
+        let vertices: usize = welded.iter().map(|part| part.0.len() / 3).sum();
+        let mut firsts = vec![0u32; vertices];
+        let mut repeats = 0;
+        for bucket in 0..buckets {
+            let mut range = stl_vertex_range(bucket, buckets, vertices as u32);
+            for part in &welded {
+                for chunk in part.0.chunks(scan * 3) {
+                    for pair in range.scan(chunk).chunks_exact(2) {
+                        assert_eq!(firsts[pair[0] as usize], 0, "one range per vertex");
+                        firsts[pair[0] as usize] = pair[1];
+                        repeats += 1;
+                    }
+                }
+            }
+        }
+        let mut merge = stl_firsts_merge(
+            head,
+            facets as u32,
+            vertices as u32,
+            (vertices - repeats) as u32,
+        );
+        let mut flat = 0;
+        for (positions, normals, colors, indices) in &welded {
+            let end = flat + positions.len() / 3;
+            merge
+                .add_part_native(positions, normals, colors, indices, &firsts[flat..end])
+                .unwrap();
+            flat = end;
         }
         Some(merge.finish())
     }
@@ -2032,8 +2611,29 @@ mod tests {
                         &format!("{name}, {parts} parts, pieces of {piece}"),
                     );
                 }
+                for (buckets, scan) in [(1, 1000), (3, 7), (8, 64)] {
+                    let split = parse_stl_by_ranges(data, parts, buckets, scan).unwrap();
+                    assert_same_mesh(
+                        split,
+                        parse_stl(data),
+                        &format!("{name}, {parts} parts, {buckets} hash ranges"),
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_firsts_merge_refuses_firsts_that_point_ahead() {
+        let mut merge = stl_firsts_merge(&[0; 84], 1, 3, 2);
+        let positions = [0.0; 9];
+        let normals = [0.0; 9];
+        assert!(merge
+            .add_part_native(&positions, &normals, &[], &[0, 1, 2], &[0, 3, 0])
+            .is_err());
+        assert!(merge
+            .add_part_native(&positions, &normals, &[], &[0, 1, 2], &[0, 0])
+            .is_err());
     }
 
     #[test]
@@ -2247,6 +2847,26 @@ mod tests {
     }
 
     #[test]
+    fn ascii_stl_accepts_any_whitespace_between_keywords() {
+        let text = b"solid\tpart\n\tfacet\tnormal 0 0 1\n\t\touter   loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n";
+        let mut mesh = parse_stl(text);
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.take_positions()[3..6], [1.0, 0.0, 0.0]);
+        assert!(mesh.metadata_json().contains("\"part\""));
+    }
+
+    #[test]
+    fn ascii_stl_with_a_name_longer_than_the_detection_head() {
+        let text = format!(
+            "solid {}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n",
+            "n".repeat(1100)
+        );
+        let mut mesh = parse_stl(text.as_bytes());
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.take_positions()[6..9], [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
     fn off_skips_comments_anywhere() {
         let text = b"# written by hand\nOFF\n# counts follow\n4 2 0\n0 0 0\n1 0 0 # corner\n\n# the far side\n1 1 0\n0 1 0\n4 0 1 2 3 # quad\n";
         let mut mesh = parse_off_native(text).unwrap();
@@ -2371,6 +2991,137 @@ mod tests {
         }
         assert!(off_stream(b"OFF BINARY\n", 100.0).is_none());
         assert!(off_stream(b"OFF\n", 0.0).unwrap().finish_native().is_err());
+    }
+
+    /// A text OFF through the range API, cut into `parts` ranges at line
+    /// starts, as the extension's worker pool runs it. None when the plan
+    /// leaves the file to the sequential parser.
+    fn off_in_ranges(text: &[u8], parts: usize) -> Option<Result<MeshResult, String>> {
+        let start = off_text_plan(text);
+        if start < 0.0 {
+            return None;
+        }
+        let start = start as usize;
+        let line_start = |at: usize| {
+            if at <= start {
+                return start;
+            }
+            text[at - 1..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(text.len(), |newline| at + newline)
+        };
+        let cuts: Vec<usize> = (0..=parts)
+            .map(|k| line_start(start + (text.len() - start) * k / parts))
+            .collect();
+        let head = &text[..start];
+        let mut merge = off_merge(head, text.len() as f64).ok()?;
+        let mut first_row = 0usize;
+        for pair in cuts.windows(2) {
+            let range = &text[pair[0]..pair[1]];
+            let rows = off_count_rows(range) as usize;
+            let mut part = match off_parse_range_native(head, range, first_row, rows) {
+                Ok(part) => part,
+                Err(message) => return Some(Err(message)),
+            };
+            first_row += rows;
+            let comments = std::mem::take(&mut part.comments);
+            merge.add_native(
+                &part.take_positions(),
+                &part.take_normals(),
+                &part.take_color_tokens(),
+                &part.take_indices(),
+                &part.take_triangle_colors(),
+                part.flags(),
+                comments,
+            );
+        }
+        Some(merge.text.finish())
+    }
+
+    #[test]
+    fn a_text_off_parsed_in_ranges_matches_the_whole_file_parse() {
+        use std::fmt::Write;
+        // Grid with quads, comments and blank lines in the body, CRLF rows,
+        // vertex and face colours, and rows past the declared counts.
+        let mut grid = String::from("# grid\nOFF\n# made for the split test\n");
+        let side = 40usize;
+        let faces = (side - 1) * (side - 1);
+        writeln!(grid, "{} {faces} 0", side * side).unwrap();
+        for y in 0..side {
+            for x in 0..side {
+                writeln!(grid, "{x} {y} {}.25", (x * y) % 7).unwrap();
+                if (x + y) % 17 == 0 {
+                    grid += "\n   # an aside\r\n";
+                }
+            }
+        }
+        for y in 0..side - 1 {
+            for x in 0..side - 1 {
+                let a = y * side + x;
+                if (x + y) % 5 == 0 {
+                    write!(grid, "4 {a} {} {} {}\r\n", a + 1, a + side + 1, a + side).unwrap();
+                } else {
+                    writeln!(grid, "3 {a} {} {} # tri", a + 1, a + side + 1).unwrap();
+                }
+            }
+        }
+        grid += "3 0 1 2\nnot a row\n";
+        let face_coloured = {
+            let mut text = String::from("OFF\n");
+            writeln!(text, "{} {} 0", side, side - 2).unwrap();
+            for v in 0..side {
+                writeln!(text, "{v} {} 0", v % 3).unwrap();
+            }
+            for f in 0..side - 2 {
+                writeln!(text, "3 {f} {} {} {}.5 0 {}", f + 1, f + 2, f % 2, f % 255).unwrap();
+            }
+            text
+        };
+        let vertex_coloured = {
+            let mut text = String::from("COFF 30 10 0 # counts on the keyword line\n");
+            for v in 0..30 {
+                writeln!(text, "{v} 0 {} 0.{v} 0.5 1 1", v % 4).unwrap();
+            }
+            for f in 0..10 {
+                writeln!(text, "3 {f} {} {}", f + 1, f + 2).unwrap();
+            }
+            text
+        };
+        let partly_face_coloured = face_coloured.replacen("3 5 6 7 1.5 0 5", "3 5 6 7", 1);
+        let short = "OFF\n10 4 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+        let bad_index = grid.replacen("3 1 2 42 # tri", "3 1 2 99999", 1);
+        assert_ne!(bad_index, grid);
+        let files: Vec<Vec<u8>> = vec![
+            grid.into_bytes(),
+            face_coloured.into_bytes(),
+            vertex_coloured.into_bytes(),
+            partly_face_coloured.into_bytes(),
+            short.as_bytes().to_vec(),
+            bad_index.into_bytes(),
+            b"OFF\n0 0 0\n".to_vec(),
+            b"# written by hand\r\nCNOFF\r\n# counts follow\r\n4 2 0 # trailing\r\n0 0 0 0 0 1 255 0 0\r\n1 0 0 0 0 1 0 255 0 # corner\r\n\r\n1 1 0 0 0 1 0 0 255\r\n0 1 0\r\n4 0 1 2 3 # quad\r\n3 0 2 3".to_vec(),
+            b"4OFF\n3 1 0\n0 0 0 2\n2 0 0 2\n0 2 0 0\n3 0 1 2\n".to_vec(),
+        ];
+        let outcomes: Vec<bool> = files.iter().map(|f| parse_off_native(f).is_ok()).collect();
+        assert_eq!(
+            outcomes,
+            [true, true, true, true, true, false, true, true, true]
+        );
+        for text in &files {
+            let whole = parse_off_native(text).map(off_summary);
+            for parts in [1, 2, 3, 5, 8, 13] {
+                let split = off_in_ranges(text, parts).expect("a text OFF is planned");
+                match (&whole, split.map(off_summary)) {
+                    (Ok(expected), Ok(actual)) => assert_eq!(&actual, expected, "{parts} parts"),
+                    (Err(_), Err(_)) => {}
+                    (expected, actual) => panic!("{parts} parts: {expected:?} vs {actual:?}"),
+                }
+            }
+        }
+        assert!(off_text_plan(b"OFF BINARY\n").is_sign_negative());
+        assert!(off_text_plan(b"OFF\n3 1").is_sign_negative());
+        assert!(off_text_plan(b"PLY\n3 1 0\n").is_sign_negative());
     }
 
     #[test]

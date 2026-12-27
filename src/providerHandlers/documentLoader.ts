@@ -33,6 +33,7 @@ import { parallelParsePcd } from './parallelPcdParse';
 import { decodeInWorker, decodeLidar } from './parallelLidarParse';
 import {
   readFileFast,
+  ownBuffer,
   readFileShared,
   readFileHead,
   pcdViewpointIsIdentity,
@@ -54,8 +55,8 @@ export interface DocumentLoaderHost {
 }
 
 export interface DocumentFileTypeFlags {
-  /** Set when the page was told to fetch this depth image itself. */
-  depthPrefetchUri?: string;
+  /** The depth image's webview URI, for the page to read it again later. */
+  depthFileUri?: string;
   fileType: { extension?: string; category?: string; isDepthFile?: boolean } | null | undefined;
   isDepthFile: boolean;
   isPfmFile: boolean;
@@ -554,16 +555,21 @@ export async function loadDocumentContent(
         timestamp: loadStartTime,
       });
 
-      if (flags.depthPrefetchUri) {
-        // The page has been fetching the file since it booted; tell it which
-        // one, and send the bytes only if it asks (`depthFetchFailed`).
-        sendToWebview(webviewPanel, {
+      if (flags.depthFileUri) {
+        // The bytes go out at once: the page keeps them until the viewer
+        // listens, so the copy overlaps its boot, and posting runs faster
+        // than the page fetching the file from VS Code (~250 MB/s). The URI
+        // rides along so a later settings change can read the file again
+        // instead of the page holding the bytes (depthBytes.ts).
+        const bytes = await readFileFast(documentUri);
+        const sceneMetadata = (await host.getSceneMetadata(documentUri.fsPath)) || undefined;
+        await sendToWebview(webviewPanel, {
           type: 'depthData',
-          postedAt: Date.now(),
           fileName: path.basename(documentUri.fsPath),
           shortPath: host.getShortPath(documentUri.fsPath),
-          fileUri: flags.depthPrefetchUri,
-          sceneMetadata: (await host.getSceneMetadata(documentUri.fsPath)) || undefined,
+          data: ownBuffer(bytes),
+          fileUri: flags.depthFileUri,
+          sceneMetadata,
         });
       } else {
         await sendDepthImage(host, documentUri, webviewPanel, loadStartTime);

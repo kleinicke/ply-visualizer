@@ -1109,8 +1109,13 @@ pub(crate) fn try_decode_general_strips_tiles(
     // 1-bit bilevel is deliberately excluded: `unpack_bilevel` expands it to
     // 0/255 grayscale, which is what every other path and the CCITT decoder
     // produce. Unpacking it here as raw 0/1 made a bilevel image decode
-    // differently depending on its compression.
-    let odd_depth = !matches!(bits_per_sample, 8 | 16 | 32 | 64) && bits_per_sample > 1;
+    // differently depending on its compression. Multi-sample 1-bit pages
+    // (1-bit RGB) are not bilevel: the tiff crate refuses them, and the
+    // geotiff.js fallback misreads contiguous ones, so they are unpacked here
+    // as 0/1 samples.
+    let multi_sample_bits = bits_per_sample == 1 && channels > 1;
+    let odd_depth =
+        !matches!(bits_per_sample, 8 | 16 | 32 | 64) && (bits_per_sample > 1 || multi_sample_bits);
     // 9..=15-bit STRIPS already have a dedicated, well-tested path
     // (`try_decode_subbit_strips`); leave those alone. Tiled layouts of the
     // same depths have no other handler, so they are claimed here.
@@ -1132,7 +1137,7 @@ pub(crate) fn try_decode_general_strips_tiles(
         || (is_tiled && matches!(compression, 5 | 50000))
         || block_only_codec
         || (odd_depth && !subbit_strip_path_handles);
-    if !claim || bits_per_sample <= 1 {
+    if !claim || bits_per_sample == 0 || (bits_per_sample == 1 && !multi_sample_bits) {
         return Ok(None);
     }
     // A palette image's samples are indices into ColorMap, not intensities.

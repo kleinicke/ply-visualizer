@@ -364,6 +364,7 @@ export interface ExrZipPlanInfo {
   displayedChannels: string[];
   counts: Uint32Array;
   yCoordinates: Int32Array;
+  /** The compressed blocks back to back, in file order. */
   compressed: Uint8Array;
 }
 
@@ -378,6 +379,14 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
     return null;
   }
   try {
+    const counts = new Uint32Array(plan.counts);
+    const yCoordinates = new Int32Array(plan.y_coordinates);
+    const taken: Uint8Array = plan.take_compressed();
+    const compressed =
+      taken.length || !counts.length ? taken : joinExrBlocksInFile(bytes, counts, yCoordinates);
+    if (!compressed) {
+      return null;
+    }
     return {
       width: plan.width,
       height: plan.height,
@@ -385,13 +394,51 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
       kinds: new Uint32Array(plan.channel_kinds),
       selection: new Int32Array(plan.selection),
       displayedChannels: Array.from(plan.displayed_names as string[]),
-      counts: new Uint32Array(plan.counts),
-      yCoordinates: new Int32Array(plan.y_coordinates),
-      compressed: plan.take_compressed(),
+      counts,
+      yCoordinates,
+      compressed,
     };
   } finally {
     plan.free?.();
   }
+}
+
+/**
+ * The blocks of a plain single-part ZIP16 EXR, joined. For that layout the
+ * planner leaves its joined copy empty and records only where each block lies
+ * (`block_offsets_in_file`, which this adapter does not expose): after the
+ * offset table, every block follows its 4-byte y and 4-byte size, one after
+ * another to the end of the file. Null if the file is not laid out so.
+ */
+function joinExrBlocksInFile(
+  bytes: Uint8Array,
+  counts: Uint32Array,
+  yCoordinates: Int32Array
+): Uint8Array | null {
+  let stored = 0;
+  for (const count of counts) {
+    stored += count + 8;
+  }
+  let position = bytes.length - stored;
+  if (position < counts.length * 8) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const joined = new Uint8Array(stored - counts.length * 8);
+  let written = 0;
+  for (let block = 0; block < counts.length; block++) {
+    const count = counts[block];
+    if (
+      view.getInt32(position, true) !== yCoordinates[block] ||
+      view.getUint32(position + 4, true) !== count
+    ) {
+      return null;
+    }
+    joined.set(bytes.subarray(position + 8, position + 8 + count), written);
+    written += count;
+    position += 8 + count;
+  }
+  return joined;
 }
 
 /** A run of ZIP16 blocks, as the interleaved channels `decode_exr_fast` gives. */
@@ -491,17 +538,69 @@ export function projectDepthBandWasmSync(
  * later projection of the same rows sends only the parameters. Null when the
  * module is not ready or predates sessions.
  */
+export interface DepthBandSessionHandle {
+  free(): void;
+  project(...args: unknown[]): unknown;
+  project_rows?(...args: unknown[]): unknown;
+  normalize?(...args: unknown[]): void;
+  depth_range?(): Float64Array | number[];
+}
+
 export function createDepthBandSession(
   data: Float32Array,
   width: number,
   height: number,
   rowOffset: number
-): { project(...args: unknown[]): unknown; free(): void } | null {
+): DepthBandSessionHandle | null {
   const wasmApi = getWasmBindgen();
   if (!ready || typeof wasmApi?.DepthBandSession !== 'function') {
     return null;
   }
   return new wasmApi.DepthBandSession(data, width, height, rowOffset);
+}
+
+/**
+ * Apply `normalizeDepthWasmSync`'s conversions to a session's rows in place
+ * (`DepthBandSession.normalize`): the same values that rows of the normalised
+ * whole image have, worked out by the band's own worker. False when the module
+ * predates it.
+ */
+export function normalizeDepthBandSessionSync(
+  session: DepthBandSessionHandle,
+  params: NormalizeDepthWasmParams
+): boolean {
+  if (typeof session.normalize !== 'function') {
+    return false;
+  }
+  session.normalize(
+    params.kind,
+    params.unit || 'meter',
+    params.scale ?? 1,
+    params.depthScale ?? 1,
+    params.depthBias ?? 0,
+    params.fx ?? 0,
+    params.baseline ?? 0,
+    params.disparityOffset ?? 0,
+    params.depthClamp?.min !== undefined,
+    params.depthClamp?.min ?? 0,
+    params.depthClamp?.max !== undefined,
+    params.depthClamp?.max ?? 0
+  );
+  return true;
+}
+
+/**
+ * A session's finite positive depth range and how many pixels are in it, or
+ * null when the module predates it.
+ */
+export function depthBandSessionRangeSync(
+  session: DepthBandSessionHandle
+): { depthMin: number; depthMax: number; valid: number } | null {
+  if (typeof session.depth_range !== 'function') {
+    return null;
+  }
+  const [depthMin, depthMax, valid] = session.depth_range();
+  return { depthMin, depthMax, valid };
 }
 
 export function projectDepthBandSessionSync(
@@ -551,7 +650,9 @@ export function projectDepthBandSessionInRunsSync(
   height: number,
   depthMin: number,
   depthMax: number,
-  params: DepthProjectWasmParams
+  params: DepthProjectWasmParams,
+  /** Keep each point's source pixel; only a colour pass reads them. */
+  withPixelCoords = true
 ): DepthProjectWasmResult | null {
   const wasmApi = getWasmBindgen();
   if (
@@ -584,7 +685,8 @@ export function projectDepthBandSessionInRunsSync(
         params.fy,
         params.cx,
         params.cy,
-        coefficients
+        coefficients,
+        withPixelCoords
       );
       const points: number = result.point_count;
       if (points > 0) {

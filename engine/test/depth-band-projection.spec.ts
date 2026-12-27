@@ -180,6 +180,13 @@ test('re-projecting kept rows with new parameters matches a whole-image projecti
       };
       const whole = depthApi.projectDepthWasmSync(data, width, height, params);
       const banded = await projectDepthInBands(data, width, height, params);
+      // The camera fit's sample (robustBounds.ts): every stride-th point of
+      // the whole cloud, gathered by the bands in their own shares.
+      const stride = Math.max(1, Math.floor(whole.pointCount / 50_000));
+      const sample: number[] = [];
+      for (let index = 0; index < whole.pointCount; index += stride) {
+        sample.push(...whole.vertices.subarray(index * 3, index * 3 + 3));
+      }
       results.push({
         fx,
         banded: !!banded,
@@ -187,6 +194,9 @@ test('re-projecting kept rows with new parameters matches a whole-image projecti
           !!banded &&
           banded.pointCount === whole.pointCount &&
           digest(banded.vertices, banded.colors) === digest(whole.vertices, whole.colors),
+        sample:
+          !!banded?.robustSample &&
+          digest(banded.robustSample) === digest(new Float32Array(sample)),
       });
     }
     return { skipped: false, results };
@@ -194,8 +204,8 @@ test('re-projecting kept rows with new parameters matches a whole-image projecti
 
   test.skip(outcome.skipped, 'camera-model kernel unavailable in this browser');
   expect(outcome.results).toEqual([
-    { fx: 900, banded: true, same: true },
-    { fx: 1400, banded: true, same: true },
-    { fx: 900, banded: true, same: true },
+    { fx: 900, banded: true, same: true, sample: true },
+    { fx: 1400, banded: true, same: true, sample: true },
+    { fx: 900, banded: true, same: true, sample: true },
   ]);
 });

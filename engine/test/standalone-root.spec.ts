@@ -170,3 +170,36 @@ test('keeps the original point cloud as a basic example with automatic EDL', asy
   });
   await expect.poll(() => page.evaluate(() => (window as any).visualizer.edlMode)).toBe('auto');
 });
+
+test('the idle decoder prefetch respects Data Saver and the decoder still loads on demand', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'connection', {
+      value: { saveData: true, effectiveType: '4g' },
+      configurable: true,
+    });
+  });
+  const wasm: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('.wasm')) {
+      wasm.push(request.url());
+    }
+  });
+  await page.goto('/');
+  await expect(page.locator('#welcome-message')).toBeVisible();
+  // The prefetch would start within requestIdleCallback's 3 s timeout.
+  await page.waitForTimeout(4000);
+  expect(wasm).toEqual([]);
+  await page.getByRole('button', { name: 'Basic example' }).click();
+  await expect(page.locator('#welcome-message')).toHaveClass(/hidden/, { timeout: 30_000 });
+  await expect(page.locator('.file-item')).toHaveCount(1);
+});
+
+test('without Data Saver the website prefetches the decoder once idle', async ({ page }) => {
+  const wasm = page.waitForRequest(request => request.url().endsWith('.wasm'), {
+    timeout: 10_000,
+  });
+  await page.goto('/');
+  await wasm;
+});

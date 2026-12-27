@@ -51,13 +51,16 @@ test.describe('Registration in the extension webview bundle', () => {
     // content-hashed wasm included. That one used to 404 harmlessly because a
     // JavaScript parser stood behind it; now that parsing is Rust, a missed
     // wasm means the page loads no files at all.
+    // The decoder binaries both extension bundles share are emitted once, in
+    // out/wasm/, and the webview names them `../wasm/...`: from the page's
+    // /bundle.js that is /wasm/....
     const bundleDirectory = path.dirname(extensionBundle);
     await page.route('**/*.{js,wasm}', async route => {
-      const requested = path.basename(new URL(route.request().url()).pathname);
-      const candidate = path.join(
-        bundleDirectory,
-        requested === 'bundle.js' ? 'main.js' : requested
-      );
+      const pathname = new URL(route.request().url()).pathname;
+      const requested = path.basename(pathname);
+      const candidate = pathname.startsWith('/wasm/')
+        ? path.join(bundleDirectory, '..', pathname)
+        : path.join(bundleDirectory, requested === 'bundle.js' ? 'main.js' : requested);
       if (!fs.existsSync(candidate)) {
         await route.continue();
         return;

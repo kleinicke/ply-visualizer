@@ -5,6 +5,7 @@
 
 import type { DepthConversionResult } from './interfaces';
 import { PerfTimer } from './utils/perfLog';
+import { describePngScale } from './depth/pngScale';
 import { exportWithStatus } from './hosts/exportFile';
 import { formats } from './formats/formatRegistry';
 import { registerBuiltinFormats, createStonexParser } from './formats/builtinFormats';
@@ -555,7 +556,7 @@ export async function collectCameraParamsForBrowserPrompt(
         `• Depth type: ${base.depthType}\n` +
         `• Convention: ${base.convention || 'opengl'}\n` +
         `${base.baseline ? '• Baseline: ' + base.baseline + ' mm\n' : ''}` +
-        `${base.pngScaleFactor ? '• PNG scale: ' + base.pngScaleFactor + '\n' : ''}\n` +
+        `${base.pngScaleFactor ? '• PNG stored steps per metre: ' + base.pngScaleFactor + ' (' + describePngScale(base.pngScaleFactor, base.depthType === 'disparity') + ')\n' : ''}\n` +
         `Click OK to use defaults, or Cancel to customize.`
     );
 
@@ -625,11 +626,11 @@ export async function collectCameraParamsForBrowserPrompt(
 
     let pngScaleFactor: number | undefined = base.pngScaleFactor;
     const wantsPngScale = window.confirm(
-      'For 16-bit PNG depth, apply scale factor? OK=yes / Cancel=no'
+      'For PNG depth, set how many stored steps make a metre? OK=yes / Cancel=no'
     );
     if (wantsPngScale) {
       const scaleStr = window.prompt(
-        'PNG scale factor (e.g., 1000 for mm -> m):',
+        'PNG stored steps per metre (1000 = millimetres, 1 = metres, 256 = disparity / 256):',
         String(base.pngScaleFactor ?? 1000)
       );
       if (scaleStr === null) {
@@ -637,7 +638,7 @@ export async function collectCameraParamsForBrowserPrompt(
       }
       pngScaleFactor = parseFloat(scaleStr);
       if (!isFinite(pngScaleFactor) || pngScaleFactor <= 0) {
-        throw new Error('PNG scale factor must be a positive number');
+        throw new Error('PNG stored steps per metre must be a positive number');
       }
     }
 
@@ -738,7 +739,7 @@ export async function convertDepthToUnified(
       `fx: ${cameraParams.fx}px${cameraParams.fy ? ', fy: ' + cameraParams.fy + 'px' : ''}`,
       ...(cameraParams.baseline ? [`Baseline: ${cameraParams.baseline}mm`] : []),
       ...(cameraParams.pngScaleFactor
-        ? [`Scale factor: scale=${cameraParams.pngScaleFactor}`]
+        ? [`PNG stored steps per metre: scale=${cameraParams.pngScaleFactor}`]
         : []),
     ],
     vertexCount: result.pointCount,

@@ -49,6 +49,10 @@ Local patches to preserve when updating:
   refuse a block from another part or shorter than its header describes, where
   the `exr` crate's line slicing panics. Upstream checks the same inside its own
   one-part reader.
+- 1-bit RGB backported from upstream `7f3fa73` (December 2026): multi-sample
+  1-bit pages, which the `tiff` crate refuses, decode as 0/1 samples through
+  `try_decode_general_strips_tiles`; single-sample bilevel keeps its 0/255
+  expansion.
 - `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
   this build never enables JPEG XL.
 

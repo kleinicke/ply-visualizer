@@ -155,3 +155,64 @@ suite('Format matrix in the VS Code extension', function () {
     });
   }
 });
+
+/**
+ * Editors opened in quick succession: only the visible one starts its viewer
+ * at once (engine/src/hosts/viewerInbox.ts `whenShown`); the others must load
+ * exactly the same data once shown - or once an agent asks about them while
+ * they are still hidden.
+ */
+suite('Several editors opened at once', function () {
+  this.timeout(300_000);
+
+  suiteTeardown(async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  });
+
+  const files = [
+    'testfiles/open3d/sample_pointcloud.ply',
+    'testfiles/open3d/sample_mesh.stl',
+    'engine/test/fixtures/lidar/multi-scan.e57',
+    'testfiles/open3d/sample_pointcloud.xyz',
+  ];
+
+  async function vertexCounts(uri: vscode.Uri, expected: number): Promise<number[]> {
+    let objects: { vertices: number }[] = [];
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      const scene = (await call('list_3d_scenes')).data.scenes.find(
+        (candidate: { source: string }) => candidate.source === uri.toString()
+      );
+      if (scene) {
+        objects = (await call('inspect_3d_scene', { scene_id: scene.scene_id })).data.objects;
+        if (objects.length === expected) {
+          break;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return objects.map(object => object.vertices);
+  }
+
+  test('hidden editors load the same data when shown or inspected', async () => {
+    const uris = files.map(file => vscode.Uri.file(path.join(repo, file)));
+    for (const uri of uris) {
+      await vscode.commands.executeCommand('vscode.openWith', uri, 'plyViewer.plyEditor', {
+        preview: false,
+      });
+    }
+    // The first editor is hidden behind the others: an agent request starts it.
+    const first = goldens[files[0]].data.map(entry => entry.vertices);
+    assert.deepStrictEqual(await vertexCounts(uris[0], first.length), first, files[0]);
+    // The rest are shown one by one, the last (visible) one first.
+    for (let index = files.length - 1; index > 0; index--) {
+      await vscode.commands.executeCommand('vscode.openWith', uris[index], 'plyViewer.plyEditor');
+      const expected = goldens[files[index]].data.map(entry => entry.vertices);
+      assert.deepStrictEqual(
+        await vertexCounts(uris[index], expected.length),
+        expected,
+        `${files[index]} after being shown`
+      );
+    }
+  });
+});

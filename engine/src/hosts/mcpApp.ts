@@ -10,6 +10,17 @@ declare global {
     __PLY_ASSETS__: Record<string, string>;
   }
 }
+declare let __webpack_base_uri__: string;
+// webpack turns `new URL(asset, import.meta.url)` into `new URL(path, baseURI)`.
+// A widget written into a srcdoc frame has an `about:` base URI, against which
+// the `/__ply_assets__/` path cannot be resolved and the constructor throws
+// before the fetch shim below could serve the inlined asset (glTF's Draco
+// decoder). Resolve against a host that is never contacted instead.
+try {
+  new URL('/', document.baseURI);
+} catch {
+  __webpack_base_uri__ = 'https://ply-assets.invalid/';
+}
 function assetBytes(address: string) {
   const name = address.split('/__ply_assets__/')[1];
   const encoded = name && window.__PLY_ASSETS__[name];

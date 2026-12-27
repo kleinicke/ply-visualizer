@@ -1,9 +1,11 @@
 import './utils/absoluteDecoderUrls';
+import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
 import { ViewerLifetime } from './utils/viewerLifetime';
 import { listenForViewerMessages } from './hosts/viewerRouter';
+import { whenShown } from './hosts/viewerInbox';
 import { readViewerMessage, type EntryRequest, type MessageOf } from './hosts/viewerProtocol';
 import {
   addPointStreamPart,
@@ -69,6 +71,8 @@ import {
 // Depth processing modules
 import { ColorImageLoader } from './colorImageLoader';
 import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
+import { presentedFrame } from './utils/presentedFrame';
+import { PositionPreupload } from './visualization/positionPreupload';
 import { createRotationMatrix, parseMatrixInput } from './utils/matrix';
 import { messageBytes } from './utils/messageBytes';
 import * as sequencePlayback from './sequencePlayback';
@@ -153,7 +157,7 @@ import { mountPerformanceStats } from './performanceStatsMount';
 import { mountSequenceControls } from './sequenceControlsMount';
 import { mountFileList } from './fileListMount';
 import { mountGlobalAlignMenu } from './globalAlignMenuMount';
-import { runBenchmarkScenario } from './benchmarkScenario';
+import { runBenchmarkScenario, type BenchmarkStep } from './benchmarkScenario';
 import { mountStats } from './statsMount';
 import { mountControlsTab } from './controlsTabMount';
 import { mountSceneGuides } from './sceneGuidesMount';
@@ -245,6 +249,7 @@ import {
 import { parseLidarFile, setParallelLidarDecoder } from './parsers/lidarParser';
 import { parseNrrdWasm, setVolumeDecoder } from './visualization/volumeWasm';
 import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
+import { prefersReducedData } from './utils/reducedData';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
@@ -277,7 +282,7 @@ setStonexWorkers({
 // starts its own early compile for a binary PLY (`webviewHtml.ts`).
 if (isJetBrainsHost || isWebExtension) {
   startPointcloudWasmEarly();
-} else if (!isVSCode && typeof window !== 'undefined') {
+} else if (!isVSCode && typeof window !== 'undefined' && !prefersReducedData()) {
   if (typeof requestIdleCallback === 'function') {
     requestIdleCallback(startPointcloudWasmEarly, { timeout: 3000 });
   } else {
@@ -286,18 +291,19 @@ if (isJetBrainsHost || isWebExtension) {
 }
 
 // As early as the bundle allows: a binary PLY the extension named in the page
-// starts streaming into the parser while the viewer below initialises.
-binaryDataHandlers.startPlyPrefetch(
-  (window as any).__PLY_PREFETCH__,
-  (window as any).__PLY_PREFETCH_SIZE__,
-  (window as any).__PLY_PREFETCH_HEADER__
+// starts streaming into the parser while the viewer below initialises. In an
+// editor that was hidden when its page was assigned it waits until shown (see
+// whenShown); one visible then starts at once, as the page's messages - and so
+// its visibility - arrive only after the load event.
+void ((window as any).__PLY_PREFETCH_NOW__ ? Promise.resolve() : whenShown()).then(() =>
+  binaryDataHandlers.startPlyPrefetch(
+    (window as any).__PLY_PREFETCH__,
+    (window as any).__PLY_PREFETCH_SIZE__,
+    (window as any).__PLY_PREFETCH_HEADER__
+  )
 );
 // The JetBrains host's file: a binary PLY decodes while it downloads.
 claimJetBrainsSource();
-depthConversionPipeline.startDepthPrefetch(
-  (window as any).__DEPTH_PREFETCH__,
-  (window as any).__DEPTH_PREFETCH_SIZE__
-);
 
 /**
  * Modern point cloud visualizer with unified file management and Depth image processing
@@ -498,6 +504,7 @@ export class PointCloudVisualizer {
   // Depth converter instance
   private depthConverter: DepthConverter = new DepthConverter();
   private depthWorkerClient: DepthWorkerClient = new DepthWorkerClient(this.depthConverter);
+  private positionPreupload: PositionPreupload | null = null;
 
   get poseGroups(): readonly THREE.Group[] {
     return this.fileEntries.ofKind('pose').map(entry => entry.pose!.object);
@@ -910,6 +917,7 @@ export class PointCloudVisualizer {
     // Not `canvas`: a failed WebGPU start swaps in a fresh element, because a
     // canvas keeps the first graphics context it was given.
     this.setupContextLossHandling(this.renderer.domElement);
+    this.setupPositionPreupload();
 
     // Initial check for formatted welcome message
     this.updateWelcomeMessageVisibility();
@@ -2127,6 +2135,28 @@ export class PointCloudVisualizer {
     return colorModeUtils.shouldUseVertexColors(data, colorMode);
   }
 
+  /**
+   * Upload large depth conversions' positions while they project, instead of
+   * in the frame that first shows them (visualization/positionPreupload.ts).
+   */
+  private setupPositionPreupload(): void {
+    if (this.rendererBackend !== 'webgl' || !this.webglRenderer) {
+      return;
+    }
+    const preupload = new PositionPreupload(this.webglRenderer, () => !this.contextLost);
+    this.positionPreupload = preupload;
+    this.depthWorkerClient.positionSink = preupload;
+    this.lifetime.add(() => {
+      this.depthWorkerClient.positionSink = null;
+      this.positionPreupload = null;
+      preupload.dispose();
+    });
+  }
+
+  takePreuploadedPositions(positions: Float32Array): THREE.BufferAttribute | null {
+    return this.positionPreupload?.take(positions) ?? null;
+  }
+
   createGeometryFromSpatialData(data: SpatialData, colorMode?: string): THREE.BufferGeometry {
     const { geometry, geometryMs } = meshBuilder.createGeometryFromSpatialData(
       this,
@@ -2354,7 +2384,7 @@ export class PointCloudVisualizer {
     if (!box.isEmpty()) {
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z);
+      const maxDim = fitExtent(size, center);
       this.screenAnchor?.refreshAutomatic();
       const safeFraction = this.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
       const vFov = this.camera.fov * (Math.PI / 180);
@@ -3174,7 +3204,7 @@ export class PointCloudVisualizer {
 
     const size = fitBox.getSize(new THREE.Vector3());
     const center = fitBox.getCenter(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z, 1e-6);
+    const maxDim = fitExtent(size, center);
 
     // Fit against the unobstructed region selected by ScreenAnchorController,
     // not the full canvas hidden partly beneath the top-right menu.
@@ -3995,6 +4025,14 @@ export class PointCloudVisualizer {
     await depthConversionPipeline.processDepthWithParams(this, requestId, cameraParams);
   }
 
+  presentedFrame(): Promise<void> {
+    return presentedFrame(
+      this.rendererBackend === 'webgl' && !this.contextLost
+        ? this.webglRenderer?.getContext()
+        : null
+    );
+  }
+
   prepareDepthConversion(fileName: string): void {
     this.depthWorkerClient.prepare(fileName);
   }
@@ -4786,11 +4824,19 @@ export class PointCloudVisualizer {
 // Lets a browser test drive the background-work row without needing the
 // extension host to stream real images.
 (window as any).__plyFilesState = filesState;
+// The benchmark steps (`orbit`, `pick`, ...) for hosts without the VS Code
+// message channel: a browser harness on the website or the JetBrains host
+// times the same code the extension's `benchmarkScenario` message runs.
+(window as any).__plyBenchmarkScenario = (step: BenchmarkStep) =>
+  visualizer ? runBenchmarkScenario(visualizer, step) : Promise.resolve();
 
 // Initialize when DOM is ready
 let visualizer: PointCloudVisualizer | null = null;
 
 async function initializeVisualizer() {
+  // A hidden editor's page waits here, before any renderer, worker or decode
+  // exists, until the user shows it (hosts/viewerInbox.ts).
+  await whenShown();
   // Initialize themes first - only for browser version
   // VSCode handles theming natively via CSS variables
   if (!isVSCode) {

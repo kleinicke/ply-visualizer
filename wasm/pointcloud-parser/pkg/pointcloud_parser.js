@@ -230,6 +230,22 @@ class LasRangeResult {
         return ret >>> 0;
     }
     /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     * @returns {string}
+     */
+    get extra_field_names_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.lasrangeresult_extra_field_names_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @returns {number}
      */
     get max_color() {
@@ -264,6 +280,17 @@ class LasRangeResult {
         const ret = wasm.lasrangeresult_take_colors_low(this.__wbg_ptr);
         var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    take_extra_field(index) {
+        const ret = wasm.lasrangeresult_take_extra_field(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
     /**
@@ -445,6 +472,22 @@ class LidarScanResult {
         return v1;
     }
     /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     * @returns {string}
+     */
+    get extra_field_names_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.lidarscanresult_extra_field_names_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @returns {boolean}
      */
     get has_colors() {
@@ -520,6 +563,17 @@ class LidarScanResult {
      */
     take_column_index() {
         const ret = wasm.lidarscanresult_take_column_index(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    take_extra_field(index) {
+        const ret = wasm.lidarscanresult_take_extra_field(this.__wbg_ptr, index);
         var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
@@ -1199,6 +1253,183 @@ if (Symbol.dispose) ObjStream.prototype[Symbol.dispose] = ObjStream.prototype.fr
 exports.ObjStream = ObjStream;
 
 /**
+ * The ranges of a text OFF joined, in file order, into the [`parse_off`]
+ * mesh. Made by [`off_merge`].
+ */
+class OffMerge {
+    static __wrap(ptr) {
+        const obj = Object.create(OffMerge.prototype);
+        obj.__wbg_ptr = ptr;
+        OffMergeFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OffMergeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_offmerge_free(ptr, 0);
+    }
+    /**
+     * The next range's buffers, as [`OffPart`] gave them.
+     *
+     * # Errors
+     * When `comments_json` is not a JSON list of strings.
+     * @param {Float32Array | number[]} positions
+     * @param {Float32Array | number[]} normals
+     * @param {Float64Array | number[]} color_tokens
+     * @param {Uint32Array | number[]} indices
+     * @param {Float64Array | number[]} triangle_colors
+     * @param {number} flags
+     * @param {string} comments_json
+     */
+    add_part(positions, normals, color_tokens, indices, triangle_colors, flags, comments_json) {
+        const val7 = +flags;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArrayF64ToWasm0(color_tokens, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArrayF64ToWasm0(triangle_colors, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+            ptr5 = passStringToWasm0(comments_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len5 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 8, 8); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.offmerge_add_part(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val7, ptr5, len5);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * The joined mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     * @returns {MeshResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.offmerge_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return MeshResult.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) OffMerge.prototype[Symbol.dispose] = OffMerge.prototype.free;
+exports.OffMerge = OffMerge;
+
+/**
+ * One range of a text OFF ([`off_parse_range`]), for [`OffMerge`]. Vertex
+ * and face colours are kept as written, since their scale is decided over
+ * the whole file.
+ */
+class OffPart {
+    static __wrap(ptr) {
+        const obj = Object.create(OffPart.prototype);
+        obj.__wbg_ptr = ptr;
+        OffPartFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        OffPartFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_offpart_free(ptr, 0);
+    }
+    /**
+     * Comments the range read (only rows near the header keep them), as JSON.
+     * @returns {string}
+     */
+    get comments_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.offpart_comments_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get flags() {
+        const ret = wasm.offpart_flags(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    take_color_tokens() {
+        const ret = wasm.offpart_take_color_tokens(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    take_indices() {
+        const ret = wasm.offpart_take_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_normals() {
+        const ret = wasm.offpart_take_normals(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_positions() {
+        const ret = wasm.offpart_take_positions(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    take_triangle_colors() {
+        const ret = wasm.offpart_take_triangle_colors(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+}
+if (Symbol.dispose) OffPart.prototype[Symbol.dispose] = OffPart.prototype.free;
+exports.OffPart = OffPart;
+
+/**
  * A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
  * of the whole file in WebAssembly memory. Made by [`off_stream`].
  */
@@ -1845,6 +2076,77 @@ if (Symbol.dispose) RegistrationResult.prototype[Symbol.dispose] = RegistrationR
 exports.RegistrationResult = RegistrationResult;
 
 /**
+ * [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
+ * found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
+ * new or the flat number plus one of the vertex it repeats. No key is hashed;
+ * the mesh is the same, buffer for buffer.
+ */
+class StlFirstsMerge {
+    static __wrap(ptr) {
+        const obj = Object.create(StlFirstsMerge.prototype);
+        obj.__wbg_ptr = ptr;
+        StlFirstsMergeFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        StlFirstsMergeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_stlfirstsmerge_free(ptr, 0);
+    }
+    /**
+     * The next part's welded buffers and its stretch of `firsts`; `colors`
+     * is empty for a part without a coloured facet.
+     * @param {Float32Array | number[]} positions
+     * @param {Float32Array | number[]} normals
+     * @param {Uint8Array | number[]} colors
+     * @param {Uint32Array | number[]} indices
+     * @param {Uint32Array | number[]} firsts
+     */
+    add_part(positions, normals, colors, indices, firsts) {
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArray32ToWasm0(firsts, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.stlfirstsmerge_add_part(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * The welded mesh of the whole file.
+     * @returns {MeshResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.stlfirstsmerge_finish(ptr);
+        return MeshResult.__wrap(ret);
+    }
+}
+if (Symbol.dispose) StlFirstsMerge.prototype[Symbol.dispose] = StlFirstsMerge.prototype.free;
+exports.StlFirstsMerge = StlFirstsMerge;
+
+/**
  * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
  * order, into exactly the mesh [`parse_stl`] makes of the whole file.
  *
@@ -1966,6 +2268,56 @@ class StlStream {
 }
 if (Symbol.dispose) StlStream.prototype[Symbol.dispose] = StlStream.prototype.free;
 exports.StlStream = StlStream;
+
+/**
+ * One hash range of the vertices of a binary STL's welded parts, deduplicated
+ * across the parts: [`StlMerge`]'s re-weld, split by key so that several
+ * threads share it. A part's vertices are already unique within the part, so
+ * a vertex repeats one in an earlier part or none.
+ *
+ * Every range scans the parts' vertices in file order - part by part, each
+ * part in its own order - and keeps only the keys in its range. The flat
+ * numbering of that order is what [`StlFirstsMerge`] reads: a vertex that
+ * repeats an earlier one is answered with the earlier one's flat number, so
+ * its first occurrence, which is the vertex the sequential merge would give
+ * it, is known without a shared table.
+ */
+class StlVertexRange {
+    static __wrap(ptr) {
+        const obj = Object.create(StlVertexRange.prototype);
+        obj.__wbg_ptr = ptr;
+        StlVertexRangeFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        StlVertexRangeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_stlvertexrange_free(ptr, 0);
+    }
+    /**
+     * The next vertices in file order, as xyz triples (any number of whole
+     * vertices at a time). Returns a pair for each of them in this range
+     * that repeats an earlier vertex: its flat number, and the earlier
+     * vertex's flat number plus one.
+     * @param {Float32Array | number[]} positions
+     * @returns {Uint32Array}
+     */
+    scan(positions) {
+        const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.stlvertexrange_scan(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v2;
+    }
+}
+if (Symbol.dispose) StlVertexRange.prototype[Symbol.dispose] = StlVertexRange.prototype.free;
+exports.StlVertexRange = StlVertexRange;
 
 class StonexColourResult {
     static __wrap(ptr) {
@@ -3615,6 +3967,76 @@ function npy_read(data, name) {
 exports.npy_read = npy_read;
 
 /**
+ * The rows (lines with data, not only whitespace or a comment) in `range`,
+ * which starts at a line start and ends at one or at the end of the file.
+ * @param {Uint8Array | number[]} range
+ * @returns {number}
+ */
+function off_count_rows(range) {
+    const ptr0 = passArray8ToWasm0(range, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_count_rows(ptr0, len0);
+    return ret >>> 0;
+}
+exports.off_count_rows = off_count_rows;
+
+/**
+ * A join for the text OFF of `total_len` bytes whose header is `head`.
+ *
+ * # Errors
+ * When `head` is not a complete OFF header.
+ * @param {Uint8Array | number[]} head
+ * @param {number} total_len
+ * @returns {OffMerge}
+ */
+function off_merge(head, total_len) {
+    const val2 = +total_len;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_merge(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return OffMerge.__wrap(ret[0]);
+}
+exports.off_merge = off_merge;
+
+/**
+ * Rows `[first_row, first_row + rows)` of a text OFF's body, parsed on
+ * their own: `head` is the file before its first row and `range` holds
+ * exactly those rows (blank and comment lines included).
+ *
+ * # Errors
+ * When a row is malformed, as [`parse_off`] would at that line.
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} range
+ * @param {number} first_row
+ * @param {number} rows
+ * @returns {OffPart}
+ */
+function off_parse_range(head, range, first_row, rows) {
+    const val3 = +first_row;
+    const val4 = +rows;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(range, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.off_parse_range(ptr0, len0, ptr1, len1, val3, val4);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return OffPart.__wrap(ret[0]);
+}
+exports.off_parse_range = off_parse_range;
+
+/**
  * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
  * or None for Geomview's binary form, which [`parse_off`] reads whole.
  * @param {Uint8Array | number[]} head
@@ -3629,6 +4051,22 @@ function off_stream(head, total_len) {
     return ret === 0 ? undefined : OffStream.__wrap(ret);
 }
 exports.off_stream = off_stream;
+
+/**
+ * Where the rows of a text OFF start: the byte after the line that completes
+ * its header (keyword and counts), when `head` - the file's first bytes -
+ * holds that line. -1 for a binary OFF, a malformed header or a header that
+ * does not end inside `head`.
+ * @param {Uint8Array | number[]} head
+ * @returns {number}
+ */
+function off_text_plan(head) {
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.off_text_plan(ptr0, len0);
+    return ret;
+}
+exports.off_text_plan = off_text_plan;
 
 /**
  * Parse an ASCII PLY: read the header to learn the vertex count + property
@@ -4598,6 +5036,27 @@ exports.select_point_indices = select_point_indices;
 
 /**
  * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+ * holds; its parts have `vertices` vertices between them, `unique` of them
+ * new.
+ * @param {Uint8Array | number[]} head
+ * @param {number} facets
+ * @param {number} vertices
+ * @param {number} unique
+ * @returns {StlFirstsMerge}
+ */
+function stl_firsts_merge(head, facets, vertices, unique) {
+    const val2 = +facets;
+    const val3 = +vertices;
+    const val4 = +unique;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.stl_firsts_merge(ptr0, len0, val2, val3, val4);
+    return StlFirstsMerge.__wrap(ret);
+}
+exports.stl_firsts_merge = stl_firsts_merge;
+
+/**
+ * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
  * holds. `vertices` sizes the buffers: the parts' vertex count between them
  * when all are welded, or 0 to merge parts as they finish, sizing for the
  * whole file from the vertices per facet so far.
@@ -4652,6 +5111,20 @@ function stl_stream(head, total_len) {
     return ret === 0 ? undefined : StlStream.__wrap(ret);
 }
 exports.stl_stream = stl_stream;
+
+/**
+ * Range `bucket` of `buckets` of the vertices of a binary STL's parts, of
+ * which there are `vertices` between them (to size the range's table).
+ * @param {number} bucket
+ * @param {number} buckets
+ * @param {number} vertices
+ * @returns {StlVertexRange}
+ */
+function stl_vertex_range(bucket, buckets, vertices) {
+    const ret = wasm.stl_vertex_range(bucket, buckets, vertices);
+    return StlVertexRange.__wrap(ret);
+}
+exports.stl_vertex_range = stl_vertex_range;
 
 /**
  * Demosaics one X3I frame.
@@ -4816,6 +5289,12 @@ const ObjResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const ObjStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_objstream_free(ptr, 1));
+const OffMergeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_offmerge_free(ptr, 1));
+const OffPartFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_offpart_free(ptr, 1));
 const OffStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_offstream_free(ptr, 1));
@@ -4831,12 +5310,18 @@ const PointCloudResultFinalization = (typeof FinalizationRegistry === 'undefined
 const RegistrationResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_registrationresult_free(ptr, 1));
+const StlFirstsMergeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_stlfirstsmerge_free(ptr, 1));
 const StlMergeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stlmerge_free(ptr, 1));
 const StlStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stlstream_free(ptr, 1));
+const StlVertexRangeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_stlvertexrange_free(ptr, 1));
 const StonexColourResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stonexcolourresult_free(ptr, 1));

@@ -4,6 +4,8 @@ import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { initTiffWasm, tiffWasmModule } from './readers/tiffWasm';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { bandWorkerScript } from './depthProjectionPool';
+import type { PositionBand, PositionBandSink } from '../visualization/positionPreupload';
+import { rememberRobustExtents } from '../visualization/robustBounds';
 
 interface PendingRequest {
   resolve: (result: DepthConversionResult) => void;
@@ -12,6 +14,10 @@ interface PendingRequest {
 
 interface WorkerResponse {
   id: number;
+  /** A band's positions, ahead of the result (see `positionSink`). */
+  band?: PositionBand;
+  /** The point count the bands will fill, ahead of the first of them. */
+  reserve?: number;
   ok: boolean;
   /** Decoded images the worker dropped; their sources must be sent again. */
   evicted?: string[];
@@ -74,6 +80,11 @@ export class DepthWorkerClient {
   private active = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private parking: Promise<void> | null = null;
+  /**
+   * Given each band's positions while a conversion projects, and the result's
+   * positions (or null) when it settles: the viewer uploads them meanwhile.
+   */
+  positionSink: PositionBandSink | null = null;
 
   dispose(): void {
     if (this.lifetime.signal.aborted) {
@@ -291,17 +302,26 @@ export class DepthWorkerClient {
     let onAbort: () => void;
     return new Promise<DepthConversionResult>((resolve, reject) => {
       onAbort = () => {
+        this.positionSink?.finish(id, null);
         this.pending.delete(id);
         this.resetWorker();
         reject(signal.reason);
       };
       signal.addEventListener('abort', onAbort, { once: true });
+      const sink = this.positionSink;
       this.pending.set(id, {
         resolve: result => {
           this.primedCacheKeys.add(cacheKey);
+          sink?.finish(id, result.vertices);
+          if (result.robustExtents !== undefined) {
+            rememberRobustExtents(result.vertices, result.robustExtents);
+          }
           resolve(result);
         },
-        reject,
+        reject: error => {
+          sink?.finish(id, null);
+          reject(error);
+        },
       });
       try {
         worker.postMessage(
@@ -317,6 +337,7 @@ export class DepthWorkerClient {
             tiffWasmUrl: (globalThis as any).__TIFF_WASM_URL__,
             tiffWasmModule: tiffWasm ?? undefined,
             pointcloudWasmModule: pointcloudWasm ?? undefined,
+            streamPositions: !!this.positionSink,
           },
           [
             ...(copiedDepthData ? [copiedDepthData] : []),
@@ -325,6 +346,7 @@ export class DepthWorkerClient {
         );
       } catch (error) {
         this.pending.delete(id);
+        sink?.finish(id, null);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     })
@@ -359,6 +381,14 @@ export class DepthWorkerClient {
         const response = event.data;
         const pending = this.pending.get(response.id);
         if (!pending) {
+          return;
+        }
+        if (response.reserve !== undefined) {
+          this.positionSink?.reserve(response.id, response.reserve);
+          return;
+        }
+        if (response.band) {
+          this.positionSink?.band(response.id, response.band);
           return;
         }
         this.pending.delete(response.id);

@@ -1,18 +1,19 @@
 /**
- * `createImageBitmap` that leaves the page's main thread free.
+ * Image decoding and downscaling that leave the page's main thread free.
  *
- * Decoding a Blob already happens on browser threads, but a resize (and any
- * other option) is applied when the bitmap is constructed, on the calling
- * thread: ~45 ms on the page for a 40-megapixel E57 panorama, a dropped frame
- * whenever it lands while the camera moves. `imageBitmapWorker.ts` makes the
- * same call in a worker and transfers the result, so the pixels are exactly
- * what the same call on the page produces.
+ * Decoding a Blob already happens on browser threads, but scaling the result
+ * with a canvas `drawImage` runs on the calling thread: 110-250 ms on the page
+ * for a 40-megapixel E57 panorama, a dropped frame whenever it lands while the
+ * camera moves. `imageBitmapWorker.ts` decodes and scales on an OffscreenCanvas
+ * in a worker and transfers the result; the pixels are byte-identical to the
+ * page canvas's own (`scaleImageBitmap`).
  *
  * One worker is shared and closed after a few idle seconds. Without workers,
- * or if one fails to start, the call runs on the page as before.
+ * or if one fails to start, the work runs on the page as before.
  */
 // Imported by this path on purpose: webpack's worker syntax option names it.
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
+import { type ImageBitmapFit, scaleImageBitmap } from './imageBitmapScale';
 
 interface Reply {
   id: number;
@@ -87,14 +88,6 @@ function scheduleIdleClose(): void {
   }, IDLE_MS);
 }
 
-/** `createImageBitmap(blob, options)`, run in a worker when one is available. */
-export function createImageBitmapOffThread(
-  blob: Blob,
-  options?: ImageBitmapOptions
-): Promise<ImageBitmap> {
-  return decodeOffThread({ blob, options }, () => createImageBitmap(blob, options));
-}
-
 /**
  * The image decoded and, in a worker, already scaled to fit within `maxEdge`
  * pixels by a canvas `drawImage` - the pixels a page canvas would draw.
@@ -106,11 +99,23 @@ export function createImageBitmapWithinOffThread(
   blob: Blob,
   maxEdge: number
 ): Promise<ImageBitmap> {
-  return decodeOffThread({ blob, maxEdge }, () => createImageBitmap(blob));
+  return decodeOffThread(blob, { maxEdge }, () => createImageBitmap(blob));
+}
+
+/**
+ * The image decoded and scaled by `scale` (each side `max(1, round(side *
+ * scale))`) with a canvas `drawImage`, in a worker when one is available and
+ * on the page otherwise; the pixels are the same either way.
+ */
+export function createScaledImageBitmapOffThread(blob: Blob, scale: number): Promise<ImageBitmap> {
+  return decodeOffThread(blob, { scale }, async () =>
+    scaleImageBitmap(await createImageBitmap(blob), { scale })
+  );
 }
 
 async function decodeOffThread(
-  request: { blob: Blob; options?: ImageBitmapOptions; maxEdge?: number },
+  blob: Blob,
+  fit: ImageBitmapFit,
   onPage: () => Promise<ImageBitmap>
 ): Promise<ImageBitmap> {
   worker ??= startWorker();
@@ -127,7 +132,7 @@ async function decodeOffThread(
   try {
     return await new Promise<ImageBitmap>((resolve, reject) => {
       pending.set(id, { resolve, reject });
-      current.postMessage({ id, ...request });
+      current.postMessage({ id, blob, fit });
     });
   } catch (error) {
     // Decoding failed in the worker (or the worker died): give the page's own

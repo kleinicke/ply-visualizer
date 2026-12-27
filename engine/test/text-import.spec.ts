@@ -27,6 +27,13 @@ test('a semicolon CSV with decimal commas, as German Excel saves it, imports', a
   expect(await positions(page)).toEqual([1.5, -2.25, 3, 4, 5.5, 6]);
 });
 
+test('a space-separated file with decimal commas is not split at its commas', async ({ page }) => {
+  await open(page, 'messung.txt', 'Messung vom 3.12.\n1,5 -2,25 3\n4 5,5 6\n');
+  await expect(page.getByLabel('Separator')).toHaveValue('whitespace');
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  expect(await positions(page)).toEqual([1.5, -2.25, 3, 4, 5.5, 6]);
+});
+
 test('height grid spacing and holes survive import', async ({ page }) => {
   await open(page, 'heights.tsv', '1\t\t3\t4\n5\t6\t7\t8');
   await page.getByLabel('X spacing').fill('2');

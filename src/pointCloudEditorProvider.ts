@@ -122,6 +122,13 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     return true;
   }
 
+  /** One line per window: when the host reached `activate` and how long it took. */
+  public logActivation(startedAt: number): void {
+    this.logPerf(
+      `⏱️ PERF[ext/activate] activate ${(performance.now() - startedAt).toFixed(1)}ms (host start → activate ${startedAt.toFixed(0)}ms)`
+    );
+  }
+
   /** Append a timestamped line to the "3D Visualizer" Output channel. */
   private logPerf(line: string): void {
     // The webview emits the single authoritative end-to-end timing line per load
@@ -195,6 +202,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     const readyGate = createWebviewReadyGate();
     const initialLoad = createWebviewReadyGate();
     const loadStartedAt = Date.now();
+    let htmlAssignedAt = loadStartedAt;
     this.activePanels.add(webviewPanel);
     nativeAgentPanels.attach(webviewPanel, document.uri);
     this.pathToPanel.set(document.uri.fsPath, webviewPanel);
@@ -296,10 +304,11 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       switch (message.type) {
         case 'webviewReady':
           readyGate.markReady();
-          // How long the webview took to boot after its HTML was assigned.
-          // Every load waits behind this gate, so it is part of each total.
+          // How long the webview took to boot after its HTML was assigned,
+          // and how long the editor took to assign it. Every load's data is
+          // handled only after this, so both are part of each total.
           this.logPerf(
-            `⏱️ PERF[webview/ready] ${Date.now() - this.currentLoadStartedAt}ms after HTML`
+            `⏱️ PERF[webview/ready] ${Date.now() - htmlAssignedAt}ms after HTML (HTML at ${htmlAssignedAt - loadStartedAt}ms)`
           );
           break;
         case 'error':
@@ -461,18 +470,29 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     });
 
     // Show UI immediately. Reading/parsing starts in parallel below, while
-    // The transport queues outbound messages until webviewReady.
-    const depthPrefetchUri = isDepthFile
-      ? depthImagePrefetchUri(document.uri, webviewPanel.webview)
+    // the page keeps outbound messages until the viewer listens.
+
+    // A depth image's webview URI: the page reads the file again through it
+    // after a settings change rather than holding the bytes (depthBytes.ts).
+    const depthFileUri = isDepthFile
+      ? depthImageWebviewUri(document.uri, webviewPanel.webview)
       : undefined;
     webviewPanel.webview.html = this.getHtmlForWebview(
       webviewPanel.webview,
       fileType?.extension === 'ply'
         ? binaryPlyPrefetchUri(document.uri, webviewPanel.webview)
         : undefined,
-      depthPrefetchUri,
-      depthPrefetchUri ? depthImagePrefetchSize(document.uri) : undefined
+      webviewPanel.visible
     );
+    // The page's first script keeps every message until the viewer listens
+    // (engine/src/hosts/viewerInbox.ts), so posting need not wait for its
+    // `webviewReady`: data the extension already has is copied into the
+    // webview while the bundle and the renderer start.
+    readyGate.markReady();
+    htmlAssignedAt = Date.now();
+    // The page starts its viewer only once it hears that it is shown; later
+    // changes come from onDidChangeViewState above.
+    void sendToWebview(webviewPanel, { type: 'viewVisibility', visible: webviewPanel.visible });
 
     if (document.uri.scheme === 'viz3d-agent') {
       initialLoad.markReady();
@@ -518,8 +538,11 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     setImmediate(() => {
       void (async () => {
         try {
-          await loadDocumentContent(this.documentLoaderHost, document.uri, webviewPanel, {
-            depthPrefetchUri,
+          // This editor's own start: several editors opened at once load
+          // side by side, and each PERF line must count from its own open.
+          const host = { ...this.documentLoaderHost, getCurrentLoadStartedAt: () => loadStartedAt };
+          await loadDocumentContent(host, document.uri, webviewPanel, {
+            depthFileUri,
             fileType,
             isDepthFile,
             isPfmFile,
@@ -749,8 +772,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
   private getHtmlForWebview(
     webview: vscode.Webview,
     plyPrefetchUri?: { uri: string; size: number; header?: string },
-    depthPrefetchUri?: string,
-    depthPrefetchSize?: number
+    visible = true
   ): string {
     // Read the shared index.html file (single source of truth)
     const htmlPath = vscode.Uri.joinPath(this.context.extensionUri, 'engine', 'index.html');
@@ -762,8 +784,8 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       webview,
       this.context.extensionUri,
       plyPrefetchUri,
-      depthPrefetchUri,
-      depthPrefetchSize
+      false,
+      visible ? 'shown' : 'hidden'
     );
   }
 
@@ -1450,30 +1472,21 @@ class SpatialDocument implements vscode.CustomDocument {
 }
 
 /**
- * The webview URI of a local binary PLY, for the page to start fetching while
- * it boots; undefined for ASCII PLYs (parsed in the extension host) and for
- * anything not on disk. Reads only the header's first kilobyte.
+ * The webview URI of a local depth image. The extension posts the bytes
+ * themselves (documentLoader.ts); the URI lets the page read the file again
+ * later instead of holding them.
  */
-/**
- * A local depth image is fetched by the page itself while the viewer boots,
- * like a binary PLY: posting tens of megabytes only after the webview is ready
- * put the whole transfer behind the boot (see `startDepthPrefetch`).
- */
-function depthImagePrefetchUri(uri: vscode.Uri, webview: vscode.Webview): string | undefined {
+function depthImageWebviewUri(uri: vscode.Uri, webview: vscode.Webview): string | undefined {
   return uri.scheme === 'file' && /\.(tiff?|pfm|exr|png)$/i.test(uri.fsPath)
     ? webview.asWebviewUri(uri).toString()
     : undefined;
 }
 
-/** Lets the page fetch a large depth image as several ranges at once. */
-function depthImagePrefetchSize(uri: vscode.Uri): number | undefined {
-  try {
-    return fs.statSync(uri.fsPath).size;
-  } catch {
-    return undefined;
-  }
-}
-
+/**
+ * The webview URI of a local binary PLY, for the page to start fetching while
+ * it boots; undefined for ASCII PLYs (parsed in the extension host) and for
+ * anything not on disk. Reads only the header's first kilobyte.
+ */
 function binaryPlyPrefetchUri(
   uri: vscode.Uri,
   webview: vscode.Webview

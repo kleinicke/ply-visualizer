@@ -27,7 +27,10 @@ export function inspectStl(data: Uint8Array): StlContent {
   }
   if (text) {
     const lower = String.fromCharCode(...head).toLowerCase();
-    if (lower.includes('solid') && (lower.includes('facet') || data.length <= 1024)) {
+    // A solid name longer than the head hides the first facet.
+    const solidAt = lower.indexOf('solid');
+    const nameRunsOn = solidAt >= 0 && !lower.includes('\n', solidAt);
+    if (solidAt >= 0 && (lower.includes('facet') || data.length <= 1024 || nameRunsOn)) {
       return {};
     }
     throw new Error(
