@@ -145,3 +145,59 @@ for (const { strays, cut } of [
     expect(cutFrames > 0).toBe(cut);
   });
 }
+
+// The spread's composite and the draw around its rectangle are compiled in an
+// idle moment after the cloud is added, even while it is close enough to draw
+// only discs:
+// done on the first zoom-out instead, they froze that frame for ~100 ms.
+for (const edl of ['off', 'all'] as const) {
+  test(`the first spread draw compiles no shaders (EDL ${edl})`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+    await page.locator('#hiddenFileInput').setInputFiles({
+      name: 'dense-cube.ply',
+      mimeType: 'application/octet-stream',
+      buffer: denseCube(true),
+    });
+    await expect
+      .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length), {
+        timeout: 60_000,
+      })
+      .toBe(1);
+    const frame = (distance: number) =>
+      page.evaluate(
+        ({ distance, edl }) => {
+          const v = (window as any).visualizer;
+          v.stopRenderLoop();
+          v.edlMode = edl;
+          v.edlEnabled = edl !== 'off';
+          v.meshes[0].rotation.set(0.3, 2.1, 0.1);
+          v.camera.position.set(0, 0, distance);
+          v.camera.up.set(0, 1, 0);
+          v.camera.lookAt(0, 0, 0);
+          v.camera.updateMatrixWorld();
+          v.performRender();
+          return {
+            programs: v.renderer.info.programs.length as number,
+
+            chunks: v.adaptivePointRenderer.spread.lastChunks as number,
+            split: v.adaptivePointRenderer.spread.lastSplit as boolean,
+          };
+        },
+        { distance, edl }
+      );
+
+    const near = await frame(2);
+    expect(near.chunks).toBe(0);
+    await page.waitForTimeout(2500);
+    const before = (await frame(2)).programs;
+    await frame(12);
+    await page.waitForTimeout(500);
+    const far = await frame(12);
+    expect(far.chunks).toBeGreaterThan(1);
+    expect(far.split).toBe(true);
+    expect(far.programs).toBe(before);
+  });
+}

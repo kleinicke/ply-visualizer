@@ -11,6 +11,8 @@ interface AdaptivePointRendererHost {
   renderer: { getPixelRatio(): number; getSize(target: THREE.Vector2): THREE.Vector2 };
   /** Asked once a cloud's chunk bounds are ready, so the trimmed range is used. */
   requestRender(): void;
+  /** Told about each new cloud, to prepare its spread draw in an idle moment. */
+  prewarmPointSpread?(source: THREE.Points): void;
 }
 
 interface AdaptivePointView {
@@ -55,6 +57,11 @@ export class AdaptivePointRenderer {
     this.spread = new PointSpreadPass(() => host.requestRender());
   }
 
+  /** Whether `source` is still a cloud this renderer draws. */
+  hasView(source: THREE.Points): boolean {
+    return this.views.has(source);
+  }
+
   beforeRender(): void {
     // The size-band hook below is GLSL/WebGL-specific. WebGPU remains an opt-in
     // backend and keeps its ordinary point rendering rather than double-drawing.
@@ -94,6 +101,7 @@ export class AdaptivePointRenderer {
       if (!view) {
         view = this.createView(source);
         this.views.set(source, view);
+        this.host.prewarmPointSpread?.(source);
       }
       this.syncView(source, view);
       const [minPixels, maxPixels] = this.pixelRange(source, view, perspective, pixelRatio, scale);

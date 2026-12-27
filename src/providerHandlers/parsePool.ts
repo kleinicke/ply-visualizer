@@ -131,7 +131,8 @@ function runJob<T>(
   entry: PoolWorker,
   message: unknown,
   transfer: ArrayBuffer[],
-  onProgress?: (value: unknown) => void
+  onProgress?: (value: unknown) => void,
+  retire = false
 ): Promise<T> {
   const id = nextJobId++;
   entry.busy++;
@@ -151,7 +152,7 @@ function runJob<T>(
         return;
       }
       cleanup();
-      if ((value.wasmBytes ?? 0) > RETIRE_WASM_BYTES && !entry.retired) {
+      if ((retire || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) && !entry.retired) {
         entry.retired = true;
         pool = pool.filter(candidate => candidate !== entry);
       }
@@ -187,7 +188,12 @@ function runJob<T>(
  * busy for the next load.
  */
 export async function runParseJobs<T>(
-  jobs: Array<{ message: unknown; transfer?: ArrayBuffer[] }>,
+  /**
+   * `retire` ends the job's worker once it is free: for a split whose
+   * workers have nothing more to do in it, so their wasm memory is given back
+   * now rather than after the idle delay.
+   */
+  jobs: Array<{ message: unknown; transfer?: ArrayBuffer[]; retire?: boolean }>,
   parallelism = jobs.length,
   /** Called as each job finishes, in completion order. */
   onResult?: (index: number, result: T) => void,
@@ -215,7 +221,9 @@ export async function runParseJobs<T>(
             results[index] = await runJob<T>(
               entry,
               jobs[index].message,
-              jobs[index].transfer ?? []
+              jobs[index].transfer ?? [],
+              undefined,
+              jobs[index].retire
             );
             if (!failure) {
               onResult?.(index, results[index]);

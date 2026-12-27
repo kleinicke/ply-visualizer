@@ -98,6 +98,39 @@ test.describe('PLY export round trip', () => {
         return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0);
       });
 
+      // The Rust line writer prints exactly what the TypeScript loop does,
+      // also under a transform that is not a plain translation.
+      const paths = await page.evaluate(async () => {
+        const viewer = (window as any).visualizer;
+        const loaded = await viewer.plyTextWriter();
+        let calls = 0;
+        const writer = loaded && {
+          ply_ascii_vertex_lines: (...args: unknown[]) => {
+            calls++;
+            return loaded.ply_ascii_vertex_lines(...args);
+          },
+          ply_ascii_triangle_lines: (indices: Uint32Array) =>
+            loaded.ply_ascii_triangle_lines(indices),
+        };
+        const root = viewer.meshes[0];
+        const saved = root.matrix.clone();
+        const autoUpdate = root.matrixAutoUpdate;
+        root.matrixAutoUpdate = false;
+        root.matrix.makeRotationFromEuler(new root.rotation.constructor(0.3, -0.2, 0.7));
+        root.matrix.setPosition(1.5, -2.25, 3.125);
+        root.matrixWorldNeedsUpdate = true;
+        const data = viewer.spatialFiles[0];
+        const typescript = viewer.generatePlyFileContent(data, 0);
+        const rust = writer ? viewer.generatePlyFileContent(data, 0, writer) : null;
+        root.matrix.copy(saved);
+        root.matrixAutoUpdate = autoUpdate;
+        root.matrixWorldNeedsUpdate = true;
+        return { typescript, rust, calls };
+      });
+      expect(paths.rust, 'the Rust PLY writer loads').not.toBeNull();
+      expect(paths.rust === paths.typescript, 'Rust and TypeScript PLY text match').toBe(true);
+      expect(paths.calls > 0, 'the Rust writer printed the vertices').toBe(true);
+
       const [header, body = ''] = ply.split('end_header\n');
       const vertexCount = Number(/^element vertex (\d+)$/m.exec(header)?.[1]);
       const faceCount = Number(/^element face (\d+)$/m.exec(header)?.[1] ?? 0);
@@ -162,9 +195,10 @@ test('per-point scalar fields and intensity survive a PLY round trip', async ({ 
   await open(page, { name: 'fields.ply', mimeType: 'application/octet-stream', buffer: source });
   const original = await fields();
   expect(Object.keys(original).sort()).toEqual(['confidence', 'intensity', 'label']);
-  const ply: string = await page.evaluate(() => {
+  // Through the Rust writer, as the save action does.
+  const ply: string = await page.evaluate(async () => {
     const viewer = (window as any).visualizer;
-    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0);
+    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0, await viewer.plyTextWriter());
   });
   await open(page, {
     name: 'exported.ply',
@@ -176,9 +210,10 @@ test('per-point scalar fields and intensity survive a PLY round trip', async ({ 
 
 test('georeferenced LiDAR is saved with double coordinates', async ({ page }) => {
   await open(page, path.join(__dirname, 'fixtures/lidar/chunks.laz'));
-  const ply: string = await page.evaluate(() => {
+  // Through the Rust writer, as the save action does.
+  const ply: string = await page.evaluate(async () => {
     const viewer = (window as any).visualizer;
-    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0);
+    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0, await viewer.plyTextWriter());
   });
   const [header, body] = ply.split('end_header\n');
   expect(header).toContain('property double x\nproperty double y\nproperty double z\n');
@@ -210,9 +245,12 @@ test('a coloured mesh is saved with its own colours, not darkened', async ({ pag
   ];
   for (const [name, text] of files) {
     await open(page, { name, mimeType: 'application/octet-stream', buffer: Buffer.from(text) });
-    const body: string = await page.evaluate(() => {
+    const body: string = await page.evaluate(async () => {
       const viewer = (window as any).visualizer;
-      return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0).split('end_header\n')[1];
+      const writer = await viewer.plyTextWriter();
+      return viewer
+        .generatePlyFileContent(viewer.spatialFiles[0], 0, writer)
+        .split('end_header\n')[1];
     });
     const colours = body
       .split('\n')
@@ -258,9 +296,12 @@ test('glTF vertex colours are saved as sRGB', async ({ page }) => {
     mimeType: 'model/gltf+json',
     buffer: Buffer.from(JSON.stringify(gltf)),
   });
-  const body: string = await page.evaluate(() => {
+  const body: string = await page.evaluate(async () => {
     const viewer = (window as any).visualizer;
-    return viewer.generatePlyFileContent(viewer.spatialFiles[0], 0).split('end_header\n')[1];
+    const writer = await viewer.plyTextWriter();
+    return viewer
+      .generatePlyFileContent(viewer.spatialFiles[0], 0, writer)
+      .split('end_header\n')[1];
   });
   const colours = body
     .split('\n')

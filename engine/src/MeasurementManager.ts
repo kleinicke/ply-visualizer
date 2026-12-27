@@ -9,6 +9,16 @@ const isVSCode = typeof acquireVsCodeApi !== 'undefined';
 interface MeasurementPersistenceHost {
   vscode: { postMessage(message: any): void };
   showStatus(message: string): void;
+  /** Source coordinates of the scene origin when georeferenced clouds were moved near it. */
+  measurementSceneOrigin?(): readonly number[] | null;
+}
+
+function validOrigin(value: unknown): number[] | null {
+  return Array.isArray(value) &&
+    value.length === 3 &&
+    value.every(item => typeof item === 'number' && Number.isFinite(item))
+    ? value
+    : null;
 }
 
 /**
@@ -260,12 +270,16 @@ export class MeasurementManager {
           totalLength: segmentLengths.reduce((sum, length) => sum + length, 0),
         };
       });
+    // Georeferenced clouds are drawn near the origin; without it the points of
+    // a path over UTM data could not be placed back in source coordinates.
+    const sceneOrigin = this.persistenceHost.measurementSceneOrigin?.() ?? null;
     return JSON.stringify(
       {
         version: 1,
         type: 'measurement-paths',
         coordinateSpace: 'world',
         units: 'scene-units',
+        ...(sceneOrigin ? { sceneOrigin: [...sceneOrigin] } : {}),
         paths,
       },
       null,
@@ -288,6 +302,12 @@ export class MeasurementManager {
       return false;
     }
 
+    // A file saved over another scene origin is moved into this scene's.
+    const fileOrigin = validOrigin((parsed as any)?.sceneOrigin);
+    const currentOrigin = this.persistenceHost.measurementSceneOrigin?.() ?? null;
+    const shift = fileOrigin
+      ? fileOrigin.map((value, axis) => value - (currentOrigin?.[axis] ?? 0))
+      : [0, 0, 0];
     const loadedPaths: MeasurementPath[] = [];
     for (const sourcePath of sourcePaths) {
       if (!Array.isArray(sourcePath?.points) || sourcePath.points.length === 0) {
@@ -304,7 +324,9 @@ export class MeasurementManager {
           this.persistenceHost.showStatus('Measurement path file contains an invalid point');
           return false;
         }
-        points.push(new THREE.Vector3(point[0], point[1], point[2]));
+        points.push(
+          new THREE.Vector3(point[0] + shift[0], point[1] + shift[1], point[2] + shift[2])
+        );
       }
       loadedPaths.push({
         ...this.createPath(),
@@ -513,69 +535,56 @@ export class MeasurementManager {
    * Should be called every frame or when camera moves
    */
   updateLabelPositions(): void {
+    if (this.measurements.length === 0 && !this.paths.some(path => path.labels.length > 0)) {
+      return;
+    }
+    // Read the canvas rectangle once, before any label is moved: reading it
+    // after a style write forces a synchronous layout, once per label.
+    const rect = this.renderer.domElement.getBoundingClientRect();
     for (const measurement of this.measurements) {
-      this.updateLabelPosition(measurement);
+      this.placeLabel(
+        measurement.label,
+        this.midpoint.addVectors(measurement.startPoint, measurement.endPoint).multiplyScalar(0.5),
+        rect
+      );
     }
 
     for (const path of this.paths) {
       for (let i = 0; i < path.labels.length; i++) {
         const nextIndex = (i + 1) % path.points.length;
-        const midpoint = new THREE.Vector3()
-          .addVectors(path.points[i], path.points[nextIndex])
-          .multiplyScalar(0.5);
-        const screenPosition = this.projectToScreen(midpoint);
-        const label = path.labels[i];
-        if (screenPosition) {
-          label.style.left = `${screenPosition.x}px`;
-          label.style.top = `${screenPosition.y}px`;
-          label.style.display = 'block';
-        } else {
-          label.style.display = 'none';
-        }
+        this.placeLabel(
+          path.labels[i],
+          this.midpoint.addVectors(path.points[i], path.points[nextIndex]).multiplyScalar(0.5),
+          rect
+        );
       }
     }
   }
 
-  /**
-   * Update a single measurement label position
-   */
-  private updateLabelPosition(measurement: Measurement): void {
-    // Calculate midpoint between start and end
-    const midpoint = new THREE.Vector3()
-      .addVectors(measurement.startPoint, measurement.endPoint)
-      .multiplyScalar(0.5);
-
-    // Project to screen coordinates
-    const screenPosition = this.projectToScreen(midpoint);
-
-    // Update label position
-    if (screenPosition) {
-      measurement.label.style.left = `${screenPosition.x}px`;
-      measurement.label.style.top = `${screenPosition.y}px`;
-      measurement.label.style.display = 'block';
-    } else {
-      measurement.label.style.display = 'none';
-    }
-  }
+  private readonly midpoint = new THREE.Vector3();
 
   /**
-   * Project a 3D point to screen coordinates
+   * Put a label at the screen position of a world point (its midpoint
+   * scratch vector is projected in place), or hide it behind the camera.
    */
-  private projectToScreen(point: THREE.Vector3): { x: number; y: number } | null {
-    const vector = point.clone().project(this.camera);
-
+  private placeLabel(label: HTMLDivElement, point: THREE.Vector3, rect: DOMRect): void {
+    const vector = point.project(this.camera);
     // Check if point is in front of camera
     if (vector.z > 1) {
-      return null;
+      label.style.display = 'none';
+      return;
     }
-
-    const canvas = this.renderer.domElement;
-    const rect = canvas.getBoundingClientRect();
-
-    const x = (vector.x * 0.5 + 0.5) * rect.width + rect.left;
-    const y = (-(vector.y * 0.5) + 0.5) * rect.height + rect.top;
-
-    return { x, y };
+    const left = `${(vector.x * 0.5 + 0.5) * rect.width + rect.left}px`;
+    const top = `${(-(vector.y * 0.5) + 0.5) * rect.height + rect.top}px`;
+    if (label.style.left !== left) {
+      label.style.left = left;
+    }
+    if (label.style.top !== top) {
+      label.style.top = top;
+    }
+    if (label.style.display !== 'block') {
+      label.style.display = 'block';
+    }
   }
 
   /**

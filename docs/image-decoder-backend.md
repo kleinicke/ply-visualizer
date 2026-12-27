@@ -42,6 +42,13 @@ Local patches to preserve when updating:
   (`decoder_limits`), and a page whose buffer cannot exist fails before any fast
   path allocates it. A fresh copy from upstream at or after `8cf5e53` already
   contains these.
+- EXR guards backported from upstream `dev-2026-12` (December 2026): the
+  data-window allowance is each codec's real maximum expansion (none 1, RLE 64,
+  B44 16, PIZ 1024, ZIP/PXR24 2048, DWA and newer 2^17) over stored bytes, and
+  `ReadFirstValidLayerChecked` replaces the crate's `first_valid_layer` to
+  refuse a block from another part or shorter than its header describes, where
+  the `exr` crate's line slicing panics. Upstream checks the same inside its own
+  one-part reader.
 - `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
   this build never enables JPEG XL.
 

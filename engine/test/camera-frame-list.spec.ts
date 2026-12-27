@@ -165,4 +165,57 @@ test.describe('Per-camera image visibility', () => {
     await showImages.check();
     await expect(rows.first()).toBeChecked();
   });
+
+  /**
+   * Halving the 8976x4488 panorama with a canvas drawImage ran on the main
+   * thread at the canvas's next flush: a 120-220 ms frame about half a second
+   * after the scan appeared, mid-orbit for anyone who started turning at once.
+   * It is now decoded and scaled in a worker, and copied into the plane's
+   * canvas only when the plane is first drawn.
+   */
+  test('E57 image previews decode off the page and fill on first draw', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.addInitScript(() => {
+      let pageDecodes = 0;
+      (window as any).__pageImageDecodes = () => pageDecodes;
+      const original = window.createImageBitmap.bind(window);
+      (window as any).createImageBitmap = (source: any, ...rest: any[]) => {
+        if (source instanceof Blob && source.type.startsWith('image/')) {
+          pageDecodes++;
+        }
+        return (original as any)(source, ...rest);
+      };
+    });
+    await page.goto('/');
+    await page.waitForSelector('#three-canvas');
+    await page
+      .locator('#hiddenFileInput')
+      .setInputFiles(path.resolve('../testfiles/lidar/e57/Station018.e57'));
+    await page.getByRole('button', { name: /Individual cameras/ }).click({ timeout: 90_000 });
+    await expect(page.locator('.camera-frame-row')).toHaveCount(1, { timeout: 90_000 });
+    expect(await page.evaluate(() => (window as any).__pageImageDecodes())).toBe(0);
+
+    // The plane's canvas is blank until the plane is drawn.
+    const centrePixel = () =>
+      page.evaluate(() => {
+        let canvas: HTMLCanvasElement | null = null;
+        (window as any).visualizer.scene.traverse((object: any) => {
+          if (object.name === 'cameraImagePlane') {
+            canvas = object.material.map.image;
+          }
+        });
+        const target = canvas as HTMLCanvasElement | null;
+        if (!target) {
+          return null;
+        }
+        const pixel = target
+          .getContext('2d')!
+          .getImageData(target.width >> 1, target.height >> 1, 1, 1).data;
+        return { width: target.width, height: target.height, rgba: [...pixel] };
+      });
+    expect(await centrePixel()).toEqual({ width: 4488, height: 2244, rgba: [0, 0, 0, 0] });
+
+    await page.locator('[id^="camera-show-images-"]').check();
+    await expect.poll(async () => (await centrePixel())?.rgba[3], { timeout: 10_000 }).toBe(255);
+  });
 });

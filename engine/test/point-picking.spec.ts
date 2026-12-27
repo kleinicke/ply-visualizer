@@ -115,6 +115,49 @@ function buildGridPly(columns: number, rows: number): Buffer {
   return Buffer.concat([header, body]);
 }
 
+/**
+ * A wavy triangulated grid as a binary PLY mesh: above the size where
+ * triangle picking switches from three's raycast to the boxed fast path.
+ */
+function buildGridMeshPly(columns: number, rows: number): Buffer {
+  const vertices = columns * rows;
+  const faces = (columns - 1) * (rows - 1) * 2;
+  const header = Buffer.from(
+    'ply\nformat binary_little_endian 1.0\n' +
+      `element vertex ${vertices}\nproperty float x\nproperty float y\nproperty float z\n` +
+      `element face ${faces}\nproperty list uchar int vertex_indices\nend_header\n`,
+    'ascii'
+  );
+  const body = Buffer.alloc(vertices * 12 + faces * 13);
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const i = row * columns + column;
+      const x = column / columns - 0.5;
+      const y = row / rows - 0.5;
+      body.writeFloatLE(x * 4, i * 12);
+      body.writeFloatLE(y * 3, i * 12 + 4);
+      body.writeFloatLE(Math.sin(x * 9) * Math.cos(y * 7) * 0.3, i * 12 + 8);
+    }
+  }
+  let o = vertices * 12;
+  for (let row = 0; row + 1 < rows; row++) {
+    for (let column = 0; column + 1 < columns; column++) {
+      const a = row * columns + column;
+      for (const [p, q, r] of [
+        [a, a + 1, a + columns],
+        [a + 1, a + columns + 1, a + columns],
+      ]) {
+        body.writeUInt8(3, o);
+        body.writeInt32LE(p, o + 1);
+        body.writeInt32LE(q, o + 5);
+        body.writeInt32LE(r, o + 9);
+        o += 13;
+      }
+    }
+  }
+  return Buffer.concat([header, body]);
+}
+
 /** The fitted cloud/rotation target is centered in the unobstructed safe area. */
 async function targetRelativePosition(page: Page): Promise<{ x: number; y: number }> {
   return page.evaluate(() => {
@@ -349,6 +392,70 @@ test.describe('Double-click point picking', () => {
       return { mismatches, hits, kernelUsed };
     });
     expect(result.kernelUsed).toBe(true);
+    expect(result.mismatches).toEqual([]);
+    expect(result.hits).toBeGreaterThan(20);
+  });
+  test('boxed triangle picking returns exactly what three.js raycasting returns', async ({
+    page,
+  }) => {
+    test.setTimeout(180000);
+    // 300 x 240 vertices: 142,922 triangles, above the fast-path threshold.
+    await loadPly(page, buildGridMeshPly(300, 240), 'picking_mesh.ply');
+
+    const result = await page.evaluate(async () => {
+      const viewer: any = (window as any).visualizer;
+      const scope = globalThis as any;
+      const picker = viewer.selectionManager;
+      picker.updateContext(viewer.getSelectionContext());
+      const canvas = viewer.renderer.domElement as HTMLCanvasElement;
+      const camera = viewer.camera;
+      const target = viewer.controls.target.clone();
+      const start = camera.position.clone();
+      const planes: any[] = viewer.renderer.clippingPlanes;
+      let seed = 31;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const key = (point: any) => (point ? point.toArray().join(',') : 'miss');
+      const mismatches: string[] = [];
+      let hits = 0;
+      for (let pose = 0; pose < 10; pose++) {
+        const offset = start.clone().sub(target);
+        offset
+          .applyAxisAngle(camera.up, pose * 0.6)
+          .multiplyScalar([1, 0.5, 0.2, 0.08, 2][pose % 5]);
+        camera.position.copy(target).add(offset);
+        camera.lookAt(target);
+        camera.updateMatrixWorld();
+        const clip = pose % 2 === 1;
+        if (clip) {
+          const plane = new (viewer.controls.target.constructor as any)(1, 0.3, 0).normalize();
+          planes.push({
+            normal: plane,
+            constant: -plane.dot(target),
+            distanceToPoint(point: any) {
+              return this.normal.dot(point) + this.constant;
+            },
+          });
+        }
+        for (let click = 0; click < 12; click++) {
+          const x = random() * canvas.clientWidth;
+          const y = random() * canvas.clientHeight;
+          const fast = picker.selectTriangleMesh(x, y, canvas);
+          scope.__PLY_DISABLE_FAST_MESH_PICK__ = true;
+          const three = picker.selectTriangleMesh(x, y, canvas);
+          scope.__PLY_DISABLE_FAST_MESH_PICK__ = false;
+          if (key(fast) !== key(three)) {
+            mismatches.push(
+              `${pose}:${x.toFixed(0)},${y.toFixed(0)} ${key(fast)} != ${key(three)}`
+            );
+          }
+          hits += fast ? 1 : 0;
+        }
+        if (clip) {
+          planes.pop();
+        }
+      }
+      return { mismatches, hits };
+    });
     expect(result.mismatches).toEqual([]);
     expect(result.hits).toBeGreaterThan(20);
   });

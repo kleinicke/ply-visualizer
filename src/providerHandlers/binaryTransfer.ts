@@ -10,6 +10,7 @@ import {
   type StonexCompactSource,
 } from '../../engine/src/parsers/stonexCompact';
 import * as vscode from 'vscode';
+import type { PositionBounds } from '../../engine/src/visualization/positionBounds';
 import * as fs from 'fs';
 
 export function toUint8Array(data: ArrayBuffer | Uint8Array): Uint8Array {
@@ -479,6 +480,8 @@ export async function sendBinaryData(
     sourceOrigin: spatialData.sourceOrigin,
     // The decoder's box (toPointCloudPayload), for boundsFromDecoder.
     positionBox: spatialData.positionBox,
+    // Bounds a decoder computed exactly as the webview would (Stonex scans).
+    positionBounds: boundsFor(spatialData),
     metadata: spatialData.metadata,
     fileSizeInBytes: spatialData.fileSizeInBytes,
     isGaussianSplat: !!spatialData.isGaussianSplat,
@@ -567,6 +570,8 @@ export async function sendLargeFileInChunksOptimized(
     sourceOrigin: spatialData.sourceOrigin,
     // The decoder's box (toPointCloudPayload), for boundsFromDecoder.
     positionBox: spatialData.positionBox,
+    // Bounds a decoder computed exactly as the webview would (Stonex scans).
+    positionBounds: boundsFor(spatialData),
     metadata: spatialData.metadata,
     fileSizeInBytes: spatialData.fileSizeInBytes,
     isGaussianSplat: !!spatialData.isGaussianSplat,
@@ -724,4 +729,13 @@ export async function sendLargeFileInChunksOptimized(
   console.log(
     `⚡ Ultra-fast transfer complete: ${totalTime.toFixed(1)}ms total, ${firstChunkTime ? (firstChunkTime - startTime).toFixed(1) : 0}ms to first chunk`
   );
+}
+
+/** The data's own bounds when they describe all of its points. */
+function boundsFor(data: {
+  positionBounds?: PositionBounds;
+  vertexCount?: number;
+}): PositionBounds | undefined {
+  const bounds = data.positionBounds;
+  return bounds && bounds.count === data.vertexCount ? bounds : undefined;
 }

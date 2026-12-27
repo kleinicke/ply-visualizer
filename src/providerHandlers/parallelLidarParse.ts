@@ -20,6 +20,7 @@ import type {
   PlanJob,
 } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
+import { parallelParseStl } from './parallelStlParse';
 import { compactScalarFields } from '../../engine/src/utils/scalarFields';
 import { e57PartCount, releaseBuffer } from '../../engine/src/parsers/lidarMarshal';
 import {
@@ -444,6 +445,12 @@ export async function decodeInWorker<T>(
   fileName: string
 ): Promise<T> {
   try {
+    if (format === 'stl') {
+      const welded = await parallelParseStl(bytes);
+      if (welded) {
+        return welded as T;
+      }
+    }
     const [result] = await runParseJobs<T>([
       {
         message: {

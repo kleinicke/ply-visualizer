@@ -111,3 +111,110 @@ test('anything else still arrives through the bridge', async ({ page }) => {
   });
   expect(file).toEqual({ count: 3, faces: 1, name: 'triangle.ply' });
 });
+
+/** A binary STL grid of `n`×`n` quads; every other facet carries a VisCAM colour. */
+function stlGrid(n: number): Buffer {
+  const facets = 2 * n * n;
+  const bytes = Buffer.alloc(84 + facets * 50);
+  bytes.write('grid', 0, 'latin1');
+  bytes.writeUInt32LE(facets, 80);
+  let at = 84;
+  const corner = (x: number, y: number) => [x / n, y / n, Math.sin(x * 0.1) * Math.cos(y * 0.1)];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      for (const triangle of [
+        [corner(x, y), corner(x + 1, y), corner(x + 1, y + 1)],
+        [corner(x, y), corner(x + 1, y + 1), corner(x, y + 1)],
+      ]) {
+        bytes.writeFloatLE(0, at);
+        bytes.writeFloatLE(0, at + 4);
+        bytes.writeFloatLE(1, at + 8);
+        triangle.flat().forEach((value, i) => bytes.writeFloatLE(value, at + 12 + i * 4));
+        bytes.writeUInt16LE(
+          ((at / 50) | 0) % 2 ? 0x8000 | ((x % 32) << 10) | (y % 32) : 0,
+          at + 48
+        );
+        at += 50;
+      }
+    }
+  }
+  return bytes;
+}
+
+/** An OBJ grid of `n`×`n` quads as triangles. */
+function objGrid(n: number): Buffer {
+  const lines: string[] = [];
+  for (let y = 0; y <= n; y++) {
+    for (let x = 0; x <= n; x++) {
+      lines.push(`v ${(x / n).toFixed(6)} ${(y / n).toFixed(6)} ${Math.sin(x * y).toFixed(6)}`);
+    }
+  }
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const a = y * (n + 1) + x + 1;
+      lines.push(`f ${a} ${a + 1} ${a + n + 2}`, `f ${a} ${a + n + 2} ${a + n + 1}`);
+    }
+  }
+  return Buffer.from(lines.join('\n') + '\n', 'latin1');
+}
+
+/** FNV-1a over every array the viewer shows for the first file. */
+async function meshDigest(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const file = (window as any).visualizer.spatialFiles[0];
+    const digest = (array: ArrayBufferView | null | undefined) => {
+      if (!array) {
+        return null;
+      }
+      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < bytes.length; i++) {
+        hash = Math.imul(hash ^ bytes[i], 0x01000193);
+      }
+      return `${bytes.length}:${hash >>> 0}`;
+    };
+    return {
+      vertices: file.vertexCount,
+      faces: file.faceCount,
+      positions: digest(file.positionsArray),
+      normals: digest(file.normalsArray),
+      colors: digest(file.colorsArray),
+      indices: digest(file.indicesArray),
+    };
+  });
+}
+
+for (const [name, make] of [
+  ['grid.stl', () => stlGrid(460)],
+  ['grid.obj', () => objGrid(600)],
+] as const) {
+  test(`a large ${name.slice(5)} decodes while it downloads, equal to the file-input route`, async ({
+    browser,
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const bytes = make();
+    expect(bytes.length).toBeGreaterThan(16 * 1024 * 1024);
+    const logs = await open(page, name, bytes);
+    expect(logs.some(line => line.includes('while downloading'))).toBe(true);
+    const downloaded = await meshDigest(page);
+
+    const reference = await browser.newPage();
+    await reference.route('https://analytics.re4vive.com/**', route => route.abort());
+    await reference.goto('/');
+    await reference.waitForFunction(
+      () => document.documentElement.dataset.visualizerReady === 'true'
+    );
+    await reference.locator('#hiddenFileInput').setInputFiles({
+      name,
+      mimeType: 'application/octet-stream',
+      buffer: bytes,
+    });
+    await reference.waitForFunction(
+      () => (window as any).visualizer?.spatialFiles?.[0]?.vertexCount > 0
+    );
+    expect(downloaded).toEqual(await meshDigest(reference));
+    expect(downloaded.faces).toBeGreaterThan(0);
+    await reference.close();
+  });
+}

@@ -416,6 +416,9 @@ pub fn parse_nrrd(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, JsValue> {
 /// half of the 4 GiB a 32-bit WebAssembly memory can address.
 const MAX_VOXELS: usize = 1 << 29;
 
+/// The most a deflate stream can expand: one 258-byte match per two bits.
+const MAX_DEFLATE_RATIO: usize = 1032;
+
 fn too_large(sizes: &[usize; 3]) -> String {
     format!(
         "NRRD volume {}x{}x{} is too large to open (at most {MAX_VOXELS} voxels)",
@@ -598,7 +601,37 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
     if encoding == "raw" && payload.len() < needed {
         return Err(truncated(payload.len()));
     }
-    let mut samples = vec![0f32; voxel_count];
+    // Compressed and text payloads can't be measured before decoding, but
+    // they still bound what they can hold: deflate expands at most 1032:1,
+    // and every ASCII sample takes a character and a separator. Refuse a
+    // header that declares more before allocating for it, so a damaged
+    // `sizes` line fails at once instead of reserving gigabytes.
+    let declared_too_much = match encoding.as_str() {
+        "gzip" | "gz" => {
+            needed.saturating_add(gzip_skip) > payload.len().saturating_mul(MAX_DEFLATE_RATIO)
+        }
+        "ascii" | "text" | "txt" => sample_count > payload.len().div_ceil(2),
+        _ => false,
+    };
+    if declared_too_much {
+        return Err(format!(
+            "NRRD header declares {}x{}x{}{} samples, more than its {} byte {encoding} payload can hold; the header is likely damaged",
+            sizes[0],
+            sizes[1],
+            sizes[2],
+            if channels > 1 {
+                format!(" x {channels} channel")
+            } else {
+                String::new()
+            },
+            payload.len()
+        ));
+    }
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(voxel_count)
+        .map_err(|_| too_large(&sizes))?;
+    samples.resize(voxel_count, 0f32);
     let take_channel = |values: &mut Vec<f32>, read: &dyn Fn(usize) -> f32| {
         for (voxel, value) in values.iter_mut().enumerate() {
             *value = read(voxel * channels);
@@ -901,6 +934,67 @@ mod tests {
         assert!(parse_nrrd_inner(&broken, &[])
             .unwrap_err()
             .starts_with("NRRD gzip payload could not be inflated"));
+    }
+
+    #[test]
+    fn damaged_sizes_fail_before_allocating_for_compressed_or_text_data() {
+        // A 2^29-voxel volume would reserve 2 GiB of samples; these payloads
+        // hold a few bytes.
+        for (encoding, body) in [
+            ("gzip", gzip(&[1, 2, 3, 4])),
+            ("ascii", b"1 2 3 4\n".to_vec()),
+        ] {
+            let file = nrrd(
+                &[
+                    "type: uint8",
+                    "dimension: 3",
+                    "sizes: 1024 1024 512",
+                    &format!("encoding: {encoding}"),
+                ],
+                &body,
+            );
+            let error = parse_nrrd_inner(&file, &[]).unwrap_err();
+            assert!(
+                error.contains("the header is likely damaged"),
+                "{encoding}: {error}"
+            );
+        }
+        // The bound leaves room for the most compressible real data.
+        let zeros = vec![0u8; 128 * 128 * 128];
+        let packed = {
+            use flate2::{write::GzEncoder, Compression};
+            use std::io::Write;
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(&zeros).unwrap();
+            encoder.finish().unwrap()
+        };
+        assert!(zeros.len() > packed.len() * 1000, "{}", packed.len());
+        let file = nrrd(
+            &[
+                "type: uint8",
+                "dimension: 3",
+                "sizes: 128 128 128",
+                "encoding: gzip",
+            ],
+            &packed,
+        );
+        assert_eq!(
+            parse_nrrd_inner(&file, &[]).unwrap().samples.len(),
+            zeros.len()
+        );
+        let file = nrrd(
+            &[
+                "type: float",
+                "dimension: 3",
+                "sizes: 3 1 1",
+                "encoding: ascii",
+            ],
+            b"1 2 3",
+        );
+        assert_eq!(
+            parse_nrrd_inner(&file, &[]).unwrap().samples,
+            vec![1.0, 2.0, 3.0]
+        );
     }
 
     #[test]

@@ -692,6 +692,61 @@ export function projectCameraPointsWasmSync(
   );
 }
 
+export interface ColourPointsFromImageParams {
+  cameraModel: string;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  /** Row-major 4x4 from viewer coordinates to the camera. */
+  transform: readonly number[];
+  positions: Float32Array;
+  rgba: Uint8ClampedArray | Uint8Array;
+  width: number;
+  height: number;
+  scaleX: number;
+  scaleY: number;
+  spherical: boolean;
+  /** RGB per point; updated in place. */
+  colors: Uint8Array;
+  /** Best weight per point so far, 0 = uncoloured; updated in place. */
+  best: Float32Array;
+}
+
+/**
+ * Colour points from one photograph in Rust (`camera_models::image_colour`),
+ * keeping per point the sample seen closest to an image's centre. Returns the
+ * number of points coloured for the first time, or null when the module is
+ * not loaded.
+ */
+export function colourPointsFromImageWasmSync(params: ColourPointsFromImageParams): number | null {
+  const wasmApi = getWasmBindgen();
+  if (!ready || typeof wasmApi?.camera_colour_points_from_image !== 'function') {
+    return null;
+  }
+  const rgba =
+    params.rgba instanceof Uint8Array
+      ? params.rgba
+      : new Uint8Array(params.rgba.buffer, params.rgba.byteOffset, params.rgba.byteLength);
+  return wasmApi.camera_colour_points_from_image(
+    params.cameraModel,
+    params.fx,
+    params.fy,
+    params.cx,
+    params.cy,
+    new Float64Array(params.transform),
+    params.positions,
+    rgba,
+    params.width,
+    params.height,
+    params.scaleX,
+    params.scaleY,
+    params.spherical,
+    params.colors,
+    params.best
+  );
+}
+
 export function unprojectCameraPixelWasmSync(
   pixel: readonly [number, number],
   params: CameraSolveWasmParams

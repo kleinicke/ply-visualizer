@@ -66,7 +66,7 @@ public final class ViewerServer implements AutoCloseable {
                 try (InputStream input = Files.newInputStream(file)) {
                     // A known length lets the page size its buffer once instead of growing it.
                     exchange.sendResponseHeaders(200, Files.size(file));
-                    input.transferTo(exchange.getResponseBody());
+                    copy(input, exchange.getResponseBody());
                 }
                 return;
             }
@@ -85,7 +85,7 @@ public final class ViewerServer implements AutoCloseable {
                 exchange.getResponseHeaders().set("Content-Type", mime(companion.getFileName().toString()));
                 try (InputStream input = Files.newInputStream(companion)) {
                     exchange.sendResponseHeaders(200, Files.size(companion));
-                    input.transferTo(exchange.getResponseBody());
+                    copy(input, exchange.getResponseBody());
                 }
                 return;
             }
@@ -115,7 +115,7 @@ public final class ViewerServer implements AutoCloseable {
                     if (input == null) { exchange.sendResponseHeaders(404, -1); return; }
                     exchange.getResponseHeaders().set("Content-Type", mime(relative));
                     exchange.sendResponseHeaders(200, 0);
-                    input.transferTo(exchange.getResponseBody());
+                    copy(input, exchange.getResponseBody());
                 }
                 return;
             }
@@ -127,9 +127,18 @@ public final class ViewerServer implements AutoCloseable {
                 if (input == null) { exchange.sendResponseHeaders(404, -1); return; }
                 exchange.getResponseHeaders().set("Content-Type", mime(relative));
                 exchange.sendResponseHeaders(200, 0);
-                input.transferTo(exchange.getResponseBody());
+                copy(input, exchange.getResponseBody());
             }
         }
+    }
+    /**
+     * The response stream writes each call out on its own: `transferTo`'s 16 KiB
+     * writes held a loopback fetch in Chromium to about 1.3 GB/s, 256 KiB ones
+     * reach about 2.3 GB/s.
+     */
+    private static void copy(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[256 * 1024];
+        for (int read; (read = input.read(buffer)) > 0; ) output.write(buffer, 0, read);
     }
     private static final java.util.regex.Pattern COMPANION =
         java.util.regex.Pattern.compile(".*\\.(bin|png|jpe?g|tga|bmp|webp|gif|mtl|ktx2)$", java.util.regex.Pattern.CASE_INSENSITIVE);

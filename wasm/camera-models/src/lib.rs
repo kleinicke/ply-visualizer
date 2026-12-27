@@ -10,7 +10,9 @@
 //! - `e57-cylindrical`: E57 cylindrical panorama (no coefficients)
 //! - `e57-pinhole`: E57 pinhole axes (+X right, +Y down, -Z visible)
 
+mod image_colour;
 mod indexed;
+pub use image_colour::{colour_points_from_image, ColourCamera, ColourImage};
 pub use indexed::project_points_indexed;
 
 use std::f64::consts::PI;

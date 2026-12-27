@@ -15,6 +15,7 @@
  * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
+import { takeConsumable } from '../utils/consumableBytes';
 import {
   allocatePlyOutputs,
   blobPieceReader,
@@ -209,6 +210,14 @@ export function marshalWasmPointCloud(r: RawResult): WasmPointCloudResult {
 }
 
 let loaded: Promise<PointcloudWasm | null> | null = null;
+
+/**
+ * The whole point-cloud module for callers outside the parsers (the PLY
+ * writer), loaded through the same per-host loader, or null without it.
+ */
+export function loadPointcloudModule(): Promise<unknown> {
+  return loadPointcloudWasm();
+}
 
 function loadPointcloudWasm(): Promise<PointcloudWasm | null> {
   if (!loaded) {
@@ -2264,10 +2273,47 @@ export function setMeshDecoder(decoder: MeshDecoder | null): void {
   meshDecoder = decoder;
 }
 
+/**
+ * Meshes already being decoded from the bytes they will arrive as: a host
+ * that decodes a file while it downloads (`hosts/jetbrainsSource.ts`) holds
+ * the decode here under the buffer it collects the file in, and the viewer's
+ * ordinary decode of those bytes takes it instead of decoding them again.
+ */
+const predecodedMeshes = new WeakMap<
+  ArrayBuffer,
+  { kind: MeshKind; mesh: Promise<DecodedMesh<MeshKind> | null> }
+>();
+
+/** Hold `mesh` for the next decode of `buffer` as `kind`; null there decodes the bytes. */
+export function holdPredecodedMesh<K extends MeshKind>(
+  buffer: ArrayBuffer,
+  kind: K,
+  mesh: Promise<DecodedMesh<K> | null>
+): void {
+  predecodedMeshes.set(buffer, { kind, mesh });
+}
+
 async function decodeMeshHere<K extends MeshKind>(
   kind: K,
   data: Uint8Array
 ): Promise<DecodedMesh<K>> {
+  const held = predecodedMeshes.get(data.buffer as ArrayBuffer);
+  if (
+    held &&
+    held.kind === kind &&
+    data.byteOffset === 0 &&
+    data.byteLength === data.buffer.byteLength
+  ) {
+    predecodedMeshes.delete(data.buffer as ArrayBuffer);
+    const mesh = await held.mesh;
+    if (mesh) {
+      if (takeConsumable(data)) {
+        // As a worker decode would have taken them: the owner is done with the bytes.
+        (data.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
+      }
+      return mesh as DecodedMesh<K>;
+    }
+  }
   const onWorker = meshDecoder ? await meshDecoder(kind, data) : null;
   if (onWorker) {
     return onWorker;

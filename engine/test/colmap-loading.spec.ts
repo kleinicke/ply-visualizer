@@ -231,3 +231,74 @@ test('the progress counter clears once every image has arrived', async ({ page }
   await expect(page.locator(ROWS).nth(1)).not.toContainText('images');
   await expect(page.locator(ROWS).nth(1)).toContainText('3 cameras');
 });
+
+/**
+ * Photographs used to be downscaled with a canvas drawImage on the page, up
+ * to eight at a time while the frames filled in. They are now decoded and
+ * scaled in a worker, on an OffscreenCanvas; the pixels must not change.
+ */
+test('photographs are scaled off the page to the same pixels', async ({ page }) => {
+  await page.addInitScript(() => {
+    let pageDecodes = 0;
+    (window as any).__pageImageDecodes = () => pageDecodes;
+    const original = window.createImageBitmap.bind(window);
+    (window as any).createImageBitmap = (...args: any[]) => {
+      pageDecodes++;
+      return (original as any)(...args);
+    };
+  });
+  await load(page, binaryModel);
+
+  const result = await page.evaluate(async () => {
+    // A noisy 1200x800 JPEG: scaled to 512x341, every output pixel blends
+    // several source pixels, so a different filter would show.
+    const source = document.createElement('canvas');
+    source.width = 1200;
+    source.height = 800;
+    const sourceContext = source.getContext('2d')!;
+    const noise = sourceContext.createImageData(1200, 800);
+    let seed = 1;
+    for (let i = 0; i < noise.data.length; i++) {
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      noise.data[i] = i % 4 === 3 ? 255 : seed >>> 24;
+    }
+    sourceContext.putImageData(noise, 0, 0);
+    const jpeg = await new Promise<Blob>(resolve =>
+      source.toBlob(blob => resolve(blob!), 'image/jpeg', 0.9)
+    );
+    const bytes = new Uint8Array(await jpeg.arrayBuffer());
+
+    const visualizer = (window as any).visualizer;
+    // Set by the extension's model message; the browser path has no images.
+    visualizer.colmapImageNames = ['frame_0001.jpg', 'frame_0002.jpg', 'frame_0003.jpg'];
+    const before = (window as any).__pageImageDecodes();
+    await visualizer.handleColmapImages({
+      files: [{ name: 'frame_0001.jpg', data: bytes }],
+      total: 3,
+    });
+    const pageDecodes = (window as any).__pageImageDecodes() - before;
+    const plane = visualizer.cameraGroups[0]
+      .getObjectByName('camera_frame_0001.jpg')
+      .getObjectByName('cameraImagePlane');
+    const canvas = plane.material.map.image as HTMLCanvasElement;
+    const actual = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+
+    // The previous page path: full decode, then a scaled drawImage.
+    const bitmap = await createImageBitmap(new Blob([bytes]));
+    const reference = document.createElement('canvas');
+    reference.width = 512;
+    reference.height = 341;
+    const referenceContext = reference.getContext('2d')!;
+    referenceContext.drawImage(bitmap, 0, 0, 512, 341);
+    bitmap.close();
+    const expected = referenceContext.getImageData(0, 0, 512, 341).data;
+    let differing = 0;
+    for (let i = 0; i < expected.length; i++) {
+      differing += actual[i] === expected[i] ? 0 : 1;
+    }
+    return { size: [canvas.width, canvas.height], pageDecodes, differing };
+  });
+  expect(result.size).toEqual([512, 341]);
+  expect(result.pageDecodes).toBe(0);
+  expect(result.differing).toBe(0);
+});

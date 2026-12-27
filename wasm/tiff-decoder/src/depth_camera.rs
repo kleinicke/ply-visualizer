@@ -532,18 +532,10 @@ fn project_depth_impl(
     };
     let mut positions = Vec::with_capacity(valid_count * 3);
     let mut colors = Vec::with_capacity(valid_count * 3);
-    let needs_pixel_coords = matches!(
-        model,
-        CameraModel::PinholeOpenCv
-            | CameraModel::FisheyeOpenCv
-            | CameraModel::FisheyeKb3
-            | CameraModel::Fisheye624
-    );
-    let mut pixel_coords = if needs_pixel_coords {
-        Vec::with_capacity(valid_count * 2)
-    } else {
-        Vec::new()
-    };
+    // Every model keeps each point's source pixel: colouring from it is exact,
+    // where reprojecting the points cost one kernel call per point (150 ms for
+    // a VGA depth image, 1 s at 1080p).
+    let mut pixel_coords = Vec::with_capacity(valid_count * 2);
 
     // A supplied range is the whole image's; without one this call is the whole
     // image and its own range is the right one.
@@ -611,10 +603,8 @@ fn project_depth_impl(
             };
             let gray = (51.5 + 204.0 * s) as u8;
             colors.extend_from_slice(&[gray, gray, gray]);
-            if needs_pixel_coords {
-                pixel_coords.push(u.min(u16::MAX as usize) as u16);
-                pixel_coords.push((row + row_offset as usize).min(u16::MAX as usize) as u16);
-            }
+            pixel_coords.push(u.min(u16::MAX as usize) as u16);
+            pixel_coords.push((row + row_offset as usize).min(u16::MAX as usize) as u16);
             if retain_indices {
                 source_indices.push((v * width as usize + u) as u32);
             }
@@ -630,7 +620,7 @@ fn project_depth_impl(
         point_count: point_index as u32,
         width,
         height,
-        has_pixel_coords: needs_pixel_coords && point_index > 0,
+        has_pixel_coords: point_index > 0,
         rejected_count,
         non_converged_count,
     })
@@ -736,6 +726,53 @@ pub fn camera_project_points_indexed(
         transform,
         max_normalized_x,
         max_normalized_y,
+    )
+    .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Colour points from one E57 photograph, keeping per point the sample seen
+/// closest to an image's centre (see `camera_models::colour_points_from_image`).
+/// `colors` and `best` carry the state across the file's images and are
+/// written back; returns how many points were coloured for the first time.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // Preserve the JavaScript calling convention.
+pub fn camera_colour_points_from_image(
+    camera_model: &str,
+    fx: f64,
+    fy: f64,
+    cx: f64,
+    cy: f64,
+    transform: &[f64],
+    positions: &[f32],
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    scale_x: f64,
+    scale_y: f64,
+    spherical: bool,
+    colors: &mut [u8],
+    best: &mut [f32],
+) -> Result<u32, JsValue> {
+    camera_models::colour_points_from_image(
+        &camera_models::ColourCamera {
+            model: camera_model,
+            fx,
+            fy,
+            cx,
+            cy,
+            transform,
+        },
+        &camera_models::ColourImage {
+            rgba,
+            width,
+            height,
+            scale_x,
+            scale_y,
+            spherical,
+        },
+        positions,
+        colors,
+        best,
     )
     .map_err(|error| JsValue::from_str(&error))
 }
@@ -853,6 +890,47 @@ mod tests {
                     .map(|v| v.to_bits())
                     .collect::<Vec<_>>()
             );
+        }
+    }
+
+    /// Undistorted models keep their source pixels too, so colouring a depth
+    /// cloud indexes the colour image instead of reprojecting every point.
+    #[test]
+    fn every_model_keeps_each_points_source_pixel() {
+        let (width, height, row_offset) = (23u32, 17u32, 5u32);
+        let depth = rows_of(width, height);
+        let session = DepthBandSession::new(depth.clone(), width, height, row_offset);
+        let opencv = [0.01, -0.002, 0.0005, 0.0003, 0.0001];
+        for (model, coefficients) in [
+            ("pinhole-ideal", &[][..]),
+            ("fisheye-equidistant", &[][..]),
+            ("pinhole-opencv", &opencv[..]),
+        ] {
+            let result = session
+                .project(
+                    f32::NAN,
+                    f32::NAN,
+                    "z",
+                    model,
+                    "opengl",
+                    30.0,
+                    30.0,
+                    11.0,
+                    3.0,
+                    coefficients,
+                )
+                .unwrap();
+            assert!(result.has_pixel_coords, "{model}");
+            let expected: Vec<u16> = (0..height)
+                .flat_map(|row| (0..width).map(move |u| (u, row)))
+                .filter(|&(u, row)| {
+                    let value = depth[(row * width + u) as usize];
+                    value.is_finite() && value > 0.0
+                })
+                .flat_map(|(u, row)| [u as u16, (row + row_offset) as u16])
+                .collect();
+            assert_eq!(result.pixel_coords.len(), result.point_count as usize * 2);
+            assert_eq!(result.pixel_coords, expected, "{model}");
         }
     }
 }
