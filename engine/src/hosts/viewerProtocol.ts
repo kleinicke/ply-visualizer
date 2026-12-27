@@ -101,6 +101,8 @@ const schemas = {
   },
   spatialData: { data: oneOrMany },
   multiSpatialData: { data: oneOrMany },
+  copcOpen: { sourceId: string, fileName: string, size: number },
+  copcBytes: { requestId: string, data: optional(binary), error: optional(string) },
   sceneModelData: { fileName: string, data: binary },
   modelResourceResult: { requestId: string },
   cadDecodeResult: { requestId: string },

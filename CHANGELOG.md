@@ -66,6 +66,9 @@
   default: metres, centimetres, millimetres, feet, US survey feet or inches.
 - LAS and LAZ files whose coordinate system is in feet read in feet. Their
   distances used to be labelled as metres.
+- Open COPC scans (`.copc.laz`) with more points than fit into memory: the viewer
+  loads the points the current view shows, says how many that are, and loads more
+  as you zoom in. A new default does the same for scans from 20 million points.
 - Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
   **Points** button still shows them as points.
 - PCD files open with the Z axis pointing up, unless another camera orientation

@@ -1,6 +1,8 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_copcselection_free: (a: number, b: number) => void;
+export const __wbg_copctree_free: (a: number, b: number) => void;
 export const __wbg_e57imageresult_free: (a: number, b: number) => void;
 export const __wbg_e57scanjobresult_free: (a: number, b: number) => void;
 export const __wbg_get_meshcheck_closed: (a: number) => number;
@@ -61,6 +63,14 @@ export const check_mesh: (a: number, b: number, c: number, d: number) => number;
 export const cloud_position_conditioning: (a: number, b: number, c: number) => number;
 export const coarse_align: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const combine_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+export const copcselection_limited: (a: number) => number;
+export const copcselection_take_nodes: (a: number) => [number, number];
+export const copcselection_take_pages: (a: number) => [number, number];
+export const copctree_add_page: (a: number, b: number, c: number, d: number) => [number, number];
+export const copctree_new: (a: number, b: number, c: number) => [number, number, number];
+export const copctree_node_ranges: (a: number, b: number, c: number) => [number, number];
+export const copctree_plan_json: (a: number) => [number, number, number, number];
+export const copctree_select: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
 export const dealloc: (a: number, b: number) => void;
 export const e57_images_from: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const e57_images_only: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -204,6 +214,7 @@ export const parse_at: (a: number, b: number, c: number, d: number) => [number, 
 export const parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];
 export const parse_colmap_images: (a: number, b: number) => [number, number, number, number];
 export const parse_colmap_points3d: (a: number, b: number) => [number, number, number];
+export const parse_copc_node: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const parse_e57: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const parse_e57_scan: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
 export const parse_float_records: (a: number, b: number, c: number) => [number, number, number];

@@ -2,6 +2,7 @@ import { loadScalarFields } from './deferredFields';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
 import { displayedColorAttribute, uniformOriginalMeshColor } from './colorMode';
+import { isPartialScan } from './copc/copcHead';
 import { loadPointcloudModule } from './parsers/pointcloudWasm';
 
 /** The Rust line writers in `wasm/pointcloud-parser/src/ply_export.rs`. */
@@ -44,7 +45,7 @@ export interface PlyExportHost {
   meshes: readonly (THREE.Mesh | THREE.Points | THREE.LineSegments)[];
   vscode: { postMessage(message: any): void };
   showStatus(message: string): void;
-  showError(message: string): void;
+  showError(message: string, kind?: 'error' | 'notice'): void;
   fileEntries?: { readonly all: readonly { readonly state: { colorMode: string } }[] };
 }
 
@@ -79,6 +80,12 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     });
 
     host.showStatus(`Opening save dialog for ${defaultFileName}...`);
+    if (isPartialScan(spatialData)) {
+      host.showError(
+        `The saved file holds the ${spatialData.vertexCount.toLocaleString('en-US')} points loaded now, not all ${spatialData.copcScan!.pointCount.toLocaleString('en-US')} points of ${spatialData.fileName}.`,
+        'notice'
+      );
+    }
   } catch (error) {
     console.error('Error preparing PLY file:', error);
     host.showError(

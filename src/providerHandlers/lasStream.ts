@@ -5,6 +5,7 @@ import {
   lasRangeTransferables,
   type PackedLasRange,
 } from '../../engine/src/parsers/lasAssembly';
+import { sendLargeCopc } from './copcSource';
 import { reportFallback } from './decodeFallback';
 import { DecodedEntry, DecodedWriter, lookupDecoded } from './decodedCache';
 import { isClassFieldName } from '../../engine/src/utils/classColors';
@@ -174,6 +175,8 @@ export async function sendScalarFields(
  * Its other attributes are only named; the webview asks for them when one is
  * used (`sendScalarFields`).
  *
+ * A COPC scan too large for that is opened as a stream instead (copcSource.ts).
+ *
  * A LAZ in the decoded cache (decodedCache.ts) is read from there instead of
  * decoded; otherwise its ranges are stored while they are sent.
  *
@@ -187,6 +190,10 @@ export async function sendStreamedLas(
   file: LasStreamFile,
   options: ParallelLidarOptions = {}
 ): Promise<number | null> {
+  const copcPoints = await sendLargeCopc(panel, source, file);
+  if (copcPoints !== null) {
+    return copcPoints;
+  }
   // A LAS stores its points plainly; a copy would save nothing.
   const cache = /\.laz$/i.test(file.fileName) ? await lookupDecoded(source) : null;
   if (!cache?.entry) {

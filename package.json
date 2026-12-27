@@ -200,6 +200,12 @@
           ],
           "default": "automatic",
           "description": "Unit shown for distances in files that do not name one. It only labels the numbers and converts nothing."
+        },
+        "plyViewer.defaults.streamCopc": {
+          "type": "boolean",
+          "order": 9,
+          "default": false,
+          "description": "Load only the visible detail of COPC scans above 20 million points. They open faster and use less memory, but show fewer points until you zoom in. Scans too large to open whole always load this way."
         }
       }
     },

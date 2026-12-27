@@ -6,6 +6,9 @@ use las::Reader as LasReader;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+#[path = "copc.rs"]
+mod copc;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LasMetadata {

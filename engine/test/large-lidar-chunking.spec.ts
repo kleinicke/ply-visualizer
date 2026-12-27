@@ -19,6 +19,8 @@ test('typed LiDAR chunks preserve packed arrays, scalar fields, and metadata', a
   const host: LargeFileChunkingHost = {
     isFileLoading: false,
     chunkedFileState: new Map(),
+    spatialFiles: [],
+    setLoadingDetail: () => undefined,
     updateWelcomeMessageVisibility: () => undefined,
     addNewFiles: files => {
       received = files[0];
@@ -116,6 +118,8 @@ test('constant scalar ranges cross as their bits and rebuild exactly', async () 
   const host: LargeFileChunkingHost = {
     isFileLoading: false,
     chunkedFileState: new Map(),
+    spatialFiles: [],
+    setLoadingDetail: () => undefined,
     updateWelcomeMessageVisibility: () => undefined,
     addNewFiles: files => {
       received = files[0];
@@ -191,6 +195,8 @@ test('LAS ranges join into one cloud in any arrival order', async () => {
   const host: LargeFileChunkingHost = {
     isFileLoading: false,
     chunkedFileState: new Map(),
+    spatialFiles: [],
+    setLoadingDetail: () => undefined,
     updateWelcomeMessageVisibility: () => undefined,
     addNewFiles: () => undefined,
     displayFiles: async files => {

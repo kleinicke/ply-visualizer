@@ -2,6 +2,64 @@
 /* eslint-disable */
 
 /**
+ * The nodes a view needs, coarse and near ones first.
+ */
+export class CopcSelection {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_nodes(): Uint32Array;
+    /**
+     * Hierarchy pages to read for this view, as (offset, size) pairs.
+     */
+    take_pages(): Float64Array;
+    /**
+     * Whether the point budget cut the selection short of the view's detail.
+     */
+    readonly limited: boolean;
+}
+
+/**
+ * The octree of one COPC file, as far as its hierarchy pages have been read.
+ */
+export class CopcTree {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Add one hierarchy page, read from `offset`.
+     *
+     * # Errors
+     * Fails on entries no octree could hold.
+     */
+    add_page(offset: number, bytes: Uint8Array | number[]): void;
+    /**
+     * Open a file from its first bytes, up to the point data.
+     *
+     * # Errors
+     * Fails when the file is not COPC, or its header is damaged.
+     */
+    constructor(head: Uint8Array | number[], file_len: number);
+    /**
+     * Byte offset, byte size and point count of each of the `nodes`.
+     */
+    node_ranges(nodes: Uint32Array | number[]): Float64Array;
+    /**
+     * What the reader needs to know about the file, as JSON (`CopcPlan`).
+     *
+     * # Errors
+     * Never in practice; the plan is plain data.
+     */
+    plan_json(): string;
+    /**
+     * The nodes to show from `eye` through the frustum `planes` (six inward
+     * planes, four numbers each), both relative to the source origin.
+     * `pixels` is how many pixels one unit covers at distance one; detail is
+     * refined until points lie `min_gap` pixels apart or `budget` is reached.
+     */
+    select(eye: Float64Array | number[], planes: Float64Array | number[], pixels: number, min_gap: number, budget: number): CopcSelection;
+}
+
+/**
  * An embedded E57 JPEG/PNG representation and its optional PNG validity mask.
  * Encoded bytes are kept encoded across the WASM boundary so callers can
  * decode one image at a time instead of retaining every full-resolution RGB
@@ -1160,6 +1218,15 @@ export function parse_colmap_images(data: Uint8Array | number[]): string;
  * `reprojection_error` scalar field.
  */
 export function parse_colmap_points3d(data: Uint8Array | number[]): PointCloudResult;
+
+/**
+ * Decode one octree node. `head` is the file up to its point data, `body` the
+ * node's bytes, `gps_offset` the plan's (NaN when it has none).
+ *
+ * # Errors
+ * Fails on corrupt data.
+ */
+export function parse_copc_node(head: Uint8Array | number[], body: Uint8Array | number[], points: number, gps_offset: number): LasRangeResult;
 
 /**
  * Decode every scan and image of an E57.
