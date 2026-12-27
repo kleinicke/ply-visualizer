@@ -132,9 +132,9 @@ async function start(): Promise<void> {
       const reported: string[] = [];
       if (ordinary.length) {
         const showError = host.showError;
-        host.showError = message => {
+        host.showError = (message, kind) => {
           reported.push(message);
-          showError.call(host, message);
+          showError.call(host, message, kind);
         };
         try {
           await handleBrowserFiles(host, ordinary);

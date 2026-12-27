@@ -49,8 +49,28 @@ export function getBackgroundBrightnessLabel(host: SceneBrightnessHost): string 
   return `${Math.round(host.backgroundBrightness)}% (${getBackgroundCssColor(host)})`;
 }
 
+/**
+ * A text colour with at least 4.5:1 contrast on a grey backdrop of the given
+ * brightness (0-100). Text placed straight on the 3D view (the footer links)
+ * cannot follow the theme: the backdrop is set by its own slider.
+ */
+export function backdropTextColor(backgroundBrightness: number): string {
+  const channel = THREE.MathUtils.clamp(Math.round((backgroundBrightness / 100) * 255), 0, 255);
+  if (channel < 70) {
+    return '#b8b8b8';
+  }
+  if (channel < 118) {
+    return '#ffffff';
+  }
+  return channel > 190 ? '#4a4a4a' : '#000000';
+}
+
 export function applyBackgroundBrightness(host: SceneBrightnessHost): void {
   const backgroundColor = getBackgroundCssColor(host);
+  document.documentElement.style.setProperty(
+    '--viewer-backdrop-text',
+    backdropTextColor(host.backgroundBrightness)
+  );
   host.scene.background = null;
   if (host.renderer) {
     host.renderer.setClearColor(0x000000, 0);

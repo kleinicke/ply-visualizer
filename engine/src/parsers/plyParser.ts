@@ -1,4 +1,4 @@
-import { parsePlyBytes } from './pointcloudWasm';
+import { parsePlyBytes, parsePlyFromBlob, type PlyParseResult } from './pointcloudWasm';
 import { boundsFromDecoder } from '../visualization/positionBounds';
 import { isGaussianSplatLayout } from '../utils/scalarFields';
 
@@ -36,6 +36,33 @@ export class PlyParser {
     // by the timing panel; keep them in step with any change there.
     log(`📋 Parser: Starting PLY/XYZ parsing (${data.length} bytes)...`);
     const parsed = await parsePlyBytes(data);
+    return PlyParser.toSpatialData(parsed, parseStartTime, log);
+  }
+
+  /**
+   * A binary point cloud decoded straight from a file on disk
+   * (`parsePlyFromBlob`), so the page never reads it whole. Null for any
+   * other PLY; the caller then reads its bytes and calls `parse`.
+   */
+  async parseFile(
+    file: Blob,
+    timingCallback?: (message: string) => void
+  ): Promise<SpatialData | null> {
+    const log = timingCallback || console.log;
+    const parseStartTime = performance.now();
+    const parsed = await parsePlyFromBlob(file);
+    if (!parsed) {
+      return null;
+    }
+    log(`📋 Parser: Starting PLY/XYZ parsing (${file.size} bytes, read from the file)...`);
+    return PlyParser.toSpatialData(parsed, parseStartTime, log);
+  }
+
+  private static toSpatialData(
+    parsed: PlyParseResult,
+    parseStartTime: number,
+    log: (message: string) => void
+  ): SpatialData {
     log(
       `🎯 Parser: ${parsed.vertexCount.toLocaleString()} vertices, ` +
         `${parsed.faceCount.toLocaleString()} faces (${parsed.format})`

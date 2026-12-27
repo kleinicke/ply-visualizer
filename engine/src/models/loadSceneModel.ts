@@ -13,6 +13,8 @@ export interface ModelSource {
   baseUrl?: string;
   readResource?: (relative: string) => Promise<ModelResource>;
   files?: File[];
+  /** Receives each of `files` that the model reads as a buffer or texture. */
+  consumed?: Set<File>;
   decodeCad?: CadDecoder;
 }
 
@@ -88,6 +90,7 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
     const candidates = source.files?.filter(file => normalize(file.name) === basename) || [];
     const file = exact || (candidates.length === 1 ? candidates[0] : undefined);
     if (file) {
+      source.consumed?.add(file);
       return { bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type };
     }
     if (source.readResource) {

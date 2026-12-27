@@ -46,6 +46,7 @@ const STEP_COMPLETION = {
     tag.startsWith('registration/refine-all') || tag.startsWith('benchmark/skipped'),
   recolorAll: tag => tag.startsWith('x3a/recolour-all') || tag.startsWith('benchmark/skipped'),
   reapplyDepth: tag => tag.startsWith('depth/reapply') || tag.startsWith('benchmark/skipped'),
+  orbit: tag => tag.startsWith('benchmark/orbit') || tag.startsWith('benchmark/skipped'),
   registerAndRecolorAll: tag =>
     tag.startsWith('x3a/auto-match+recolour-all') || tag.startsWith('benchmark/skipped'),
 };

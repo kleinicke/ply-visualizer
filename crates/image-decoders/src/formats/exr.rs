@@ -521,6 +521,39 @@ fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
     }
 }
 
+/// Refuse a part whose decoded channels the file could not plausibly hold.
+/// The `exr` reader allocates every channel's samples from the header's data
+/// window before it reads a block, so a damaged 2 KB file declaring a
+/// 738-million-pixel row aborted the process instead of failing. Real files
+/// stay far below the bound: even DWA, which stores one DC value per 8x8
+/// block before zlib, compresses a flat image by well under 2^17.
+fn check_exr_part_size(
+    header: &exr::meta::header::Header,
+    file_len: usize,
+) -> Result<(), DecodeError> {
+    const FLOOR_BYTES: u64 = 256 << 20;
+    const MAX_RATIO: u64 = 1 << 17;
+    let pixels = (header.layer_size.0 as u64).saturating_mul(header.layer_size.1 as u64);
+    let bytes_per_pixel: u64 = header
+        .channels
+        .list
+        .iter()
+        .map(|channel| match channel.sample_type {
+            exr::meta::attribute::SampleType::F16 => 2,
+            _ => 4,
+        })
+        .sum();
+    let decoded = pixels.saturating_mul(bytes_per_pixel);
+    let limit = (file_len as u64).saturating_mul(MAX_RATIO).max(FLOOR_BYTES);
+    if decoded > limit {
+        return Err(DecodeError::new(format!(
+            "EXR data window {}x{} is too large for a {} byte file; the header is likely damaged",
+            header.layer_size.0, header.layer_size.1, file_len
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, DecodeError> {
     decode_exr_with(data, planar, false)
 }
@@ -539,6 +572,12 @@ pub(crate) fn decode_exr_with(
         return Err(DecodeError::new(format!(
             "EXR uses {name} compression (OpenEXR 3.4 or newer), which this viewer cannot decode yet"
         )));
+    }
+    let headers = exr::meta::MetaData::read_from_buffered(Cursor::new(data), false)
+        .map_err(|e| DecodeError::new(format!("Failed to decode EXR: {}", e)))?
+        .headers;
+    for header in headers.iter().filter(|header| !header.deep) {
+        check_exr_part_size(header, data.len())?;
     }
     let cursor = Cursor::new(data);
     let image = read()
@@ -1057,6 +1096,27 @@ fn fill_exr_interleaved_channel(
 mod tests {
     use super::*;
     use exr::prelude::f16;
+
+    #[test]
+    fn damaged_data_windows_fail_instead_of_allocating() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-samples/exr_zip_pool_f32.exr"
+        );
+        let mut data = std::fs::read(path).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        // xMax: 738 million pixels per row.
+        data[at + 8..at + 12].copy_from_slice(&738_197_511i32.to_le_bytes());
+        for depth in [false, true] {
+            let error = decode_exr_with(&data, false, depth).err().expect("refused");
+            assert!(error.message().contains("too large"), "{}", error.message());
+        }
+    }
 
     #[test]
     fn depth_selection_takes_a_named_depth_channel_over_rgb() {

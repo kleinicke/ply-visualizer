@@ -137,6 +137,7 @@
       <input
         type="text"
         id="all-point-sizes-value"
+        aria-label="Point size for all clouds"
         class="size-input"
         value={inSync ? shownSize.toFixed(4) : ''}
         placeholder="mixed"

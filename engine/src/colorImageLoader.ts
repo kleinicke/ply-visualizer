@@ -19,6 +19,7 @@ import {
   decodeFloatColorRgbaWasm,
   decodeNetpbmRgbaWasm,
   decodeTiffColorRgbaWasm,
+  withoutExifOrientation,
 } from './depth/readers/tiffWasm';
 import { npyColorRgbaWasm } from './parsers/pointcloudWasm';
 
@@ -116,38 +117,42 @@ export class ColorImageLoader {
     return this.loadBrowserImage(file, expectedDimensions);
   }
 
-  /** PNG, JPEG, GIF, BMP, WebP and anything else the browser decodes. */
-  private loadBrowserImage(
+  /**
+   * PNG, JPEG, GIF, BMP, WebP and anything else the browser decodes.
+   *
+   * Pixels stay in the order the file stores them: a colour image pairs with
+   * the depth map pixel for pixel, as the sensor captured both, so an Exif
+   * orientation (which the browser applies, turning a phone capture sideways
+   * against its depth) must not move them.
+   */
+  private async loadBrowserImage(
     file: File,
     expectedDimensions: ColorImageDimensions
   ): Promise<ImageData | null> {
-    return new Promise(resolve => {
-      const img = new Image();
-      const url = URL.createObjectURL(file);
-      img.onload = () => {
-        URL.revokeObjectURL(url);
-        if (img.width !== expectedDimensions.width || img.height !== expectedDimensions.height) {
-          this.showStatus(
-            `Image dimensions (${img.width}×${img.height}) don't match depth image (${expectedDimensions.width}×${expectedDimensions.height})`,
-            'error'
-          );
-          resolve(null);
-          return;
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d')!;
-        ctx.drawImage(img, 0, 0);
-        resolve(ctx.getImageData(0, 0, img.width, img.height));
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        this.showStatus(`Failed to load color image "${file.name}"`, 'error');
-        resolve(null);
-      };
-      img.src = url;
-    });
+    let bitmap: ImageBitmap;
+    try {
+      const bytes = await withoutExifOrientation(new Uint8Array(await file.arrayBuffer()));
+      bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+    } catch {
+      this.showStatus(`Failed to load color image "${file.name}"`, 'error');
+      return null;
+    }
+    const { width, height } = bitmap;
+    if (width !== expectedDimensions.width || height !== expectedDimensions.height) {
+      bitmap.close();
+      this.showStatus(
+        `Image dimensions (${width}×${height}) don't match depth image (${expectedDimensions.width}×${expectedDimensions.height})`,
+        'error'
+      );
+      return null;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return ctx.getImageData(0, 0, width, height);
   }
 
   /**

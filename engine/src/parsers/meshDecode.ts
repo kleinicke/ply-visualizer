@@ -91,6 +91,8 @@ export interface StlMesh extends WasmMesh {
   header: string;
   /** Whether the file itself coloured any facet (VisCAM or Magics attribute words). */
   sourceHasColors: boolean;
+  /** Set when a binary file's header declares more triangles than the file holds. */
+  declaredTriangleCount?: number;
 }
 
 export interface OffMesh extends WasmMesh {

@@ -20,6 +20,7 @@ export interface LiveDepthUpdateHost extends GeometryReplacementHost {
   ): Promise<DepthConversionResult>;
   performRender(): void;
   updateFileStats(): void;
+  updateFileList(): void;
   showStatus(message: string): void;
   showError(message: string): void;
   fileEntries: FileEntryRegistry;
@@ -249,8 +250,10 @@ async function applyDepthSettingsInner(
     host.performRender();
     perf.mark('render');
 
-    // Update UI
+    // Update UI. The list publishes the new data: its rows otherwise kept
+    // the replaced cloud (and its arrays) and showed that cloud's count.
     host.updateFileStats();
+    host.updateFileList();
     host.showStatus(`${fileType} settings applied successfully!`);
     perf.note('verts', spatialData.vertexCount ?? 0);
     perf.summary();

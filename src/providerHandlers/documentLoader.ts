@@ -1,5 +1,8 @@
 import { sendToWebview } from './webviewTransport';
+import { plyHeaderText, pushablePly, pushPlyRecords } from './plyPush';
+import { narrowStonexFrames } from '../../engine/src/visualization/stonexColorCorrection';
 import { decodesInViewer } from '../../engine/src/fileHandler';
+import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
 import { isSceneModel } from '../../engine/src/models/modelFormats';
 import { sendSceneModel } from './sceneModels';
 import * as vscode from 'vscode';
@@ -198,6 +201,8 @@ async function sendStonexColors(
   // below Electron's unreliable huge-message range while avoiding hundreds of
   // tiny sequential colour messages on large archives.
   const pointsPerChunk = 1_000_000;
+  // Posted but unconfirmed; a second overlaps slicing with the previous copy.
+  const inFlight: Promise<void>[] = [];
   for (const scan of scans) {
     const rawColors = scan.metadata.stonexRawColors as Uint8Array | null;
     const frameIndices = scan.metadata.stonexFrameIndices as Uint16Array | null;
@@ -207,7 +212,11 @@ async function sendStonexColors(
     for (let pointOffset = 0; pointOffset < scan.vertexCount; pointOffset += pointsPerChunk) {
       const pointEnd = Math.min(scan.vertexCount, pointOffset + pointsPerChunk);
       const final = pointEnd === scan.vertexCount;
-      const delivered = await sendToWebview(webviewPanel, {
+      if (inFlight.length >= 2) {
+        await inFlight.shift();
+      }
+      const frames = frameIndices?.subarray(pointOffset, pointEnd);
+      const sent = sendToWebview(webviewPanel, {
         type: 'stonexColorReady',
         updates: [
           {
@@ -220,7 +229,8 @@ async function sendStonexColors(
             // avoids shipping two three-byte colour arrays per point.
             colors: rawColors.slice(pointOffset * 3, pointEnd * 3),
             colorsAreRaw: true,
-            frameIndices: frameIndices?.slice(pointOffset, pointEnd) ?? null,
+            // One byte a point when the archive has fewer than 255 frames.
+            frameIndices: frames ? (narrowStonexFrames(frames) ?? frames.slice()) : null,
             colorCalibration: final ? scan.metadata.stonexColorCalibration : undefined,
             photographicallyColoredPoints: final
               ? scan.metadata.photographicallyColoredPoints
@@ -229,11 +239,20 @@ async function sendStonexColors(
             container: final ? container : undefined,
           },
         ],
+      }).then(delivered => {
+        if (!delivered) {
+          throw new Error(`The webview rejected colour for ${scan.fileName}`);
+        }
       });
-      if (!delivered) {
-        throw new Error(`The webview rejected colour for ${scan.fileName}`);
-      }
+      sent.catch(() => undefined);
+      inFlight.push(sent);
     }
+  }
+  // Settles every send, so a rejected one cannot go unobserved.
+  const results = await Promise.allSettled(inFlight);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) {
+    throw (failed as PromiseRejectedResult).reason;
   }
 }
 
@@ -289,6 +308,35 @@ export async function sendStreamedTextCloud(
       loadStartedAt: host.getCurrentLoadStartedAt(),
       postedAt: Date.now(),
     },
+  });
+  return true;
+}
+
+/**
+ * A 0-byte file is a failed copy or download. Each decoder answers it in its
+ * own words ("missing PLY magic", a range error), so it is reported here,
+ * before any of them runs, with the wording the standalone page uses.
+ */
+export async function reportEmptyFile(
+  webviewPanel: vscode.WebviewPanel,
+  uri: vscode.Uri
+): Promise<boolean> {
+  let size: number;
+  try {
+    size = (await vscode.workspace.fs.stat(uri)).size;
+  } catch {
+    // Unreadable files fail in the loader with their own reason.
+    return false;
+  }
+  if (size > 0) {
+    return false;
+  }
+  const fileName = path.basename(uri.fsPath);
+  sendToWebview(webviewPanel, {
+    type: 'loadingError',
+    fileName,
+    empty: true,
+    error: emptyFileMessage([fileName]),
   });
   return true;
 }
@@ -352,6 +400,9 @@ export async function loadDocumentContent(
   } = flags;
 
   try {
+    if (await reportEmptyFile(webviewPanel, documentUri)) {
+      return;
+    }
     if (decodesInViewer(documentUri.path)) {
       const data = await readFileFast(documentUri);
       await sendToWebview(webviewPanel, {
@@ -1168,18 +1219,29 @@ export async function loadDocumentContent(
       // multi-hundred-ms structured-clone of the full vertex buffer. On a
       // fetch failure the webview asks the extension to resend over
       // postMessage (see the 'plyFetchFailed' handler, which re-reads).
+      const fileUri = webviewPanel.webview.asWebviewUri(documentUri).toString();
+      const fileSizeInBytes = fullBytes
+        ? fullBytes.byteLength
+        : (await vscode.workspace.fs.stat(documentUri)).size;
+      // The same 16 KB of header the page's prefetch decision reads
+      // (binaryPlyPrefetchUri), so exactly one of the two sends the records.
+      const pushed =
+        documentUri.scheme === 'file'
+          ? pushablePly(plyHeaderText(prefix.subarray(0, 16 * 1024)), fileSizeInBytes)
+          : null;
+      if (pushed) {
+        await pushPlyRecords(webviewPanel, documentUri.fsPath, fileUri, pushed);
+      }
       sendToWebview(webviewPanel, {
         type: 'ultimateRawBinaryUri',
         messageType: 'multiSpatialData',
         postedAt: Date.now(),
         loadStartedAt: host.getCurrentLoadStartedAt(),
-        fileUri: webviewPanel.webview.asWebviewUri(documentUri).toString(),
+        fileUri,
         docUri: documentUri.toString(),
         fileName: parsedData.fileName,
         shortPath: parsedData.shortPath,
-        fileSizeInBytes: fullBytes
-          ? fullBytes.byteLength
-          : (await vscode.workspace.fs.stat(documentUri)).size,
+        fileSizeInBytes,
         vertexCount: parsedData.vertexCount,
         faceCount: parsedData.faceCount,
         hasColors: parsedData.hasColors,

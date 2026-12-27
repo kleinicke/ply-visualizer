@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CameraParams } from '../interfaces';
+  import { modalDialog } from '../utils/modalDialog';
 
   let {
     fileName,
@@ -85,9 +86,10 @@
   style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; background-color: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; z-index: 10000;"
 >
   <div
-    style="background-color: var(--vscode-editor-background); color: var(--vscode-editor-foreground); padding: 20px; border-radius: 8px; border: 1px solid var(--vscode-input-border); min-width: 400px; max-width: 600px; max-height: 80vh; overflow: auto;"
+    use:modalDialog={{ onEscape: onCancel, labelledBy: 'depth-dialog-title' }}
+    style="background-color: var(--vscode-editor-background); color: var(--vscode-editor-foreground); padding: 20px; border-radius: 8px; border: 1px solid var(--vscode-input-border); box-sizing: border-box; width: min(600px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; outline: none;"
   >
-    <h3 style="margin-top: 0;">Camera Parameters for {fileName}</h3>
+    <h3 id="depth-dialog-title" style="margin-top: 0;">Camera Parameters for {fileName}</h3>
     <p style="color: var(--vscode-descriptionForeground); margin-bottom: 20px;">
       Enter camera intrinsic parameters to convert depth image to point cloud:
     </p>

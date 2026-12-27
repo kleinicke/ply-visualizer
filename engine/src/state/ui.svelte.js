@@ -1,5 +1,10 @@
 export const uiState = $state({
+  // The most recent message, for callers that ask "did this step report
+  // anything" (hosts/nativeAgent.ts). The overlay renders errorEntries.
   errorMessage: '',
+  // Every message of the open overlay, oldest first. A later message joins
+  // the list instead of replacing what the user has not read yet.
+  errorEntries: /** @type {{ message: string, kind: 'error' | 'notice' }[]} */ ([]),
   isErrorVisible: false,
   statusMessage: '',
   // Matches the default-active tab in index.html's static markup

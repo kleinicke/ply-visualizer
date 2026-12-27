@@ -1,6 +1,7 @@
 <script lang="ts">
   import { filesState } from '../state/files.svelte';
   import { formatFileSize } from '../utils/format';
+  import { objectSummary } from '../visualization/objectSummary';
 
   let { host }: { host: any } = $props();
 </script>
@@ -49,8 +50,11 @@
         {@const totalObjects = host.fileEntries.length}
         <div>
           <strong>Total Objects:</strong>
-          {totalObjects} (Pointclouds: {host.spatialFiles.length}, Poses: {host.poseGroups.length}, Cameras:
-          {host.cameraGroups.length})
+          {totalObjects} ({objectSummary(
+            host.spatialFiles,
+            host.poseGroups.length,
+            host.cameraGroups.length
+          )})
         </div>
         <div><strong>Total Size:</strong> {formatFileSize(totalSize)}</div>
         <div><strong>Total Vertices:</strong> {totalVertices.toLocaleString()}</div>

@@ -140,8 +140,7 @@ fn decode_column(
     positions: &mut Vec<f32>,
     intensity: &mut Vec<f32>,
 ) {
-    let azimuth = azimuth_degrees.to_radians();
-    let (sin_azimuth, cos_azimuth) = (azimuth.sin(), azimuth.cos());
+    let (sin_azimuth, cos_azimuth) = azimuth_sin_cos(azimuth_degrees);
 
     let mut sample = first_sample;
     for (&row_sin, &row_cos) in vertical_sin.iter().zip(vertical_cos) {
@@ -165,6 +164,27 @@ fn decode_column(
     }
 }
 
+/// A column's azimuth as the decode uses it: sine and cosine of its radians.
+pub fn azimuth_sin_cos(azimuth_degrees: f64) -> (f64, f64) {
+    let azimuth = azimuth_degrees.to_radians();
+    (azimuth.sin(), azimuth.cos())
+}
+
+/// Each row's elevation sine and cosine, as the decode uses them.
+#[allow(clippy::cast_precision_loss)] // rows are at most 100 000
+pub fn vertical_tables(rows: usize) -> (Vec<f64>, Vec<f64>) {
+    let vertical_step = VERTICAL_SPAN_DEGREES / rows as f64;
+    let vertical_max = VERTICAL_MIN_DEGREES + VERTICAL_SPAN_DEGREES;
+    let mut vertical_sin = vec![0.0f64; rows];
+    let mut vertical_cos = vec![0.0f64; rows];
+    for row in 0..rows {
+        let elevation = (vertical_max - row as f64 * vertical_step).to_radians();
+        vertical_sin[row] = elevation.sin();
+        vertical_cos[row] = elevation.cos();
+    }
+    (vertical_sin, vertical_cos)
+}
+
 /// Turns a record's ranges into points.
 ///
 /// Elevation is derived from the row index: the sweep runs from its upper limit
@@ -177,15 +197,7 @@ pub fn decode_points(record: &[u8], layout: &ScanLayout) -> ScanPoints {
     let mut column_azimuths = Vec::with_capacity(layout.columns);
     let mut points_per_column = Vec::with_capacity(layout.columns);
 
-    let vertical_step = VERTICAL_SPAN_DEGREES / layout.rows as f64;
-    let vertical_max = VERTICAL_MIN_DEGREES + VERTICAL_SPAN_DEGREES;
-    let mut vertical_sin = vec![0.0f64; layout.rows];
-    let mut vertical_cos = vec![0.0f64; layout.rows];
-    for row in 0..layout.rows {
-        let elevation = (vertical_max - row as f64 * vertical_step).to_radians();
-        vertical_sin[row] = elevation.sin();
-        vertical_cos[row] = elevation.cos();
-    }
+    let (vertical_sin, vertical_cos) = vertical_tables(layout.rows);
 
     for column in 0..layout.columns {
         let block = layout.column_offset + column * layout.column_stride;

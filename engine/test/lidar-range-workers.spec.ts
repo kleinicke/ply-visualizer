@@ -76,10 +76,13 @@ for (const kind of ['laz', 'las'] as const) {
         }
         const name = `chunks.${kind}`;
         const split = await hooks.decodeLasOnWorkers(bytes, name, 1);
+        // A dropped file is not read by the page: the workers read their own
+        // ranges from it. Same cloud either way.
+        const fromFile = await hooks.decodeLasOnWorkers(new File([bytes], name), name, 1);
         hooks.useLidar(null);
         const [whole] = await hooks.parseLidarFile(bytes.slice(), kind, name);
         hooks.useLidar(hooks.decodeLidarOnWorkers);
-        if (!split) {
+        if (!split || !fromFile) {
           return { split: false };
         }
         const same = (a: unknown, b: unknown): boolean => {
@@ -110,6 +113,16 @@ for (const kind of ['laz', 'las'] as const) {
             key => !same(split.scalarFields[key], whole.scalarFields[key])
           ),
           colorEncoding: whole.metadata.colorEncoding,
+          fileDiffering: keys.filter(key =>
+            key === 'scalarFields'
+              ? scalarNames.some(
+                  name => !same(split.scalarFields[name], fromFile.scalarFields[name])
+                )
+              : !same(split[key], fromFile[key])
+          ),
+          scalarTypes: Object.fromEntries(
+            scalarNames.map(name => [name, split.scalarFields[name].constructor.name])
+          ),
         };
       },
       { kind, laz: Array.from(chunksLaz) }
@@ -120,7 +133,19 @@ for (const kind of ['laz', 'las'] as const) {
     expect(result.differing).toEqual([]);
     expect(result.scalarNames![0]).toEqual(result.scalarNames![1]);
     expect(result.scalarDiffering).toEqual([]);
-    expect(result.colorEncoding).toBeTruthy();
+    expect(result.colorEncoding).toBe(kind === 'laz' ? '16-bit' : '8-bit-in-16-bit');
+    expect(result.fileDiffering).toEqual([]);
+    // Attributes arrive at the narrowest type that holds them exactly, which
+    // is what the viewer stores; intensity stays float for the intensity modes.
+    expect(result.scalarTypes).toMatchObject({
+      intensity: 'Float32Array',
+      classification: 'Uint8Array',
+      returnNumber: 'Uint8Array',
+      numberOfReturns: 'Uint8Array',
+      userData: 'Uint8Array',
+      pointSourceId: 'Uint8Array',
+      gpsTime: 'Float32Array',
+    });
   });
 }
 
@@ -130,10 +155,16 @@ test('E57: one scan per worker equals the one-worker decode', async ({ page }) =
     const hooks = (window as any).__plyTextRows;
     const bytes = Uint8Array.from(e57);
     const split = await hooks.decodeE57OnWorkers(bytes, 'multi-scan.e57', 1);
+    // A dropped file: the workers read the plan and their sections themselves.
+    const fromFile = await hooks.decodeE57OnWorkers(
+      new File([bytes], 'multi-scan.e57'),
+      'multi-scan.e57',
+      1
+    );
     hooks.useLidar(null);
     const whole = await hooks.parseLidarFile(bytes.slice(), 'e57', 'multi-scan.e57');
     hooks.useLidar(hooks.decodeLidarOnWorkers);
-    if (!split) {
+    if (!split || !fromFile) {
       return null;
     }
     const plain = (value: unknown): unknown =>
@@ -154,6 +185,7 @@ test('E57: one scan per worker equals the one-worker decode', async ({ page }) =
     return {
       scans: [split.length, whole.length],
       same: JSON.stringify(plain(split)) === JSON.stringify(plain(whole)),
+      sameFromFile: JSON.stringify(plain(fromFile)) === JSON.stringify(plain(whole)),
       names: split.map((scan: any) => scan.fileName),
     };
   }, Array.from(multiScanE57));
@@ -161,4 +193,5 @@ test('E57: one scan per worker equals the one-worker decode', async ({ page }) =
   expect(result!.scans[0]).toBeGreaterThan(1);
   expect(result!.scans[0]).toBe(result!.scans[1]);
   expect(result!.same).toBe(true);
+  expect(result!.sameFromFile).toBe(true);
 });

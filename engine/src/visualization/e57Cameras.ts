@@ -3,7 +3,11 @@ import { createCameraLabel } from '../cameraProfile';
 import { createFrustumObjects, IMAGE_PLANE_NAME } from './cameraFrustum';
 import { SCENE_UP_Z } from '../cameraOrientation';
 import { unprojectCameraPixel } from '../depth/cameraModels';
-import { initTiffWasm, projectCameraPointsWasmSync } from '../depth/readers/tiffWasm';
+import {
+  initTiffWasm,
+  projectCameraPointsWasmSync,
+  withoutExifOrientation,
+} from '../depth/readers/tiffWasm';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 import { filesState } from '../state/files.svelte';
 import { FileEntryRegistry } from '../state/fileEntries';
@@ -301,7 +305,11 @@ async function decodeHalfResolutionTexture(image: E57EmbeddedImage): Promise<{
 }> {
   const encoded = new Uint8Array(image.data.byteLength);
   encoded.set(image.data);
-  const bitmap = await createImageBitmap(new Blob([encoded.buffer], { type: image.mimeType }));
+  // The pinhole model describes the stored pixels; ignore any Exif orientation.
+  const upright = await withoutExifOrientation(encoded);
+  const bitmap = await createImageBitmap(
+    new Blob([upright as Uint8Array<ArrayBuffer>], { type: image.mimeType })
+  );
   const width = Math.max(1, Math.round(bitmap.width * PREVIEW_SCALE));
   const height = Math.max(1, Math.round(bitmap.height * PREVIEW_SCALE));
   const canvas = document.createElement('canvas');

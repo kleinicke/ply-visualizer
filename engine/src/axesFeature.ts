@@ -1,4 +1,5 @@
 import type { ViewerLifetime } from './utils/viewerLifetime';
+import type { EDLPass } from './postprocessing/EDLPass';
 import * as THREE from 'three';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -113,21 +114,25 @@ export function addAxesHelper(host: AxesFeatureHost): void {
 export function precompileAxes(
   renderer: THREE.WebGLRenderer,
   host: Pick<AxesFeatureHost, 'camera' | 'scene'>,
-  edlTarget: THREE.WebGLRenderTarget | null
+  edl: Pick<EDLPass, 'sceneRenderTarget' | 'asScene'> | null
 ): void {
   const axesGroup = (host as any).axesGroup as THREE.Group | undefined;
   if (!axesGroup) {
     return;
   }
   const previous = renderer.getRenderTarget();
+  // compile(), not compileAsync(): creating the programs starts the driver's
+  // (parallel) compile, and compileAsync's status polling outlived a viewer
+  // disposed meanwhile and threw from its timer.
+  const compile = (target: THREE.WebGLRenderTarget | null) => {
+    renderer.setRenderTarget(target);
+    renderer.compile(axesGroup, host.camera, host.scene);
+  };
   try {
-    for (const target of edlTarget ? [null, edlTarget] : [null]) {
-      renderer.setRenderTarget(target);
-      // compile(), not compileAsync(): creating the programs starts the
-      // driver's (parallel) compile, and compileAsync's status polling outlived
-      // a viewer disposed meanwhile and threw from its timer.
-      renderer.compile(axesGroup, host.camera, host.scene);
-    }
+    compile(null);
+    // EDL draws with its own depth convention, which is part of the program
+    // key: compiled outside it, the first drag with EDL compiled again.
+    edl?.asScene(renderer, () => compile(edl.sceneRenderTarget));
   } catch (error) {
     // Purely an optimisation: the first drag compiles them as before.
     console.warn('Axes shader precompile failed:', error);

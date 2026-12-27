@@ -12,10 +12,13 @@
  * emits its own PERF line (`registration/align-all`, `registration/refine-all`,
  * `x3a/recolour-all`), which is what the runner scrapes — a second measurement
  * taken out here could disagree with the one in the Output channel, and then
- * neither would be trustworthy.
+ * neither would be trustworthy. The one exception is `orbit`: turning the
+ * camera has no instrumented button, so utils/orbitBenchmark.ts times the
+ * frames and logs `benchmark/orbit` itself.
  */
 import { alignAllTo } from './registrationFeature';
 import { firstArchiveScanIndex, runStationPipeline } from './stationPipelineTrigger';
+import { runOrbitBenchmark } from './utils/orbitBenchmark';
 import { perfLog } from './utils/perfLog';
 
 import type { BenchmarkStep } from './hosts/viewerProtocol';
@@ -68,6 +71,9 @@ export async function runBenchmarkScenario(
       await host.applyDepthSettings(depthIndex);
       return;
     }
+    case 'orbit':
+      await runOrbitBenchmark(host);
+      return;
     default:
       perfLog(`⏱️ PERF[benchmark/skipped] unknown step "${step}"`);
   }

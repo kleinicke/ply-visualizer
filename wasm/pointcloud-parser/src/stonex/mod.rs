@@ -292,6 +292,30 @@ pub fn stonex_decode_scan_known_layout(
     Ok(decode_scan_with_layout(record, &layout))
 }
 
+/// The trigonometry `decode_points` uses for a scan, so another thread can
+/// rebuild its positions from raw ranges with the same bits: each row's
+/// elevation sine and cosine, then each column's azimuth sine and cosine, as
+/// `[row_sin.., row_cos.., azimuth_sin.., azimuth_cos..]`.
+///
+/// Positions are 12 bytes a point and a range, row and pulse width only 8, so
+/// a host sends the latter and the viewer multiplies them out; the products
+/// are IEEE operations, identical on both sides, but `sin` and `cos` are not
+/// guaranteed to be - hence the tables come from here.
+#[wasm_bindgen]
+pub fn stonex_scan_trig(column_azimuths: &[f64], rows: u32) -> Vec<f64> {
+    let (row_sin, row_cos) = scan::vertical_tables(rows as usize);
+    let mut table = Vec::with_capacity(2 * (rows as usize + column_azimuths.len()));
+    table.extend_from_slice(&row_sin);
+    table.extend_from_slice(&row_cos);
+    let (azimuth_sin, azimuth_cos): (Vec<f64>, Vec<f64>) = column_azimuths
+        .iter()
+        .map(|&degrees| scan::azimuth_sin_cos(degrees))
+        .unzip();
+    table.extend_from_slice(&azimuth_sin);
+    table.extend_from_slice(&azimuth_cos);
+    table
+}
+
 /// Decoded frame for JS: interleaved RGB at `CAMERA_RGB_SCALE`.
 #[wasm_bindgen]
 pub struct StonexRgbImage {

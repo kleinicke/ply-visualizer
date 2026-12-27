@@ -12,6 +12,27 @@
 
 /** Sentinel in the per-point frame index for points no camera frame coloured. */
 export const STONEX_NO_FRAME = 0xffff;
+/** `STONEX_NO_FRAME` in a one-byte frame index (see `narrowStonexFrames`). */
+export const STONEX_NARROW_NO_FRAME = 0xff;
+
+/**
+ * Frame indices in one byte each when every frame is below 255, else null.
+ * Halves what a host posts per point; `STONEX_NO_FRAME` becomes 255.
+ */
+export function narrowStonexFrames(frames: Uint16Array): Uint8Array | null {
+  const narrow = new Uint8Array(frames.length);
+  for (let index = 0; index < frames.length; index++) {
+    const frame = frames[index];
+    if (frame === STONEX_NO_FRAME) {
+      narrow[index] = STONEX_NARROW_NO_FRAME;
+    } else if (frame < STONEX_NARROW_NO_FRAME) {
+      narrow[index] = frame;
+    } else {
+      return null;
+    }
+  }
+  return narrow;
+}
 
 export interface StonexFrameCalibration {
   type: 'U' | 'D';

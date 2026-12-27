@@ -679,6 +679,38 @@ Remaining ideas, roughly by expected value:
    a plain "parse in Rust" pays a full extra copy of the file for a parse phase
    that is already bandwidth-bound.
 
+4. **X3A hand-over is bytes-bound, not order-bound.** OHP_FRONT (690 MB, 42M
+   points) moves ~630 MB of geometry (12 B positions + 4 B f32 intensity per
+   point) and ~210 MB of colour (3 B raw RGB + 2 B frame id) over
+   `Webview.postMessage`, at 200-450 MB/s. The colour used to follow the whole
+   pass by ~0.8 s, so a prototype (Dec 2026) sent each scan's colour as soon as
+   its jobs finished, while other scans still coloured. Colours were verified
+   final at that point, but interleaved A/B in real VS Code showed no gain
+   (rather a loss): the early colour only queues behind the geometry on the same
+   channel, and the closing update still waits for the pass. Not shipped; diff
+   kept outside the repo. The lever is fewer bytes: the intensity is a 14-bit
+   pulse width (`u16`, exact as `pulse / 16383` in the webview) and the frame id
+   fits a byte below 255 frames, together ~3 B/pt (~125 MB on OHP_FRONT) without
+   losing anything.
+
+   **Done for geometry (Dec 2026):** X3A scans now cross as raw range (`i32`)
+   plus row and pulse width (`u32`), 8 B/pt instead of 16, and the webview
+   multiplies the floats back out (`engine/src/parsers/stonexCompact.ts`). The
+   sines and cosines come from Rust (`stonex_scan_trig`), so positions and
+   intensity are bit-identical (unit test on both archives, and the webview's
+   hashes checked in real VS Code). OHP_FRONT, interleaved A/B under heavy load:
+   summed sends median ~3.6 s to ~2.2 s. The frame id now also crosses as one
+   byte below 255 frames, and pool workers decode scans in place from the shared
+   archive (no ~190 MB record copy into WASM): point decode ~1.75 s to ~0.9 s,
+   geometry/all ~5.2 s to ~4.1 s, all ~6.9 s to ~6.0 s.
+
+   Left on OHP_FRONT (quiet Mac, Dec 2026): the extension host's main thread
+   encodes the compact chunks (~0.3 s for 42M points) while also posting them
+   and collecting colour results; moving the encode onto the decode workers
+   costs 8 B/pt of extra shared memory until sent. Colour CPU is ~4 s over 8
+   jobs (~35 ns per candidate, 118M candidates, 56M in frame); on 4 P + 4 E
+   cores the slow cores set the wall time, so finer jobs may balance better.
+
 Per the general bar: reliable wins ≥ ~50 ms are worth shipping.
 
 ### Depth-image loading speedups from tiff-visualizer after v1.10.0
@@ -2271,6 +2303,73 @@ Implementation sketch:
    while keeping the offset available for transforms and export.
 6. Start with representative fixtures for several LAS point formats and both
    compressed and uncompressed data before advertising general support.
+
+**Load path (December 2026).** Measured on a 10M-point file (format 3: RGB, GPS
+time; 340 MB LAS, 84 MB LAZ), standalone page in headless Chromium on a 4-core
+Linux container, three warm runs, time from file pick to geometry:
+
+| File | Before | After  | Peak memory before | After   |
+| ---- | ------ | ------ | ------------------ | ------- |
+| LAS  | 2.7 s  | 0.75 s | 1.6 GB             | 0.76 GB |
+| LAZ  | 3.45 s | 2.2 s  | 2.0 GB             | 0.76 GB |
+
+The extension host's decode of the same files (Node, `decodeLidar`) went from
+1.8 s to 0.5 s (LAS) and 3.0 s to 1.95 s (LAZ). What changed, in order of
+effect:
+
+1. Point records are decoded straight from their bytes
+   (`LasPoints:: push_records`) instead of through a `las::Point` per record:
+   1340 ms to 330 ms per 10M points on one thread, bit-identical on every point
+   format and on arbitrary record bytes
+   (`fast_records_match_the_las_crate_reader*`).
+2. The split is planned from the file's two ends (`las_plan_ends`,
+   `las_range_plan_from_ends`). The plan used to copy the whole file to a worker
+   and into its wasm memory: 550 ms of a 340 MB LAS load.
+3. On the website the workers read their own byte ranges from the dropped
+   `File`; the page never reads it. Uncompressed LAS is split too now.
+4. Ranges carry attributes at their stored width and both byte readings of the
+   colours, are joined as they arrive (`LasAssembly`) and freed at once. Several
+   small ranges per worker keep every worker busy to the end.
+5. The range reader is buffered: the LAZ decoder asks for one byte at a time.
+
+A split file is no longer held to the 1 GiB wasm limit as a whole: that limit
+guards one instance's memory, and ranges are decoded one per instance and joined
+in JavaScript. It used to refuse any LAS/LAZ above about 20M points; a 40M-point
+file now opens in 2.9 s (LAS) and 8.0 s (LAZ) on the same page, at 2.4 GB peak.
+Each range is still checked against the wasm limit, and the joined cloud against
+8 GiB (`validate_joined_size`).
+
+E57 got the same treatment on the website: the workers read the file themselves
+(the plan's worker whole, since packet headers are spread through it; every
+other worker only its sections), the plan asks for several parts per worker
+which the workers take in turn, and the merge frees each part as it copies it.
+Same machine, time to geometry and peak memory: 10M points 0.94 s to 0.90 s and
+1.45 GB to 0.72 GB; 40M points 4.9 s to 3.3 s and 5.5 GB to 2.5 GB. The decoded
+arrays hash identically before and after for LAS, LAZ and E57. Of the 40M E57
+load, the plan is now 1.1 s (reading the whole file into one worker); planning
+from the XML and packet headers alone would be next.
+
+LAZ is now bound by the `laz` crate's arithmetic decoder (about 2.7M points a
+second natively on that machine, 25% slower in wasm), so it scales with workers.
+A faster decoder would mean patching that crate to read from a slice instead of
+`io::Read`; not attempted.
+
+Binary PLY and PCD point clouds of 32 MB or more, dropped or picked on the
+website (or delivered by the JetBrains bridge), are no longer read whole by the
+page either (`decodeCloudFile` in `browserFileDragDrop.ts`): the workers read
+their own record ranges from the `File` (`decodePlyFileOnWorkers`,
+`decodePcdFileOnWorkers`) and the page copies each range into the final arrays
+as it arrives. Reading a 600 MB file whole cost about as long as decoding it.
+Time to geometry and peak memory, same machine: PLY 40M 1.63 s to 1.04 s and
+1.96 GB to 1.52 GB, 10M 435 ms to 345 ms; PCD 40M 2.3 s to 1.25 s and 2.3 GB to
+1.5 GB, 10M 576 ms to 512 ms. Arrays hash identically. ASCII files, meshes and
+`binary_compressed` PCD take the old path. The VS Code webview already fetches
+PLY in ranges and is unchanged. XYZ (and its variants) and PTS text clouds take
+the same route through the row workers (`parseTextRowsFromBlob`): 16 MB line
+slices, taken in turn, each read by its worker in pieces while it parses. 10M
+points: XYZ 1.4 s to 1.1 s and 880 MB to 510 MB peak, PTS 1.7 s to 1.2 s and 1.0
+GB to 0.6 GB. A pool that read a large file is now released as soon as it falls
+idle, as one handed a large file already was, instead of 15 s later.
 
 Georeferenced map tiles are a possible follow-up, not part of initial LAS/LAZ
 support. Correct CRS preservation and large-coordinate rendering come first.

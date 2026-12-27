@@ -3,6 +3,7 @@
 ## [1.10.0]
 
 - Group all Explorer right-click entries in a **Visualizer** submenu, shared with the Scientific Image Visualizer
+- Explain what to do when the computer provides no WebGL (VS Code on a machine without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
 
 ## [1.9.0] - 2026-10-21
 

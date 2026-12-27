@@ -5,7 +5,8 @@ import { sendSceneModel } from './sceneModels';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { sendStreamedTextCloud } from './documentLoader';
+import { reportEmptyFile, sendStreamedTextCloud } from './documentLoader';
+import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
 import {
   detectXyzColorMode,
   parseAsciiPlyWasm,
@@ -237,6 +238,9 @@ export async function handleAddFile(
         // interactive — no overlay). Sent before the read/parse below.
         host.setLoadStartedAt(Date.now());
         sendToWebview(webviewPanel, { type: 'startLoading', fileName });
+        if (await reportEmptyFile(webviewPanel, files[i])) {
+          continue;
+        }
 
         if (decodesInViewer(fileName)) {
           const data = await vscode.workspace.fs.readFile(files[i]);
@@ -575,6 +579,9 @@ export async function handleAddFileFromPath(
 
     // Non-blocking progress row in the Files list during read/parse (the scene
     // already has clouds and stays interactive).
+    if (await reportEmptyFile(webviewPanel, fileUri)) {
+      return;
+    }
     host.setLoadStartedAt(Date.now());
     sendToWebview(webviewPanel, { type: 'startLoading', fileName });
 
@@ -861,6 +868,15 @@ export async function handleDroppedFilesFromWebview(
       }
 
       const fileData = toUint8Array(droppedFile.data);
+      if (fileData.byteLength === 0) {
+        sendToWebview(webviewPanel, {
+          type: 'loadingError',
+          fileName,
+          empty: true,
+          error: emptyFileMessage([fileName]),
+        });
+        continue;
+      }
       const shortPath = fileName;
       if (decodesInViewer(fileName)) {
         await sendToWebview(webviewPanel, {
