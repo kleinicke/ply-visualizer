@@ -571,7 +571,6 @@ export async function handleSplatContainerUri(
     splatMode: SplatModeManager;
     vscode: { postMessage(message: any): void };
     displayFiles(dataArray: SpatialData[]): Promise<void>;
-    addNewFiles(newFiles: SpatialData[]): void;
     showError?(message: string): void;
   },
   message: {
@@ -628,11 +627,7 @@ export async function handleSplatContainerUri(
     }
     data.shortPath = message.shortPath;
     data.fileSizeInBytes = message.fileSizeInBytes ?? bytes.byteLength;
-    if (message.messageType === 'addFiles') {
-      host.addNewFiles([data]);
-    } else {
-      await host.displayFiles([data]);
-    }
+    await host.displayFiles([data]);
   } catch (error) {
     const text = `Failed to load ${message.fileName}: ${
       error instanceof Error ? error.message : String(error)

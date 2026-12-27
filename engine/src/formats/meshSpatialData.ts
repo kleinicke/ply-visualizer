@@ -1,4 +1,5 @@
 import type { SpatialData } from '../interfaces';
+import type { FileFacts } from './pointSpatialData';
 import type { GltfMesh, ObjMesh, OffMesh, StlMesh } from '../parsers/pointcloudWasm';
 
 /**
@@ -9,12 +10,6 @@ import type { GltfMesh, ObjMesh, OffMesh, StlMesh } from '../parsers/pointcloudW
  * Each produces the typed-array form `MeshBuilder` consumes directly; the
  * vertex/face object arrays stay empty.
  */
-
-interface FileFacts {
-  fileName: string;
-  shortPath?: string;
-  fileSizeInBytes?: number;
-}
 
 /** sRGB level of an OBJ vertex without a colour of its own. */
 const OBJ_GREY = 128;

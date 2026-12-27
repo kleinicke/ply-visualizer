@@ -64,7 +64,6 @@ export interface LargeFileChunkingHost {
   readonly spatialFiles: readonly SpatialData[];
   setLoadingDetail(text: string): void;
   updateWelcomeMessageVisibility(): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
 }
 
@@ -321,13 +320,8 @@ export async function handleLargeFileComplete(
 
   const assemblyTime = performance.now() - assemblyStartTime;
 
-  // Process the completed file based on original message type
   const processStartTime = performance.now();
-  if (message.messageType === 'multiSpatialData') {
-    await host.displayFiles([spatialData]);
-  } else if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
 
   // Normals visualizer will be created on-demand when user clicks normals button
   const processTime = performance.now() - processStartTime;

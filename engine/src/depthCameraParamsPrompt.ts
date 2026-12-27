@@ -11,7 +11,6 @@ export interface DepthCameraParamsHost {
       data: ArrayBuffer;
       fileName: string;
       shortPath?: string;
-      isAddFile: boolean;
       requestId: string;
       sceneMetadata?: any;
     }
