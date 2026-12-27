@@ -1,0 +1,35 @@
+{
+  "small PLY point cloud": {
+    "baselineMs": 131
+  },
+  "binary PLY, 2M coloured points": {
+    "baselineMs": 616
+  },
+  "XYZ text, 500k points": {
+    "baselineMs": 304
+  },
+  "binary STL, 320k triangles": {
+    "baselineMs": 276
+  },
+  "PLY mesh": {
+    "baselineMs": 144
+  },
+  "OBJ mesh": {
+    "baselineMs": 131
+  },
+  "GLB mesh": {
+    "baselineMs": 124
+  },
+  "LAZ": {
+    "baselineMs": 266
+  },
+  "E57": {
+    "baselineMs": 126
+  },
+  "depth TIFF": {
+    "baselineMs": 215
+  },
+  "depth NPY 640x480": {
+    "baselineMs": 252
+  }
+}

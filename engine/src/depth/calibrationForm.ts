@@ -37,14 +37,13 @@ export async function loadCalibrationFile(
 ): Promise<void> {
   const entry = host.fileEntries.require(fileIndex);
   try {
-    const text = await file.text();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Parse calibration file based on format
+    const calibrationData = await parseCalibrationFile(bytes, file.name);
     fileIndex = host.fileEntries.indexOf(entry.id);
     if (fileIndex < 0) {
       return;
     }
-
-    // Parse calibration file based on format
-    const calibrationData = parseCalibrationFile(text, file.name);
     if (!calibrationData) {
       return; // Error already shown by parseCalibrationFile
     }
@@ -58,14 +57,26 @@ export async function loadCalibrationFile(
   }
 }
 
-export function handleCalibrationFileSelected(host: CalibrationFormHost, message: any): void {
+export async function handleCalibrationFileSelected(
+  host: CalibrationFormHost,
+  message: any
+): Promise<void> {
   try {
-    const fileIndex = message.fileIndex;
     const fileName = message.fileName;
-    const content = message.content;
+    const entryId = message.entryId ?? host.fileEntries.at(message.fileIndex)?.id;
+    const source: string | Uint8Array = message.data
+      ? message.data instanceof Uint8Array
+        ? message.data
+        : new Uint8Array(message.data)
+      : message.content;
 
     // Parse calibration file using the universal parser
-    const calibrationData = parseCalibrationFile(content, fileName);
+    const calibrationData = await parseCalibrationFile(source, fileName);
+    // Parsing awaits WASM, so the target may have moved or been removed.
+    const fileIndex = entryId === undefined ? message.fileIndex : host.fileEntries.indexOf(entryId);
+    if (fileIndex < 0) {
+      return;
+    }
     if (!calibrationData) {
       return; // Error already shown by parseCalibrationFile
     }

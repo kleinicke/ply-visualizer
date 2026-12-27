@@ -33,6 +33,8 @@ npm run test:node        # Pure-logic tests headless (no Electron) — seconds
 npm run test             # Full suite in a real VS Code host (Mocha, src/test/suite/)
 npm run test:ui          # UI tests (VS Code Extension Tester, ui-tests/)
 cd engine && npm test    # Playwright engine tests — fastest feedback loop
+cd engine && npx playwright test format-matrix --project=chromium  # every format vs goldens
+cd engine && npx playwright test --project=load-time --workers=1   # load-time budgets
 cd engine && npm run dev # Standalone page dev server (webpack)
 cd engine && npm run dev:vite # Optional Vite+ pilot, same port 8081
 cd engine && npm run build:vite # Optional Vite+ production build into dist/
@@ -78,10 +80,12 @@ this repository.
   Mocha output — `| tail -40` to see results. Half of `src/test/suite/` is pure
   logic over engine parsers and needs no VS Code at all; `npm run test:node`
   runs exactly those headless in seconds. Reach for it first, and fall back to
-  `npm test` for the four files that import `vscode` (`extension`,
-  `extensionAdvanced`, `integration`, `pointCloudEditorProviderAdvanced`). Keep
-  the `--ignore` list in the `test:node` script in sync if a new test file
-  imports `vscode`.
+  `npm test` for the files that import `vscode` (`extension`,
+  `extensionAdvanced`, `integration`, `pointCloudEditorProviderAdvanced`,
+  `nativeAgent`, `formatMatrix`). `formatMatrix` opens each committed engine
+  format-matrix fixture in the real custom editor and checks vertex counts
+  against `engine/test/goldens/format-matrix.json`. Keep the `--ignore` list in
+  the `test:node` script in sync if a new test file imports `vscode`.
 - Integration tests and VS Code benchmarks prune old completed downloads from
   `.vscode-test/` after selecting their runtime. They retain that runtime, the
   minimum supported version, the newest cached release, any version still
@@ -260,10 +264,16 @@ and tests rebuilt WASM as well.
 
 ## Test projects
 
-Playwright's `chromium` project runs on a clean checkout. Specs needing the
-separately downloaded datasets belong in `engine/test/externalFixtures.ts` and
-run in the `external-fixtures` project. New regression tests should generate
-small fixtures whenever practical. CI runs `--project=chromium` explicitly.
+Playwright's `chromium` project runs on a clean checkout.
+`format-matrix.spec.ts` opens one representative committed file per supported
+format and compares decoded data and the rendered canvas with
+`test/goldens/format-matrix.json`; add a case when adding a format, and refresh
+goldens (`UPDATE_FORMAT_GOLDENS=1`) only after checking the output. The
+`load-time` project times opens against `test/goldens/load-budgets.json` and
+runs alone on one worker. Specs needing the separately downloaded datasets
+belong in `engine/test/externalFixtures.ts` and run in the `external-fixtures`
+project. New regression tests should generate small fixtures whenever practical.
+CI runs `--project=chromium` explicitly.
 
 The VS Code integration runner accepts `VSCODE_TEST_VERSION=minimum`, `stable`,
 or an explicit version. `minimum` is read from `engines.vscode` in package.json;

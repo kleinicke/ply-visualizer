@@ -948,6 +948,14 @@ class ObjResult {
         return ret >>> 0;
     }
     /**
+     * Whether any vertex carried a colour.
+     * @returns {boolean}
+     */
+    get has_colors() {
+        const ret = wasm.objresult_has_colors(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     get material_file() {
@@ -977,6 +985,16 @@ class ObjResult {
     get normal_count() {
         const ret = wasm.objresult_normal_count(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * 8-bit RGB per vertex: 0-1 colours are scaled, 0-255 colours kept.
+     * @returns {Uint8Array}
+     */
+    take_colors() {
+        const ret = wasm.objresult_take_colors(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
     }
     /**
      * @returns {Uint32Array}
@@ -3177,7 +3195,7 @@ function parse_obj(data) {
 exports.parse_obj = parse_obj;
 
 /**
- * Parse an ASCII OFF mesh (OFF, COFF, NOFF, CNOFF).
+ * Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
  *
  * # Errors
  * Rejects a malformed header, counts, vertex row or face with the message the

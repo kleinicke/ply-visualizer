@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const CopyPlugin = require('copy-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const svelteConfig = require('./engine/svelte.config.js');
+const { MinifyCssPlugin } = require('./engine/scripts/minify-css-plugin.cjs');
 
 // CopyPlugin owns these assets. Both bundles refer to the same packaged files;
 // the webview's automatic public path starts one directory below out/.
@@ -246,6 +247,7 @@ module.exports = [
       ],
     },
     plugins: [
+      new MinifyCssPlugin(),
       new MiniCssExtractPlugin({
         filename: 'bundle.css',
       }),

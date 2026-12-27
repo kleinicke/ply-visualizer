@@ -31,7 +31,7 @@ import { boundsFromDecoder, positionBounds } from '../visualization/positionBoun
 import { associateE57Images, mergeE57Parts } from './lidarMarshal';
 import type { WasmNrrdVolume } from './volumeDecode';
 import type {
-  StonexColourScanJob,
+  StonexColourScanWork,
   StonexColourScanResult,
   StonexColourScans,
   StonexDecodeScanJob,
@@ -49,6 +49,16 @@ const MIN_SLICE_BYTES = 8 * 1024 * 1024;
  * milliseconds, since the script and the compiled module are kept.
  */
 const IDLE_RELEASE_MS = 15_000;
+/**
+ * Once the pool has been handed this much since it started, it is released
+ * as soon as it falls idle. Each worker's wasm memory keeps the high-water
+ * mark of the largest file part it decoded (input, welding tables and
+ * output), so keeping the pool warm after a large file costs several times
+ * that file for the 15 s window, and more with every further large file
+ * that lands on another worker. Restarting from the compiled module is cheap.
+ */
+const LARGE_WORK_BYTES = 64 * 1024 * 1024;
+let bytesSinceStart = 0;
 
 /** Leave a core for the page; never fewer than two. */
 function poolSize(): number {
@@ -113,11 +123,17 @@ async function startPool(): Promise<Worker[] | null> {
   }
 }
 
+/** Whether the pool's workers are currently started (or starting). */
+export function textRowPoolRunning(): boolean {
+  return pool !== undefined;
+}
+
 function releaseWhenIdle(): void {
   clearTimeout(idleTimer);
   if (pending.size > 0) {
     return;
   }
+  const delay = bytesSinceStart >= LARGE_WORK_BYTES ? 0 : IDLE_RELEASE_MS;
   idleTimer = setTimeout(async () => {
     const current = pool;
     if (pending.size > 0 || !current) {
@@ -128,10 +144,11 @@ function releaseWhenIdle(): void {
       return;
     }
     pool = undefined;
+    bytesSinceStart = 0;
     for (const worker of workers) {
       worker.terminate();
     }
-  }, IDLE_RELEASE_MS);
+  }, delay);
 }
 
 function run(
@@ -147,6 +164,13 @@ function run(
   for (const value of Object.values(request)) {
     if (ArrayBuffer.isView(value) && value.buffer instanceof ArrayBuffer) {
       transfer.add(value.buffer);
+    }
+  }
+  // Scanner archives run several batches per file on the pool; their
+  // flow keeps the 15 s window rather than restarting between batches.
+  if (!request.type.startsWith('stonex')) {
+    for (const buffer of transfer) {
+      bytesSinceStart += buffer.byteLength;
     }
   }
   return new Promise<TextRangeReply>(resolve => {
@@ -891,7 +915,9 @@ async function spread<T>(
   workers: Worker[],
   weights: number[],
   request: (index: number) => { request: PoolRequest; transfer: ArrayBufferLike[] },
-  take: (reply: TextRangeReply, index: number) => T
+  take: (reply: TextRangeReply, index: number) => T,
+  /** Called as each job finishes, in completion order. */
+  onResult?: (index: number, result: T) => void
 ): Promise<T[]> {
   const order = weights.map((_, index) => index).sort((a, b) => weights[b] - weights[a]);
   const load = workers.map(() => 0);
@@ -906,6 +932,7 @@ async function spread<T>(
           throw new Error(reply.error ?? `${message.type} failed`);
         }
         results[index] = take(reply, index);
+        onResult?.(index, results[index]);
       });
     })
   ).finally(releaseWhenIdle);
@@ -925,7 +952,10 @@ const inSharedMemory = (array: ArrayBufferView) =>
  * same colours. Null when the pool cannot help; the parser colours in-page.
  */
 export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
-  async (jobs: StonexColourScanJob[]): Promise<StonexColourScanResult[] | null> => {
+  async (
+    jobs: StonexColourScanWork[],
+    onColoured?: (index: number, result: StonexColourScanResult) => void
+  ): Promise<StonexColourScanResult[] | null> => {
     if (jobs.length < 2) {
       return null;
     }
@@ -936,9 +966,11 @@ export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
     }
     return spread(
       workers,
-      jobs.map(job => job.scans.reduce((sum, scan) => sum + scan.positions.length, 0)),
+      jobs.map(job => job.points),
       index => {
-        const job = jobs[index];
+        // Built as it is posted: the first workers start while later jobs'
+        // points and planes are still being copied.
+        const job = jobs[index].build();
         return {
           request: { type: 'stonexColour', id: nextId++, job },
           // The parser made copies for the job (or views of shared memory,
@@ -954,7 +986,8 @@ export const colourStonexScansOnWorkers: StonexColourScans = Object.assign(
           ],
         };
       },
-      reply => reply.stonexColoured!
+      reply => reply.stonexColoured!,
+      onColoured
     );
   },
   { parallelism: poolSize }

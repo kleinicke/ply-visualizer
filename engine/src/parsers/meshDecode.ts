@@ -27,7 +27,10 @@ export interface RawObjResult {
   material_names: string[];
   material_file: string;
   current_material: string;
+  /** Whether any `v` line carried an RGB colour. */
+  has_colors: boolean;
   take_positions(): Float32Array;
+  take_colors(): Uint8Array;
   take_normals(): Float32Array;
   take_indices(): Uint32Array;
   take_face_sizes(): Uint32Array;
@@ -108,6 +111,8 @@ export interface ObjMesh {
   positionsArray: Float32Array;
   /** The file's `vn` list, in file order. */
   normalsArray: Float32Array | null;
+  /** 8-bit RGB per vertex from `v x y z r g b`; null when no vertex has a colour. */
+  colorsArray: Uint8Array | null;
   normalCount: number;
   textureCoordCount: number;
   hasNormals: boolean;
@@ -207,6 +212,7 @@ function objMesh(raw: RawObjResult): ObjMesh {
     vertexCount: raw.vertex_count,
     positionsArray: raw.take_positions(),
     normalsArray: normalsArray.length > 0 ? normalsArray : null,
+    colorsArray: raw.has_colors ? raw.take_colors() : null,
     normalCount: raw.normal_count,
     textureCoordCount: raw.texcoord_count,
     hasNormals: raw.normal_count > 0,
