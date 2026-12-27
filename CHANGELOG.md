@@ -66,6 +66,12 @@
   default: metres, centimetres, millimetres, feet, US survey feet or inches.
 - LAS and LAZ files whose coordinate system is in feet read in feet. Their
   distances used to be labelled as metres.
+- Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
+  **Points** button still shows them as points.
+- PCD files open with the Z axis pointing up, unless another camera orientation
+  is chosen under Defaults for new files.
+- Point Picking, Point Rendering and Performance moved under a closed
+  **Advanced** heading at the end of the Controls tab.
 - The axes and camera buttons say **Show** or **Hide**, whichever they do next,
   instead of Toggle or always Show.
 - Lighting labels and loading errors say mesh or 3D data instead of PLY, because

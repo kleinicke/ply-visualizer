@@ -20,6 +20,7 @@ export interface RenderModeHost {
     canEnable(data: SpatialData | undefined): boolean;
     toggle(fileIndex: number): Promise<void>;
     disable(fileIndex: number): void;
+    cancelPending(fileIndex: number): void;
     getMesh(fileIndex: number): THREE.Object3D | null;
     syncVisibility(fileIndex: number): void;
   };
@@ -69,6 +70,7 @@ export function toggleUniversalRenderMode(
         if (host.splatMode.isActive(fileIndex)) {
           host.splatMode.disable(fileIndex);
         } else {
+          host.splatMode.cancelPending(fileIndex);
           updateMeshVisibilityAndMaterial(host, fileIndex);
           host.requestRender();
         }
