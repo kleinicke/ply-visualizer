@@ -55,12 +55,23 @@ suite('Decoder-supplied position bounds', () => {
     assert.strictEqual(decoderBox(undefined, 1), null);
   });
 
-  test('a NaN coordinate falls back, since the decoder box skips what Math.min keeps', () => {
+  test('a NaN coordinate is skipped, by the decoder box and the full pass alike', () => {
     const values = new Float32Array([1, 2, 3, NaN, 5, 6, 7, 8, 9]);
-    // The decoder's box ignores the NaN; the full pass does not.
-    assert.ok(decoderBox(comparedBox(values), 3));
-    assert.ok(Number.isNaN(positionBounds(values, 3).min[0]));
-    assert.strictEqual(boundsFromDecoder(values, 3, comparedBox(values)), undefined);
+    const full = positionBounds(values, 3);
+    identical(full.min, [1, 2, 3]);
+    identical(full.max, [7, 8, 9]);
+    assert.ok(Number.isFinite(full.radius));
+    identical(boundsFromDecoder(values, 3, comparedBox(values)), full);
+  });
+
+  test('a point with an infinite coordinate leaves the bounds finite', () => {
+    const values = new Float32Array([1, 2, 3, Infinity, 5, 6, 7, 8, 9, 4, -Infinity, 5]);
+    const bounds = positionBounds(values, 4);
+    identical(bounds.min, [1, 2, 3]);
+    identical(bounds.max, [7, 8, 9]);
+    identical(bounds.center, [4, 5, 6]);
+    // The radius covers the finite points only: the corners are sqrt(27) away.
+    assert.strictEqual(bounds.radius, Math.sqrt(27));
   });
 
   test('the shared point-cloud payload carries a box that matches its positions', async () => {

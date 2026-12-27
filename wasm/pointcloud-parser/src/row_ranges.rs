@@ -35,6 +35,7 @@ fn col_code(col: Col) -> u8 {
         Col::Nz => 9,
         Col::Intensity => 10,
         Col::Skip => 11,
+        Col::PackedRgbInt => 12,
     }
 }
 
@@ -51,6 +52,7 @@ fn col_from_code(code: u8) -> Col {
         8 => Col::Ny,
         9 => Col::Nz,
         10 => Col::Intensity,
+        12 => Col::PackedRgbInt,
         _ => Col::Skip,
     }
 }
@@ -172,13 +174,14 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
         return String::new();
     };
     let codes: Vec<String> = layout.iter().map(|c| col_code(*c).to_string()).collect();
-    // PLY drops vertices with a non-finite coordinate, as `parse_ply` does;
-    // the row parser is told so through `row_stream`.
+    // PLY and PCD drop points with a non-finite coordinate, as `parse_ply`
+    // and `parse_pcd` do (PCL marks invalid pixels of an organized cloud with
+    // NaN); the row parser is told so through `row_stream`.
     format!(
         "{{\"layout\":[{}],\"color\":{},\"start\":{start},\"expected\":{expected},\"skipNonFinite\":{}}}",
         codes.join(","),
         color_code(color),
-        format == "ply"
+        matches!(format, "ply" | "pcd")
     )
 }
 
@@ -419,6 +422,19 @@ mod tests {
             crate::ply::parse_ply_inner(text).unwrap().take_positions(),
             expected
         );
+    }
+
+    #[test]
+    fn pcd_rows_drop_non_finite_points_like_parse_pcd() {
+        let text = b"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 2\nHEIGHT 2\nPOINTS 4\nDATA ascii\n1 2 3\nnan nan nan\n4 inf 6\n7 8 9\n";
+        let json = plan_rows(text, "pcd", "auto");
+        assert!(json.contains("\"skipNonFinite\":true"), "{json}");
+        let expected = vec![1.0, 2.0, 3.0, 7.0, 8.0, 9.0];
+        assert_eq!(streamed(text, "pcd", "auto").0, expected);
+        let mut whole_file = StreamParser::new("pcd", "auto");
+        whole_file.push(text);
+        assert_eq!(whole_file.finish().take_positions(), expected);
+        assert_eq!(super::super::parse_pcd(text).unwrap().positions, expected);
     }
 
     #[test]

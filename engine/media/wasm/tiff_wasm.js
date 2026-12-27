@@ -4,6 +4,63 @@ let wasm_bindgen = (function(exports) {
         script_src = new URL(document.currentScript.src, location.href).toString();
     }
 
+    class ColorRgba {
+        static __wrap(ptr) {
+            const obj = Object.create(ColorRgba.prototype);
+            obj.__wbg_ptr = ptr;
+            ColorRgbaFinalization.register(obj, obj.__wbg_ptr, obj);
+            return obj;
+        }
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            ColorRgbaFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_colorrgba_free(ptr, 0);
+        }
+        /**
+         * One-shot move of the RGBA bytes (width * height * 4).
+         * @returns {Uint8Array}
+         */
+        take_rgba() {
+            const ret = wasm.colorrgba_take_rgba(this.__wbg_ptr);
+            var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+            return v1;
+        }
+        /**
+         * @returns {number}
+         */
+        get height() {
+            const ret = wasm.__wbg_get_colorrgba_height(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @returns {number}
+         */
+        get width() {
+            const ret = wasm.__wbg_get_colorrgba_width(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * @param {number} arg0
+         */
+        set height(arg0) {
+            wasm.__wbg_set_colorrgba_height(this.__wbg_ptr, arg0);
+        }
+        /**
+         * @param {number} arg0
+         */
+        set width(arg0) {
+            wasm.__wbg_set_colorrgba_width(this.__wbg_ptr, arg0);
+        }
+    }
+    if (Symbol.dispose) ColorRgba.prototype[Symbol.dispose] = ColorRgba.prototype.free;
+    exports.ColorRgba = ColorRgba;
+
     /**
      * One band's depth rows, kept in wasm memory between projections.
      *
@@ -1445,6 +1502,38 @@ let wasm_bindgen = (function(exports) {
     exports.decode_exr_zip_blocks = decode_exr_zip_blocks;
 
     /**
+     * Decode an EXR or PFM colour image to 8-bit sRGB RGBA for depth colouring.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {ColorRgba}
+     */
+    function decode_float_color_rgba(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_float_color_rgba(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ColorRgba.__wrap(ret[0]);
+    }
+    exports.decode_float_color_rgba = decode_float_color_rgba;
+
+    /**
+     * Decode a NetPBM/PAM colour image to 8-bit RGBA for depth colouring.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {ColorRgba}
+     */
+    function decode_netpbm_rgba(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_netpbm_rgba(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ColorRgba.__wrap(ret[0]);
+    }
+    exports.decode_netpbm_rgba = decode_netpbm_rgba;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {PngResult}
      */
@@ -1458,6 +1547,42 @@ let wasm_bindgen = (function(exports) {
         return PngResult.__wrap(ret[0]);
     }
     exports.decode_png16_fast = decode_png16_fast;
+
+    /**
+     * Decode a PNG depth image. `invalid` and `rgb_invalid` are raw values that
+     * mark missing pixels (NaN for none); `rgb_mode` is `shift`, `multiply`,
+     * `red`, `green` or `blue`.
+     * @param {Uint8Array | number[]} bytes
+     * @param {number} scale
+     * @param {number} invalid
+     * @param {string} rgb_mode
+     * @param {number} rgb_scale
+     * @param {number} rgb_invalid
+     * @returns {DepthRaster}
+     */
+    function decode_png_depth(bytes, scale, invalid, rgb_mode, rgb_scale, rgb_invalid) {
+        const val3 = +scale;
+        const val4 = +invalid;
+        const val5 = +rgb_scale;
+        const val6 = +rgb_invalid;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(rgb_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.decode_png_depth(ptr0, len0, val3, val4, ptr1, len1, val5, val6);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DepthRaster.__wrap(ret[0]);
+    }
+    exports.decode_png_depth = decode_png_depth;
 
     /**
      * # Errors
@@ -1506,6 +1631,22 @@ let wasm_bindgen = (function(exports) {
         return TiffResult.__wrap(ret[0]);
     }
     exports.decode_tiff = decode_tiff;
+
+    /**
+     * Decode a TIFF colour image to 8-bit RGBA for depth colouring.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {ColorRgba}
+     */
+    function decode_tiff_color_rgba(bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.decode_tiff_color_rgba(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ColorRgba.__wrap(ret[0]);
+    }
+    exports.decode_tiff_color_rgba = decode_tiff_color_rgba;
 
     /**
      * @param {Uint8Array | number[]} data
@@ -1887,6 +2028,52 @@ let wasm_bindgen = (function(exports) {
     exports.tiff_page_count = tiff_page_count;
 
     /**
+     * TIFF depth samples (interleaved f32) to one depth channel. `divisor` brings
+     * an integer sample to 8 bits for RGB24 packing (1 for 8-bit, 256 for 16-bit);
+     * 0 means the samples are not packable (float or wider than 16 bits), so
+     * channel 0 is the depth. Values equal to `nodata` (GDAL_NODATA, NaN for
+     * none) become NaN, which projection drops.
+     * @param {Float32Array | number[]} data
+     * @param {number} width
+     * @param {number} height
+     * @param {number} channels
+     * @param {number} divisor
+     * @param {string} rgb_mode
+     * @param {number} rgb_scale
+     * @param {number} rgb_invalid
+     * @param {number} nodata
+     * @returns {Float32Array}
+     */
+    function tiff_samples_depth(data, width, height, channels, divisor, rgb_mode, rgb_scale, rgb_invalid, nodata) {
+        const val3 = +width;
+        const val4 = +height;
+        const val5 = +channels;
+        const val6 = +divisor;
+        const val7 = +rgb_scale;
+        const val8 = +rgb_invalid;
+        const val9 = +nodata;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(rgb_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.tiff_samples_depth(ptr0, len0, val3, val4, val5, val6, ptr1, len1, val7, val8, val9);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v10 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v10;
+    }
+    exports.tiff_samples_depth = tiff_samples_depth;
+
+    /**
      * @param {Uint8Array | number[]} data
      * @returns {TiffStripPlan | undefined}
      */
@@ -1953,6 +2140,9 @@ let wasm_bindgen = (function(exports) {
         };
     }
 
+    const ColorRgbaFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_colorrgba_free(ptr, 1));
     const DepthBandSessionFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_depthbandsession_free(ptr, 1));

@@ -48,6 +48,8 @@ export interface PcdRangeRequest {
   bytes: Uint8Array;
   firstRow: number;
   ascii?: boolean;
+  /** The whole file in `bytes`, any encoding, as `parse_pcd` reads it. */
+  whole?: boolean;
 }
 
 /** One PCD range, marshalled as `marshalWasmPointCloud` does. */
@@ -208,9 +210,11 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 let ready: Promise<unknown> | null = null;
 
 function parsePcdRange(message: PcdRangeRequest): void {
-  const r = message.ascii
-    ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
-    : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+  const r = message.whole
+    ? wasm.parse_pcd(message.bytes)
+    : message.ascii
+      ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
+      : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
   let part: PcdRangePart;
   try {
     const sourceIndices = r.take_source_indices();

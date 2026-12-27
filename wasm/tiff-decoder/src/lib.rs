@@ -13,5 +13,9 @@ pub use depth_camera::*;
 #[cfg(feature = "console_error_panic_hook")]
 pub use console_error_panic_hook::set_once as set_panic_hook;
 
+mod color_image;
+pub use color_image::*;
 mod depth_raster;
+mod png_depth;
 pub use depth_raster::*;
+pub use png_depth::*;

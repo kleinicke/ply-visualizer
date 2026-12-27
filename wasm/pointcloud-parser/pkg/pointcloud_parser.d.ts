@@ -171,6 +171,21 @@ export class NpyArrayResult {
 }
 
 /**
+ * A NumPy image as 8-bit RGBA, for colouring a depth file.
+ */
+export class NpyColorRgba {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * One-shot move of the RGBA bytes (width * height * 4).
+     */
+    take_rgba(): Uint8Array;
+    height: number;
+    width: number;
+}
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 export class NrrdVolume {
@@ -604,6 +619,27 @@ export class StreamParser {
 }
 
 /**
+ * [`parse_text_table`] fed in pieces, so the file is never in wasm memory,
+ * which never shrinks, as a whole.
+ */
+export class TextTableStream {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The cloud, or the error the whole file gives.
+     */
+    finish(): PointCloudResult;
+    /**
+     * The options' errors are those [`parse_text_table`] reports.
+     */
+    constructor(options: string);
+    /**
+     * The next bytes of the file.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Points, their greys and their original sample values.
  */
 export class VolumePoints {
@@ -738,6 +774,21 @@ export function extract_isosurface(samples: Float32Array | number[], sizes: Uint
 export function fit_correspondences(source: Float32Array | number[], target: Float32Array | number[]): RegistrationResult | undefined;
 
 /**
+ * The number of points in a scan of `len` bytes, or the error
+ * [`parse_float_records`] gives for a file of that size.
+ */
+export function float_record_count(len: number, fields: number): number;
+
+/**
+ * One piece of a scan (whole records, the first being point `first`) into
+ * the caller's arrays: the same values and errors as [`parse_float_records`]
+ * without the file or the decoded cloud in wasm memory, which never
+ * shrinks. `ring` is ignored for 4-field records; `bounds` (`min xyz,
+ * max xyz`) is widened.
+ */
+export function float_records_into(data: Uint8Array | number[], fields: number, first: number, positions: Float32Array, intensity: Float32Array, ring: Float32Array, bounds: Float32Array): void;
+
+/**
  * ICP refinement alone, from `settings.initial` (identity when absent).
  */
 export function icp_refine(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;
@@ -754,6 +805,16 @@ export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color:
  * Fails on a header the sequential reader would also reject.
  */
 export function las_range_plan(data: Uint8Array | number[], parts: number): string;
+
+/**
+ * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
+ * C = 1 to 4, channel-last when both would fit) to RGBA. Byte and bool arrays are taken as they are, 16-bit
+ * integers span 0..65535. Wider integers and floats are display values:
+ * floats within [0, 1] span that range, anything above it 0..255 (or, past
+ * that, 0..65535 and then 0..max). `name` picks an `.npz` member as in
+ * `npy_read`.
+ */
+export function npy_color_rgba(data: Uint8Array | number[], name: string): NpyColorRgba;
 
 /**
  * Convert a run of whole elements of dtype `descr` to f32.

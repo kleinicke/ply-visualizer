@@ -171,6 +171,21 @@ export class NpyArrayResult {
 }
 
 /**
+ * A NumPy image as 8-bit RGBA, for colouring a depth file.
+ */
+export class NpyColorRgba {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * One-shot move of the RGBA bytes (width * height * 4).
+     */
+    take_rgba(): Uint8Array;
+    height: number;
+    width: number;
+}
+
+/**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
  */
 export class NrrdVolume {
@@ -604,6 +619,27 @@ export class StreamParser {
 }
 
 /**
+ * [`parse_text_table`] fed in pieces, so the file is never in wasm memory,
+ * which never shrinks, as a whole.
+ */
+export class TextTableStream {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The cloud, or the error the whole file gives.
+     */
+    finish(): PointCloudResult;
+    /**
+     * The options' errors are those [`parse_text_table`] reports.
+     */
+    constructor(options: string);
+    /**
+     * The next bytes of the file.
+     */
+    push(bytes: Uint8Array | number[]): void;
+}
+
+/**
  * Points, their greys and their original sample values.
  */
 export class VolumePoints {
@@ -738,6 +774,21 @@ export function extract_isosurface(samples: Float32Array | number[], sizes: Uint
 export function fit_correspondences(source: Float32Array | number[], target: Float32Array | number[]): RegistrationResult | undefined;
 
 /**
+ * The number of points in a scan of `len` bytes, or the error
+ * [`parse_float_records`] gives for a file of that size.
+ */
+export function float_record_count(len: number, fields: number): number;
+
+/**
+ * One piece of a scan (whole records, the first being point `first`) into
+ * the caller's arrays: the same values and errors as [`parse_float_records`]
+ * without the file or the decoded cloud in wasm memory, which never
+ * shrinks. `ring` is ignored for 4-field records; `bounds` (`min xyz,
+ * max xyz`) is widened.
+ */
+export function float_records_into(data: Uint8Array | number[], fields: number, first: number, positions: Float32Array, intensity: Float32Array, ring: Float32Array, bounds: Float32Array): void;
+
+/**
  * ICP refinement alone, from `settings.initial` (identity when absent).
  */
 export function icp_refine(source: Float32Array | number[], target: Float32Array | number[], settings_json: string): RegistrationResult | undefined;
@@ -754,6 +805,16 @@ export function las_colors_to_bytes(colors16: Uint16Array | number[], max_color:
  * Fails on a header the sequential reader would also reject.
  */
 export function las_range_plan(data: Uint8Array | number[], parts: number): string;
+
+/**
+ * Decode an image array (`(H, W)`, `(H, W, C)` or channel-first `(C, H, W)`,
+ * C = 1 to 4, channel-last when both would fit) to RGBA. Byte and bool arrays are taken as they are, 16-bit
+ * integers span 0..65535. Wider integers and floats are display values:
+ * floats within [0, 1] span that range, anything above it 0..255 (or, past
+ * that, 0..65535 and then 0..max). `name` picks an `.npz` member as in
+ * `npy_read`.
+ */
+export function npy_color_rgba(data: Uint8Array | number[], name: string): NpyColorRgba;
 
 /**
  * Convert a run of whole elements of dtype `descr` to f32.
@@ -1084,6 +1145,8 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_e57imageresult_free: (a: number, b: number) => void;
     readonly __wbg_e57scanjobresult_free: (a: number, b: number) => void;
+    readonly __wbg_get_npycolorrgba_height: (a: number) => number;
+    readonly __wbg_get_npycolorrgba_width: (a: number) => number;
     readonly __wbg_isosurfacemesh_free: (a: number, b: number) => void;
     readonly __wbg_lascolorbytes_free: (a: number, b: number) => void;
     readonly __wbg_lasrangeresult_free: (a: number, b: number) => void;
@@ -1091,6 +1154,7 @@ export interface InitOutput {
     readonly __wbg_lidarscanresult_free: (a: number, b: number) => void;
     readonly __wbg_meshresult_free: (a: number, b: number) => void;
     readonly __wbg_npyarrayresult_free: (a: number, b: number) => void;
+    readonly __wbg_npycolorrgba_free: (a: number, b: number) => void;
     readonly __wbg_nrrdvolume_free: (a: number, b: number) => void;
     readonly __wbg_objresult_free: (a: number, b: number) => void;
     readonly __wbg_objstream_free: (a: number, b: number) => void;
@@ -1099,6 +1163,8 @@ export interface InitOutput {
     readonly __wbg_plyvertexstream_free: (a: number, b: number) => void;
     readonly __wbg_pointcloudresult_free: (a: number, b: number) => void;
     readonly __wbg_registrationresult_free: (a: number, b: number) => void;
+    readonly __wbg_set_npycolorrgba_height: (a: number, b: number) => void;
+    readonly __wbg_set_npycolorrgba_width: (a: number, b: number) => void;
     readonly __wbg_stlstream_free: (a: number, b: number) => void;
     readonly __wbg_stonexcolourresult_free: (a: number, b: number) => void;
     readonly __wbg_stonexcoloursession_free: (a: number, b: number) => void;
@@ -1107,6 +1173,7 @@ export interface InitOutput {
     readonly __wbg_stonexscanpoints_free: (a: number, b: number) => void;
     readonly __wbg_stonexstationsession_free: (a: number, b: number) => void;
     readonly __wbg_streamparser_free: (a: number, b: number) => void;
+    readonly __wbg_texttablestream_free: (a: number, b: number) => void;
     readonly __wbg_volumepoints_free: (a: number, b: number) => void;
     readonly __wbg_voxelmesh_free: (a: number, b: number) => void;
     readonly alloc: (a: number) => number;
@@ -1127,6 +1194,8 @@ export interface InitOutput {
     readonly export_inspection_ply: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number];
     readonly extract_isosurface: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly fit_correspondences: (a: number, b: number, c: number, d: number) => number;
+    readonly float_record_count: (a: number, b: number) => [number, number, number];
+    readonly float_records_into: (a: number, b: number, c: number, d: number, e: number, f: number, g: any, h: number, i: number, j: any, k: number, l: number, m: any, n: number, o: number, p: any) => [number, number];
     readonly icp_refine: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly inspection_fingerprint: (a: number, b: number) => [number, number];
     readonly isosurfacemesh_step: (a: number) => [number, number];
@@ -1186,6 +1255,7 @@ export interface InitOutput {
     readonly meshresult_take_positions: (a: number) => [number, number];
     readonly meshresult_triangle_count: (a: number) => number;
     readonly meshresult_vertex_count: (a: number) => number;
+    readonly npy_color_rgba: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly npy_convert: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly npy_inspect: (a: number, b: number) => [number, number, number, number];
     readonly npy_layout: (a: number, b: number, c: number) => [number, number, number, number];
@@ -1196,6 +1266,7 @@ export interface InitOutput {
     readonly npyarrayresult_take_colors: (a: number) => [number, number];
     readonly npyarrayresult_take_intensity: (a: number) => [number, number];
     readonly npyarrayresult_take_values: (a: number) => [number, number];
+    readonly npycolorrgba_take_rgba: (a: number) => [number, number];
     readonly nrrdvolume_channels: (a: number) => number;
     readonly nrrdvolume_ijk_to_world: (a: number) => [number, number];
     readonly nrrdvolume_metadata_json: (a: number) => [number, number];
@@ -1355,6 +1426,9 @@ export interface InitOutput {
     readonly streamparser_finish: (a: number) => number;
     readonly streamparser_new: (a: number, b: number, c: number, d: number) => number;
     readonly streamparser_push: (a: number, b: number, c: number) => void;
+    readonly texttablestream_finish: (a: number) => [number, number, number];
+    readonly texttablestream_new: (a: number, b: number) => [number, number, number];
+    readonly texttablestream_push: (a: number, b: number, c: number) => void;
     readonly volumepoints_point_count: (a: number) => number;
     readonly volumepoints_take_colors: (a: number) => [number, number];
     readonly volumepoints_take_intensity: (a: number) => [number, number];

@@ -19,9 +19,8 @@ export function registerDefaultReaders(): void {
   registerReader(new PngReader());
   registerReader(new ExrReader());
 
-  // Note: Rgb24Reader is no longer used as a reader.
-  // RGB24 conversion is now handled by TifReader and PngReader directly
-  // after they detect RGB images at runtime using Rgb24Converter utility.
+  // RGB24-packed depth is not a reader of its own: TifReader and PngReader
+  // detect it at runtime and unpack it in Rust (png_depth.rs).
 }
 
 export function findReader(filename: string, mimeType?: string): DepthReader | undefined {

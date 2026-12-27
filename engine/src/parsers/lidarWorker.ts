@@ -26,7 +26,14 @@ workerScope.onmessage = async (event: MessageEvent<DecodeRequest>) => {
   try {
     initPromise ??= initWasm(module ? { module_or_path: module } : undefined);
     await initPromise;
-    collection = extension === 'e57' ? parse_e57(data, fileName) : parse_las(data, fileName);
+    try {
+      collection = extension === 'e57' ? parse_e57(data, fileName) : parse_las(data, fileName);
+    } finally {
+      // The call copied the file into wasm memory, and this worker's copy is
+      // read nowhere else: free it now instead of at the next collection,
+      // which came only after every decoded array had been copied out too.
+      releaseBytes(data);
+    }
     const warnings = JSON.parse(collection.errors_json || '[]') as string[];
     const scans: SpatialData[] = [];
     for (let i = 0; i < collection.scan_count; i++) {
@@ -43,3 +50,15 @@ workerScope.onmessage = async (event: MessageEvent<DecodeRequest>) => {
     collection?.free();
   }
 };
+
+/** Free a buffer this worker owns outright (the whole of it) at once. */
+function releaseBytes(bytes: Uint8Array): void {
+  const buffer = bytes.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  if (
+    typeof buffer.transfer === 'function' &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === buffer.byteLength
+  ) {
+    buffer.transfer(0);
+  }
+}

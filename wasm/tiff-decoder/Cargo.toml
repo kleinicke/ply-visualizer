@@ -13,12 +13,13 @@ default = ["console_error_panic_hook"]
 
 [dependencies]
 camera-models = { path = "../camera-models" }
-scientific-image-decoders = { path = "../../crates/image-decoders", default-features = false, features = ["tiff", "exr", "png", "pfm", "codec-webp"] }
+scientific-image-decoders = { path = "../../crates/image-decoders", default-features = false, features = ["tiff", "exr", "png", "pfm", "netpbm", "codec-webp"] }
 wasm-bindgen = "0.2"
 console_error_panic_hook = { version = "0.1.6", optional = true }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
+png = { version = "0.18", default-features = false }
 
 [profile.release]
 # Optimize for speed, not size
