@@ -103,12 +103,6 @@
           "order": 902,
           "description": "Design experiment: One convert command. The explorer menu shows one \"Convert Depth Image to Point Cloud\" for TIFF, PFM, NPY/NPZ, PNG and EXR instead of five format-named commands. Off keeps the current design. See docs/experiments.md."
         },
-        "plyViewer.experiments.panelChevron": {
-          "type": "boolean",
-          "default": false,
-          "order": 903,
-          "description": "Design experiment: Chevron on the active tab. The active panel tab shows ▾ (▸ when collapsed), so it is visible that clicking it folds the panel. Off keeps the current design. See docs/experiments.md."
-        },
         "plyViewer.experiments.earlyDepthCheck": {
           "type": "boolean",
           "default": false,

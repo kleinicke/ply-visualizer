@@ -46,13 +46,6 @@ export const EXPERIMENTS = [
     hosts: ['vscode'],
   },
   {
-    key: 'panelChevron',
-    title: 'Chevron on the active tab',
-    summary:
-      'The active panel tab shows ▾ (▸ when collapsed), so it is visible that clicking it folds the panel.',
-    hosts: ALL,
-  },
-  {
     key: 'earlyDepthCheck',
     title: 'Check depth images before the camera form',
     summary:

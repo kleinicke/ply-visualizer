@@ -38,17 +38,17 @@ suite('Design experiments', () => {
   test('only known switches that are exactly true survive', () => {
     assert.deepStrictEqual(
       normalizeExperiments({
-        panelChevron: true,
+        zoomSafeLayout: true,
         shortcutHints: false,
         other: true,
-        zoomSafeLayout: 1,
+        pageLandmarks: 1,
       }),
-      { panelChevron: true }
+      { zoomSafeLayout: true }
     );
     assert.deepStrictEqual(normalizeExperiments(null), {});
     assert.deepStrictEqual(experimentsFromQuery(''), {});
-    assert.deepStrictEqual(experimentsFromQuery('?experiments=panelChevron,nope'), {
-      panelChevron: true,
+    assert.deepStrictEqual(experimentsFromQuery('?experiments=zoomSafeLayout,nope'), {
+      zoomSafeLayout: true,
     });
     assert.strictEqual(
       Object.keys(experimentsFromQuery('?experiments=all')).length,
