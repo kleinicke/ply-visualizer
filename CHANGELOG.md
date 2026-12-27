@@ -72,6 +72,9 @@
   instead of Toggle or always Show.
 - Lighting labels and loading errors say mesh or 3D data instead of PLY, because
   they apply to every mesh or file format.
+- Reopen LAZ files in about half the time, and E57 files a little faster, from
+  decoded copies on disk. Off by default: set **Decoded Cache: Max Size GB** to
+  the disk space it may use. **Clear Decoded File Cache** deletes the copies.
 
 ## [1.9.0] - 2026-10-21
 
