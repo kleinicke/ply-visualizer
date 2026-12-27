@@ -50,7 +50,7 @@ const VIEWS = [
 
 async function open(page: Page, order: string, buffer: Buffer): Promise<void> {
   await page.setViewportSize({ width: 640, height: 480 });
-  await page.goto(`/?pointOrder=${order}`);
+  await page.goto(order ? `/?pointOrder=${order}` : '/');
   await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
   await page.locator('#hiddenFileInput').setInputFiles({
     name: 'cloud.ply',
@@ -58,7 +58,7 @@ async function open(page: Page, order: string, buffer: Buffer): Promise<void> {
     buffer,
   });
   await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
-  if (order !== 'off') {
+  if (order && order !== 'off') {
     await sorted(page);
   }
 }
@@ -69,7 +69,7 @@ async function sorted(page: Page): Promise<void> {
     () => {
       const v = (window as any).visualizer;
       const position = v.meshes[0].geometry.getAttribute('position');
-      return v.adaptivePointRenderer.order?.order(position) instanceof Uint32Array;
+      return v.adaptivePointRenderer.order?.places(position)?.sorted === position.count;
     },
     null,
     { timeout: 30_000 }
@@ -286,13 +286,13 @@ test('picked point numbers and the arrays exports read keep the file order', asy
 });
 
 test('nothing is sorted by default', async ({ page }) => {
-  await open(page, 'off', cloud());
+  await open(page, '', cloud());
   await page.waitForTimeout(1500);
   expect(
     await page.evaluate(() => {
       const v = (window as any).visualizer;
       const position = v.meshes[0].geometry.getAttribute('position');
-      return v.adaptivePointRenderer.order.order(position);
+      return v.adaptivePointRenderer.order.places(position);
     })
   ).toBeNull();
 });

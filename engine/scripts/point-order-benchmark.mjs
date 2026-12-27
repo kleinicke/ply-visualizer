@@ -270,7 +270,12 @@ async function run(file, mode) {
         .text()
         .match(/PERF\[points\/\w+\] sort ([\d.]+)ms.*page ([\d.]+)ms, at most ([\d.]+)ms/);
       if (match) {
-        sort = { sort: Number(match[1]), page: Number(match[2]), longest: Number(match[3]) };
+        // One line per cloud, for files with several.
+        sort = {
+          sort: (sort?.sort ?? 0) + Number(match[1]),
+          page: (sort?.page ?? 0) + Number(match[2]),
+          longest: Math.max(sort?.longest ?? 0, Number(match[3])),
+        };
       }
     });
     await page.addInitScript(watchLoad);
@@ -291,22 +296,23 @@ async function run(file, mode) {
     }
     await page.locator('#hiddenFileInput').setInputFiles(file);
     await page.waitForFunction(() => window.__order.gaps, null, { timeout: 300_000 });
-    const sorted = await page
-      .waitForFunction(
-        off => {
+    if (mode !== 'off') {
+      await page.waitForFunction(
+        () => {
           const v = window.visualizer;
-          const position = v.meshes[0].geometry.getAttribute('position');
-          return off || v.adaptivePointRenderer.order.order(position) instanceof Uint32Array;
+          const large = v.meshes
+            .map(mesh => mesh.geometry.getAttribute('position'))
+            .filter(position => position.count >= 524_288);
+          if (!large.length) {
+            throw new Error('Only clouds of 524,288 points and more are sorted');
+          }
+          return large.every(
+            position => v.adaptivePointRenderer.order.places(position)?.sorted === position.count
+          );
         },
-        mode === 'off',
+        null,
         { timeout: 60_000 }
-      )
-      .then(
-        () => true,
-        () => false
       );
-    if (!sorted) {
-      throw new Error(`${path.basename(file)} was not sorted (smaller than 524,288 points?)`);
     }
     // The GPU gives the load's own memory back about a second after it.
     await page.evaluate(() => window.visualizer.stopRenderLoop());

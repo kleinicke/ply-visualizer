@@ -925,6 +925,22 @@ each span the whole floor plan, so from most views every chunk is on screen;
 culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
 process 476-508 MB either way).
 
+**Sorting points for faster drawing: built, off, waiting for a GPU measurement
+(December 2026).** `visualization/pointOrder.ts` puts a cloud's vertex buffers
+in Morton order once it is on screen, 512K points at a time: a worker sorts a
+piece (`order_points` in the point cloud crate), and the page rewrites that
+range of each buffer in one task, so every frame is complete and no second copy
+is needed. The CPU arrays keep the file's order, so point numbers, picking and
+exports do not change. `?pointOrder=sorted` or `shuffled` turns it on. The
+reported gain (Schütz et al. 2021, 2.25x) is for one NVIDIA card, and nothing is
+known for Apple GPUs. `cd engine && npm run bench:point-order` compares the
+orders. 8M points, SwiftShader, four cores: load 1.67 s either way, 235 ms of
+sorting in the worker, 97 ms on the page in steps of at most 8 ms, +39 MB in the
+page (4 bytes a point for the order), GPU process unchanged. The picture may
+differ only where two points share a depth and a pixel: 2 of 97,000 covered
+pixels in the 1.2M-point test, given the reversed float depth of
+`rendering/sceneDepth.ts`.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —

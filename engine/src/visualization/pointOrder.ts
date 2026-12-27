@@ -24,6 +24,7 @@
  */
 import * as THREE from 'three';
 import { CHUNK_POINTS, CHUNKED_MIN_POINTS, chunkBoxes } from './chunkBounds';
+import { moveDenseCorePoints, type PointPlaces } from './denseCore';
 import { perfLog } from '../utils/perfLog';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
@@ -66,13 +67,10 @@ interface AttributeState {
   order: CloudOrder | null;
 }
 
-interface CloudOrder {
+interface CloudOrder extends PointPlaces {
   geometry: THREE.BufferGeometry;
   position: Uploaded;
   version: number;
-  /** The point drawn at each place, for the first `sorted` places. */
-  order: Uint32Array;
-  sorted: number;
   /** Chunk boxes of the GPU's order. */
   boxes: Float32Array;
   startedAt: number;
@@ -179,18 +177,10 @@ export class PointOrder {
     return cloud && cloud.sorted > 0 && cloud.version === position.version ? cloud.boxes : null;
   }
 
-  /**
-   * The point drawn at each place of the GPU's buffers: null while that is the
-   * file's order, and undefined while the cloud is partly sorted.
-   */
-  order(position: THREE.BufferAttribute): Uint32Array | null | undefined {
+  /** Which point the GPU holds at each place, or null while that is the file's order. */
+  places(position: THREE.BufferAttribute): PointPlaces | null {
     const cloud = this.clouds.get(position);
-    if (!cloud || cloud.sorted === 0) {
-      return null;
-    }
-    return cloud.sorted === position.count && cloud.version === position.version
-      ? cloud.order
-      : undefined;
+    return cloud && cloud.version === position.version ? cloud : null;
   }
 
   dispose(): void {
@@ -322,6 +312,7 @@ export class PointOrder {
       }
       cloud.boxes.set(reply.boxes, (base / CHUNK_POINTS) * 6);
       cloud.sorted += count;
+      moveDenseCorePoints(cloud.position, cloud, base, cloud.sorted);
       cloud.sortMs += reply.sortMs;
       const position = stateOf(cloud.position);
       if (position.buffer && position.sorted === base) {

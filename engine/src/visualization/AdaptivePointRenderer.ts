@@ -83,7 +83,7 @@ export class AdaptivePointRenderer {
   constructor(private readonly host: AdaptivePointRendererHost) {
     this.spread = new PointSpreadPass(
       () => host.requestRender(),
-      position => (this.order ? this.order.order(position) : null)
+      position => this.order?.places(position) ?? null
     );
   }
 

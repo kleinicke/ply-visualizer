@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { SceneDraw } from '../rendering/sceneDepth';
-import { denseCore, lowerBound, type DenseCore } from './denseCore';
+import { denseCore, lowerBound, type DenseCore, type PointPlaces } from './denseCore';
 
 /**
  * Exact spreading of a dense, zoomed-out point cloud over the GPU's tiles.
@@ -357,10 +357,8 @@ export class PointSpreadPass {
   /** `requestRender` is asked for a frame once a cloud's dense core is known. */
   constructor(
     private readonly requestRender: () => void = () => {},
-    /** `PointOrder.order`: which point the GPU's buffers hold at each place. */
-    private readonly pointOrder: (
-      position: THREE.BufferAttribute
-    ) => Uint32Array | null | undefined = () => null
+    /** Which point the GPU's buffers hold at each place, if not the array's (`PointOrder`). */
+    private readonly places: (position: THREE.BufferAttribute) => PointPlaces | null = () => null
   ) {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMaterial);
     quad.frustumCulled = false;
@@ -679,9 +677,7 @@ export class PointSpreadPass {
     if (geometry.index || !(position instanceof THREE.BufferAttribute) || end <= start) {
       return null;
     }
-    const order = this.pointOrder(position);
-    // Still being sorted: the strays' places would be out of date at once.
-    return order === undefined ? null : denseCore(position, this.requestRender, order);
+    return denseCore(position, this.requestRender, this.places(position));
   }
 
   /** The draw around the rectangle, kept in step with the cloud's own material. */
