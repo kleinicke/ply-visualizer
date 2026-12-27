@@ -236,8 +236,8 @@ end_header
       const openFileItem = menus['visualizer.submenu'].find(
         (item: any) => item.command === 'plyViewer.openFile'
       );
-      const convertTifItem = menus['visualizer.submenu'].find(
-        (item: any) => item.command === 'plyViewer.convertTifToPointCloud'
+      const convertItems = menus['visualizer.submenu'].filter((item: any) =>
+        /^plyViewer\.convert\w*ToPointCloud$/.test(item.command)
       );
       const loadJsonPoseItem = menus['visualizer.submenu'].find(
         (item: any) => item.command === 'plyViewer.loadJsonAsPose'
@@ -245,7 +245,17 @@ end_header
 
       assert.ok(openFileItem, 'Open file context menu item should exist');
       assert.ok(openFileItem.when.includes('resourceExtname == .bin'));
-      assert.ok(convertTifItem, 'Convert TIF context menu item should exist');
+      assert.deepStrictEqual(
+        convertItems.map((item: any) => item.command),
+        ['plyViewer.convertDepthImageToPointCloud'],
+        'One convert entry should cover every depth format'
+      );
+      for (const extension of ['tif', 'tiff', 'pfm', 'npy', 'npz', 'png', 'exr']) {
+        assert.ok(
+          convertItems[0].when.split(' || ').includes(`resourceExtname == .${extension}`),
+          extension
+        );
+      }
       assert.ok(loadJsonPoseItem, 'Load JSON as 3D Pose context menu item should exist');
     }
   });

@@ -261,6 +261,11 @@
         "category": "3D Visualizer"
       },
       {
+        "command": "plyViewer.convertDepthImageToPointCloud",
+        "title": "Convert Depth Image to Point Cloud",
+        "category": "3D Visualizer"
+      },
+      {
         "command": "plyViewer.convertTifToPointCloud",
         "title": "Convert TIFF to Point Cloud",
         "category": "3D Visualizer"
@@ -346,29 +351,31 @@
           "group": "2_3d@2"
         },
         {
-          "command": "plyViewer.convertTifToPointCloud",
-          "when": "resourceExtname == .tif || resourceExtname == .tiff",
+          "command": "plyViewer.convertDepthImageToPointCloud",
+          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
           "group": "2_3d@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "plyViewer.convertTifToPointCloud",
+          "when": "false"
         },
         {
           "command": "plyViewer.convertDepthToPointCloud",
-          "when": "resourceExtname == .pfm",
-          "group": "2_3d@4"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertNpyToPointCloud",
-          "when": "resourceExtname == .npy || resourceExtname == .npz",
-          "group": "2_3d@5"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertPngToPointCloud",
-          "when": "resourceExtname == .png",
-          "group": "2_3d@6"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertExrToPointCloud",
-          "when": "resourceExtname == .exr",
-          "group": "2_3d@7"
+          "when": "false"
         }
       ]
     },

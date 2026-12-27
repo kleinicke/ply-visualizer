@@ -8,6 +8,7 @@ import {
 import { PngReader } from './readers/PngReader';
 import { TifReader } from './readers/TifReader';
 import { DepthImage, DepthMetadata } from './types';
+import { DepthDecodeError } from './depthDecodeError';
 import { initTiffWasm } from './readers/tiffWasm';
 import type { BandProjectionOptions } from './depthProjectionPool';
 
@@ -82,7 +83,11 @@ export class DepthConverter {
       // Timed for the caller's single PERF line, mirroring depthWorker.ts.
       signal?.throwIfAborted();
       const decodeStart = performance.now();
-      const decoded = await this.decodeDepthImage(depthData, fileName, cameraParams);
+      const decoded = await this.decodeDepthImage(depthData, fileName, cameraParams).catch(
+        (error: unknown) => {
+          throw new DepthDecodeError(fileName, error);
+        }
+      );
       const decodeMs = performance.now() - decodeStart;
 
       signal?.throwIfAborted();
@@ -102,6 +107,9 @@ export class DepthConverter {
       return result as unknown as DepthConversionResult;
     } catch (error) {
       signal?.throwIfAborted();
+      if (error instanceof DepthDecodeError) {
+        throw error;
+      }
       throw new Error(
         `Failed to process depth file: ${error instanceof Error ? error.message : String(error)}`
       );

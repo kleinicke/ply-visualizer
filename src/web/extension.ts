@@ -26,6 +26,7 @@ export function activate(context: vscode.ExtensionContext) {
   };
   for (const name of [
     'openFile',
+    'convertDepthImageToPointCloud',
     'convertTifToPointCloud',
     'convertDepthToPointCloud',
     'convertNpyToPointCloud',

@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import { depthImageProblem } from '../../../engine/src/depth/depthSignature';
+import { gltfProblem, parseGltfJson } from '../../../engine/src/models/gltfProblem';
 import { inspectStl } from '../../../engine/src/parsers/stlContent';
 import {
   emptyFileMessage,
@@ -168,5 +169,45 @@ suite('Info tab object summary', () => {
     // An unorganised header without a usable count says nothing.
     assert.strictEqual(pcdCutShortNotice('scan.pcd', 0, 10), undefined);
     assert.strictEqual(pcdCutShortNotice('scan.pcd', undefined, 10), undefined);
+  });
+});
+
+suite('glTF problem wording', () => {
+  const glb = (declared: number, json: string, chunk = json.length, version = 2) => {
+    const bytes = new Uint8Array(20 + json.length);
+    const view = new DataView(bytes.buffer);
+    bytes.set(text('glTF'));
+    view.setUint32(4, version, true);
+    view.setUint32(8, declared, true);
+    view.setUint32(12, chunk, true);
+    bytes.set(text('JSON'), 16);
+    bytes.set(text(json), 20);
+    return bytes;
+  };
+
+  test('a broken GLB or glTF is described in plain words', () => {
+    assert.match(gltfProblem('a.glb', new Uint8Array(1)) ?? '', /only 1 byte long/);
+    assert.match(gltfProblem('a.GLB', text('glTF\x02\0\0\0')) ?? '', /only 8 bytes long/);
+    assert.match(gltfProblem('a.glb', text('<html>not found')) ?? '', /not a binary glTF/);
+    assert.match(
+      gltfProblem('a.glb', glb(4096, '{}')) ?? '',
+      /cut short: its header declares 4096 bytes, but it has 22 bytes/
+    );
+    assert.match(gltfProblem('a.glb', glb(22, '{}', 500)) ?? '', /runs past the end/);
+    assert.match(gltfProblem('a.gltf', text('<html>')) ?? '', /not a glTF file/);
+    assert.throws(() => parseGltfJson('{"asset":'), /damaged or cut short/);
+  });
+
+  test('files the loader should try are left to it', () => {
+    assert.strictEqual(gltfProblem('a.glb', glb(22, '{}')), null);
+    // Bytes after the declared end are ignored by the loader.
+    assert.strictEqual(gltfProblem('a.glb', glb(20, '{}', 0)), null);
+    assert.strictEqual(gltfProblem('a.glb', glb(22, '{}', 500, 1)), null);
+    assert.strictEqual(gltfProblem('a.gltf', text(' {"asset":{}}')), null);
+    assert.strictEqual(
+      gltfProblem('a.gltf', new Uint8Array([0xef, 0xbb, 0xbf, ...text('{}')])),
+      null
+    );
+    assert.strictEqual(gltfProblem('a.fbx', new Uint8Array(1)), null);
   });
 });
