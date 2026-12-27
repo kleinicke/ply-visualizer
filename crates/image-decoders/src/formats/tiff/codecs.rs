@@ -576,52 +576,38 @@ pub(crate) enum CcittLayout {
     Tiles { tile_width: u32, tile_length: u32 },
 }
 
-/// Collects the pixels hayro-ccitt streams out, one byte per pixel.
+/// Collects the rows hayro-ccitt streams out, one byte per pixel.
 struct CcittCollector {
     pixels: Vec<u8>,
     width: u32,
-    cur_x: u32,
     white_value: u8,
     black_value: u8,
 }
 
 impl hayro_ccitt::Decoder for CcittCollector {
-    fn push_pixel(&mut self, white: bool) {
-        if self.cur_x < self.width {
-            self.pixels.push(if white {
-                self.white_value
-            } else {
-                self.black_value
-            });
-            self.cur_x += 1;
+    /// `changes` are the ascending positions where the colour flips, starting
+    /// from white; a change past the width only ends the row.
+    fn push_row(&mut self, changes: &[u32]) {
+        let width = self.width as usize;
+        let start = self.pixels.len();
+        self.pixels.resize(start + width, self.white_value);
+        let row = &mut self.pixels[start..];
+        for run in changes.chunks(2) {
+            let from = (run[0] as usize).min(width);
+            let to = run.get(1).map_or(width, |&end| (end as usize).min(width));
+            if from < to {
+                row[from..to].fill(self.black_value);
+            }
         }
-    }
-    fn push_pixel_chunk(&mut self, white: bool, chunk_count: u32) {
-        let count = chunk_count.saturating_mul(8).min(self.width - self.cur_x);
-        let value = if white {
-            self.white_value
-        } else {
-            self.black_value
-        };
-        self.pixels
-            .resize(self.pixels.len() + count as usize, value);
-        self.cur_x += count;
-    }
-    fn next_line(&mut self) {
-        // Pad a short final run with the background (white) color so every
-        // row is exactly `width` pixels.
-        while self.cur_x < self.width {
-            self.pixels.push(self.white_value);
-            self.cur_x += 1;
-        }
-        self.cur_x = 0;
     }
 }
 
 /// The coding options every strip or tile of one CCITT page shares.
 #[derive(Clone, Copy)]
 pub(crate) struct CcittCoding {
-    template: hayro_ccitt::DecodeSettings,
+    encoding: hayro_ccitt::EncodingMode,
+    end_of_line: bool,
+    rows_are_byte_aligned: bool,
     fill_order: u32,
     white_value: u8,
 }
@@ -633,30 +619,23 @@ impl CcittCoding {
         photometric_interpretation: u32,
         fill_order: u32,
     ) -> Self {
-        use hayro_ccitt::{DecodeSettings, EncodingMode};
+        use hayro_ccitt::EncodingMode;
 
         // Map the TIFF compression + T4Options to a hayro encoding mode.
         let two_dimensional = (t4_options & 0b1) != 0; // bit 0: 2D coding
         let encoding = match compression {
             4 => EncodingMode::Group4,
-            3 if two_dimensional => EncodingMode::Group3_2D { k: u32::MAX },
+            3 if two_dimensional => EncodingMode::Group3_2D,
             // Compression 2 (Modified Huffman) and 3 (Group 3, 1D).
             _ => EncodingMode::Group3_1D,
         };
-        let template = DecodeSettings {
-            columns: 0,
-            rows: 0,
-            end_of_block: true,
-            end_of_line: matches!(encoding, EncodingMode::Group3_2D { .. }),
-            // Only Modified Huffman starts every row on a byte boundary.
-            // T4Options bit 2 ("fill bits") is different: zeros are inserted
-            // BEFORE each EOL so that the EOL ends on a byte boundary. hayro
-            // skips those zeros while looking for the EOL; aligning after the
-            // row instead would jump into the middle of it.
-            rows_are_byte_aligned: compression == 2,
-            encoding,
-            invert_black: false,
-        };
+        let end_of_line = matches!(encoding, EncodingMode::Group3_2D);
+        // Only Modified Huffman starts every row on a byte boundary.
+        // T4Options bit 2 ("fill bits") is different: zeros are inserted
+        // BEFORE each EOL so that the EOL ends on a byte boundary. hayro
+        // skips those zeros while looking for the EOL; aligning after the
+        // row instead would jump into the middle of it.
+        let rows_are_byte_aligned = compression == 2;
         // hayro-ccitt emits a "white" pel for TIFF sample value 0 (the CCITT
         // convention). Map that to a display value through
         // PhotometricInterpretation, so a CCITT image renders identically to
@@ -667,7 +646,9 @@ impl CcittCoding {
             0
         };
         Self {
-            template,
+            encoding,
+            end_of_line,
+            rows_are_byte_aligned,
             fill_order,
             white_value,
         }
@@ -679,10 +660,10 @@ impl CcittCoding {
     }
 
     fn scheme(&self) -> fax::Scheme {
-        match self.template.encoding {
+        match self.encoding {
             hayro_ccitt::EncodingMode::Group4 => fax::Scheme::Group4,
             hayro_ccitt::EncodingMode::Group3_1D => fax::Scheme::Group3OneD,
-            hayro_ccitt::EncodingMode::Group3_2D { .. } => fax::Scheme::Group3TwoD,
+            hayro_ccitt::EncodingMode::Group3_2D => fax::Scheme::Group3TwoD,
         }
     }
 
@@ -722,7 +703,7 @@ impl CcittCoding {
             columns,
             rows,
             self.scheme(),
-            self.template.rows_are_byte_aligned,
+            self.rows_are_byte_aligned,
         )
     }
 
@@ -771,17 +752,20 @@ impl CcittCoding {
         let settings = hayro_ccitt::DecodeSettings {
             columns,
             rows,
-            ..self.template
+            end_of_block: true,
+            end_of_line: self.end_of_line,
+            rows_are_byte_aligned: self.rows_are_byte_aligned,
+            encoding: self.encoding,
+            strict: false,
+            cancel: None,
         };
         let mut collector = CcittCollector {
             pixels: std::mem::take(pixels),
             width: columns,
-            cur_x: 0,
             white_value: self.white_value,
             black_value: 255 - self.white_value,
         };
-        let mut context = hayro_ccitt::DecoderContext::new(settings);
-        let result = hayro_ccitt::decode(&stream, &mut collector, &mut context).map(|_| ());
+        let result = hayro_ccitt::decode(&stream, &mut collector, &settings).map(|_| ());
         *pixels = collector.pixels;
         result
     }

@@ -97,6 +97,74 @@ pub fn decode_depth_pfm(bytes: &[u8]) -> Result<DepthRaster, JsValue> {
     })
 }
 
+/// A PFM header, for decoding the samples in row runs (`decode_pfm_rows`):
+/// decoding the whole file at once leaves this module's memory, which never
+/// shrinks, at the file plus its raster for as long as the worker lives.
+#[wasm_bindgen]
+pub struct PfmLayout {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    pub little_endian: bool,
+    /// Byte offset of the first sample.
+    pub data_offset: u32,
+}
+
+/// Parse a PFM header exactly as `decode_depth_pfm` does. `header` may be a
+/// prefix of the file: the header was wholly inside it if `data_offset` is
+/// less than its length.
+///
+/// # Errors
+/// The header's own errors, as `decode_depth_pfm` reports them.
+#[wasm_bindgen]
+pub fn pfm_layout(header: &[u8]) -> Result<PfmLayout, JsValue> {
+    let parsed = scientific_image_decoders::parse_pfm_header(header)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let field = |value: usize| {
+        u32::try_from(value).map_err(|_| JsValue::from_str("Invalid PFM dimensions"))
+    };
+    Ok(PfmLayout {
+        width: field(parsed.width)?,
+        height: field(parsed.height)?,
+        channels: field(parsed.channels)?,
+        little_endian: parsed.little_endian,
+        data_offset: field(parsed.data_offset)?,
+    })
+}
+
+/// Consecutive PFM rows as stored (bottom row first) to samples in top-down
+/// order: the last of `rows` comes first. The same values `decode_depth_pfm`
+/// puts at those rows.
+///
+/// # Errors
+/// When `rows` is not a whole number of rows.
+#[wasm_bindgen]
+pub fn decode_pfm_rows(
+    rows: &[u8],
+    values_per_row: u32,
+    little_endian: bool,
+) -> Result<Vec<f32>, JsValue> {
+    let row_bytes = (values_per_row as usize) * 4;
+    if row_bytes == 0 || !rows.len().is_multiple_of(row_bytes) {
+        return Err(JsValue::from_str("PFM rows must be whole rows"));
+    }
+    Ok(pfm_rows_top_down(rows, row_bytes, little_endian))
+}
+
+fn pfm_rows_top_down(rows: &[u8], row_bytes: usize, little_endian: bool) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rows.len() / 4);
+    for row in rows.chunks_exact(row_bytes).rev() {
+        out.extend(row.as_chunks::<4>().0.iter().map(|&sample| {
+            if little_endian {
+                f32::from_le_bytes(sample)
+            } else {
+                f32::from_be_bytes(sample)
+            }
+        }));
+    }
+    out
+}
+
 #[cfg(test)]
 mod raster_tests {
     use super::*;
@@ -114,6 +182,44 @@ mod raster_tests {
             let result = decode_depth_pfm(&bytes).unwrap();
             assert_eq!(result.data, vec![4., 5., 6., 1., 2., 3.]);
             assert_eq!((result.width, result.height, result.channels), (1, 2, 3));
+        }
+    }
+
+    /// Row runs decoded through `pfm_layout` and `decode_pfm_rows`, joined in
+    /// top-down order, equal the whole-file decode in either byte order.
+    #[test]
+    fn pfm_row_runs_equal_the_whole_decode() {
+        for (magic, channels) in [("Pf", 1usize), ("PF", 3)] {
+            for (scale, little) in [("-1.0", true), ("1.0", false)] {
+                let (width, height) = (3usize, 5usize);
+                let mut bytes =
+                    format!("{magic}\n# comment\n{width} {height}\n{scale}\n").into_bytes();
+                let header_len = bytes.len();
+                for i in 0..width * height * channels {
+                    #[allow(clippy::cast_precision_loss)] // small test values
+                    let value = i as f32 * 0.5 - 3.25;
+                    bytes.extend(if little {
+                        value.to_le_bytes()
+                    } else {
+                        value.to_be_bytes()
+                    });
+                }
+                let whole = decode_depth_pfm(&bytes).unwrap().data;
+                let layout = pfm_layout(&bytes[..=header_len]).unwrap();
+                assert_eq!(layout.data_offset as usize, header_len);
+                assert_eq!(layout.little_endian, little);
+                assert_eq!(layout.channels as usize, channels);
+                let row_bytes = width * channels * 4;
+                let mut joined = vec![0f32; whole.len()];
+                for first in (0..height).step_by(2) {
+                    let last = (first + 2).min(height);
+                    let run = &bytes[header_len + first * row_bytes..header_len + last * row_bytes];
+                    let decoded = pfm_rows_top_down(run, row_bytes, little);
+                    let at = (height - last) * width * channels;
+                    joined[at..at + decoded.len()].copy_from_slice(&decoded);
+                }
+                assert_eq!(joined, whole);
+            }
         }
     }
 

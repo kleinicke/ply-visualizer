@@ -33,8 +33,10 @@ test('the decoder is fetched once, before a file is opened, and shared with work
       : false;
   });
   expect(early).toBe(true);
+  // The listener records a fetch only after reading its body, which can
+  // finish after the module is already compiled: wait for it.
+  await expect.poll(() => wasmFetches.length).toBeGreaterThan(0);
   const before = wasmFetches.length;
-  expect(before).toBeGreaterThan(0);
 
   // A text cloud over the 32 MB split: the page and the row workers decode it.
   const result = await page.evaluate(async () => {

@@ -30,8 +30,9 @@ consolidation, and the combined Tauri desktop app.
 DICOM series end to end.** What exists:
 
 - `engine/src/parsers/nrrdParser.ts` reads NRRD (raw/gzip/ascii, all sample
-  types, big and little endian, detached `.nhdr`, channel-first 4D), producing a
-  volume with a full voxel-to-world affine, normalised LPS to RAS.
+  types, big and little endian, detached `.nhdr`, 4D with its colour, vector or
+  time axis in any position), producing a volume with a full voxel-to-world
+  affine, normalised LPS to RAS.
 - `engine/src/visualization/marchingCubes.ts` extracts an isosurface in world
   space, with slab-wise edge caching so peak memory is a slice rather than the
   volume, and gradient normals transformed by the inverse-transpose (oblique
@@ -123,6 +124,20 @@ presentation follow-up also added metre-scale DICOM geometry, orthogonal
 source-value slices with window/level, greyscale point intensity by default,
 neutral surfaces by default, selectable per-layer/DICOM-window/whole-volume
 brightness mapping, and visible effective stride/count/spacing metadata.
+
+**Measured and not done (December 2026): 16-bit voxel-index positions.** Storing
+volume points as Uint16 i/j/k and applying spacing and origin in the vertex
+shader would halve the position buffer (a 256³ volume keeps all 16.7M voxels:
+201 MB of Float32 positions on the CPU and as much on the GPU, against 101 MB
+each; opening took about 0.8 s). It does not draw the same image. The shader
+computes `f32(f32(i·s) + o)` where the CPU rounds the f64 result once; with
+spacing 0.3 and origin 38.1, 45.4M of the 50.3M coordinates moved by an ulp and
+710 pixels of the 1000x700 canvas changed (a repeat frame changed none). Only an
+axis-aligned grid whose spacing and origin are float32 values with `i·s` exact
+(spacing mantissa within 8 bits) matches, and DICOM's metre-scaled spacings are
+not of that kind. Picking, measurements, export and agent inspection read
+`positionsArray`, so they would also need the CPU positions kept, which removes
+the CPU half of the saving.
 
 Ordered so each one unblocks the next. Steps 0 and 1 are prerequisites for
 everything interactive; 2–4 are independent of each other once 1 lands.
@@ -787,6 +802,128 @@ The likely first useful slice is therefore **crate sync + WASM bindings + EXR
 ZIP16 pool**, followed by exposing the TIFF strip APIs that are already present.
 Updating the crate alone is necessary for EXR, but insufficient for either EXR
 or TIFF parallel speed-ups.
+
+**Memory after an 8K depth open (December 2026, VS Code 1.151, footprint).** The
+webview holds its peak for the depth worker's 15 s idle period, then drops to
+the cloud and the parked image (~750 MB for 7680x4320). A float PFM sat at ~1560
+MB for those 15 s: its whole-file decode left the worker's wasm memory at file
+plus raster. PFM files of 16 MB or more now decode in 4 MB row runs
+(`decodePfmInRuns`): ~1320 MB, open 1170 to 930 ms, identical samples. A deflate
+TIFF of the same size still plateaus at ~1210 MB; the ~450 MB above the parked
+level is the worker and its projection pool, not yet broken down. Detaching the
+file's bytes in the worker after the decode was measured and changed nothing
+(PFM 1315-1344 MB either way), so it was not kept.
+
+Broken down for the deflate TIFF (8 bands, ~1300 MB plateau, 730-750 after
+parking): **the projection pool holds ~335 MB**, the depth worker ~230 MB. Each
+band worker's wasm memory is 25 MB (its 16.6 MB of kept rows plus one row run's
+output), 200 MB for eight; the rest of the pool is eight worker heaps. The depth
+worker's wasm is 2 MB; its share is its heap (the received file's bytes until it
+ends, ~110 MB, and the worker itself). The decoded image it caches moves to the
+page on parking, so it counts on both sides. Releasing the pool right after each
+projection (`IDLE_RELEASE_MS = 0`) lowered the plateau to ~965 MB with identical
+output, but a depth change made within the 15 s then starts eight workers and
+sends the rows again: range+split 150-230 ms instead of 0, reapply 1025-1580 ms
+against 510-1370 warm (load 9-13, so only the phase counts are firm). **Decided
+against (Flo, December 2026):** depth-parameter changes must stay fast, so the
+pool keeps its 15 s idle period. Memory work on this path must never trade
+reapply speed for memory. Detaching each position band on the page after its GPU
+upload changed nothing measurable.
+
+**The 400 MB a reapply kept was the replaced cloud, held by the WebGPU picker
+(fixed December 2026).** The picker copies each visible cloud's positions to the
+GPU in idle time and keys that copy by the position attribute. Only removing a
+file pruned the cache; replacing a cloud's geometry (depth reapply, colour image
+for depth, volume mode) did not, so the old attribute kept the old positions
+array on the page and its copy in the GPU process, one more per change. A heap
+snapshot of the standalone page after a reapply showed it directly: a 379 MB
+`JSArrayBufferData` retained by `selectionManager.webgpuPicker.positionBuffers`
+(the JS heap itself is ~7 MB, so `Runtime.getHeapUsage` never shows it).
+Standalone footprint after parking, per reapply: renderer 893 → 1277 → 1663 MB,
+GPU process 887 → 1648 → 2027. `replaceSpatialGeometry` now calls the viewer's
+`releaseDroppedGeometryCaches` (the same pruning a removal does): renderer stays
+at ~895, GPU at ~1275. VS Code 1.151, 8K float PFM, footprint after the workers
+park: reapply 1103-1147 MB before, 711-763 after, the same as after the open
+(732-766); plateau before parking 1560-1571 → 1174-1186. Peaks unchanged
+(~1670). The GPU process settles at ~1430-1465 instead of ~1800. Main-thread
+phases are the same (geometry 0.5-0.7 ms, render 4-6 ms). VS Code reapply totals
+were 754-1050 ms before and 634-1760 after at load 12-16, the spread all in the
+worker's projection, which runs before the new code; four reapplies in a row in
+the standalone page took 636-897 ms before and 412-716 after (load 16 and 8).
+Without the fix every reapply added another ~390 MB to the page and the GPU
+process (four: renderer 2435 MB, GPU 2785); with it both stay flat. The earlier
+`WeakRef` check missed it, probably because it ran before idle preparation had
+reached the old cloud.
+
+Left: with the position pre-upload, the GPU process keeps ~380 MB more after the
+first reapply (stable over later ones; standalone 897 → 1273). It comes from the
+new buffer being allocated while the old one is still drawn; with the pre-upload
+off on the reapply it does not appear. Deleting the old buffer first would leave
+nothing to draw for a moment, so it stays.
+
+**Leak sweep (December 2026).** Standalone page, Chromium with WebGPU, each
+action repeated 5-12 times; after forced GC, JS heap via CDP and `footprint` of
+the renderer and GPU processes, first repetition discarded. One leak: a cloud
+removed or replaced before its first pick kept a 16 MB WebGPU picking chunk in
+the GPU process for good (+16 MB per open/close; fixed in 639d204, see the
+commit). Clean, per repetition: open/close of a 213 MB PLY and a 7M-point NRRD,
+adding and removing four files, switching through eight formats, colour modes
+(RGB, uniform, scalar), EDL cycling plus 3DGS splat mode on/off, colour image
+on/off for a 2048² depth map, volume render modes, 14-frame sequence playback,
+and hide >10 s/show (context release and restore). The JS heap creeps ~0.1 MB
+per repetition everywhere; heap snapshots show JIT code and buffered
+performance-timeline entries (bounded), not app objects. Not chased: after all
+files are removed `renderer.info.memory.geometries` stays at 1 when a mesh was
+loaded (constant, not per repetition).
+
+GPU process on a large PLY open (December 2026, J5: 7.3M points, M1, VS Code
+1.151 `MEMORY=1 STEPS=open,orbit`). The peak above the GPU process's base was,
+largest first:
+
+1. Apple GPU tiler memory, +278 MB (in half the runs +548): `footprint`'s "Owned
+   physical footprint (unmapped)". It grows with the points drawn in one render
+   pass (1.8M: 240 MB, 0.9M: 122, 0.5M: 34), appears in a bare page that draws
+   an 84 MB buffer and not without the draw, and is freed about a second after
+   frames stop - so it was held for the whole of every orbit.
+2. The WebGL buffers, +138 MB, held for as long as the cloud is shown.
+3. ANGLE's zero-fill scratch, 84 MB (`zeroFillScratch.ts`), which was released
+   1.5 s after the upload and so overlapped the first frames and the picker.
+4. The idle WebGPU picking copy, +84-90 MB persistent; its 4 MB slices are
+   uploaded one at a time and do not double-hold anything.
+5. Transfer buffers (+30) and shared images (±14).
+
+`rendering/pointPassSplit.ts` now draws point draws over 2^19 points as
+consecutive sub-ranges with a `flush()` before each new pass. The same vertices
+go through the same pipeline in the same order, so every pixel is identical
+(checked on J5 in 7 views with EDL and the round pass, and by
+`point-pass-split.spec.ts`); 30 frames of the bare page also drew faster (940 →
+600 ms). The scratch is released after the task that uploaded. GPU process,
+before → after: peak +901 → +438 MB, settled +350 → +311-350 MB, orbit p95
+10.2-12.9 → 9.3-11.4 ms and max 18-26 → 10-13 ms; the first-frame build stays
+~21-22 ms. Picks are unchanged and as fast.
+
+**Only the on-screen 64K chunks are drawn (December 2026).** Clouds above 2^19
+points already had a box per 64K points, used only to narrow the round pass to
+one span. `rendering/chunkCulling.ts` now has both passes draw only the chunks
+whose box, widened by the largest disc a point there can have (three's
+`gl_PointSize` at the chunk's nearest depth, clamped to
+`ALIASED_POINT_SIZE_RANGE`, plus 2 px), touches the frustum: one plain
+`drawArrays` per run of consecutive visible chunks, in the original order (no
+multi-draw). Skipped points have no fragments and the rest keep their order, so
+every pixel is the same: canvas hashes equal dev on J5 in 4 zooms x 5 angles x
+EDL off/all/auto plus the round pass at 20x point size, and on Abschnitt_A.x3a
+in two close views; `chunk-culling.spec.ts` checks a turn, EDL, the round pass
+and discs that reach into the screen from a skipped-looking chunk (it fails with
+the padding cut to -6 px). Standalone page, M1 Pro, Metal, frames timed with a
+1-pixel `readPixels`, culling toggled frame by frame in one page (median / p95
+ms): Abschnitt_A.x3a fitted view, turning, 2.6 / 3.0 -> 1.5 / 2.9 (7.2M -> 4.1M
+vertices; its scans are stored in scan order, so a chunk covers one part of one
+scan), J5 at 10x zoom 4.5 / 4.8 -> 3.8 / 4.6, J5 whole cloud 4.2 / 6.4 both ways
+(nothing culled, no overhead). With SwiftShader, a close X3A view went from 375
+to 102 ms a frame (7.2M -> 1.8M vertices). J5 is stored in height slices that
+each span the whole floor plan, so from most views every chunk is on screen;
+culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
+process 476-508 MB either way).
 
 ### LingBot-Map multi-array NPZ prediction import
 

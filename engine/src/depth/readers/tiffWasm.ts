@@ -1047,9 +1047,72 @@ export async function decodeColmapDepthWasm(bytes: Uint8Array): Promise<Float32A
   return getWasmBindgen().decode_colmap_depth(bytes) as Float32Array;
 }
 
+/** Files at least this large decode in row runs (`decodePfmInRuns`). */
+const PFM_RUNS_MIN_BYTES = 16 * 1024 * 1024;
+/** Bytes of samples per run: the most the wasm memory grows to for the decode. */
+const PFM_RUN_BYTES = 4 * 1024 * 1024;
+/** Where the header is looked for; any real header is a few dozen bytes. */
+const PFM_HEADER_BYTES = 64 * 1024;
+
+/**
+ * A large PFM decoded run by run: the same samples as `decode_depth_pfm`, but
+ * the wasm memory, which never shrinks, grows to one run instead of the file
+ * plus its raster (264 MB for an 8K float map, held by the depth worker until
+ * it parks). Null when the whole-file decode should answer instead - a header
+ * it cannot read, a short file - so its errors stay its own.
+ */
+function decodePfmInRuns(bytes: Uint8Array) {
+  const wasm = getWasmBindgen();
+  if (
+    !wasm ||
+    bytes.length < PFM_RUNS_MIN_BYTES ||
+    typeof wasm.pfm_layout !== 'function' ||
+    typeof wasm.decode_pfm_rows !== 'function'
+  ) {
+    return null;
+  }
+  const header = bytes.subarray(0, Math.min(bytes.length, PFM_HEADER_BYTES));
+  let layout: any;
+  try {
+    layout = wasm.pfm_layout(header);
+  } catch {
+    return null;
+  }
+  const width = layout.width as number;
+  const height = layout.height as number;
+  const channels = layout.channels as number;
+  const littleEndian = layout.little_endian as boolean;
+  const offset = layout.data_offset as number;
+  layout.free();
+  const valuesPerRow = width * channels;
+  const rowBytes = valuesPerRow * 4;
+  // A header ending at the prefix's end may continue past it; and a short
+  // file is the whole-file decoder's error to report.
+  if (offset >= header.length || bytes.length - offset < rowBytes * height) {
+    return null;
+  }
+  const data = new Float32Array(valuesPerRow * height);
+  const rowsPerRun = Math.max(1, Math.floor(PFM_RUN_BYTES / rowBytes));
+  // Stored bottom row first; each run comes back top-down.
+  for (let first = 0; first < height; first += rowsPerRun) {
+    const end = Math.min(height, first + rowsPerRun);
+    const run = wasm.decode_pfm_rows(
+      bytes.subarray(offset + first * rowBytes, offset + end * rowBytes),
+      valuesPerRow,
+      littleEndian
+    ) as Float32Array;
+    data.set(run, (height - end) * valuesPerRow);
+  }
+  return { width, height, channels, data };
+}
+
 export async function decodeDepthPfmWasm(bytes: Uint8Array) {
   if (!(await initTiffWasm())) {
     throw new Error('Depth WASM unavailable');
+  }
+  const inRuns = decodePfmInRuns(bytes);
+  if (inRuns) {
+    return inRuns;
   }
   const result = getWasmBindgen().decode_depth_pfm(bytes);
   try {

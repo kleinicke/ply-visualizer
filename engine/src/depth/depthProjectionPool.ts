@@ -3,7 +3,9 @@
  *
  * Why a pool and not one worker per call: the workers each hold an instantiated
  * copy of the camera-model WASM module, and instantiating it costs more than a
- * band of work. They are created on first use and kept.
+ * band of work. They are created on first use and kept, except after a decode:
+ * that leaves each worker's wasm memory three times larger than its band needs,
+ * so the projection runs in a fresh pool started while the decode ran.
  *
  * Why bands and not one worker per image: a single image is the whole job. This
  * is the one place in the project where splitting the work also splits the data
@@ -252,6 +254,48 @@ function runBand(worker: Worker, request: DepthBandRequest): Promise<DepthBandRe
   }).finally(releaseWhenIdle);
 }
 
+/**
+ * Replace the pool that just decoded an image with `successor`, started while
+ * it decoded. A decode leaves each worker's wasm memory at its run's
+ * compressed plus decoded bytes - 49 MB per worker on an 8K float TIFF, three
+ * times the rows its band keeps afterwards - and wasm memory never shrinks,
+ * nor does the received run leave before that worker collects. Ending the
+ * workers is the only way to give it back, and the projection that follows
+ * would otherwise start in them.
+ */
+function retireDecodePool(
+  pool: Worker[],
+  poolPromise: Promise<Worker[] | null>,
+  successor: Promise<Worker[] | null>
+): void {
+  for (const worker of pool) {
+    released.add(worker);
+    heldBands.delete(worker);
+    worker.terminate();
+  }
+  if (startedPool === pool) {
+    startedPool = null;
+  }
+  const usable = successor.then(next =>
+    next && next.every(worker => !released.has(worker)) ? next : null
+  );
+  if (workers === poolPromise) {
+    // `startWorkers` arms the successor (`startedPool`) once it is up.
+    workers = usable;
+    return;
+  }
+  // The pool was given up meanwhile (a worker failed): stay given up.
+  void usable.then(next => {
+    for (const worker of next ?? []) {
+      released.add(worker);
+      worker.terminate();
+    }
+    if (next && startedPool === next) {
+      startedPool = null;
+    }
+  });
+}
+
 /** Below this a TIFF decodes faster on one thread than it splits. */
 const MIN_PIXELS_TO_DECODE_IN_STRIPS = 4_000_000;
 
@@ -289,7 +333,8 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   ) {
     return null;
   }
-  const [pool, tiffWasm] = await Promise.all([getWorkers(), tiffWasmModule()]);
+  const poolPromise = getWorkers();
+  const [pool, tiffWasm] = await Promise.all([poolPromise, tiffWasmModule()]);
   if (!pool || pool.length < 2) {
     return null;
   }
@@ -322,7 +367,9 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
       })
     );
   }
+  const successor = startWorkers();
   const responses = await Promise.all(jobs);
+  retireDecodePool(pool, poolPromise, successor);
   if (responses.some(response => !response.ok || !response.samples)) {
     const failure = responses.find(response => !response.ok);
     console.warn('[DepthDecode] strip run failed, decoding in one call:', failure?.error);
@@ -749,7 +796,8 @@ export async function decodeExrInBlocks(bytes: Uint8Array): Promise<{
   ) {
     return null;
   }
-  const [pool, tiffWasm] = await Promise.all([getWorkers(), tiffWasmModule()]);
+  const poolPromise = getWorkers();
+  const [pool, tiffWasm] = await Promise.all([poolPromise, tiffWasmModule()]);
   if (!pool || pool.length < 2) {
     return null;
   }
@@ -785,7 +833,9 @@ export async function decodeExrInBlocks(bytes: Uint8Array): Promise<{
       })
     );
   }
+  const successor = startWorkers();
   const responses = await Promise.all(jobs);
+  retireDecodePool(pool, poolPromise, successor);
   if (responses.some(response => !response.ok || !response.samples)) {
     const failure = responses.find(response => !response.ok);
     console.warn('[DepthDecode] EXR block run failed, decoding in one call:', failure?.error);

@@ -48,7 +48,9 @@ function describe(page: Page) {
     const data = viewer.spatialFiles[0];
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
-    let colored = false;
+    // An uncoloured OBJ draws its grey as a material colour (uniformColor),
+    // and the PLY export still writes that grey per vertex.
+    let colored = Boolean(data.uniformColor);
     let triangles = 0;
     const root = viewer.meshes[0];
     root.updateWorldMatrix(true, true);

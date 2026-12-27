@@ -533,6 +533,13 @@ export class RegistrationResult {
  * coloured part already holds that grey for such vertices, and an
  * uncoloured part's vertices weld uncoloured, so they turn grey in the same
  * places.
+ *
+ * Colour splits (see [`stl_split_key`]): a coloured part holds one vertex
+ * per colour at a shared corner, all with one weld key, so the hash ranges
+ * answer each of them with the corner's first vertex in the file. Where
+ * that vertex's colour differs, the part's vertex becomes the merged
+ * vertex's copy of its colour, the first time that colour is seen there -
+ * the split the sequential welder makes at the same corner.
  */
 export class StlFirstsMerge {
     private constructor();
@@ -573,7 +580,9 @@ export class StlStream {
  * across the parts: re-welding the parts' vertex lists in file order (see
  * [`StlFirstsMerge`]), split by key so that several threads share it. A
  * part's vertices are already unique within the part, so a vertex repeats
- * one in an earlier part or none.
+ * one in an earlier part or none - except a coloured part's colour copies
+ * of a corner (see [`stl_split_key`]), which repeat the part's first vertex
+ * there, and which the merge tells apart by colour.
  *
  * Every range scans the parts' vertices in file order - part by part, each
  * part in its own order - and keeps only the keys in its range. The flat

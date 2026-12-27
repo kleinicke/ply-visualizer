@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
+import { uniformOriginalMeshColor } from './colorMode';
 import { loadPointcloudModule } from './parsers/pointcloudWasm';
 
 /** The Rust line writers in `wasm/pointcloud-parser/src/ply_export.rs`. */
@@ -173,7 +174,13 @@ export function generatePlyFileContent(
     ? 'property double x\nproperty double y\nproperty double z\n'
     : 'property float x\nproperty float y\nproperty float z\n';
 
-  const hasColors = !!colorAttribute;
+  // A uniform file colour is drawn as the material colour, without an attribute.
+  const hasColors =
+    !!colorAttribute ||
+    !!uniformOriginalMeshColor(
+      spatialData,
+      host.fileEntries?.all[fileIndex]?.state.colorMode ?? 'assigned'
+    );
   if (hasColors) {
     content += 'property uchar red\n';
     content += 'property uchar green\n';
