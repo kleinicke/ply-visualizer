@@ -12,16 +12,19 @@ test('Phase 4: controls tab, camera tab, and stats render and respond', async ({
 
   const edlBtn = page.locator('#toggle-edl');
   await expect(edlBtn).toBeVisible();
+  // Screen readers read the same words as the button shows, and the E shortcut.
+  await expect(edlBtn).not.toHaveAttribute('aria-label');
+  await expect(edlBtn).toHaveAttribute('aria-keyshortcuts', 'E');
   await expect(edlBtn).toHaveClass(/active/);
-  await expect(edlBtn).toHaveAttribute('aria-label', 'Eye Dome Lighting: auto');
+  await expect(edlBtn).toContainText('Eye Dome Lighting: Auto');
   await edlBtn.click();
-  await expect(edlBtn).toHaveAttribute('aria-label', 'Eye Dome Lighting: all');
+  await expect(edlBtn).toContainText('Eye Dome Lighting: All');
   await expect(edlBtn).toHaveClass(/active/);
   await edlBtn.click();
-  await expect(edlBtn).toHaveAttribute('aria-label', 'Eye Dome Lighting: off');
+  await expect(edlBtn).toContainText('Eye Dome Lighting: Off');
   await expect(edlBtn).not.toHaveClass(/active/);
   await edlBtn.click();
-  await expect(edlBtn).toHaveAttribute('aria-label', 'Eye Dome Lighting: auto');
+  await expect(edlBtn).toContainText('Eye Dome Lighting: Auto');
   const edlSettings = page.locator('#edl-settings');
   await expect(edlSettings).toBeVisible();
 
