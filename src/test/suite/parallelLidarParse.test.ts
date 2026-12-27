@@ -20,7 +20,11 @@ import {
   loadScalarFields,
 } from '../../../engine/src/deferredFields';
 import type { SpatialData } from '../../../engine/src/interfaces';
-import { defaultClassColorMode, getPointCloudColorOptions } from '../../../engine/src/colorOptions';
+import {
+  defaultClassColorMode,
+  getPointCloudColorOptions,
+  openingColorMode,
+} from '../../../engine/src/colorOptions';
 import { isClassField } from '../../../engine/src/utils/classColors';
 import { hasIntensityData } from '../../../engine/src/utils/intensity';
 import { getExtraScalarFieldNames } from '../../../engine/src/utils/scalarFields';
@@ -384,6 +388,19 @@ suite('Parallel LAS decode', function () {
         assert.deepStrictEqual(data.scalarFields, complete!.scalarFields);
         assert.strictEqual(defaultClassColorMode(data), 'scalar:classification:classes');
       }
+    });
+
+    test('a LAZ without colours opens with its classification and in class colours', async () => {
+      const { data } = await open(path.join(path.dirname(fixture), 'classified.laz'));
+      assert.strictEqual(data.hasColors, false);
+      assert.deepStrictEqual(Object.keys(data.scalarFields!), ['intensity', 'classification']);
+      assert.ok(data.deferredScalarFields!.names.includes('gpsTime'));
+      assert.strictEqual(openingColorMode(data), 'scalar:classification:classes');
+      // 0 and 1 both mean "not classified".
+      data.scalarFields!.classification = Uint8Array.from({ length: data.vertexCount }, (_, i) =>
+        i % 2 ? 1 : 0
+      );
+      assert.strictEqual(openingColorMode(data), 'intensity');
     });
 
     test('only the colour mode asked for last is applied', async () => {

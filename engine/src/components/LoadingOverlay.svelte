@@ -4,7 +4,7 @@
   let { onStop, onLoadAgain }: { onStop: () => void; onLoadAgain: () => void } = $props();
 </script>
 
-<div id="loading" class="loading" class:hidden={!uiState.loadingVisible}>
+<div id="loading" class="loading" class:hidden={!uiState.loadingVisible} role="region" aria-label="Loading">
   <div class="spinner"></div>
   <p>{uiState.loadingTitle}</p>
   {#if uiState.loadingDetail !== null}

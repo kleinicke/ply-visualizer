@@ -31,13 +31,22 @@ export interface LasStreamFile {
  * What a LAZ with separately compressed attributes opens with; the rest waits
  * until used. An Extra Bytes field named like classes comes along, because
  * only its values tell whether it has class colours to offer in the menu. The
- * classification itself always does (`getPointCloudColorOptions`).
+ * classification itself always does (`getPointCloudColorOptions`); it comes
+ * along where there are no colours, because a cloud with several classes then
+ * opens in theirs (`openingColorMode`).
  */
-function openingFields(fields: Map<string, string>): string[] {
+function openingFields(fields: Map<string, string>, colored: boolean): string[] {
   const classes = [...fields].filter(
     ([name, field]) => field.startsWith('extra:') && isClassFieldName(name)
   );
-  return ['position', 'color', 'intensity', ...classes.map(([, field]) => field)];
+  const classification = colored ? [] : ['classification'];
+  return [
+    'position',
+    'color',
+    'intensity',
+    ...classification,
+    ...classes.map(([, field]) => field),
+  ];
 }
 
 /** An opened file whose other attributes the webview may still ask for. */
@@ -276,7 +285,11 @@ async function streamLas(
       onRange =>
         entry
           ? readLasRanges(entry, onRange)
-          : decodeLasRanges(plan, onRange, fields ? openingFields(fields) : undefined),
+          : decodeLasRanges(
+              plan,
+              onRange,
+              fields ? openingFields(fields, plan.startsColored) : undefined
+            ),
       async (index, part) => {
         const vertexCount = part.positions.length / 3;
         received += vertexCount;

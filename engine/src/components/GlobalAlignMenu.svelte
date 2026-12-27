@@ -289,7 +289,7 @@
       <button
         id="tools-edl"
         class:active={viewerState.edlMode !== 'off'}
-        aria-label={`Eye Dome Lighting: ${viewerState.edlMode}`}
+        aria-keyshortcuts="E"
         onclick={() => host.toggleEDL()}
         disabled={!host.effectComposer}
       >
