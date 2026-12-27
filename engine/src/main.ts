@@ -211,6 +211,7 @@ import {
   setParallelPcdAsciiParser,
   setParallelPcdParser,
   setParallelRowParser,
+  setWholePcdDecoder,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
 import { markConsumable } from './utils/consumableBytes';
@@ -223,6 +224,7 @@ import {
   decodeLidarOnWorkers,
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
+  decodePcdOnWorker,
   parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
@@ -244,6 +246,7 @@ import { objHasVertexNormals } from './formats/meshSpatialData';
 setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
 setParallelPcdAsciiParser(parsePcdAsciiSlices);
+setWholePcdDecoder(decodePcdOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
@@ -2124,7 +2127,8 @@ export class PointCloudVisualizer {
 
     this.lifetime.listen(document, 'dblclick', e => {
       const slider = e.target;
-      if (!(slider instanceof HTMLInputElement) || slider.type !== 'range') {
+      // A slider with a computed default resets itself and prevents this.
+      if (!(slider instanceof HTMLInputElement) || slider.type !== 'range' || e.defaultPrevented) {
         return;
       }
 
@@ -3672,6 +3676,11 @@ export class PointCloudVisualizer {
         disposeObjects([entry.pose?.object, entry.pose?.labelsGroup, entry.camera?.object]);
       }
     }
+    // three.js keeps the last drawn geometry's attributes in its current
+    // binding state until another geometry is drawn. After removing the last
+    // file nothing else is, so that cache pinned the removed arrays (320 MB
+    // for a 4M-triangle STL). Resetting the state drops the reference.
+    this.webglRenderer?.resetState();
 
     // Optional WebGPU caches must release removed files even if no further
     // pick or visibility render occurs (including removal of the last file).
@@ -3919,6 +3928,10 @@ export class PointCloudVisualizer {
 
   async processDepthWithParams(requestId: string, cameraParams: CameraParams): Promise<void> {
     await depthConversionPipeline.processDepthWithParams(this, requestId, cameraParams);
+  }
+
+  prepareDepthConversion(fileName: string): void {
+    this.depthWorkerClient.prepare(fileName);
   }
 
   async processDepthToPointCloud(
@@ -4567,7 +4580,14 @@ export class PointCloudVisualizer {
     formatDataHandlers.handleMtlData(this, message);
   }
 
+  endImmediateLoading(): void {
+    if (this.isFileLoading) {
+      this.showLoading(false);
+    }
+  }
+
   async promptForCameraParameters(fileName: string): Promise<CameraParams | null> {
+    this.prepareDepthConversion(fileName);
     return depthCameraParamsPrompt.promptForCameraParameters(fileName);
   }
 
@@ -4623,6 +4643,8 @@ export class PointCloudVisualizer {
   usePcd: setParallelPcdParser,
   usePcdAscii: setParallelPcdAsciiParser,
   parsePcdAsciiSlices,
+  decodePcdOnWorker,
+  usePcdWhole: setWholePcdDecoder,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,

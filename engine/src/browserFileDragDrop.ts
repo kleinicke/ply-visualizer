@@ -60,6 +60,8 @@ export interface BrowserFileDragDropHost {
   filmManager: FilmManager | null;
   defaultDepthSettings: CameraParams;
   showImmediateLoading(message: any): void;
+  /** Ends the loading state if nothing displayed ended it (all cancelled or failed). */
+  endImmediateLoading(): void;
   showError(message: string): void;
   removeFileByIndex(fileIndex: number): void;
   deliverBrowserFileReply(message: any): Promise<void>;
@@ -105,7 +107,7 @@ export function initializeBrowserFileHandler(host: BrowserFileDragDropHost): voi
 
 const FILE_REQUEST_ACCEPT: Record<string, string> = {
   loadMtl: '.mtl',
-  selectColorImage: 'image/*,.tif,.tiff,.exr,.pfm,.npy',
+  selectColorImage: 'image/*,.tif,.tiff,.ppm,.pgm,.pbm,.pnm,.pam,.exr,.pfm,.npy,.npz',
   selectCalibrationFile: '',
 };
 
@@ -736,7 +738,7 @@ async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 /** Meshes whose decode does not read their bytes again (see `markConsumable`). */
-const MESH_BYTES_CONSUMED = /\.(stl|obj|off)$/i;
+const BYTES_CONSUMED_BY_WORKERS = /\.(stl|obj|off|pcd)$/i;
 
 export async function handleBrowserFiles(
   host: BrowserFileDragDropHost,
@@ -858,10 +860,11 @@ export async function handleBrowserFiles(
 
     // Process conventional files using shared functionality
     if (conventionalFiles.length > 0) {
-      // These bytes were read for this load alone, and a decoded mesh owns
-      // its own buffers: let the mesh worker take them instead of a copy.
+      // These bytes were read for this load alone, and a decoded mesh or
+      // cloud owns its own buffers: let a decode worker take them instead of
+      // a copy.
       for (const file of conventionalFiles) {
-        if (MESH_BYTES_CONSUMED.test(file.name)) {
+        if (BYTES_CONSUMED_BY_WORKERS.test(file.name)) {
           markConsumable(file.data);
         }
       }
@@ -1003,5 +1006,9 @@ export async function handleBrowserFiles(
     host.showError(
       `Failed to load files: ${error instanceof Error ? error.message : String(error)}`
     );
+  } finally {
+    // A cancelled camera dialog (or a batch that failed) displays nothing, and
+    // displaying is what normally ends the loading row or spinner.
+    host.endImmediateLoading();
   }
 }

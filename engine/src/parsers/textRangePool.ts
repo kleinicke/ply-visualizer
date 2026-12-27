@@ -24,6 +24,7 @@ import type {
   ParallelPcdParser,
   ParallelRowParser,
   RowPlan,
+  WholePcdDecoder,
   RowsOutput,
 } from './pointcloudWasm';
 import type { DecodedMesh, MeshKind } from './meshDecode';
@@ -415,6 +416,48 @@ export const parsePcdRanges: ParallelPcdParser = async (data, plan, rows) => {
     console.warn('[pointcloud-wasm] parallel PCD decode failed, decoding on one thread:', error);
     return null;
   }
+};
+
+/**
+ * A whole PCD on one worker, as `parse_pcd` reads it: for the encodings with
+ * no ranged reader (`binary_compressed`). Its LZF block, the file and the
+ * decoded cloud would otherwise all be allocated in the page's own wasm
+ * memory, which never shrinks; a worker's goes with the idle pool. Null (to
+ * decode in the page) when the file is small, no pool starts, or the worker
+ * fails on a copy, so a damaged file reports the page decoder's own error.
+ */
+export const decodePcdOnWorker: WholePcdDecoder = async data => {
+  if (data.length < MIN_WORKER_MESH_BYTES) {
+    return null;
+  }
+  pool ??= startPool();
+  const workers = await pool;
+  if (!workers || workers.length === 0) {
+    return null;
+  }
+  const worker = workers[nextMeshWorker++ % workers.length];
+  // Moved when the owner is done with the bytes (`markConsumable`), as the
+  // mesh decoder does; a moved file cannot fall back to the page.
+  const moved = takeConsumable(data);
+  const reply = await run(worker, {
+    type: 'pcdRange',
+    id: nextId++,
+    head: new Uint8Array(0),
+    bytes: moved ? data : data.slice(),
+    firstRow: 0,
+    whole: true,
+  }).finally(releaseWhenIdle);
+  if (reply.ok && reply.part) {
+    return reply.part as PcdRangePart;
+  }
+  if (moved) {
+    throw new Error(
+      reply.error === 'text range worker error'
+        ? 'PCD decode worker failed'
+        : (reply.error ?? 'PCD decode failed')
+    );
+  }
+  return null;
 };
 
 /**

@@ -1,6 +1,5 @@
 import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata } from '../types';
-import { Rgb24Converter } from './Rgb24Reader';
-import { decodeTiffWasm, tiffGdalNodata } from './tiffWasm';
+import { decodeTiffWasm, tiffGdalNodata, tiffSamplesDepthWasm } from './tiffWasm';
 import { decodeTiffInStrips } from '../depthProjectionPool';
 
 export interface TifDepthConfig {
@@ -59,28 +58,22 @@ export class TifReader implements DepthReader {
     // samples are not packed colour; clamping them into bytes made up a
     // depth, so channel 0 carries the depth there as for grayscale.
     const packable = wasm.sampleFormat !== 3 && wasm.bitsPerSample <= 16;
-    const depthData =
-      channels >= 3 && packable
-        ? this.convertInterleavedRgbToDepth(
-            data,
-            width,
-            height,
-            channels,
-            wasm.bitsPerSample > 8 ? 256 : 1
-          )
-        : this.extractFirstChannel(data, pixelCount, channels);
-
     // GDAL_NODATA marks pixels without a measurement (often -9999 or
     // -3.4e38). Projected as depths they formed a plane far behind, or in
-    // front of, the scene; NaN is what the projection drops.
-    if (nodata !== undefined) {
-      const sentinel = Math.fround(nodata);
-      for (let i = 0; i < depthData.length; i++) {
-        if (depthData[i] === sentinel) {
-          depthData[i] = NaN;
-        }
-      }
-    }
+    // front of, the scene; NaN is what the projection drops. Channel 0 of a
+    // single-channel image without one is the depth as decoded, uncopied.
+    const depthData =
+      channels === 1 && nodata === undefined
+        ? data.length === pixelCount
+          ? data
+          : data.subarray(0, pixelCount)
+        : await tiffSamplesDepthWasm(data, width, height, channels, {
+            divisor: packable ? (wasm.bitsPerSample > 8 ? 256 : 1) : 0,
+            rgbMode: this.config.rgb24ConversionMode || 'shift',
+            rgbScale: this.config.rgb24ScaleFactor || 1000,
+            rgbInvalid: this.config.rgb24InvalidValue,
+            nodata,
+          });
 
     const image: DepthImage = { width, height, data: depthData };
     const meta: DepthMetadata = {
@@ -93,57 +86,5 @@ export class TifReader implements DepthReader {
         (nodata !== undefined ? ` nodata=${nodata}` : ''),
     };
     return { image, meta };
-  }
-
-  /** Take channel 0 out of an interleaved buffer (no copy when already planar). */
-  private extractFirstChannel(
-    data: Float32Array,
-    pixelCount: number,
-    channels: number
-  ): Float32Array {
-    if (channels === 1) {
-      return data.length === pixelCount ? data : data.subarray(0, pixelCount);
-    }
-    const out = new Float32Array(pixelCount);
-    for (let i = 0; i < pixelCount; i++) {
-      out[i] = data[i * channels];
-    }
-    return out;
-  }
-
-  /**
-   * 3+ channel TIFFs may be RGB24-packed depth. Rebuild RGBA and hand it to the
-   * shared converter, which also decides whether the image is truly RGB or
-   * just grayscale replicated across channels.
-   */
-  private convertInterleavedRgbToDepth(
-    data: Float32Array,
-    width: number,
-    height: number,
-    channels: number,
-    divisor: number
-  ): Float32Array {
-    const pixelCount = width * height;
-    const rgba = new Uint8ClampedArray(pixelCount * 4);
-    for (let i = 0; i < pixelCount; i++) {
-      const src = i * channels;
-      const dst = i * 4;
-      rgba[dst] = Math.floor(data[src] / divisor);
-      rgba[dst + 1] = Math.floor(data[src + 1] / divisor);
-      rgba[dst + 2] = Math.floor(data[src + 2] / divisor);
-      rgba[dst + 3] = 255;
-    }
-
-    const imageData = new ImageData(rgba, width, height);
-    if (Rgb24Converter.isRgbImage(imageData)) {
-      return Rgb24Converter.convertRgbToDepth(imageData, {
-        conversionMode: this.config.rgb24ConversionMode || 'shift',
-        scaleFactor: this.config.rgb24ScaleFactor || 1000,
-        invalidValue: this.config.rgb24InvalidValue,
-      });
-    }
-
-    // Grayscale replicated across channels: channel 0 carries the depth.
-    return this.extractFirstChannel(data, pixelCount, channels);
   }
 }
