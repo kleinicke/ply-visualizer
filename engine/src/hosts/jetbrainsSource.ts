@@ -37,6 +37,31 @@ type SourceResult =
 const FILE_DECODED = /\.(las|laz|e57|pcd|xyz|xyzn|xyzrgb|pts)$/i;
 const FILE_DECODED_MIN_BYTES = 16 * 1024 * 1024;
 
+/** `response.arrayBuffer()`, but a stop ends the transfer. */
+async function responseBytes(response: Response): Promise<ArrayBuffer> {
+  if (!response.body) {
+    return response.arrayBuffer();
+  }
+  const reader = readUntilStopped(response.body);
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    parts.push(value);
+    size += value.byteLength;
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    whole.set(part, at);
+    at += part.byteLength;
+  }
+  return whole.buffer;
+}
+
 /** A response body as a File, gathered in pieces of a few MiB. */
 async function responseAsFile(response: Response, name: string): Promise<File> {
   const reader = readUntilStopped(response.body!);
@@ -156,7 +181,7 @@ export function claimJetBrainsSource(): void {
         };
       }
       if (!/\.ply$/i.test(name)) {
-        return { name, size, bytes: await source.arrayBuffer() };
+        return { name, size, bytes: await responseBytes(source) };
       }
       const result = await streamBinaryPlyOrCollect(source);
       if ('parsed' in result) {
