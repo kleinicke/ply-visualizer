@@ -925,21 +925,24 @@ each span the whole floor plan, so from most views every chunk is on screen;
 culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
 process 476-508 MB either way).
 
-**Sorting points for faster drawing: built, off, waiting for a GPU measurement
-(December 2026).** `visualization/pointOrder.ts` puts a cloud's vertex buffers
-in Morton order once it is on screen, 512K points at a time: a worker sorts a
-piece (`order_points` in the point cloud crate), and the page rewrites that
-range of each buffer in one task, so every frame is complete and no second copy
-is needed. The CPU arrays keep the file's order, so point numbers, picking and
-exports do not change. `?pointOrder=sorted` or `shuffled` turns it on. The
-reported gain (Schütz et al. 2021, 2.25x) is for one NVIDIA card, and nothing is
-known for Apple GPUs. `cd engine && npm run bench:point-order` compares the
-orders. 8M points, SwiftShader, four cores: load 1.67 s either way, 235 ms of
-sorting in the worker, 97 ms on the page in steps of at most 8 ms, +39 MB in the
-page (4 bytes a point for the order), GPU process unchanged. The picture may
-differ only where two points share a depth and a pixel: 2 of 97,000 covered
-pixels in the 1.2M-point test, given the reversed float depth of
-`rendering/sceneDepth.ts`.
+**Sorting points for faster drawing: only clouds in random order (December
+2026).** `visualization/pointOrder.ts` puts such a cloud's vertex buffers in
+Morton order once it is on screen, 512K points at a time: a worker sorts a piece
+(`order_points` in the point cloud crate), and the page rewrites that range of
+each buffer in one task, so every frame is complete and no second copy is
+needed. The CPU arrays keep the file's order, so point numbers, picking and
+exports do not change.
+
+M1 Pro, 8M points in random order: 24.0 to 4.9 ms a frame for the whole cloud,
+28.5 to 8.5 close up, load time unchanged. Scans (8M generated, J5, Abschnitt_A)
+ran at 0.94x to 1.17x, so they are left alone: `pointScatter.ts` compares how
+far a point's successors are with how far random points are. Real scan orders
+give 0.006 to 0.137, shuffled clouds 0.93 to 1.03, and the limit is 0.6. Sorting
+the whole cloud at once and shuffling within the sorted chunks were no better
+and are gone. The cost is 4 bytes a point in the page for the order. The picture
+may differ only where two points share a depth and a pixel: 2 of 97,000 covered
+pixels in the 1.2M-point test. `?pointOrder=off` and `=always` exist for
+`cd engine && npm run bench:point-order`.
 
 ### LingBot-Map multi-array NPZ prediction import
 
@@ -998,34 +1001,19 @@ LAS; E57 point data uses compressed vectors; PCD `DATA binary_compressed` uses
 LZF; and SPZ/SOG/other splat containers are compact delivery formats. Add a
 short compressed-format note to the README when the next format work ships.
 
-**Priority 1 — COPC (`.copc.laz`).** [COPC 1.0](https://copc.io/) is LAZ 1.4
-whose independently compressed chunks are arranged in an octree and addressable
-by byte range. The current `.laz` path will likely decode a COPC file as
-ordinary LAZ, but it reads the whole file and therefore discards COPC's central
-benefit. Treat this as a progressive rendering feature, not another filename
-alias:
+**COPC (`.copc.laz`): done for local files** (`engine/src/copc/`,
+`wasm/pointcloud-parser/src/copc.rs`). Scans above `MAX_WHOLE_POINTS` stream the
+octree nodes the view needs, up to 10 million points; smaller ones open whole
+unless the `streamCopc` default is on (off by default, from 20 million points).
+Still open:
 
-1. Detect the COPC info/hierarchy VLR while retaining ordinary full-file LAZ as
-   the compatibility fallback.
-2. Introduce a range source usable by local files (`File.slice` in the browser;
-   explicit offset reads in the extension host) and HTTP `Range` sources. Do not
-   require a complete `ArrayBuffer` before parsing the hierarchy.
-3. Select nodes from camera frustum plus screen-space error, request coarse
-   nodes first, and put the first meaningful cloud on screen before deeper
-   levels arrive.
-4. Decode independent LAZ chunks through a bounded worker pool. Limit both
-   in-flight compressed bytes and decoded point bytes; cancellation and
-   generation IDs must prevent stale nodes attaching after another file opens.
-5. Let the renderer add/remove node geometries incrementally and evict least
-   useful nodes under a configurable CPU/GPU memory budget. Preserve scalar
-   attributes consistently when a node is replaced by its children.
-6. Benchmark `first visible`, `settled current view`, bytes fetched and peak
-   memory, not only full decode. Verify a fixed camera path at 1/2/4/8 workers
-   against a full-LAZ reference cloud.
-
-This is the best place to transfer the image-viewer's strip/block architecture:
-COPC nodes are independent work units, but unlike image strips they need not all
-be decoded at all.
+1. HTTP `Range` sources, for scans that stay on a server. `RangeSource` is the
+   place for it.
+2. Measure on a real GPU: frame time at the 10 million point budget, the pause
+   when a step is shown (0.1 to 0.5 s on a cloud machine), and whether a larger
+   budget pays off. Procedure: `docs/performance-method.md`.
+3. Hosts that hand the page all bytes at once (JetBrains, the Python package)
+   stream the picture, but still transfer the whole file first.
 
 **Priority 2 — Draco.** [Draco](https://google.github.io/draco/) defines
 compressed point-cloud and mesh bitstreams. Support both forms that users will

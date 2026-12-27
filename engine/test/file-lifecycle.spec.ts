@@ -1,4 +1,17 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+/** The page as VS Code's webview, which takes decoded files as messages. */
+async function openAsVSCode(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    (window as any).acquireVsCodeApi = () => ({
+      postMessage() {},
+      getState: () => ({}),
+      setState() {},
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+}
 
 test('failed load leaves the scene usable; repeated add/remove returns to its baseline', async ({
   page,
@@ -123,35 +136,37 @@ test('reactive depth forms retain edits, calibration and resets after removing a
 test('multi-material OBJ has one file root and inherits its transform exactly once', async ({
   page,
 }) => {
-  await page.goto('/');
-  await page.waitForFunction(() => !!(window as any).visualizer);
+  await openAsVSCode(page);
   await page.evaluate(async () => {
     // The packed shape the Rust OBJ parser produces: two triangles, each with
     // its own material (ids 1 and 2; id 0 is "no usemtl").
-    await (window as any).visualizer.handleObjData({
-      type: 'objData',
-      fileName: 'groups.obj',
-      data: {
-        vertexCount: 3,
-        positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
-        normalsArray: null,
-        normalCount: 0,
-        textureCoordCount: 0,
-        hasNormals: false,
-        hasTextures: false,
-        indicesArray: new Uint32Array([0, 1, 2, 2, 1, 0]),
-        faceCount: 2,
-        faceSizes: null,
-        faceMaterials: new Uint32Array([1, 2]),
-        lineIndices: new Uint32Array(0),
-        lineMaterials: null,
-        lineCount: 0,
-        pointIndices: new Uint32Array(0),
-        pointMaterials: null,
-        pointCount: 0,
-        materialNames: ['', '0', '1'],
+    window.postMessage(
+      {
+        type: 'objData',
+        fileName: 'groups.obj',
+        data: {
+          vertexCount: 3,
+          positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+          normalsArray: null,
+          normalCount: 0,
+          textureCoordCount: 0,
+          hasNormals: false,
+          hasTextures: false,
+          indicesArray: new Uint32Array([0, 1, 2, 2, 1, 0]),
+          faceCount: 2,
+          faceSizes: null,
+          faceMaterials: new Uint32Array([1, 2]),
+          lineIndices: new Uint32Array(0),
+          lineMaterials: null,
+          lineCount: 0,
+          pointIndices: new Uint32Array(0),
+          pointMaterials: null,
+          pointCount: 0,
+          materialNames: ['', '0', '1'],
+        },
       },
-    });
+      '*'
+    );
   });
   await expect(page.locator('#file-list .file-item')).toHaveCount(1);
   const state = await page.evaluate(() => {
@@ -484,42 +499,47 @@ test('failed volume and depth replacements preserve the displayed file and allow
 });
 
 test("an added OBJ is painted with its own materials, not the first file's", async ({ page }) => {
-  await page.goto('/');
-  await page.waitForFunction(() => !!(window as any).visualizer);
-  const colors = await page.evaluate(async () => {
-    const viewer = (window as any).visualizer;
+  await openAsVSCode(page);
+  await page.evaluate(() => {
     const mesh = (fileName: string, kd: { r: number; g: number; b: number }, add: boolean) =>
-      viewer.handleObjData({
-        type: 'objData',
-        fileName,
-        ...(add ? { isAddFile: true } : {}),
-        materials: {
-          fileName: 'paint.mtl',
-          data: { materials: { paint: { name: 'paint', diffuseColor: kd } }, materialCount: 1 },
+      window.postMessage(
+        {
+          type: 'objData',
+          fileName,
+          ...(add ? { isAddFile: true } : {}),
+          materials: {
+            fileName: 'paint.mtl',
+            data: { materials: { paint: { name: 'paint', diffuseColor: kd } }, materialCount: 1 },
+          },
+          data: {
+            vertexCount: 3,
+            positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+            normalsArray: null,
+            normalCount: 0,
+            textureCoordCount: 0,
+            hasNormals: false,
+            hasTextures: false,
+            indicesArray: new Uint32Array([0, 1, 2]),
+            faceCount: 1,
+            faceSizes: null,
+            faceMaterials: null,
+            lineIndices: new Uint32Array(0),
+            lineMaterials: null,
+            lineCount: 0,
+            pointIndices: new Uint32Array(0),
+            pointMaterials: null,
+            pointCount: 0,
+            materialNames: ['', 'paint'],
+          },
         },
-        data: {
-          vertexCount: 3,
-          positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
-          normalsArray: null,
-          normalCount: 0,
-          textureCoordCount: 0,
-          hasNormals: false,
-          hasTextures: false,
-          indicesArray: new Uint32Array([0, 1, 2]),
-          faceCount: 1,
-          faceSizes: null,
-          faceMaterials: null,
-          lineIndices: new Uint32Array(0),
-          lineMaterials: null,
-          lineCount: 0,
-          pointIndices: new Uint32Array(0),
-          pointMaterials: null,
-          pointCount: 0,
-          materialNames: ['', 'paint'],
-        },
-      });
-    await mesh('red.obj', { r: 1, g: 0, b: 0 }, false);
-    await mesh('blue.obj', { r: 0, g: 0, b: 1 }, true);
+        '*'
+      );
+    mesh('red.obj', { r: 1, g: 0, b: 0 }, false);
+    mesh('blue.obj', { r: 0, g: 0, b: 1 }, true);
+  });
+  await expect(page.locator('#file-list .file-item')).toHaveCount(2);
+  const colors = await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
     return [0, 1].map(index => {
       const { materialMeshes } = viewer.fileEntries.require(index).resources;
       const object = materialMeshes?.[0] ?? viewer.meshes[index];
@@ -527,4 +547,50 @@ test("an added OBJ is painted with its own materials, not the first file's", asy
     });
   });
   expect(colors).toEqual(['ff0000', '0000ff']);
+});
+
+test('an STL keeps its own name in VS Code and is saved as a .ply', async ({ page }) => {
+  await openAsVSCode(page);
+  await page.evaluate(() =>
+    window.postMessage(
+      {
+        type: 'stlData',
+        fileName: 'part.stl',
+        data: {
+          format: 'binary',
+          header: '',
+          vertexCount: 3,
+          triangleCount: 1,
+          positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+          indicesArray: new Uint32Array([0, 1, 2]),
+          normalsArray: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          colorsArray: null,
+          hasColors: false,
+          sourceHasColors: false,
+        },
+      },
+      '*'
+    )
+  );
+  await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
+  await expect(page.locator('.file-item').first()).toContainText('part.stl');
+  const names = await page.evaluate(async () => {
+    const viewer = (window as any).visualizer;
+    const saved: string[] = [];
+    viewer.vscode.postMessage = (message: any) => {
+      if (message.type === 'savePlyFile') {
+        saved.push(message.defaultFileName);
+      }
+    };
+    for (const name of ['part.stl', 'Station 1.2', 'cloud.PLY']) {
+      viewer.spatialFiles[0].fileName = name;
+      const count = saved.length;
+      viewer.savePlyFile(0);
+      while (saved.length === count) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    return saved;
+  });
+  expect(names).toEqual(['part.ply', 'Station 1.2.ply', 'cloud.PLY']);
 });

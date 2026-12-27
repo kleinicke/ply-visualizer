@@ -6,6 +6,11 @@
  * location, neighbours in the buffer are neighbours on screen, and the 64K
  * chunks that chunkCulling.ts skips cover a small part of the cloud each.
  *
+ * That matters for clouds stored in no spatial order at all, as after random
+ * subsampling: on an M1 Pro 8M such points drew in 5 instead of 24 ms. Scans
+ * and depth images follow their scan lines and gained nothing, so they are
+ * left alone (pointScatter.ts).
+ *
  * Only the GPU's copy is reordered. The cloud's own arrays - what picking,
  * selections, exports, colour modes and per-point values read - stay in file
  * order, so a point keeps its number everywhere else. The sorting starts once
@@ -27,35 +32,29 @@ import { CHUNK_POINTS, CHUNKED_MIN_POINTS, chunkBoxes } from './chunkBounds';
 import { moveDenseCorePoints, type PointPlaces } from './denseCore';
 import { perfLog } from '../utils/perfLog';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
+import { isScattered } from './pointScatter';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import type { PointOrderReply, PointOrderRequest } from './pointOrderWorker';
 
-/** `shuffled` also mixes the sorted points in small blocks within each chunk. */
-export type PointOrderMode = 'off' | 'sorted' | 'shuffled';
-
-declare global {
-  interface Window {
-    __PLY_POINT_ORDER__?: PointOrderMode;
-  }
-}
-
 /**
- * Off until it is measured on real GPUs. `?pointOrder=sorted` (standalone
- * page) or `window.__PLY_POINT_ORDER__` turns it on.
+ * `auto` sorts only clouds stored in no spatial order. The others exist to
+ * compare the two in tests and benchmarks (`?pointOrder=off`, `=always`).
  */
+export type PointOrderMode = 'auto' | 'always' | 'off';
+
 export function pointOrderMode(): PointOrderMode {
-  if (typeof window === 'undefined') {
-    return 'off';
-  }
   const value =
-    window.__PLY_POINT_ORDER__ ?? new URLSearchParams(window.location.search).get('pointOrder');
-  return value === 'sorted' || value === 'shuffled' ? value : 'off';
+    typeof window === 'undefined'
+      ? null
+      : new URLSearchParams(window.location.search).get('pointOrder');
+  return value === 'always' || value === 'off' ? value : 'auto';
 }
 
 /** Points sorted together; a whole number of culling chunks. */
 export const PIECE_POINTS = CHUNK_POINTS * 8;
-/** Block size of the shuffled order, from Schütz et al. 2021. */
-const SHUFFLE_POINTS = 128;
+/** How often to ask whether the GPU has taken a piece, and for how long. */
+const UPLOAD_POLL_MS = 8;
+const UPLOAD_WAIT_MS = 2000;
 
 type Uploaded = THREE.BufferAttribute;
 
@@ -97,10 +96,10 @@ export function rememberPointBuffer(attribute: Uploaded, buffer: WebGLBuffer): v
 }
 
 export class PointOrder {
-  /** Points sorted together; benchmarks set it to compare sizes. */
-  piecePoints = PIECE_POINTS;
   /** Kept with the attribute: a cloud taken off the scene can come back. */
   private readonly clouds = new WeakMap<THREE.BufferAttribute, CloudOrder>();
+  /** Clouds already in a good order, by the version that was looked at. */
+  private readonly keep = new WeakMap<THREE.BufferAttribute, number>();
   /** The clouds the latest frame could draw; only these are sorted. */
   private active = new Set<CloudOrder>();
   private readonly hooked = new WeakSet<THREE.BufferAttribute>();
@@ -113,6 +112,8 @@ export class PointOrder {
   /** A piece's arrays, sent to the worker and back for one piece after another. */
   private spare: { positions: Float32Array; order: Uint32Array } | null = null;
   private pending: { id: number; cloud: CloudOrder; count: number } | null = null;
+  /** The GPU has not taken the latest piece yet; see `afterUpload`. */
+  private uploading = false;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -141,7 +142,11 @@ export class PointOrder {
         // Also the wait for the cloud to settle: chunkBounds.ts starts late,
         // and gives up on a cloud that is replaced.
         const boxes = chunkBoxes(position);
-        if (!boxes) {
+        if (!boxes || this.leaves(position)) {
+          continue;
+        }
+        if (this.mode === 'auto' && !isScattered(position.array as Float32Array, PIECE_POINTS)) {
+          this.keep.set(position, position.version);
           continue;
         }
         cloud = {
@@ -169,6 +174,11 @@ export class PointOrder {
     }
     this.active = active;
     this.next();
+  }
+
+  /** Whether the cloud was found to be in a good order already. */
+  leaves(position: THREE.BufferAttribute): boolean {
+    return this.keep.get(position) === position.version;
   }
 
   /** Chunk boxes matching the GPU's order, or null while it is the file's. */
@@ -257,7 +267,7 @@ export class PointOrder {
   }
 
   private next(): void {
-    if (this.pending || this.failed || this.disposed) {
+    if (this.pending || this.uploading || this.failed || this.disposed) {
       return;
     }
     const cloud = [...this.active].find(
@@ -272,7 +282,7 @@ export class PointOrder {
       return;
     }
     const started = performance.now();
-    const count = Math.min(this.piecePoints, cloud.position.count - cloud.sorted);
+    const count = Math.min(PIECE_POINTS, cloud.position.count - cloud.sorted);
     const { positions, order } =
       this.spare?.order.length === count
         ? this.spare
@@ -288,7 +298,6 @@ export class PointOrder {
         positions,
         order,
         chunk: CHUNK_POINTS,
-        shuffle: this.mode === 'shuffled' ? SHUFFLE_POINTS : 0,
       } satisfies PointOrderRequest,
       [positions.buffer, order.buffer]
     );
@@ -328,7 +337,7 @@ export class PointOrder {
       this.spent(cloud, started);
       if (cloud.sorted === cloud.position.count) {
         perfLog(
-          `⏱️ PERF[points/${this.mode}] sort ${cloud.sortMs.toFixed(1)}ms in the background · ` +
+          `⏱️ PERF[points/sorted] sort ${cloud.sortMs.toFixed(1)}ms in the background · ` +
             `page ${cloud.pageMs.toFixed(1)}ms, at most ${cloud.longestMs.toFixed(1)}ms at once | ` +
             `total ${(performance.now() - cloud.startedAt).toFixed(1)}ms  ` +
             `(${cloud.position.count.toLocaleString('en-US')} pts)`
@@ -336,8 +345,37 @@ export class PointOrder {
       }
     }
     this.spare = { positions: reply.positions, order: reply.order };
-    // A task of its own, so input and frames get their turn in between.
-    setTimeout(() => this.next(), 0);
+    this.afterUpload(() => this.next());
+  }
+
+  /**
+   * Runs `then` once the GPU has taken the piece just written. The driver
+   * holds a copy of it until then: sent without waiting while the camera
+   * turned, all pieces together kept a second copy of the cloud's buffers in
+   * the GPU process, and a full queue held the page for 30 ms.
+   */
+  private afterUpload(then: () => void): void {
+    this.uploading = true;
+    const gl = this.gl;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const deadline = performance.now() + UPLOAD_WAIT_MS;
+    const poll = () => {
+      if (
+        sync &&
+        !this.disposed &&
+        !gl.isContextLost() &&
+        performance.now() < deadline &&
+        gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED
+      ) {
+        setTimeout(poll, UPLOAD_POLL_MS);
+        return;
+      }
+      gl.deleteSync(sync);
+      this.uploading = false;
+      then();
+    };
+    setTimeout(poll, 0);
   }
 
   private spent(cloud: CloudOrder, started: number): void {

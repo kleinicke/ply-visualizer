@@ -2,6 +2,7 @@ import { loadScalarFields } from './deferredFields';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
 import { displayedColorAttribute, uniformOriginalMeshColor } from './colorMode';
+import { isPartialScan } from './copc/copcHead';
 import { loadPointcloudModule } from './parsers/pointcloudWasm';
 
 /** The Rust line writers in `wasm/pointcloud-parser/src/ply_export.rs`. */
@@ -44,8 +45,14 @@ export interface PlyExportHost {
   meshes: readonly (THREE.Mesh | THREE.Points | THREE.LineSegments)[];
   vscode: { postMessage(message: any): void };
   showStatus(message: string): void;
-  showError(message: string): void;
+  showError(message: string, kind?: 'error' | 'notice'): void;
   fileEntries?: { readonly all: readonly { readonly state: { colorMode: string } }[] };
+}
+
+/** The suggested name: what is saved is a PLY, whichever format it was opened from. */
+function plyFileName(name: string): string {
+  // Not every dot starts an extension: a scan may be called "Station 1.2".
+  return /\.ply$/i.test(name) ? name : `${name.replace(/\.(?=\w*[a-z])\w+$/i, '')}.ply`;
 }
 
 export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promise<void> {
@@ -69,7 +76,7 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     const plyContent = generatePlyFileContent(host, spatialData, fileIndex, writer);
 
     // Use VS Code save dialog instead of automatic download
-    const defaultFileName = spatialData.fileName || `pointcloud_${fileIndex + 1}.ply`;
+    const defaultFileName = plyFileName(spatialData.fileName || `pointcloud_${fileIndex + 1}`);
 
     host.vscode.postMessage({
       type: 'savePlyFile',
@@ -79,6 +86,12 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     });
 
     host.showStatus(`Opening save dialog for ${defaultFileName}...`);
+    if (isPartialScan(spatialData)) {
+      host.showError(
+        `The saved file holds the ${spatialData.vertexCount.toLocaleString('en-US')} points loaded now, not all ${spatialData.copcScan!.pointCount.toLocaleString('en-US')} points of ${spatialData.fileName}.`,
+        'notice'
+      );
+    }
   } catch (error) {
     console.error('Error preparing PLY file:', error);
     host.showError(

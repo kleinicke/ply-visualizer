@@ -39,7 +39,7 @@ const asciiMesh =
   'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n' +
   'element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n';
 
-async function open(page: import('@playwright/test').Page, name: string, bytes: Buffer | string) {
+async function serve(page: import('@playwright/test').Page, name: string, bytes: Buffer | string) {
   await page.route('https://analytics.re4vive.com/**', route => route.abort());
   await page.route('**/source', route =>
     route.fulfill({ body: Buffer.from(bytes), contentType: 'application/octet-stream' })
@@ -59,6 +59,10 @@ async function open(page: import('@playwright/test').Page, name: string, bytes: 
     );
     await route.fulfill({ response, body: html });
   });
+}
+
+async function open(page: import('@playwright/test').Page, name: string, bytes: Buffer | string) {
+  await serve(page, name, bytes);
   const logs: string[] = [];
   page.on('console', message => logs.push(message.text()));
   await page.goto('/?host=jetbrains');
@@ -216,5 +220,51 @@ for (const [name, make] of [
     expect(downloaded).toEqual(await meshDigest(reference));
     expect(downloaded.faces).toBeGreaterThan(0);
     await reference.close();
+  });
+}
+
+for (const name of ['cloud.ply', 'cloud.pcd']) {
+  test(`stopping ends the transfer of ${name} and offers the file again`, async ({ page }) => {
+    await serve(page, name, binaryCloud(200_000));
+    // The IDE sends the first half of the file and then takes its time.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('stalled')) {
+        return;
+      }
+      const native = window.fetch;
+      window.fetch = async (input, init) => {
+        const response = await native(input, init);
+        const url = String(input instanceof Request ? input.url : input);
+        if (!url.endsWith('/source') || (init?.method ?? 'GET') !== 'GET') {
+          return response;
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const state = window as any;
+        const ended = () => (state.__ended = true);
+        init?.signal?.addEventListener('abort', ended);
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, bytes.length / 2));
+            init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason));
+          },
+          cancel: ended,
+        });
+        return new Response(body, { status: response.status, headers: response.headers });
+      };
+    });
+    await page.goto('/?host=jetbrains');
+    await expect(page.locator('#stop-loading')).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.locator('#stop-loading').click();
+    await expect(page.locator('#loading-stopped')).toContainText(`Stopped loading ${name}.`);
+    expect(await page.evaluate(() => (window as any).__ended)).toBe(true);
+    await expect(page.locator('#error')).toBeHidden();
+    if (name === 'cloud.ply') {
+      await page.evaluate(() => sessionStorage.setItem('stalled', 'no'));
+      await page.locator('#load-again').click();
+      await page.waitForFunction(
+        () => (window as any).visualizer?.spatialFiles?.[0]?.vertexCount === 200_000
+      );
+    }
   });
 }

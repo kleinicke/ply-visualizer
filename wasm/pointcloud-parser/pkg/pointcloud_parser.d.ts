@@ -2,6 +2,64 @@
 /* eslint-disable */
 
 /**
+ * The nodes a view needs, coarse and near ones first.
+ */
+export class CopcSelection {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_nodes(): Uint32Array;
+    /**
+     * Hierarchy pages to read for this view, as (offset, size) pairs.
+     */
+    take_pages(): Float64Array;
+    /**
+     * Whether the point budget cut the selection short of the view's detail.
+     */
+    readonly limited: boolean;
+}
+
+/**
+ * The octree of one COPC file, as far as its hierarchy pages have been read.
+ */
+export class CopcTree {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Add one hierarchy page, read from `offset`.
+     *
+     * # Errors
+     * Fails on entries no octree could hold.
+     */
+    add_page(offset: number, bytes: Uint8Array | number[]): void;
+    /**
+     * Open a file from its first bytes, up to the point data.
+     *
+     * # Errors
+     * Fails when the file is not COPC, or its header is damaged.
+     */
+    constructor(head: Uint8Array | number[], file_len: number);
+    /**
+     * Byte offset, byte size and point count of each of the `nodes`.
+     */
+    node_ranges(nodes: Uint32Array | number[]): Float64Array;
+    /**
+     * What the reader needs to know about the file, as JSON (`CopcPlan`).
+     *
+     * # Errors
+     * Never in practice; the plan is plain data.
+     */
+    plan_json(): string;
+    /**
+     * The nodes to show from `eye` through the frustum `planes` (six inward
+     * planes, four numbers each), both relative to the source origin.
+     * `pixels` is how many pixels one unit covers at distance one; detail is
+     * refined until points lie `min_gap` pixels apart or `budget` is reached.
+     */
+    select(eye: Float64Array | number[], planes: Float64Array | number[], pixels: number, min_gap: number, budget: number): CopcSelection;
+}
+
+/**
  * An embedded E57 JPEG/PNG representation and its optional PNG validity mask.
  * Encoded bytes are kept encoded across the WASM boundary so callers can
  * decode one image at a time instead of retaining every full-resolution RGB
@@ -798,6 +856,10 @@ export class StreamParser {
     constructor(format: string, color_mode: string);
     push(chunk: Uint8Array | number[]): void;
     /**
+     * Rows the header declares (PLY, PCD); 0 when it says nothing.
+     */
+    readonly declared_rows: number;
+    /**
      * True if a parse error occurred; the caller should discard and use the JS
      * parser (the result from `finish` would be empty/partial).
      */
@@ -1138,18 +1200,9 @@ export function off_text_plan(head: Uint8Array | number[]): number;
  * place in the new sequence, the point drawn there. Returns the min and max
  * xyz of each run of `chunk` points of the new sequence.
  *
- * Points in the same cell keep their order. `shuffle` is the block size to
- * shuffle within each run of `chunk` points; 0 leaves the sorted sequence as
- * it is.
+ * Points in the same cell keep their order.
  */
-export function order_points(positions: Float32Array, order: Uint32Array, chunk: number, shuffle: number): Float32Array;
-
-/**
- * Parse an ASCII PLY: read the header to learn the vertex count + property
- * order, then parse the vertex rows. Falls back to an error string the JS side
- * can catch (and use its own parser) on anything unexpected.
- */
-export function parse_ascii_ply(data: Uint8Array | number[]): PointCloudResult;
+export function order_points(positions: Float32Array, order: Uint32Array, chunk: number): Float32Array;
 
 /**
  * Parse a buffer already sitting in WASM memory at `ptr`/`len`.
@@ -1171,6 +1224,15 @@ export function parse_colmap_images(data: Uint8Array | number[]): string;
  * `reprojection_error` scalar field.
  */
 export function parse_colmap_points3d(data: Uint8Array | number[]): PointCloudResult;
+
+/**
+ * Decode one octree node. `head` is the file up to its point data, `body` the
+ * node's bytes, `gps_offset` the plan's (NaN when it has none).
+ *
+ * # Errors
+ * Fails on corrupt data.
+ */
+export function parse_copc_node(head: Uint8Array | number[], body: Uint8Array | number[], points: number, gps_offset: number): LasRangeResult;
 
 /**
  * Decode every scan and image of an E57.
@@ -1363,6 +1425,8 @@ export function pick_points_screen_space(positions: Float32Array | number[], fir
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
  * is the caller's `byte`/`unit` decision for XYZRGB (ignored elsewhere).
  * Returns JSON - `{"layout":[..],"color":c,"start":offset,"expected":n}` - or
+ * plus, for a PLY, `"fields"` (the names of the layout's scalar columns) and
+ * `"header"` (its format, version and comments) - or
  * an empty string when the sample is not enough to decide (a header longer
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.

@@ -1,6 +1,6 @@
 import { isPlyBinary } from '../../engine/src/fileHandler';
 import { PlyParser } from '../../engine/src/parsers/plyParser';
-import { parseAsciiPlyWasm } from '../wasmPointcloud';
+import { parseAsciiPlyRows } from '../wasmPointcloud';
 import { sendSpatialDataToWebview, sendUltimateRawBinary } from './binaryTransfer';
 import type { LoadContext } from './loadContext';
 import { loadTextCloudFromDisk, sendTextCloud } from './textCloudLoad';
@@ -10,19 +10,17 @@ import { sendToWebview } from './webviewTransport';
 /** PLY: text clouds decode here, binary files in the webview. */
 export async function loadPly(context: LoadContext): Promise<void> {
   const head = await context.source.head();
-  await (isPlyBinary(head) ? sendBinaryPly(context, head) : sendAsciiPly(context, head));
+  await (isPlyBinary(head) ? sendBinaryPly(context, head) : sendAsciiPly(context));
 }
 
-async function sendAsciiPly(context: LoadContext, head: Uint8Array): Promise<void> {
+async function sendAsciiPly(context: LoadContext): Promise<void> {
   const { panel, source, adding } = context;
-  // The row parsers know no `f_dc_*` columns: they would show a Gaussian splat
-  // file as a cloud without colours.
-  const splats = new TextDecoder('latin1').decode(head).includes('f_dc_0');
-  if (!splats && (await loadTextCloudFromDisk(context, 'ply'))) {
+  if (await loadTextCloudFromDisk(context, 'ply')) {
     return;
   }
   const bytes = await source.bytes();
-  const cloud = splats ? null : parseAsciiPlyWasm(bytes);
+  // On this machine's disk its rows have just been tried.
+  const cloud = source.localPath ? null : parseAsciiPlyRows(bytes);
   if (cloud) {
     await sendTextCloud(context, cloud, 'ply', 'wasm', bytes.byteLength);
     return;

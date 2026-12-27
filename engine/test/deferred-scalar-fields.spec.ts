@@ -9,7 +9,7 @@ import { expect, test, type Page } from '@playwright/test';
 const POINTS = 4;
 
 /** The viewer with a stand-in extension host that keeps the requests it gets. */
-async function openCloud(page: Page): Promise<void> {
+async function openCloud(page: Page, classes: number[] = []): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__requests = [];
     (window as any).acquireVsCodeApi = () => ({
@@ -24,60 +24,64 @@ async function openCloud(page: Page): Promise<void> {
   });
   await page.goto('/');
   await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
-  await page.evaluate(count => {
-    // These tests read the points' colours from the CPU attribute.
-    (window as any).visualizer.gpuColormaps = false;
-    const post = (message: object) => window.postMessage(message, '*');
-    const file = { transferId: 'scan', fileName: 'scan.laz' };
-    (window as any).__part = (fields: object) => ({
-      positions: new Float32Array(0),
-      colorsHigh: new Uint8Array(0),
-      colorsLow: new Uint8Array(0),
-      maxColor: 0,
-      colorChannelsAboveByte: 0,
-      bounds: new Float32Array(6),
-      intensity: new Uint8Array(0),
-      classification: new Uint8Array(0),
-      returnNumber: new Uint8Array(0),
-      numberOfReturns: new Uint8Array(0),
-      scanAngle: new Uint8Array(0),
-      gpsTime: new Uint8Array(0),
-      userData: new Uint8Array(0),
-      pointSourceId: new Uint8Array(0),
-      extra: [],
-      ...fields,
-    });
-    post({
-      ...file,
-      type: 'startLargeFile',
-      totalVertices: count,
-      totalChunks: 1,
-      lasRanges: true,
-      deferredScalarFields: {
-        sourceId: 'scan',
-        names: ['intensity', 'classification', 'gpsTime'],
-      },
-      useTypedArrays: true,
-      hasColors: false,
-      hasNormals: false,
-      format: 'binary_little_endian',
-      messageType: 'multiSpatialData',
-    });
-    post({
-      ...file,
-      type: 'largeFileChunk',
-      chunkIndex: 0,
-      startIndex: 0,
-      vertexCount: count,
-      totalChunks: 1,
-      lasRange: (window as any).__part({
-        positions: Float32Array.from({ length: count * 3 }, (_, i) => i),
-        bounds: new Float32Array([0, 1, 2, count * 3 - 3, count * 3 - 2, count * 3 - 1]),
-        intensity: Uint16Array.from({ length: count }, (_, i) => i * 10),
-      }),
-    });
-    post({ ...file, type: 'largeFileComplete', messageType: 'multiSpatialData' });
-  }, POINTS);
+  await page.evaluate(
+    ([count, classes]) => {
+      // These tests read the points' colours from the CPU attribute.
+      (window as any).visualizer.gpuColormaps = false;
+      const post = (message: object) => window.postMessage(message, '*');
+      const file = { transferId: 'scan', fileName: 'scan.laz' };
+      (window as any).__part = (fields: object) => ({
+        positions: new Float32Array(0),
+        colorsHigh: new Uint8Array(0),
+        colorsLow: new Uint8Array(0),
+        maxColor: 0,
+        colorChannelsAboveByte: 0,
+        bounds: new Float32Array(6),
+        intensity: new Uint8Array(0),
+        classification: new Uint8Array(0),
+        returnNumber: new Uint8Array(0),
+        numberOfReturns: new Uint8Array(0),
+        scanAngle: new Uint8Array(0),
+        gpsTime: new Uint8Array(0),
+        userData: new Uint8Array(0),
+        pointSourceId: new Uint8Array(0),
+        extra: [],
+        ...fields,
+      });
+      post({
+        ...file,
+        type: 'startLargeFile',
+        totalVertices: count,
+        totalChunks: 1,
+        lasRanges: true,
+        deferredScalarFields: {
+          sourceId: 'scan',
+          names: ['intensity', 'classification', 'gpsTime'],
+        },
+        useTypedArrays: true,
+        hasColors: false,
+        hasNormals: false,
+        format: 'binary_little_endian',
+        messageType: 'multiSpatialData',
+      });
+      post({
+        ...file,
+        type: 'largeFileChunk',
+        chunkIndex: 0,
+        startIndex: 0,
+        vertexCount: count,
+        totalChunks: 1,
+        lasRange: (window as any).__part({
+          positions: Float32Array.from({ length: count * 3 }, (_, i) => i),
+          bounds: new Float32Array([0, 1, 2, count * 3 - 3, count * 3 - 2, count * 3 - 1]),
+          intensity: Uint16Array.from({ length: count }, (_, i) => i * 10),
+          classification: Uint8Array.from(classes),
+        }),
+      });
+      post({ ...file, type: 'largeFileComplete', messageType: 'multiSpatialData' });
+    },
+    [POINTS, classes] as const
+  );
   await expect(page.locator('#file-list .file-item')).toHaveCount(1);
 }
 
@@ -147,6 +151,20 @@ test('choosing an attribute not yet decoded asks the host and then shows it', as
   await picker(page).selectOption('scalar:classification:viridis');
   await expect.poll(() => colors(page)).not.toEqual(before);
   expect(await requests(page)).toHaveLength(1);
+});
+
+test('a classified scan opens in class colours and reads the rest at once', async ({ page }) => {
+  await openCloud(page, [2, 2, 5, 6]);
+  await expect(picker(page)).toHaveValue('scalar:classification:classes');
+  await expect.poll(async () => (await requests(page)).length).toBe(1);
+  expect((await requests(page))[0].fields).toEqual(['gpsTime']);
+});
+
+test('a scan of one class opens in its intensity and reads nothing more', async ({ page }) => {
+  await openCloud(page, [2, 2, 2, 2]);
+  await expect(picker(page)).toHaveValue('intensity');
+  await page.waitForTimeout(300);
+  expect(await requests(page)).toHaveLength(0);
 });
 
 test('an attribute the host can no longer read is withdrawn with the reason', async ({ page }) => {

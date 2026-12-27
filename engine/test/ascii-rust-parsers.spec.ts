@@ -99,15 +99,11 @@ test('PCD ascii: NaN rows are dropped and the VIEWPOINT reaches the viewer', asy
   // Packed float rgb is reinterpreted bit-for-bit, not rounded.
   expect(file.colors).toEqual([255, 128, 64, 1, 2, 3]);
 
-  // The header travels with the points as JSON. Only the extension host's
-  // `pcdData` message path turns VIEWPOINT into the file's initial transform -
-  // the in-page path never did - so what is checked here is that the header
-  // survives the crossing at all, which is what the host path needs and what
-  // forced non-identity clouds onto the JS parser before.
-  const comments = await page.evaluate(
-    () => (window as any).visualizer.spatialFiles[0].comments as string[]
+  // The sensor pose is the file's transform, on every host.
+  const transform = await page.evaluate(() =>
+    (window as any).visualizer.getTransformationMatrixAsArray(0)
   );
-  expect(comments).toContain('ascii with a NaN row');
+  expect(transform.slice(12)).toEqual([1, 2, 3, 1]);
 });
 
 test('PCD binary: packed uint rgb is read straight out of the record', async ({ page }) => {

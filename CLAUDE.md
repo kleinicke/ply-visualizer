@@ -110,6 +110,7 @@ this repository.
 | Rendering helpers           | `engine/src/visualization/`                                                                                                             |
 | Webview workers             | `spawnWorker` in `engine/src/utils/webviewWorker.ts`, imported as `../utils/webviewWorker` (see its header)                             |
 | VS Code file loading        | `src/providerHandlers/loadFile.ts`, one loader per format for open, add and drop; `loadSource.ts` says where the bytes are              |
+| Splitting text and PCD      | `engine/src/parsers/textRanges.ts`: where a large file is cut and how the parts are joined, for the extension host and the page alike   |
 | Extension-host decoding     | Worker pool `src/providerHandlers/parsePool.ts` + `parseWorker.ts`; parallel splits in `parallelTextParse.ts` / `parallelLidarParse.ts` |
 | Decoded LAZ/E57 on disk     | `src/providerHandlers/decodedCache.ts` (off by default; settings and command in `src/decodedCacheSettings.ts`)                          |
 | Scan alignment / solvers    | `engine/src/registration/` (pure math, no DOM); host glue in `engine/src/registrationFeature.ts`                                        |
@@ -137,11 +138,12 @@ fallback checks cancellation between phases; synchronous WASM on that path
 cannot be interrupted mid-call. Decoded geometry is checked by
 `visualization/validateSpatialData.ts` before GPU allocation (counts, attribute
 lengths/types and face bounds). A LAZ of point formats 6-10 opened in VS Code
-with colours or intensity holds only these and positions; code that reads
-another `scalarFields` entry awaits `loadScalarFields` (`deferredFields.ts`)
-first. Depth source bytes belong to `SpatialData.depthSource`. Depth inputs and
-calibration selection live in `entry.state.depthForm`; bind components to that
-state rather than reading or restoring input values through DOM IDs.
+with colours or intensity holds only these and positions, and without colours
+its classification; code that reads another `scalarFields` entry awaits
+`loadScalarFields` (`deferredFields.ts`) first. Depth source bytes belong to
+`SpatialData.depthSource`. Depth inputs and calibration selection live in
+`entry.state.depthForm`; bind components to that state rather than reading or
+restoring input values through DOM IDs.
 
 `engine/src/interfaces.ts` owns the spatial data contract. Format detection,
 decoding and raw-byte delivery policy belong in `formats/builtinFormats.ts`;
@@ -239,6 +241,14 @@ and tests rebuilt WASM as well.
   background after loading (`SelectionManager.preparePointPicking`): the Rust
   kernel, and a box per 1,024 points (`chunkBounds.ts`) so that a pick scans
   only points near the cursor.
+- Every load can be stopped (Stop button, closing the tab). In the extension
+  host `runLoad(panel, ...)` (`providerHandlers/loadCancellation.ts`) gives a
+  load an ambient abort signal that `runParseJobs`, `reportFallback` and
+  `sendToWebview` already obey; new loops over files or blocks call
+  `throwIfLoadStopped()`. In the page, `utils/loadStop.ts` does the same:
+  `trackLoad` what loads, pass `loadSignal()` to fetches, and end new worker
+  kinds from `onLoadStop`. A stopped load reports no error and starts no slower
+  fallback.
 - `engine/index.html` is the single source of truth for the UI shell.
   `src/pointCloudEditorProvider.ts` reads and rewrites it at runtime — never
   duplicate HTML between the two hosts.

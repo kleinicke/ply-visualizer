@@ -8,13 +8,16 @@ import LoadingOverlay from './components/LoadingOverlay.svelte';
  * state/ui.svelte.ts - showLoading()/showImmediateLoading()/setLoadingDetail()
  * in main.ts just set store fields, this component renders them.
  */
-export function mountLoadingOverlay(lifetime: ViewerLifetime): void {
+export function mountLoadingOverlay(
+  lifetime: ViewerLifetime,
+  props: { onStop: () => void; onLoadAgain: () => void }
+): void {
   const target = document.getElementById('loading-mount');
   if (!target) {
     return;
   }
   {
-    const component = mount(LoadingOverlay, { target });
+    const component = mount(LoadingOverlay, { target, props });
     lifetime.add(() => {
       void unmount(component);
     });

@@ -8,10 +8,10 @@ const COLUMNS = 1000;
 const ROWS = 1200;
 
 /**
- * 1.2M points of a wavy surface in random order, more than two sorted pieces,
+ * 1.2M points of a wavy surface, in random order unless `scanOrder`: more than two sorted pieces,
  * with a colour and an integer field that both follow the point's number.
  */
-function cloud(): Buffer {
+function cloud(scanOrder = false): Buffer {
   const count = COLUMNS * ROWS;
   const header = Buffer.from(
     `ply\nformat binary_little_endian 1.0\nelement vertex ${count}\n` +
@@ -22,10 +22,16 @@ function cloud(): Buffer {
   const body = Buffer.alloc(count * 16);
   let state = 1;
   const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const cells = Uint32Array.from({ length: count }, (_, index) => index);
+  if (!scanOrder) {
+    for (let last = count - 1; last > 0; last--) {
+      const other = Math.floor(random() * (last + 1));
+      [cells[last], cells[other]] = [cells[other], cells[last]];
+    }
+  }
   for (let index = 0; index < count; index++) {
     const offset = index * 16;
-    // A step coprime to the count visits every grid cell once, far apart.
-    const cell = (index * 700001) % count;
+    const cell = cells[index];
     const x = ((cell % COLUMNS) + random()) / 10 - 50;
     const y = (Math.floor(cell / COLUMNS) + random()) / 10 - 60;
     body.writeFloatLE(x, offset);
@@ -48,7 +54,7 @@ const VIEWS = [
   { name: 'far', position: [0, -60, 450], target: [0, 0, 0], size: 0.05 },
 ];
 
-async function open(page: Page, order: string, buffer: Buffer): Promise<void> {
+async function open(page: Page, order: string, buffer: Buffer, sorts = true): Promise<void> {
   await page.setViewportSize({ width: 640, height: 480 });
   await page.goto(order ? `/?pointOrder=${order}` : '/');
   await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
@@ -58,7 +64,7 @@ async function open(page: Page, order: string, buffer: Buffer): Promise<void> {
     buffer,
   });
   await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
-  if (order && order !== 'off') {
+  if (order !== 'off' && sorts) {
     await sorted(page);
   }
 }
@@ -174,67 +180,65 @@ async function expectSame(plain: Page, ordered: Page, edl = false): Promise<void
   });
 }
 
-for (const order of ['sorted', 'shuffled']) {
-  test(`${order} points draw the same picture`, async ({ page, context }) => {
-    test.setTimeout(120_000);
-    const plain = await context.newPage();
-    const buffer = cloud();
-    await open(plain, 'off', buffer);
-    await open(page, order, buffer);
+test('a cloud in random order is sorted and draws the same picture', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const plain = await context.newPage();
+  const buffer = cloud();
+  await open(plain, 'off', buffer);
+  await open(page, '', buffer);
 
-    await test.step('file colours', () => expectSame(plain, page));
-    await test.step('with EDL', () => expectSame(plain, page, true));
+  await test.step('file colours', () => expectSame(plain, page));
+  await test.step('with EDL', () => expectSame(plain, page, true));
 
-    for (const mode of ['scalar:label:viridis', '1', 'original']) {
-      await test.step(`colour mode ${mode}`, async () => {
-        for (const each of [plain, page]) {
-          await each.evaluate(value => {
-            (window as any).visualizer.onFileColorModeChange(0, value);
-          }, mode);
+  for (const mode of ['scalar:label:viridis', '1', 'original']) {
+    await test.step(`colour mode ${mode}`, async () => {
+      for (const each of [plain, page]) {
+        await each.evaluate(value => {
+          (window as any).visualizer.onFileColorModeChange(0, value);
+        }, mode);
+      }
+      await expectSame(plain, page);
+    });
+  }
+
+  await test.step('after a lost context', async () => {
+    await page.evaluate(async () => {
+      const v = (window as any).visualizer;
+      const extension = v.renderer.getContext().getExtension('WEBGL_lose_context');
+      const canvas = v.renderer.domElement;
+      const event = (name: string) =>
+        new Promise(resolve => canvas.addEventListener(name, resolve, { once: true }));
+      const lost = event('webglcontextlost');
+      extension.loseContext();
+      await lost;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const restored = event('webglcontextrestored');
+      extension.restoreContext();
+      await restored;
+      v.contextLost = false;
+    });
+    await expectSame(plain, page);
+  });
+
+  await test.step('after points moved', async () => {
+    for (const each of [plain, page]) {
+      await each.evaluate(() => {
+        const v = (window as any).visualizer;
+        const position = v.meshes[0].geometry.getAttribute('position');
+        for (let i = 0; i < position.count; i += 3) {
+          position.array[i * 3 + 2] += 0.5;
         }
-        await expectSame(plain, page);
+        position.needsUpdate = true;
+        v.performRender();
       });
     }
-
-    await test.step('after a lost context', async () => {
-      await page.evaluate(async () => {
-        const v = (window as any).visualizer;
-        const extension = v.renderer.getContext().getExtension('WEBGL_lose_context');
-        const canvas = v.renderer.domElement;
-        const event = (name: string) =>
-          new Promise(resolve => canvas.addEventListener(name, resolve, { once: true }));
-        const lost = event('webglcontextlost');
-        extension.loseContext();
-        await lost;
-        await new Promise(resolve => setTimeout(resolve, 100));
-        const restored = event('webglcontextrestored');
-        extension.restoreContext();
-        await restored;
-        v.contextLost = false;
-      });
-      await expectSame(plain, page);
-    });
-
-    await test.step('after points moved', async () => {
-      for (const each of [plain, page]) {
-        await each.evaluate(() => {
-          const v = (window as any).visualizer;
-          const position = v.meshes[0].geometry.getAttribute('position');
-          for (let i = 0; i < position.count; i += 3) {
-            position.array[i * 3 + 2] += 0.5;
-          }
-          position.needsUpdate = true;
-          v.performRender();
-        });
-      }
-      // Once in file order again, and once sorted anew.
-      await expectSame(plain, page);
-      await page.evaluate(() => (window as any).visualizer.startRenderLoop?.());
-      await sorted(page);
-      await expectSame(plain, page);
-    });
+    // Once in file order again, and once sorted anew.
+    await expectSame(plain, page);
+    await page.evaluate(() => (window as any).visualizer.startRenderLoop?.());
+    await sorted(page);
+    await expectSame(plain, page);
   });
-}
+});
 
 test('picked point numbers and the arrays exports read keep the file order', async ({
   page,
@@ -244,7 +248,7 @@ test('picked point numbers and the arrays exports read keep the file order', asy
   const plain = await context.newPage();
   const buffer = cloud();
   await open(plain, 'off', buffer);
-  await open(page, 'sorted', buffer);
+  await open(page, '', buffer);
   const read = (each: Page) =>
     each.evaluate(async views => {
       const v = (window as any).visualizer;
@@ -285,14 +289,19 @@ test('picked point numbers and the arrays exports read keep the file order', asy
   expect(actual).toEqual(expected);
 });
 
-test('nothing is sorted by default', async ({ page }) => {
-  await open(page, '', cloud());
-  await page.waitForTimeout(1500);
+test('a cloud in scan order is left alone', async ({ page }) => {
+  await open(page, '', cloud(true), false);
+  // Its chunk bounds are what the decision waits for.
+  await page.waitForFunction(() => {
+    const v = (window as any).visualizer;
+    v.requestRender();
+    const { order } = v.adaptivePointRenderer;
+    return order.leaves(v.meshes[0].geometry.getAttribute('position'));
+  });
   expect(
     await page.evaluate(() => {
       const v = (window as any).visualizer;
-      const position = v.meshes[0].geometry.getAttribute('position');
-      return v.adaptivePointRenderer.order.places(position);
+      return v.adaptivePointRenderer.order.places(v.meshes[0].geometry.getAttribute('position'));
     })
   ).toBeNull();
 });

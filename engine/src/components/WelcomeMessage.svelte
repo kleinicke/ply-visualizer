@@ -26,6 +26,8 @@
 <div
   id="welcome-message"
   class="welcome-message"
+  role="region"
+  aria-label="Getting started"
   class:hidden={!uiState.showWelcomeMessage}
   class:behind-message={uiState.isErrorVisible}
 >

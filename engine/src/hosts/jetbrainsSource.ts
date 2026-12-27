@@ -9,6 +9,7 @@
  * `window.jetbrainsSource` is the hand-off: the bridge takes `{ name, bytes }`
  * from it for every other file, and only marks `{ name, handled }` delivered.
  */
+import { loadSignal, readUntilStopped, trackLoad } from '../utils/loadStop';
 import { isJetBrainsHost } from './ideEnvironment';
 import {
   holdPredecodedMesh,
@@ -36,9 +37,34 @@ type SourceResult =
 const FILE_DECODED = /\.(las|laz|e57|pcd|xyz|xyzn|xyzrgb|pts)$/i;
 const FILE_DECODED_MIN_BYTES = 16 * 1024 * 1024;
 
+/** `response.arrayBuffer()`, but a stop ends the transfer. */
+async function responseBytes(response: Response): Promise<ArrayBuffer> {
+  if (!response.body) {
+    return response.arrayBuffer();
+  }
+  const reader = readUntilStopped(response.body);
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    parts.push(value);
+    size += value.byteLength;
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    whole.set(part, at);
+    at += part.byteLength;
+  }
+  return whole.buffer;
+}
+
 /** A response body as a File, gathered in pieces of a few MiB. */
 async function responseAsFile(response: Response, name: string): Promise<File> {
-  const reader = response.body!.getReader();
+  const reader = readUntilStopped(response.body!);
   const parts: Blob[] = [];
   let pending: Uint8Array<ArrayBuffer>[] = [];
   let pendingBytes = 0;
@@ -72,7 +98,7 @@ async function collectDecodingMesh(
 ): Promise<ArrayBuffer> {
   const whole = new Uint8Array(size);
   const download = decodeMeshWhileDownloading(kind, whole);
-  const reader = response.body!.getReader();
+  const reader = readUntilStopped(response.body!);
   let received = 0;
   try {
     for (;;) {
@@ -110,6 +136,7 @@ let claimed: Promise<{
   bytes?: ArrayBuffer;
   file?: File;
 }> | null = null;
+let claimedName: Promise<string> = Promise.resolve('');
 
 export function claimJetBrainsSource(): void {
   if (!isJetBrainsHost || claimed) {
@@ -119,8 +146,12 @@ export function claimJetBrainsSource(): void {
   // (jetbrains/scripts/early-source.js); fetched here otherwise.
   const early = (window as Window & { jetbrainsEarlySource?: Promise<Response>[] })
     .jetbrainsEarlySource;
-  const work = Promise.all(early ?? [fetch('../source'), fetch('../filename')]).then(
-    async ([source, filename]) => {
+  const stop = loadSignal();
+  const requests = Promise.all(early ?? [fetch('../source'), fetch('../filename')]);
+  claimedName = requests.then(([, filename]) => filename.clone().text());
+  claimedName.catch(() => undefined);
+  const work = requests
+    .then(async ([source, filename]) => {
       if (!source.ok || !filename.ok) {
         throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
       }
@@ -150,7 +181,7 @@ export function claimJetBrainsSource(): void {
         };
       }
       if (!/\.ply$/i.test(name)) {
-        return { name, size, bytes: await source.arrayBuffer() };
+        return { name, size, bytes: await responseBytes(source) };
       }
       const result = await streamBinaryPlyOrCollect(source);
       if ('parsed' in result) {
@@ -162,15 +193,26 @@ export function claimJetBrainsSource(): void {
           ? (bytes.buffer as ArrayBuffer)
           : (bytes.slice().buffer as ArrayBuffer);
       return { name, size, bytes: whole };
+    })
+    .then(result => {
+      stop.throwIfAborted();
+      return result;
+    });
+  claimed = trackLoad(work);
+  const forBridge: Promise<SourceResult> = work.then(
+    result =>
+      result.parsed
+        ? { name: result.name, handled: true }
+        : result.file
+          ? { name: result.name, file: result.file }
+          : { name: result.name, bytes: result.bytes! },
+    error => {
+      if (stop.aborted) {
+        // Nothing to deliver, and not a failure to report.
+        return { name: '', handled: true };
+      }
+      throw error;
     }
-  );
-  claimed = work;
-  const forBridge: Promise<SourceResult> = work.then(result =>
-    result.parsed
-      ? { name: result.name, handled: true }
-      : result.file
-        ? { name: result.name, file: result.file }
-        : { name: result.name, bytes: result.bytes! }
   );
   forBridge.catch(() => undefined);
   (window as Window & { jetbrainsSource?: Promise<SourceResult> }).jetbrainsSource = forBridge;
@@ -179,8 +221,23 @@ export function claimJetBrainsSource(): void {
 /** Display the decoded cloud, once the viewer is ready; no-op for other files. */
 export async function displayClaimedJetBrainsSource(host: {
   handleUltimateRawBinaryData(message: unknown, preparsed: PlyParseResult): Promise<void>;
+  showImmediateLoading(message: { fileName: string }): void;
+  endImmediateLoading(): void;
 }): Promise<void> {
-  const result = await claimed?.catch(() => null);
+  if (!claimed) {
+    return;
+  }
+  const stop = loadSignal();
+  void claimedName.then(
+    fileName => stop.aborted || arrived || host.showImmediateLoading({ fileName }),
+    () => undefined
+  );
+  let arrived = false;
+  const result = await claimed.catch(() => null);
+  arrived = true;
+  if (!result) {
+    host.endImmediateLoading();
+  }
   if (!result?.parsed) {
     return; // the bridge reports failures and delivers everything else
   }

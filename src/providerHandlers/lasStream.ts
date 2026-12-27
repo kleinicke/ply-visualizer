@@ -5,6 +5,7 @@ import {
   lasRangeTransferables,
   type PackedLasRange,
 } from '../../engine/src/parsers/lasAssembly';
+import { sendLargeCopc } from './copcSource';
 import { reportFallback } from './decodeFallback';
 import { DecodedEntry, DecodedWriter, lookupDecoded } from './decodedCache';
 import { isClassFieldName } from '../../engine/src/utils/classColors';
@@ -30,13 +31,22 @@ export interface LasStreamFile {
  * What a LAZ with separately compressed attributes opens with; the rest waits
  * until used. An Extra Bytes field named like classes comes along, because
  * only its values tell whether it has class colours to offer in the menu. The
- * classification itself always does (`getPointCloudColorOptions`).
+ * classification itself always does (`getPointCloudColorOptions`); it comes
+ * along where there are no colours, because a cloud with several classes then
+ * opens in theirs (`openingColorMode`).
  */
-function openingFields(fields: Map<string, string>): string[] {
+function openingFields(fields: Map<string, string>, colored: boolean): string[] {
   const classes = [...fields].filter(
     ([name, field]) => field.startsWith('extra:') && isClassFieldName(name)
   );
-  return ['position', 'color', 'intensity', ...classes.map(([, field]) => field)];
+  const classification = colored ? [] : ['classification'];
+  return [
+    'position',
+    'color',
+    'intensity',
+    ...classification,
+    ...classes.map(([, field]) => field),
+  ];
 }
 
 /** An opened file whose other attributes the webview may still ask for. */
@@ -174,6 +184,8 @@ export async function sendScalarFields(
  * Its other attributes are only named; the webview asks for them when one is
  * used (`sendScalarFields`).
  *
+ * A COPC scan too large for that is opened as a stream instead (copcSource.ts).
+ *
  * A LAZ in the decoded cache (decodedCache.ts) is read from there instead of
  * decoded; otherwise its ranges are stored while they are sent.
  *
@@ -187,6 +199,10 @@ export async function sendStreamedLas(
   file: LasStreamFile,
   options: ParallelLidarOptions = {}
 ): Promise<number | null> {
+  const copcPoints = await sendLargeCopc(panel, source, file);
+  if (copcPoints !== null) {
+    return copcPoints;
+  }
   // A LAS stores its points plainly; a copy would save nothing.
   const cache = /\.laz$/i.test(file.fileName) ? await lookupDecoded(source) : null;
   if (!cache?.entry) {
@@ -269,7 +285,11 @@ async function streamLas(
       onRange =>
         entry
           ? readLasRanges(entry, onRange)
-          : decodeLasRanges(plan, onRange, fields ? openingFields(fields) : undefined),
+          : decodeLasRanges(
+              plan,
+              onRange,
+              fields ? openingFields(fields, plan.startsColored) : undefined
+            ),
       async (index, part) => {
         const vertexCount = part.positions.length / 3;
         received += vertexCount;

@@ -6,7 +6,7 @@ import {
   emptyFileMessage,
   loadFailureMessage,
   loadingErrorMessage,
-  pcdCutShortNotice,
+  cutShortNotice,
 } from '../../../engine/src/utils/loadMessages';
 import { objectSummary } from '../../../engine/src/visualization/objectSummary';
 
@@ -160,15 +160,15 @@ suite('Info tab object summary', () => {
 
   test('a PCD with fewer records than its header declares is reported once, with both counts', () => {
     assert.strictEqual(
-      pcdCutShortNotice('scan.pcd', 1200, 400),
+      cutShortNotice('scan.pcd', 1200, 400),
       'scan.pcd is cut short: its header declares 1,200 points, but the file holds 400. ' +
         'Showing the points that are present.'
     );
-    assert.strictEqual(pcdCutShortNotice('scan.pcd', 400, 400), undefined);
-    assert.strictEqual(pcdCutShortNotice('scan.pcd', 400, 500), undefined);
+    assert.strictEqual(cutShortNotice('scan.pcd', 400, 400), undefined);
+    assert.strictEqual(cutShortNotice('scan.pcd', 400, 500), undefined);
     // An unorganised header without a usable count says nothing.
-    assert.strictEqual(pcdCutShortNotice('scan.pcd', 0, 10), undefined);
-    assert.strictEqual(pcdCutShortNotice('scan.pcd', undefined, 10), undefined);
+    assert.strictEqual(cutShortNotice('scan.pcd', 0, 10), undefined);
+    assert.strictEqual(cutShortNotice('scan.pcd', undefined, 10), undefined);
   });
 });
 

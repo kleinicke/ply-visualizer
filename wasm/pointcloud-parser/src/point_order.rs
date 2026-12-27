@@ -2,10 +2,7 @@
 //!
 //! A GPU draws points that lie close together on screen faster when they also
 //! follow each other in its buffer. This sorts a run of consecutive points
-//! along a Morton (Z-order) curve, and can shuffle the sorted points in small
-//! blocks within each culling chunk, which keeps neighbouring points
-//! from queueing on the same screen tile
-//! (Schütz et al. 2021, "Rendering Point Clouds with Compute Shaders").
+//! along a Morton (Z-order) curve.
 //!
 //! Only the order on the GPU changes. The caller keeps the cloud's own arrays
 //! as they are, and uses `order` to bring every other per-point attribute into
@@ -26,35 +23,21 @@ const RADIX: usize = 1 << RADIX_BITS;
 /// place in the new sequence, the point drawn there. Returns the min and max
 /// xyz of each run of `chunk` points of the new sequence.
 ///
-/// Points in the same cell keep their order. `shuffle` is the block size to
-/// shuffle within each run of `chunk` points; 0 leaves the sorted sequence as
-/// it is.
+/// Points in the same cell keep their order.
 #[wasm_bindgen]
 pub fn order_points(
     positions: &mut [f32],
     order: &mut [u32],
     chunk: usize,
-    shuffle: usize,
 ) -> Result<Vec<f32>, JsError> {
     if order.len() * 3 != positions.len() || chunk == 0 {
         return Err(JsError::new("order_points: array lengths do not match"));
     }
-    Ok(order_in_place(positions, order, chunk, shuffle))
+    Ok(order_in_place(positions, order, chunk))
 }
 
-fn order_in_place(
-    positions: &mut [f32],
-    order: &mut [u32],
-    chunk: usize,
-    shuffle: usize,
-) -> Vec<f32> {
+fn order_in_place(positions: &mut [f32], order: &mut [u32], chunk: usize) -> Vec<f32> {
     order.copy_from_slice(&sorted_order(&morton_codes(positions)));
-    if shuffle > 0 {
-        let mut random = 0x9e37_79b9_u32;
-        for run in order.chunks_mut(chunk) {
-            shuffle_blocks(run, shuffle, &mut random);
-        }
-    }
     let source = positions.to_vec();
     for (place, &point) in positions.chunks_exact_mut(3).zip(order.iter()) {
         let at = point as usize * 3;
@@ -140,21 +123,6 @@ fn sorted_order(codes: &[u32]) -> Vec<u32> {
     order
 }
 
-/// Fisher-Yates over whole blocks; a last, shorter block stays at the end.
-fn shuffle_blocks(run: &mut [u32], block: usize, random: &mut u32) {
-    for last in (1..run.len() / block).rev() {
-        // xorshift32: the same sequence, and so the same picture, every time.
-        *random ^= *random << 13;
-        *random ^= *random >> 17;
-        *random ^= *random << 5;
-        let other = *random as usize % (last + 1);
-        if other != last {
-            let (head, tail) = run.split_at_mut(last * block);
-            head[other * block..(other + 1) * block].swap_with_slice(&mut tail[..block]);
-        }
-    }
-}
-
 /// Comparisons with NaN are false, so NaN coordinates never widen the box.
 fn bounds(points: &[f32]) -> [f32; 6] {
     let mut bounds = [
@@ -198,11 +166,11 @@ mod tests {
         boxes: Vec<f32>,
     }
 
-    fn check(positions: &[f32], chunk: usize, shuffle: usize) -> Ordered {
+    fn check(positions: &[f32], chunk: usize) -> Ordered {
         let count = positions.len() / 3;
         let mut order = vec![0; count];
         let mut moved = positions.to_vec();
-        let boxes = order_in_place(&mut moved, &mut order, chunk, shuffle);
+        let boxes = order_in_place(&mut moved, &mut order, chunk);
         let ordered = Ordered {
             order,
             positions: moved,
@@ -226,11 +194,9 @@ mod tests {
     #[test]
     fn every_point_is_drawn_once() {
         let positions = cloud(10_000);
-        for shuffle in [0, 128] {
-            check(&positions, 4096, shuffle);
-        }
-        check(&[], 4096, 128);
-        check(&positions[..3], 4096, 128);
+        check(&positions, 4096);
+        check(&[], 4096);
+        check(&positions[..3], 4096);
     }
 
     #[test]
@@ -246,23 +212,13 @@ mod tests {
                 .sum()
         };
         let before = distance(&positions);
-        assert!(distance(&check(&positions, 4096, 0).positions) < before / 10.0);
-        assert!(distance(&check(&positions, 4096, 128).positions) < before / 10.0);
-    }
-
-    #[test]
-    fn shuffling_stays_within_a_chunk() {
-        let positions = cloud(20_000);
-        let sorted = check(&positions, 4096, 0);
-        let shuffled = check(&positions, 4096, 128);
-        assert_ne!(sorted.order, shuffled.order);
-        assert_eq!(sorted.boxes, shuffled.boxes);
+        assert!(distance(&check(&positions, 4096).positions) < before / 10.0);
     }
 
     #[test]
     fn coinciding_points_keep_their_order() {
         let positions: Vec<f32> = (0..3000).flat_map(|i| [(i % 3) as f32, 0.0, 0.0]).collect();
-        let order = check(&positions, 4096, 0).order;
+        let order = check(&positions, 4096).order;
         for cell in order.chunks(1000) {
             assert!(cell.windows(2).all(|pair| pair[0] < pair[1]));
         }
@@ -274,7 +230,7 @@ mod tests {
         positions[0] = 1e30;
         positions[4] = f32::NAN;
         positions[8] = f32::NEG_INFINITY;
-        let ordered = check(&positions, 1024, 0);
+        let ordered = check(&positions, 1024);
         // Most chunks still cover a small part of the 100-wide cube.
         let small = ordered
             .boxes

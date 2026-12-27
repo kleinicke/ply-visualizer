@@ -1,6 +1,178 @@
 /* @ts-self-types="./pointcloud_parser.d.ts" */
 
 /**
+ * The nodes a view needs, coarse and near ones first.
+ */
+export class CopcSelection {
+    static __wrap(ptr) {
+        const obj = Object.create(CopcSelection.prototype);
+        obj.__wbg_ptr = ptr;
+        CopcSelectionFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CopcSelectionFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_copcselection_free(ptr, 0);
+    }
+    /**
+     * Whether the point budget cut the selection short of the view's detail.
+     * @returns {boolean}
+     */
+    get limited() {
+        const ret = wasm.copcselection_limited(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    take_nodes() {
+        const ret = wasm.copcselection_take_nodes(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Hierarchy pages to read for this view, as (offset, size) pairs.
+     * @returns {Float64Array}
+     */
+    take_pages() {
+        const ret = wasm.copcselection_take_pages(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+}
+if (Symbol.dispose) CopcSelection.prototype[Symbol.dispose] = CopcSelection.prototype.free;
+
+/**
+ * The octree of one COPC file, as far as its hierarchy pages have been read.
+ */
+export class CopcTree {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CopcTreeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_copctree_free(ptr, 0);
+    }
+    /**
+     * Add one hierarchy page, read from `offset`.
+     *
+     * # Errors
+     * Fails on entries no octree could hold.
+     * @param {number} offset
+     * @param {Uint8Array | number[]} bytes
+     */
+    add_page(offset, bytes) {
+        const val2 = +offset;
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.copctree_add_page(this.__wbg_ptr, val2, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Open a file from its first bytes, up to the point data.
+     *
+     * # Errors
+     * Fails when the file is not COPC, or its header is damaged.
+     * @param {Uint8Array | number[]} head
+     * @param {number} file_len
+     */
+    constructor(head, file_len) {
+        const val2 = +file_len;
+        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.copctree_new(ptr0, len0, val2);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        CopcTreeFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Byte offset, byte size and point count of each of the `nodes`.
+     * @param {Uint32Array | number[]} nodes
+     * @returns {Float64Array}
+     */
+    node_ranges(nodes) {
+        const ptr0 = passArray32ToWasm0(nodes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.copctree_node_ranges(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * What the reader needs to know about the file, as JSON (`CopcPlan`).
+     *
+     * # Errors
+     * Never in practice; the plan is plain data.
+     * @returns {string}
+     */
+    plan_json() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.copctree_plan_json(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The nodes to show from `eye` through the frustum `planes` (six inward
+     * planes, four numbers each), both relative to the source origin.
+     * `pixels` is how many pixels one unit covers at distance one; detail is
+     * refined until points lie `min_gap` pixels apart or `budget` is reached.
+     * @param {Float64Array | number[]} eye
+     * @param {Float64Array | number[]} planes
+     * @param {number} pixels
+     * @param {number} min_gap
+     * @param {number} budget
+     * @returns {CopcSelection}
+     */
+    select(eye, planes, pixels, min_gap, budget) {
+        const val3 = +pixels;
+        const val4 = +min_gap;
+        const val5 = +budget;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF64ToWasm0(eye, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(planes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+            throw e;
+        }
+        const ret = wasm.copctree_select(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4, val5);
+        return CopcSelection.__wrap(ret);
+    }
+}
+if (Symbol.dispose) CopcTree.prototype[Symbol.dispose] = CopcTree.prototype.free;
+
+/**
  * An embedded E57 JPEG/PNG representation and its optional PNG validity mask.
  * Encoded bytes are kept encoded across the WASM boundary so callers can
  * decode one image at a time instead of retaining every full-resolution RGB
@@ -2983,6 +3155,14 @@ export class StreamParser {
         wasm.__wbg_streamparser_free(ptr, 0);
     }
     /**
+     * Rows the header declares (PLY, PCD); 0 when it says nothing.
+     * @returns {number}
+     */
+    get declared_rows() {
+        const ret = wasm.streamparser_declared_rows(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * True if a parse error occurred; the caller should discard and use the JS
      * parser (the result from `finish` would be empty/partial).
      * @returns {boolean}
@@ -4264,18 +4444,14 @@ export function off_text_plan(head) {
  * place in the new sequence, the point drawn there. Returns the min and max
  * xyz of each run of `chunk` points of the new sequence.
  *
- * Points in the same cell keep their order. `shuffle` is the block size to
- * shuffle within each run of `chunk` points; 0 leaves the sorted sequence as
- * it is.
+ * Points in the same cell keep their order.
  * @param {Float32Array} positions
  * @param {Uint32Array} order
  * @param {number} chunk
- * @param {number} shuffle
  * @returns {Float32Array}
  */
-export function order_points(positions, order, chunk, shuffle) {
+export function order_points(positions, order, chunk) {
     const val3 = +chunk;
-    const val4 = +shuffle;
     let ptr0, len0, ptr1, len1;
     try {
         ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
@@ -4287,30 +4463,13 @@ export function order_points(positions, order, chunk, shuffle) {
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
         throw e;
     }
-    const ret = wasm.order_points(ptr0, len0, positions, ptr1, len1, order, val3, val4);
+    const ret = wasm.order_points(ptr0, len0, positions, ptr1, len1, order, val3);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v5 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v5;
-}
-
-/**
- * Parse an ASCII PLY: read the header to learn the vertex count + property
- * order, then parse the vertex rows. Falls back to an error string the JS side
- * can catch (and use its own parser) on anything unexpected.
- * @param {Uint8Array | number[]} data
- * @returns {PointCloudResult}
- */
-export function parse_ascii_ply(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_ascii_ply(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return PointCloudResult.__wrap(ret[0]);
+    return v4;
 }
 
 /**
@@ -4398,6 +4557,39 @@ export function parse_colmap_points3d(data) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
+ * Decode one octree node. `head` is the file up to its point data, `body` the
+ * node's bytes, `gps_offset` the plan's (NaN when it has none).
+ *
+ * # Errors
+ * Fails on corrupt data.
+ * @param {Uint8Array | number[]} head
+ * @param {Uint8Array | number[]} body
+ * @param {number} points
+ * @param {number} gps_offset
+ * @returns {LasRangeResult}
+ */
+export function parse_copc_node(head, body, points, gps_offset) {
+    const val3 = +points;
+    const val4 = +gps_offset;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.parse_copc_node(ptr0, len0, ptr1, len1, val3, val4);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LasRangeResult.__wrap(ret[0]);
 }
 
 /**
@@ -4967,6 +5159,8 @@ export function pick_points_screen_space(positions, first_index, mvp, world, pla
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
  * is the caller's `byte`/`unit` decision for XYZRGB (ignored elsewhere).
  * Returns JSON - `{"layout":[..],"color":c,"start":offset,"expected":n}` - or
+ * plus, for a PLY, `"fields"` (the names of the layout's scalar columns) and
+ * `"header"` (its format, version and comments) - or
  * an empty string when the sample is not enough to decide (a header longer
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.
@@ -5475,6 +5669,12 @@ function __wbg_get_imports() {
     };
 }
 
+const CopcSelectionFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_copcselection_free(ptr, 1));
+const CopcTreeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_copctree_free(ptr, 1));
 const E57ImageResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_e57imageresult_free(ptr, 1));

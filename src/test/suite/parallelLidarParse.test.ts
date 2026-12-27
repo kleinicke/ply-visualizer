@@ -20,7 +20,11 @@ import {
   loadScalarFields,
 } from '../../../engine/src/deferredFields';
 import type { SpatialData } from '../../../engine/src/interfaces';
-import { defaultClassColorMode, getPointCloudColorOptions } from '../../../engine/src/colorOptions';
+import {
+  defaultClassColorMode,
+  getPointCloudColorOptions,
+  openingColorMode,
+} from '../../../engine/src/colorOptions';
 import { isClassField } from '../../../engine/src/utils/classColors';
 import { hasIntensityData } from '../../../engine/src/utils/intensity';
 import { getExtraScalarFieldNames } from '../../../engine/src/utils/scalarFields';
@@ -386,6 +390,19 @@ suite('Parallel LAS decode', function () {
       }
     });
 
+    test('a LAZ without colours opens with its classification and in class colours', async () => {
+      const { data } = await open(path.join(path.dirname(fixture), 'classified.laz'));
+      assert.strictEqual(data.hasColors, false);
+      assert.deepStrictEqual(Object.keys(data.scalarFields!), ['intensity', 'classification']);
+      assert.ok(data.deferredScalarFields!.names.includes('gpsTime'));
+      assert.strictEqual(openingColorMode(data), 'scalar:classification:classes');
+      // 0 and 1 both mean "not classified".
+      data.scalarFields!.classification = Uint8Array.from({ length: data.vertexCount }, (_, i) =>
+        i % 2 ? 1 : 0
+      );
+      assert.strictEqual(openingColorMode(data), 'intensity');
+    });
+
     test('only the colour mode asked for last is applied', async () => {
       const { data } = await open(fixture);
       const first = loadForColorMode(data, 'scalar:gpsTime:viridis');
@@ -447,12 +464,12 @@ suite('Parallel LAS decode', function () {
     fs.truncateSync(huge, 2 ** 32);
     const trap = {
       kind: 'text',
-      file: huge,
+      source: await localFile(huge),
       start: 0,
       end: 2 ** 32,
       layout: [0, 1, 2],
       color: 0,
-      rowBytes: 1,
+      rowsHint: 2 ** 32 - 1,
     };
     await assert.rejects(runParseJobs([{ message: trap }]), /decoder stopped|out of memory/);
     fs.rmSync(folder, { recursive: true });

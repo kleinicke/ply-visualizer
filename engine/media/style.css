@@ -921,6 +921,26 @@ button:focus-visible {
   margin-top: 8px;
 }
 
+.loading-button {
+  margin-top: 12px;
+  padding: 4px 14px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.loading-button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.file-item-loading .loading-button {
+  margin: 0 0 0 auto;
+  padding: 1px 8px;
+}
+
 /* Welcome Message */
 .welcome-message {
   position: fixed;
@@ -1411,4 +1431,71 @@ button:focus-visible {
   user-select: none;
   transform: translate(-50%, -100%);
   margin-top: -8px;
+}
+
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Narrow windows (or 200% zoom: a 1280 px window is 640 CSS px wide): the
+   centred welcome card ran under the 300 px panel. Centre it in the space
+   left of the panel, or below the panel when there is no such space. */
+@media (max-width: 980px) {
+  .welcome-message {
+    left: 10px;
+    right: 330px;
+    width: auto;
+    max-width: none;
+    padding: 0;
+    transform: translateY(-50%);
+    max-height: calc(100dvh - 20px);
+    overflow: auto;
+  }
+  .welcome-content {
+    padding: 20px;
+  }
+}
+@media (max-width: 640px) {
+  .welcome-message {
+    top: auto;
+    /* The strip below the card belongs to the legal links (.bottom-right-nav). */
+    --legal-strip: calc(46px + env(safe-area-inset-bottom, 0px));
+    bottom: var(--legal-strip);
+    right: 10px;
+    transform: none;
+    max-height: calc(100dvh - 20px - var(--legal-strip) - min(45vh, 360px));
+  }
+  /* The empty Files tab is only 200 px tall, which leaves the card more room. */
+  body:has(#files-tab.active) .welcome-message {
+    max-height: calc(100dvh - 220px - var(--legal-strip));
+  }
+  .welcome-content {
+    padding: 14px 16px;
+  }
+  .welcome-content h2 {
+    font-size: 18px;
+    margin-bottom: 8px;
+  }
+  .welcome-content p {
+    margin: 0 0 8px;
+  }
+  .welcome-content .highlight {
+    margin-top: 0;
+  }
+  .welcome-content .example-prompt {
+    margin: 0;
+  }
+  .main-ui-panel {
+    max-height: min(45vh, 360px);
+  }
+  .main-ui-panel .tab-content {
+    max-height: calc(min(45vh, 360px) - 48px);
+  }
 }

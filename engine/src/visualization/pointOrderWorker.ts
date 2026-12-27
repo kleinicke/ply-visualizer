@@ -8,7 +8,6 @@ export interface PointOrderRequest {
   /** Filled with the point of the piece drawn at each place of the new sequence. */
   order: Uint32Array;
   chunk: number;
-  shuffle: number;
 }
 
 export interface PointOrderReply {
@@ -34,8 +33,8 @@ workerScope.onmessage = async (
   try {
     await ready;
     const started = performance.now();
-    const { id, positions, order, chunk, shuffle } = message;
-    const boxes = wasm.order_points(positions, order, chunk, shuffle);
+    const { id, positions, order, chunk } = message;
+    const boxes = wasm.order_points(positions, order, chunk);
     const reply: PointOrderReply = {
       id,
       positions,

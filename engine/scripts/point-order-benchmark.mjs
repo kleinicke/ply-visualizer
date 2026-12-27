@@ -7,9 +7,8 @@
  *   npm run bench:point-order -- ../a.ply ../b.laz   # those and your own files
  *   ROUNDS=5 ONLY=scan npm run bench:point-order
  *
- * Modes: `off` (file order), `sorted`, `shuffled` (sorted, then mixed in
- * blocks of 128 points), and `whole` (sorted across the whole cloud instead of
- * 512K points at a time; only to see whether that would be worth its costs).
+ * Modes: `off` (file order), `auto` (what users get: only clouds stored in no
+ * spatial order are sorted) and `always`.
  *
  * Every round opens each file once per mode in a new browser, so no mode
  * inherits another's memory, and every other round runs the modes backwards.
@@ -38,7 +37,7 @@ const PORT = Number(process.env.PORT || 8125);
 const ROUNDS = Math.max(1, Number(process.env.ROUNDS || 3));
 const FRAMES = Number(process.env.FRAMES || 60);
 const POINTS = Number(process.env.POINTS || 8_000_000);
-const MODES = (process.env.MODES || 'off,sorted,shuffled,whole').split(',');
+const MODES = (process.env.MODES || 'off,auto,always').split(',');
 const only = process.env.ONLY || '';
 /** Device pixels per CSS pixel; 2 as on a Mac's own screen. */
 const SCALE = Number(process.env.SCALE || 2);
@@ -80,10 +79,15 @@ function writeCloud(file, count, random) {
   const body = Buffer.allocUnsafe(count * 15);
   let state = 1;
   const noise = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
-  // A step coprime to any count visits every point once, far apart.
-  const step = 1_299_709;
+  const order = Uint32Array.from({ length: count }, (_, index) => index);
+  if (random) {
+    for (let last = count - 1; last > 0; last--) {
+      const other = Math.floor(noise() * (last + 1));
+      [order[last], order[other]] = [order[other], order[last]];
+    }
+  }
   for (let row = 0; row < count; row++) {
-    const index = random ? (row * step) % count : row;
+    const index = order[row];
     const turn = ((index % columns) / columns) * Math.PI * 2;
     const tilt = (Math.floor(index / columns) / (count / columns) - 0.5) * Math.PI * 0.95;
     const direction = [
@@ -110,7 +114,7 @@ function writeCloud(file, count, random) {
 function generated() {
   fs.mkdirSync(fixtureDir, { recursive: true });
   return ['scan', 'random'].map(kind => {
-    const file = path.join(fixtureDir, `${kind}-${POINTS}.ply`);
+    const file = path.join(fixtureDir, `${kind}-order-${POINTS}.ply`);
     if (!fs.existsSync(file)) {
       console.log(`generating ${path.basename(file)}`);
       writeCloud(file, POINTS, kind === 'random');
@@ -279,13 +283,8 @@ async function run(file, mode) {
       }
     });
     await page.addInitScript(watchLoad);
-    await page.goto(`${origin}/?pointOrder=${mode === 'whole' ? 'sorted' : mode}`);
+    await page.goto(`${origin}/?pointOrder=${mode}`);
     await page.waitForFunction(() => window.visualizer?.adaptivePointRenderer.order);
-    if (mode === 'whole') {
-      await page.evaluate(() => {
-        window.visualizer.adaptivePointRenderer.order.piecePoints = Infinity;
-      });
-    }
     const gpu = await page.evaluate(() => {
       const gl = window.visualizer.renderer.getContext();
       const info = gl.getExtension('WEBGL_debug_renderer_info');
@@ -307,7 +306,9 @@ async function run(file, mode) {
             throw new Error('Only clouds of 524,288 points and more are sorted');
           }
           return large.every(
-            position => v.adaptivePointRenderer.order.places(position)?.sorted === position.count
+            position =>
+              v.adaptivePointRenderer.order.leaves(position) ||
+              v.adaptivePointRenderer.order.places(position)?.sorted === position.count
           );
         },
         null,

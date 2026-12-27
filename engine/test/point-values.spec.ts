@@ -269,16 +269,20 @@ test('single classes can be hidden, and then cannot be picked either', async ({ 
   await expect(page.locator('#picked-point')).toContainText('classification: 5');
 });
 
-test('a LAS file whose intensity is 0 everywhere starts in class colours', async ({ page }) => {
+test('a LAS file without colours starts in class colours, or in intensity without classes', async ({
+  page,
+}) => {
   const las = fs.readFileSync(path.join(__dirname, 'fixtures/lidar/attributes.las'));
   // Point format 1 is the file's format 3 without its colours.
   las.writeUInt8(1, 104);
   const start = las.readUInt32LE(96);
   const record = las.readUInt16LE(105);
   const count = Math.floor((las.length - start) / record);
-  for (let i = 0; i < count; i++) {
-    las.writeUInt8(i % 2 ? 2 : 6, start + i * record + 15);
-  }
+  const classify = (even: number, odd: number) => {
+    for (let i = 0; i < count; i++) {
+      las.writeUInt8(i % 2 ? odd : even, start + i * record + 15);
+    }
+  };
   const open = async (bytes: Buffer) => {
     await page.goto('/');
     await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
@@ -292,7 +296,13 @@ test('a LAS file whose intensity is 0 everywhere starts in class colours', async
     });
   };
   las.writeUInt16LE(7, start + 12);
+  classify(2, 2);
   expect(await open(las)).toEqual({ mode: 'intensity', rgb: false });
+  // 0 and 1 both mean "not classified".
+  classify(0, 1);
+  expect(await open(las)).toEqual({ mode: 'intensity', rgb: false });
+  classify(6, 2);
+  expect(await open(las)).toEqual({ mode: 'scalar:classification:classes', rgb: false });
   for (let i = 0; i < count; i++) {
     las.writeUInt16LE(0, start + i * record + 12);
   }
@@ -319,7 +329,7 @@ test('a LAS file that was never coloured does not open black', async ({ page }) 
     // Point format 3 keeps its colours in the last three 16-bit fields.
     las.fill(0, start + i * record + 28, start + i * record + 34);
     las.writeUInt16LE(100 + i, start + i * record + 12);
-    las.writeUInt8(i % 2 ? 2 : 6, start + i * record + 15);
+    las.writeUInt8(2, start + i * record + 15);
   }
   await open();
   await expect(page.locator('#color-0')).toHaveValue('intensity');
@@ -327,7 +337,7 @@ test('a LAS file that was never coloured does not open black', async ({ page }) 
   await expect(page.locator('#color-0')).toHaveValue('original');
 
   for (let i = 0; i < count; i++) {
-    las.writeUInt16LE(0, start + i * record + 12);
+    las.writeUInt8(i % 2 ? 2 : 6, start + i * record + 15);
   }
   await open();
   await expect(page.locator('#color-0')).toHaveValue('scalar:classification:classes');
