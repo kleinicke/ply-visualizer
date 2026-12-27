@@ -940,12 +940,12 @@ far a point's successors are with how far random points are. Real scan orders
 give 0.006 to 0.137, shuffled clouds 0.93 to 1.03, and the limit is 0.6. Sorting
 the whole cloud at once and shuffling within the sorted chunks were no better
 and are gone. The cost is 4 bytes a point in the page for the order. The
-graphics process also kept 118 MB more, which fits ANGLE on Metal replacing a
-buffer that is still drawn from when `bufferSubData` writes to it; the pieces
-now go through a small buffer and `copyBufferSubData`. Whether that removes the
-118 MB has not been measured on a Mac yet. The picture may differ only where two
-points share a depth and a pixel: 2 of 97,000 covered pixels in the 1.2M-point
-test. `?pointOrder=off` and `=always` exist for
+graphics process first kept 118 MB more as well, which fits ANGLE on Metal
+replacing a buffer that is still drawn from when `bufferSubData` writes to it;
+the pieces now go through a small buffer and `copyBufferSubData`. That left 35
+MB on the M1 Pro (437 against 402), with an equal peak. The picture may differ
+only where two points share a depth and a pixel: 2 of 97,000 covered pixels in
+the 1.2M-point test. `?pointOrder=off` and `=always` exist for
 `cd engine && npm run bench:point-order`.
 
 ### LingBot-Map multi-array NPZ prediction import
