@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getRoundPointTexture, ROUND_POINT_THRESHOLD_PIXELS } from './PointCloudRenderer';
 import { CHUNK_POINTS, chunkBoxes, nearestBoxDepth, retainChunkBounds } from './chunkBounds';
 import { computePositionBounds } from './fastBounds';
+import { PointOrder, pointOrderMode } from './pointOrder';
 import { PointSpreadPass } from './pointSpread';
 import {
   armPointRuns,
@@ -58,6 +59,8 @@ const scratchCanvasSize = new THREE.Vector2();
  */
 export class AdaptivePointRenderer {
   private readonly views = new Map<THREE.Points, AdaptivePointView>();
+  /** Sorts large clouds' vertex buffers; null until the first WebGL frame. */
+  order: PointOrder | null = null;
   /** Stands in for dense, zoomed-out square passes; see pointSpread.ts. */
   readonly spread: PointSpreadPass;
   /** Off draws every chunk; used to compare the two in tests and benchmarks. */
@@ -78,7 +81,10 @@ export class AdaptivePointRenderer {
   private pointSizeRange: Float32Array | null = null;
 
   constructor(private readonly host: AdaptivePointRendererHost) {
-    this.spread = new PointSpreadPass(() => host.requestRender());
+    this.spread = new PointSpreadPass(
+      () => host.requestRender(),
+      position => (this.order ? this.order.order(position) : null)
+    );
   }
 
   /** Whether `source` is still a cloud this renderer draws. */
@@ -115,6 +121,8 @@ export class AdaptivePointRenderer {
         chunkBoxes(position, () => this.host.requestRender());
       }
     }
+    this.order ??= new PointOrder(this.host.renderer as THREE.WebGLRenderer, pointOrderMode());
+    this.order.update(sources);
 
     const camera = this.host.camera;
     const perspective = (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
@@ -233,7 +241,8 @@ export class AdaptivePointRenderer {
     ) {
       return true;
     }
-    const boxes = chunkBoxes(position, () => this.host.requestRender());
+    const boxes =
+      this.order?.boxes(position) ?? chunkBoxes(position, () => this.host.requestRender());
     if (!boxes) {
       return true;
     }
@@ -294,7 +303,7 @@ export class AdaptivePointRenderer {
     // The range three is about to draw (WebGLRenderer.renderBufferDirect).
     const start = Math.max(geometry.drawRange.start, 0);
     const end = Math.min(geometry.drawRange.start + geometry.drawRange.count, position.count);
-    const boxes = end > start ? chunkBoxes(position) : null;
+    const boxes = end > start ? (this.order?.boxes(position) ?? chunkBoxes(position)) : null;
     if (!boxes) {
       return;
     }
@@ -442,6 +451,7 @@ export class AdaptivePointRenderer {
 
   dispose(): void {
     this.removeAllViews();
+    this.order?.dispose();
     this.spread.dispose();
   }
 

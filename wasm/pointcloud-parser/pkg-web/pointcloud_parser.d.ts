@@ -1134,6 +1134,17 @@ export function off_stream(head: Uint8Array | number[], total_len: number): OffS
 export function off_text_plan(head: Uint8Array | number[]): number;
 
 /**
+ * Reorder `positions` (xyz triples) in place and write to `order`, for each
+ * place in the new sequence, the point drawn there. Returns the min and max
+ * xyz of each run of `chunk` points of the new sequence.
+ *
+ * Points in the same cell keep their order. `shuffle` is the block size to
+ * shuffle within each run of `chunk` points; 0 leaves the sorted sequence as
+ * it is.
+ */
+export function order_points(positions: Float32Array, order: Uint32Array, chunk: number, shuffle: number): Float32Array;
+
+/**
  * Parse an ASCII PLY: read the header to learn the vertex count + property
  * order, then parse the vertex rows. Falls back to an error string the JS side
  * can catch (and use its own parser) on anything unexpected.
@@ -1699,6 +1710,7 @@ export interface InitOutput {
     readonly offpart_take_triangle_colors: (a: number) => [number, number];
     readonly offstream_finish: (a: number) => [number, number, number];
     readonly offstream_push: (a: number, b: number, c: number) => [number, number];
+    readonly order_points: (a: number, b: number, c: any, d: number, e: number, f: any, g: number, h: number) => [number, number, number, number];
     readonly parse_ascii_ply: (a: number, b: number) => [number, number, number];
     readonly parse_at: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];

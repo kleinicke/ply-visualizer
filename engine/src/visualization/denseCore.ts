@@ -38,17 +38,21 @@ interface Entry {
   onReady?: () => void;
 }
 
-const entries = new WeakMap<THREE.BufferAttribute, Entry>();
+/** By attribute, or by the GPU's point order where it has its own. */
+const entries = new WeakMap<object, Entry>();
 
 /**
  * The dense core of a position attribute, or null while it is being worked
  * out (in short timer slices) and when the cloud has none. `onReady` is told
  * once when a core becomes available. Tied to the attribute's version, so an
- * in-place edit starts again.
+ * in-place edit starts again. `order` is the point at each place of the GPU's
+ * buffers when that is not the array's order (pointOrder.ts); the stray
+ * points are then listed by place.
  */
 export function denseCore(
   attribute: THREE.BufferAttribute,
-  onReady?: () => void
+  onReady?: () => void,
+  order: Uint32Array | null = null
 ): DenseCore | null {
   if (
     !(attribute.array instanceof Float32Array) ||
@@ -58,7 +62,8 @@ export function denseCore(
   ) {
     return null;
   }
-  let entry = entries.get(attribute);
+  const key = order ?? attribute;
+  let entry = entries.get(key);
   if (!entry || entry.version !== attribute.version) {
     entry = {
       version: attribute.version,
@@ -71,25 +76,29 @@ export function denseCore(
       done: false,
     };
     entry.done = entry.box === null;
-    entries.set(attribute, entry);
+    entries.set(key, entry);
   }
   if (onReady) {
     entry.onReady = onReady;
   }
   if (!entry.done) {
-    schedule(attribute, entry);
+    schedule(attribute, entry, order);
   }
   return entry.core;
 }
 
-function schedule(attribute: THREE.BufferAttribute, entry: Entry): void {
+function schedule(attribute: THREE.BufferAttribute, entry: Entry, order: Uint32Array | null): void {
   if (entry.scheduled) {
     return;
   }
   entry.scheduled = true;
   setTimeout(() => {
     entry.scheduled = false;
-    if (entries.get(attribute) !== entry || entry.version !== attribute.version || !entry.box) {
+    if (
+      entries.get(order ?? attribute) !== entry ||
+      entry.version !== attribute.version ||
+      !entry.box
+    ) {
       return;
     }
     const positions = attribute.array as Float32Array;
@@ -98,7 +107,7 @@ function schedule(attribute: THREE.BufferAttribute, entry: Entry): void {
     const deadline = performance.now() + SLICE_MS;
     do {
       const end = Math.min(count, entry.next + BATCH_POINTS);
-      classify(positions, entry, end);
+      classify(positions, entry, end, order);
       if (entry.found > limit) {
         entry.done = true;
         entry.list = new Uint32Array(0);
@@ -106,7 +115,7 @@ function schedule(attribute: THREE.BufferAttribute, entry: Entry): void {
       }
     } while (entry.next < count && performance.now() < deadline);
     if (entry.next < count) {
-      schedule(attribute, entry);
+      schedule(attribute, entry, order);
       return;
     }
     entry.done = true;
@@ -119,7 +128,12 @@ function schedule(attribute: THREE.BufferAttribute, entry: Entry): void {
   }, 0);
 }
 
-function classify(positions: Float32Array, entry: Entry, end: number): void {
+function classify(
+  positions: Float32Array,
+  entry: Entry,
+  end: number,
+  order: Uint32Array | null
+): void {
   const { min, max } = entry.box!;
   const minX = min.x;
   const minY = min.y;
@@ -129,9 +143,10 @@ function classify(positions: Float32Array, entry: Entry, end: number): void {
   const maxZ = max.z;
   let { list, found } = entry;
   for (let index = entry.next; index < end; index++) {
-    const x = positions[index * 3];
-    const y = positions[index * 3 + 1];
-    const z = positions[index * 3 + 2];
+    const at = (order ? order[index] : index) * 3;
+    const x = positions[at];
+    const y = positions[at + 1];
+    const z = positions[at + 2];
     // Written so that a NaN coordinate counts as outside.
     if (!(x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ)) {
       if (found === list.length) {

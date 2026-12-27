@@ -40,6 +40,7 @@ mod obj;
 mod pick;
 mod ply;
 mod ply_export;
+mod point_order;
 mod registration;
 mod row_ranges;
 mod selection;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { rememberPointBuffer } from './pointOrder';
 
 /**
  * Uploads a depth image's positions to the GPU while the image is still being
@@ -184,6 +185,7 @@ export class PositionPreupload implements PositionBandSink {
     // The stand-in array was never written; the attribute now describes the
     // array its buffer was filled from. Same length, so three.js keeps it.
     upload.attribute.array = positions;
+    rememberPointBuffer(upload.attribute, upload.buffer);
     // Let the stand-in go without deleting the buffer the cloud now uses.
     upload.geometry.deleteAttribute('position');
     upload.geometry.dispose();
