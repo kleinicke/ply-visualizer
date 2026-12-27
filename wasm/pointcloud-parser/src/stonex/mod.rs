@@ -114,6 +114,128 @@ impl StonexScanPoints {
     pub fn take_points_per_column(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.points_per_column)
     }
+    /// `[minX, minY, minZ, maxX, maxY, maxZ, cx, cy, cz, radius]` of the
+    /// positions, bit-identical to the viewer's `positionBounds`, or empty when
+    /// that cannot be promised (no points, or a NaN coordinate). Read it before
+    /// `take_positions`. Computed here, on the decoding thread, so the geometry
+    /// builder skips two passes over every scan on the page's main thread.
+    pub fn bounds(&self) -> Vec<f64> {
+        position_bounds(&self.positions).map_or_else(Vec::new, |b| b.to_vec())
+    }
+}
+
+/// `Math.min`: NaN wins, and -0 is below +0.
+fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b {
+        a
+    } else if b < a {
+        b
+    } else if a.is_sign_negative() {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.max`: NaN wins, and +0 is above -0.
+fn js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a > b {
+        a
+    } else if b > a {
+        b
+    } else if a.is_sign_positive() {
+        a
+    } else {
+        b
+    }
+}
+
+/// The engine's `positionBounds` (`visualization/positionBounds.ts`), with the
+/// same operations in the same order: a `Math.min`/`Math.max` box from an
+/// empty one, centre `(min + max) * 0.5`, then the largest squared distance
+/// `centre - point` summed x, y, z. Without fused multiply-adds each step
+/// rounds exactly as in JavaScript, so the result is bit-identical. `None` for
+/// no points or any NaN coordinate, which the caller leaves to the JS pass.
+fn position_bounds(positions: &[f32]) -> Option<[f64; 10]> {
+    let count = positions.len() / 3;
+    if count == 0 || positions.iter().any(|value| value.is_nan()) {
+        return None;
+    }
+    let points = || positions.chunks_exact(3);
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for point in points() {
+        for axis in 0..3 {
+            let value = f64::from(point[axis]);
+            min[axis] = js_min(min[axis], value);
+            max[axis] = js_max(max[axis], value);
+        }
+    }
+    let empty = (0..3).any(|axis| max[axis] < min[axis]);
+    let centre: [f64; 3] = std::array::from_fn(|axis| {
+        if empty {
+            0.0
+        } else {
+            (min[axis] + max[axis]) * 0.5
+        }
+    });
+    let mut max_radius_sq = 0.0f64;
+    for point in points() {
+        let dx = centre[0] - f64::from(point[0]);
+        let dy = centre[1] - f64::from(point[1]);
+        let dz = centre[2] - f64::from(point[2]);
+        max_radius_sq = js_max(max_radius_sq, dx * dx + dy * dy + dz * dz);
+    }
+    Some([
+        min[0],
+        min[1],
+        min[2],
+        max[0],
+        max[1],
+        max[2],
+        centre[0],
+        centre[1],
+        centre[2],
+        max_radius_sq.sqrt(),
+    ])
+}
+
+#[cfg(test)]
+mod position_bounds_tests {
+    use super::position_bounds;
+
+    #[test]
+    fn matches_the_box_centre_and_radius() {
+        let bounds = position_bounds(&[1.0, -2.0, 0.5, -3.0, 4.0, 2.5]).unwrap();
+        assert_eq!(
+            &bounds[..9],
+            &[-3.0, -2.0, 0.5, 1.0, 4.0, 2.5, -1.0, 1.0, 1.5]
+        );
+        assert_eq!(bounds[9].to_bits(), 14.0f64.sqrt().to_bits());
+    }
+
+    #[test]
+    fn keeps_negative_zero_as_the_minimum() {
+        let bounds = position_bounds(&[0.0, 0.0, 0.0, -0.0, -0.0, -0.0]).unwrap();
+        let bits = |values: &[f64]| {
+            values
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&bounds[..3]), vec![(-0.0f64).to_bits(); 3]);
+        assert_eq!(bits(&bounds[3..6]), vec![0.0f64.to_bits(); 3]);
+    }
+
+    #[test]
+    fn leaves_empty_and_nan_input_to_the_caller() {
+        assert!(position_bounds(&[]).is_none());
+        assert!(position_bounds(&[0.0, f32::NAN, 1.0]).is_none());
+    }
 }
 
 /// Decodes one X3R record's points.

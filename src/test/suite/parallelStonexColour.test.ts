@@ -72,6 +72,38 @@ suite('Parallel Stonex colouring', () => {
     assert.deepStrictEqual(colourState(pooled), colourState(single));
   });
 
+  test('colours large scans in column pieces exactly as one session does', async function () {
+    this.timeout(300_000);
+    for (const name of ['OHP_FRONT.x3a', 'Abschnitt_A.x3a']) {
+      const file = path.resolve(__dirname, '../../../../testfiles/lidar', name);
+      if (!fs.existsSync(file)) {
+        continue;
+      }
+      const bytes = new Uint8Array(fs.readFileSync(file));
+      let jobCount = 0;
+      let pieces = 0;
+      // Six threads: each 14M-point OHP_FRONT scan becomes two pieces, while
+      // Abschnitt_A (3.6M points, one group) is too small to break up.
+      const split = Object.assign(
+        async (jobs: Parameters<typeof colourStonexScansInParallel>[0]) => {
+          jobCount = jobs.length;
+          pieces = jobs.filter(job => job.previewUsedOnly).length;
+          return colourStonexScansInParallel(jobs);
+        },
+        { parallelism: () => 6 }
+      );
+      const parallel = await new StonexX3aParser(stonexCameraProjector, split).parseAll(
+        bytes,
+        name
+      );
+      const single = await new StonexX3aParser(stonexCameraProjector).parseAll(bytes, name);
+      if (name === 'OHP_FRONT.x3a') {
+        assert.deepStrictEqual({ jobCount, pieces }, { jobCount: 6, pieces: 6 });
+      }
+      assert.deepStrictEqual(colourState(parallel), colourState(single), name);
+    }
+  });
+
   test('colours from every station on the decoder pool exactly as in-process', async function () {
     if (!fs.existsSync(ARCHIVE)) {
       this.skip();

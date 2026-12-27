@@ -153,6 +153,8 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
                 HeaderState::NeedMore | HeaderState::Reject => None,
             }
         }
+        // Delimited rows go to the whole-file parser, which converts them.
+        "pts" | "xyz" | "xyzn" | "xyzrgb" if super::delimited_separator(head).is_some() => None,
         "pts" => pts_layout(head).map(|layout| (layout, ColorMode::Byte, 0, 0)),
         "xyz" | "xyzn" | "xyzrgb" => xyz_layout(format, head).map(|layout| {
             // Only XYZRGB takes the caller's decision; the streaming parser

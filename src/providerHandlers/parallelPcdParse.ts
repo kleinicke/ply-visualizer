@@ -85,9 +85,21 @@ export async function parallelParsePcd(
   )!;
   const vertexCount = positions.length / 3;
   const first = parts[0];
-  const indexParts = parts.map(part => part.sourcePointIndices ?? new Uint32Array(0));
   // As parse_pcd: when every row was kept, say so instead of a map.
   const identity = vertexCount === rows;
+  // A range that kept every row says so instead of listing them.
+  const indexParts = identity
+    ? []
+    : parts.map(
+        (part, index) =>
+          part.sourcePointIndices ??
+          (part.sourceRowsIdentity
+            ? Uint32Array.from(
+                { length: part.vertexCount },
+                (_, k) => jobs[index].message.firstRow + k
+              )
+            : new Uint32Array(0))
+      );
   const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
   for (const part of parts) {
     if (part.vertexCount === 0) {

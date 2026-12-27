@@ -19,6 +19,7 @@ import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
   decodeMesh,
   type DecodedMesh,
+  type GltfMesh,
   type MeshKind,
   type ObjMesh,
   type OffMesh,
@@ -127,6 +128,8 @@ interface PointcloudWasm {
   /** See `parsePcdBinaryInChunks`. */
   pcd_binary_plan?(head: Uint8Array): string;
   parse_pcd_binary_range?(head: Uint8Array, body: Uint8Array, firstRow: number): RawResult;
+  /** See `parsePcdAsciiInParallel`. */
+  pcd_ascii_plan?(head: Uint8Array): string;
   /** See `parseRowsInChunks`. */
   plan_rows?(head: Uint8Array, format: string, colorMode: string): string;
   row_stream?(layout: Uint8Array, color: number, rowsHint: number): RawRowStream;
@@ -139,7 +142,11 @@ interface PointcloudWasm {
   parse_stl(data: Uint8Array): RawMeshResult;
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
+  parse_gltf(data: Uint8Array): RawMeshResult;
   npy_inspect(data: Uint8Array): string;
+  parse_colmap_cameras?(data: Uint8Array): string;
+  parse_colmap_images?(data: Uint8Array): string;
+  parse_colmap_points3d?(data: Uint8Array): RawResult;
   npy_read(data: Uint8Array, name: string): RawNpyResult;
   npy_layout?(header: Uint8Array, totalLength: number): string;
   npy_convert?(descr: string, body: Uint8Array): Float32Array;
@@ -226,13 +233,16 @@ export function detectXyzColorMode(data: Uint8Array, variant: string): string {
     if (!t || t.startsWith('#')) {
       continue;
     }
-    const toks = t.split(/\s+/);
+    // Comma- and semicolon-separated rows are read too; with `;` the comma is
+    // the decimal mark.
+    const semicolons = t.includes(';');
+    const toks = t.split(semicolons ? /[\s;]+/ : /[\s,]+/);
     if (toks.length < 6) {
       continue;
     }
     for (let i = 3; i < toks.length; i++) {
       const tok = toks[i];
-      if (tok.includes('.') || tok.includes('e') || tok.includes('E')) {
+      if (/[.eE]/.test(tok) || (semicolons && tok.includes(','))) {
         return 'unit';
       }
     }
@@ -292,6 +302,30 @@ let parallelPcdParser: ParallelPcdParser | null = null;
 /** Let the page decode large binary PCDs on workers (`textRangePool.ts`). */
 export function setParallelPcdParser(parser: ParallelPcdParser | null): void {
   parallelPcdParser = parser;
+}
+
+/** The layout `pcd_ascii_plan` reports for a `DATA ascii` PCD. */
+export interface PcdAsciiPlan {
+  dataStart: number;
+  /** Declared rows; 0 for no limit. */
+  rows: number;
+}
+
+/**
+ * Decodes a `DATA ascii` PCD's lines in slices elsewhere; parts in file
+ * order, each with the rows it counted and source rows from its own first
+ * row, or null.
+ */
+export type ParallelPcdAsciiParser = (
+  data: Uint8Array,
+  plan: PcdAsciiPlan
+) => Promise<WasmPointCloudResult[] | null>;
+
+let parallelPcdAsciiParser: ParallelPcdAsciiParser | null = null;
+
+/** Let the page decode large ASCII PCDs on workers (`textRangePool.ts`). */
+export function setParallelPcdAsciiParser(parser: ParallelPcdAsciiParser | null): void {
+  parallelPcdAsciiParser = parser;
 }
 
 /** Column code `plan_rows` uses for a column nothing reads. */
@@ -558,6 +592,42 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
     parseRowsInChunks(wasm, data, 'pts', '') ??
     marshalWasmPointCloud(wasm.parse_pts(data))
   );
+}
+
+/**
+ * COLMAP model files, text or binary (detected from content). Cameras and
+ * images come back as the crate's JSON; points as packed buffers with the
+ * reprojection error in `scalarFields.reprojection_error`.
+ */
+export async function parseColmapFileWasm(
+  kind: 'cameras' | 'images',
+  data: Uint8Array
+): Promise<string>;
+export async function parseColmapFileWasm(
+  kind: 'points3D',
+  data: Uint8Array
+): Promise<WasmPointCloudResult>;
+export async function parseColmapFileWasm(
+  kind: 'cameras' | 'images' | 'points3D',
+  data: Uint8Array
+): Promise<string | WasmPointCloudResult> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.parse_colmap_cameras || !wasm.parse_colmap_images || !wasm.parse_colmap_points3d) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  try {
+    switch (kind) {
+      case 'cameras':
+        return wasm.parse_colmap_cameras(data);
+      case 'images':
+        return wasm.parse_colmap_images(data);
+      default:
+        return marshalWasmPointCloud(wasm.parse_colmap_points3d(data));
+    }
+  } catch (error) {
+    // The crate rejects with a bare string; callers show `error.message`.
+    throw error instanceof Error ? error : new Error(String(error));
+  }
 }
 
 /** A PLY as the viewer consumes it: typed arrays plus the header's own facts. */
@@ -1363,6 +1433,7 @@ export async function parsePcdWasm(
     throw new Error('point-cloud wasm unavailable');
   }
   const result =
+    (await parsePcdAsciiInParallel(wasm, data)) ??
     (await parsePcdBinaryInParallel(wasm, data)) ??
     parsePcdBinaryInChunks(wasm, data) ??
     marshalWasmPointCloud(wasm.parse_pcd(data));
@@ -1385,6 +1456,45 @@ function pcdBinaryRows(
   // Whole records actually present, as `parse_pcd` clamps them.
   const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
   return rows > 0 ? { plan, rows } : null;
+}
+
+/**
+ * A large `DATA ascii` PCD decoded in line slices on the page's workers
+ * (`setParallelPcdAsciiParser`), each through `parse_pcd_ascii_range` - the
+ * rows `parse_pcd` reads, through the same row code - and joined as the binary
+ * ranges are. A file with rows past its declared POINTS, which `parse_pcd`
+ * drops, is left to `parse_pcd`.
+ */
+async function parsePcdAsciiInParallel(
+  wasm: PointcloudWasm,
+  data: Uint8Array
+): Promise<WasmPointCloudResult | null> {
+  const json =
+    parallelPcdAsciiParser && wasm.pcd_ascii_plan?.(data.subarray(0, Math.min(data.length, 65536)));
+  if (!json) {
+    return null;
+  }
+  const plan = JSON.parse(json) as PcdAsciiPlan;
+  const parts = await parallelPcdAsciiParser!(data, plan);
+  if (!parts) {
+    return null;
+  }
+  let rows = 0;
+  const ranges = parts.map(part => {
+    const count = part.sourcePointCount ?? 0;
+    // Each slice counted its source rows from its own first row.
+    if (rows > 0 && part.sourcePointIndices) {
+      for (let i = 0; i < part.sourcePointIndices.length; i++) {
+        part.sourcePointIndices[i] += rows;
+      }
+    }
+    rows += count;
+    return { part, count };
+  });
+  if (plan.rows > 0 && rows > plan.rows) {
+    return null;
+  }
+  return assemblePcdParts(ranges, rows);
 }
 
 /**
@@ -1455,6 +1565,8 @@ function assemblePcdParts(
 ): WasmPointCloudResult {
   let out: WasmPointCloudResult | null = null;
   let kept = 0;
+  // Source rows before the current part.
+  let row = 0;
   // Allocated only once a row is dropped; until then the map is the identity.
   let indices: Uint32Array | null = null;
   const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
@@ -1492,7 +1604,14 @@ function assemblePcdParts(
       }
     }
     if (indices) {
-      indices.set(part.sourcePointIndices ?? new Uint32Array(0), kept);
+      if (part.sourcePointIndices) {
+        indices.set(part.sourcePointIndices, kept);
+      } else if (part.sourceRowsIdentity) {
+        // A range that kept every row says so instead of listing them.
+        for (let i = 0; i < n; i++) {
+          indices[kept + i] = row + i;
+        }
+      }
     }
     if (n > 0) {
       for (let axis = 0; axis < 3; axis++) {
@@ -1501,6 +1620,7 @@ function assemblePcdParts(
       }
     }
     kept += n;
+    row += count;
   }
   const result = out!;
   const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>
@@ -1713,7 +1833,7 @@ export async function parseTextTableWasm(
  * can import without this loader; a page that registered a worker through
  * `setMeshDecoder` decodes there and keeps its own wasm memory small.
  */
-export type { ObjMesh, OffMesh, StlMesh, WasmMesh } from './meshDecode';
+export type { GltfMesh, ObjMesh, OffMesh, StlMesh, WasmMesh } from './meshDecode';
 
 /** Decodes a mesh off the calling thread, or resolves null to decode here. */
 export type MeshDecoder = <K extends MeshKind>(
@@ -1755,6 +1875,11 @@ export function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
 
 export function parseOffWasm(data: Uint8Array): Promise<OffMesh> {
   return decodeMeshHere('off', data);
+}
+
+/** A glTF or GLB flattened into one mesh; throws when none of it is reachable. */
+export function parseGltfWasm(data: Uint8Array): Promise<GltfMesh> {
+  return decodeMeshHere('gltf', data);
 }
 
 /** Throws when a face, line or point refers to a vertex that does not exist. */

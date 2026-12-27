@@ -1,3 +1,4 @@
+import './utils/absoluteDecoderUrls';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
@@ -207,16 +208,21 @@ import {
   parseXyzWasm,
   readNpyWasm,
   setMeshDecoder,
+  setParallelPcdAsciiParser,
   setParallelPcdParser,
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
+import { setStonexWorkers } from './formats/builtinFormats';
 import {
+  colourStonexScansOnWorkers,
+  decodeStonexScansOnWorkers,
   decodeE57OnWorkers,
   decodeLasOnWorkers,
   decodeLidarOnWorkers,
   decodeMeshOnWorker,
   decodeNrrdOnWorker,
+  parsePcdAsciiSlices,
   parsePcdRanges,
   parseRowSlices,
 } from './parsers/textRangePool';
@@ -234,9 +240,14 @@ import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jet
 // rows on workers; the extension host splits its own.
 setParallelRowParser(parseRowSlices);
 setParallelPcdParser(parsePcdRanges);
+setParallelPcdAsciiParser(parsePcdAsciiSlices);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
 setVolumeDecoder(decodeNrrdOnWorker);
+setStonexWorkers({
+  colourScans: colourStonexScansOnWorkers,
+  decodeScans: decodeStonexScansOnWorkers,
+});
 
 // Hosts that decode in the page start the decoder's download and compile now
 // rather than after the file has been read: JetBrains and VS Code for the Web
@@ -3982,7 +3993,7 @@ export class PointCloudVisualizer {
       return;
     }
 
-    const model = parseColmapModel(collected.model);
+    const model = await parseColmapModel(collected.model);
     const cloud = buildSparseCloud(model, colmapReconstructionName(files));
     if (!cloud) {
       this.showError(
@@ -3992,7 +4003,8 @@ export class PointCloudVisualizer {
       );
       return;
     }
-    cloud.metadata = { ...cloud.metadata, colmapModel: model };
+    // The points now live in the cloud's own buffers; the model keeps poses.
+    cloud.metadata = { ...cloud.metadata, colmapModel: { ...model, points: null } };
     // Read back by loadWithPerf's summary, so the PERF line for the
     // reconstruction reports the cloud it actually built.
     message.vertexCount = cloud.vertexCount;
@@ -4592,6 +4604,8 @@ export class PointCloudVisualizer {
   parsePcdWasm,
   parsePcdRanges,
   usePcd: setParallelPcdParser,
+  usePcdAscii: setParallelPcdAsciiParser,
+  parsePcdAsciiSlices,
   parseStlWasm,
   parseObjWasm,
   parseOffWasm,

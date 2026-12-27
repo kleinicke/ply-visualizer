@@ -1,10 +1,10 @@
 /**
- * Mesh decoding through the point-cloud crate: STL, OFF and OBJ into packed
+ * Mesh decoding through the point-cloud crate: STL, OFF, OBJ and glTF into packed
  * buffers. No loader and no DOM, so the page (`pointcloudWasm.ts`) and its
  * workers (`textRangeWorker.ts`) decode with the same code.
  */
 
-/** `MeshResult` - STL and OFF. */
+/** `MeshResult` - STL, OFF and glTF. */
 export interface RawMeshResult {
   vertex_count: number;
   triangle_count: number;
@@ -82,6 +82,22 @@ export interface OffMesh extends WasmMesh {
 }
 
 /**
+ * A glTF or GLB flattened into one mesh: the default scene's node transforms
+ * applied, strips and fans triangulated, `COLOR_0` converted to sRGB bytes.
+ * Point and line primitives contribute vertices without triangles. See
+ * `wasm/pointcloud-parser/src/gltf.rs`.
+ */
+export interface GltfMesh extends WasmMesh {
+  format: 'gltf' | 'glb';
+  /** Asset generator, version and copyright. */
+  comments: string[];
+  meshCount: number;
+  materialCount: number;
+  /** Geometry this path cannot reach: external buffers, compressed primitives. */
+  skipped: string[];
+}
+
+/**
  * An OBJ as packed buffers. Polygons are fan-triangulated into
  * `indicesArray`; `faceSizes` (null when every polygon is a triangle) and
  * `faceMaterials` keep the polygon structure that material groups need.
@@ -116,17 +132,33 @@ export interface MeshWasm {
   parse_stl(data: Uint8Array): RawMeshResult;
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
+  parse_gltf(data: Uint8Array): RawMeshResult;
 }
 
-export type MeshKind = 'stl' | 'off' | 'obj';
+export type MeshKind = 'stl' | 'off' | 'obj' | 'gltf';
 export type DecodedMesh<K extends MeshKind> = K extends 'stl'
   ? StlMesh
   : K extends 'off'
     ? OffMesh
-    : ObjMesh;
+    : K extends 'gltf'
+      ? GltfMesh
+      : ObjMesh;
 
 /** Decode on the calling thread. Throws with the format's own message on a malformed file. */
 export function decodeMesh<K extends MeshKind>(
+  wasm: MeshWasm,
+  kind: K,
+  data: Uint8Array
+): DecodedMesh<K> {
+  try {
+    return decodeMeshUnwrapped(wasm, kind, data);
+  } catch (error) {
+    // The crate rejects with a bare string; callers read `error.message`.
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+function decodeMeshUnwrapped<K extends MeshKind>(
   wasm: MeshWasm,
   kind: K,
   data: Uint8Array
@@ -135,8 +167,22 @@ export function decodeMesh<K extends MeshKind>(
     return objMesh(wasm.parse_obj(data)) as DecodedMesh<K>;
   }
   const { metadata, ...mesh } = marshalMesh(
-    kind === 'stl' ? wasm.parse_stl(data) : wasm.parse_off(data)
+    kind === 'stl'
+      ? wasm.parse_stl(data)
+      : kind === 'gltf'
+        ? wasm.parse_gltf(data)
+        : wasm.parse_off(data)
   );
+  if (kind === 'gltf') {
+    return {
+      ...mesh,
+      format: metadata.format as GltfMesh['format'],
+      comments: (metadata.comments as string[]) ?? [],
+      meshCount: Number(metadata.meshCount) || 0,
+      materialCount: Number(metadata.materialCount) || 0,
+      skipped: (metadata.skipped as string[]) ?? [],
+    } as DecodedMesh<K>;
+  }
   if (kind === 'stl') {
     return {
       ...mesh,

@@ -10,6 +10,15 @@ import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDec
 import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
+import {
+  runStonexColourScanJob,
+  runStonexDecodeScanJob,
+  type StonexColourScanJob,
+  type StonexColourScanResult,
+  type StonexDecodeScanJob,
+  type StonexDecodeScanResult,
+  type StonexWasm,
+} from './stonexWasm';
 
 export interface TextRangeInit {
   type: 'initialize';
@@ -25,13 +34,19 @@ export interface TextRangeRequest {
   rowsHint: number;
 }
 
-/** Rows `[firstRow, ...)` of a `DATA binary` PCD, as `parse_pcd_binary_range` reads them. */
+/**
+ * Rows `[firstRow, ...)` of a `DATA binary` PCD, as `parse_pcd_binary_range`
+ * reads them; or, with `ascii`, whole lines of a `DATA ascii` PCD as
+ * `parse_pcd_ascii_range` reads them (source rows counted from the slice's
+ * first row, and `firstRow` unused).
+ */
 export interface PcdRangeRequest {
   type: 'pcdRange';
   id: number;
   head: Uint8Array;
   bytes: Uint8Array;
   firstRow: number;
+  ascii?: boolean;
 }
 
 /** One PCD range, marshalled as `marshalWasmPointCloud` does. */
@@ -109,9 +124,14 @@ export interface E57PlanRequest {
   type: 'e57Plan';
   id: number;
   bytes: Uint8Array;
+  /** Workers to plan for: a scan larger than its share is split into parts. */
+  workers: number;
 }
 
-/** One E57 scan: the first page, the XML region to the end, and the scan's section. */
+/**
+ * One E57 scan, or one part of it: the first page, the XML region to the
+ * end, and the scan's section (or the part's pages).
+ */
 export interface E57ScanRequest {
   type: 'e57Scan';
   id: number;
@@ -130,7 +150,23 @@ export interface NrrdRequest {
   detached: Uint8Array;
 }
 
+/** One X3A record to decode (textRangePool.ts `decodeStonexScansOnWorkers`). */
+export interface StonexDecodeRequest {
+  type: 'stonexDecode';
+  id: number;
+  job: StonexDecodeScanJob;
+}
+
+/** A group of X3A scans to colour from their frames (`colourStonexScansOnWorkers`). */
+export interface StonexColourRequest {
+  type: 'stonexColour';
+  id: number;
+  job: StonexColourScanJob;
+}
+
 export type PoolRequest =
+  | StonexDecodeRequest
+  | StonexColourRequest
   | NrrdRequest
   | E57PlanRequest
   | E57ScanRequest
@@ -158,6 +194,8 @@ export interface TextRangeReply {
   images?: E57EmbeddedImage[];
   e57?: { scan: SpatialData | null; errors: string[] };
   volume?: WasmNrrdVolume;
+  stonexDecoded?: StonexDecodeScanResult;
+  stonexColoured?: StonexColourScanResult;
 }
 
 const workerScope: any = self;
@@ -167,7 +205,9 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 let ready: Promise<unknown> | null = null;
 
 function parsePcdRange(message: PcdRangeRequest): void {
-  const r = wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+  const r = message.ascii
+    ? wasm.parse_pcd_ascii_range(message.head, message.bytes)
+    : wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
   let part: PcdRangePart;
   try {
     const sourceIndices = r.take_source_indices();
@@ -206,7 +246,7 @@ function parsePcdRange(message: PcdRangeRequest): void {
 }
 
 function e57Plan(message: E57PlanRequest): void {
-  const plan = wasm.e57_scan_plan(message.bytes);
+  const plan = wasm.e57_scan_plan(message.bytes, message.workers);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: E57EmbeddedImage[] = [];
   if (parsed.imageCount > 0) {
@@ -321,6 +361,27 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       workerScope.postMessage({ id: message.id, ok: true, volume } satisfies TextRangeReply, [
         volume.samples.buffer,
       ]);
+      return;
+    }
+    if (message.type === 'stonexDecode') {
+      const decoded = runStonexDecodeScanJob(wasm as unknown as StonexWasm, message.job);
+      workerScope.postMessage(
+        { id: message.id, ok: true, stonexDecoded: decoded } satisfies TextRangeReply,
+        [decoded.positions, decoded.intensity, decoded.azimuths, decoded.counts].map(
+          array => array.buffer
+        )
+      );
+      return;
+    }
+    if (message.type === 'stonexColour') {
+      const coloured = runStonexColourScanJob(wasm as unknown as StonexWasm, message.job);
+      workerScope.postMessage(
+        { id: message.id, ok: true, stonexColoured: coloured } satisfies TextRangeReply,
+        [
+          ...coloured.scans.flatMap(scan => [scan.colours.buffer, scan.frameIndices.buffer]),
+          ...coloured.previews.map(preview => preview.rgba.buffer),
+        ]
+      );
       return;
     }
     if (message.type === 'e57Plan') {

@@ -13,6 +13,9 @@ import type {
 import type { StonexColourJob, StonexDecodeJob, StonexStationColourJob } from './parseWorker';
 import { defaultParallelism, runParseJob, runParseJobs } from './parsePool';
 
+const isShared = (array: ArrayBufferView) =>
+  typeof SharedArrayBuffer !== 'undefined' && array.buffer instanceof SharedArrayBuffer;
+
 /**
  * Colours an X3A archive's independent scan groups on the decoder pool.
  *
@@ -26,33 +29,34 @@ import { defaultParallelism, runParseJob, runParseJobs } from './parsePool';
  *
  * Returns null when the pool cannot help; the parser then colours in-process.
  */
-export const colourStonexScansInParallel: StonexColourScans = async (
-  jobs: StonexColourScanJob[]
-): Promise<StonexColourScanResult[] | null> => {
-  if (jobs.length < 2 || defaultParallelism() < 2) {
-    return null;
-  }
-  return runParseJobs<StonexColourScanResult>(
-    jobs.map(job => {
-      const message: StonexColourJob = { kind: 'stonexColour', ...job };
-      return {
-        message,
-        transfer: [
-          // A gathered copy moves; an archive in shared memory is gathered there.
-          ...(job.pixels instanceof Uint8Array ? [job.pixels.buffer] : []),
-          ...job.scans.flatMap(scan => [
-            scan.positions.buffer,
-            scan.azimuths.buffer,
-            scan.counts.buffer,
-            scan.activeFrames.buffer,
-          ]),
-          // Shared memory is shared, not transferred (and cannot be listed).
-        ].filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer),
-      };
-    }),
-    defaultParallelism()
-  );
-};
+export const colourStonexScansInParallel: StonexColourScans = Object.assign(
+  async (jobs: StonexColourScanJob[]): Promise<StonexColourScanResult[] | null> => {
+    if (jobs.length < 2 || defaultParallelism() < 2) {
+      return null;
+    }
+    return runParseJobs<StonexColourScanResult>(
+      jobs.map(job => {
+        const message: StonexColourJob = { kind: 'stonexColour', ...job };
+        return {
+          message,
+          transfer: [
+            // A gathered copy moves; an archive in shared memory is gathered there.
+            ...(job.pixels instanceof Uint8Array ? [job.pixels.buffer] : []),
+            ...job.scans.flatMap(scan => [
+              scan.positions.buffer,
+              scan.azimuths.buffer,
+              scan.counts.buffer,
+              scan.activeFrames.buffer,
+            ]),
+            // Shared memory is shared, not transferred (and cannot be listed).
+          ].filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer),
+        };
+      }),
+      defaultParallelism()
+    );
+  },
+  { parallelism: defaultParallelism }
+);
 
 /**
  * Decodes an X3A archive's scan records on the decoder pool. The archive must
@@ -64,7 +68,8 @@ export const decodeStonexScansInParallel: StonexDecodeScans = async (
   jobs: StonexDecodeScanJob[],
   onDecoded?: (index: number, result: StonexDecodeScanResult) => void
 ): Promise<StonexDecodeScanResult[] | null> => {
-  if (jobs.length < 2 || defaultParallelism() < 2) {
+  // A view of ordinary memory would post its whole buffer, once per job.
+  if (jobs.length < 2 || defaultParallelism() < 2 || !jobs.every(job => isShared(job.record))) {
     return null;
   }
   return runParseJobs<StonexDecodeScanResult>(
@@ -76,9 +81,6 @@ export const decodeStonexScansInParallel: StonexDecodeScans = async (
     onDecoded
   );
 };
-
-const isShared = (array: ArrayBufferView) =>
-  typeof SharedArrayBuffer !== 'undefined' && array.buffer instanceof SharedArrayBuffer;
 
 /**
  * Colours an X3A archive from every station on a decoder thread. The session

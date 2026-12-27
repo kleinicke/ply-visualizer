@@ -424,6 +424,14 @@ export class StonexScanPoints {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * `[minX, minY, minZ, maxX, maxY, maxZ, cx, cy, cz, radius]` of the
+     * positions, bit-identical to the viewer's `positionBounds`, or empty when
+     * that cannot be promised (no points, or a NaN coordinate). Read it before
+     * `take_positions`. Computed here, on the decoding thread, so the geometry
+     * builder skips two passes over every scan on the page's main thread.
+     */
+    bounds(): Float64Array;
     take_column_azimuths(): Float64Array;
     take_intensity(): Float32Array;
     take_points_per_column(): Uint32Array;
@@ -618,12 +626,13 @@ export function dealloc(ptr: number, len: number): void;
 export function e57_images_only(data: Uint8Array, origin_x: number, origin_y: number, origin_z: number, has_origin: boolean): LidarCollectionResult;
 
 /**
- * Plan a scan-per-worker decode of a multi-scan E57.
+ * Plan a parallel decode of an E57 across `workers`: one job per scan, and
+ * a scan larger than its share split into record ranges.
  *
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
  */
-export function e57_scan_plan(data: Uint8Array): string;
+export function e57_scan_plan(data: Uint8Array, workers: number): string;
 
 export function export_inspection_ply(positions: Float32Array, colors: Uint8Array, normals: Float32Array, scalars: Float32Array, names_json: string, decoded: Uint32Array, original: Uint32Array, metadata: string): Uint8Array;
 
@@ -698,6 +707,22 @@ export function parse_ascii_ply(data: Uint8Array): PointCloudResult;
 export function parse_at(ptr: number, len: number, format: string): PointCloudResult;
 
 /**
+ * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
+ */
+export function parse_colmap_cameras(data: Uint8Array): string;
+
+/**
+ * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
+ */
+export function parse_colmap_images(data: Uint8Array): string;
+
+/**
+ * The sparse cloud: positions, colours and the reprojection error as the
+ * `reprojection_error` scalar field.
+ */
+export function parse_colmap_points3d(data: Uint8Array): PointCloudResult;
+
+/**
  * Decode every scan and image of an E57.
  *
  * # Errors
@@ -713,6 +738,11 @@ export function parse_e57(data: Uint8Array, file_name: string): LidarCollectionR
  * Fails when the partial file cannot be opened as an E57.
  */
 export function parse_e57_scan(head: Uint8Array, xml: Uint8Array, body: Uint8Array, job_json: string, origin_x: number, origin_y: number, origin_z: number): E57ScanJobResult;
+
+/**
+ * A glTF or GLB flattened into one triangle mesh; see the module comment.
+ */
+export function parse_gltf(data: Uint8Array): MeshResult;
 
 /**
  * Decode a whole LAS or LAZ file.
@@ -765,13 +795,26 @@ export function parse_off(data: Uint8Array): MeshResult;
 export function parse_pcd(data: Uint8Array): PointCloudResult;
 
 /**
+ * Rows of a `DATA ascii` PCD from `body`, a run of whole lines of its data,
+ * decoded as [`parse_pcd`] decodes them: so a file cut at line starts parses
+ * on several threads. Every row in `body` is read (the caller trims to the
+ * declared POINTS), and source indices count from the body's first row - the
+ * caller, knowing how many rows the earlier ranges held, offsets them.
+ *
+ * # Errors
+ *
+ * A header that is incomplete or not `DATA ascii`, or one without x/y/z.
+ */
+export function parse_pcd_ascii_range(head: Uint8Array, body: Uint8Array): PointCloudResult;
+
+/**
  * `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
  * (`body`; whole records only) with the header read from `head`.
  *
- * Source row indices are absolute, so the ranges of a file concatenate into
- * exactly what `parse_pcd` returns - except that this never collapses an
- * all-rows-kept map to the identity flag: only the caller, holding every
- * range, can tell.
+ * Source row indices are absolute. A range that kept every row reports
+ * `source_rows_identity` with no indices instead: the caller expands that to
+ * `first_row..first_row + rows` when another range dropped a row, so the
+ * ranges of a file join into exactly what `parse_pcd` returns.
  *
  * # Errors
  *
@@ -826,9 +869,19 @@ export function parse_text_table(data: Uint8Array, options: string): PointCloudR
 
 /**
  * Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
- * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb).
+ * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
+ * semicolon-separated rows are accepted as well.
  */
 export function parse_xyz(data: Uint8Array, variant: string, color_mode: string): PointCloudResult;
+
+/**
+ * Where a `DATA ascii` PCD's rows start and how many it declares, as JSON
+ * `{"dataStart","rows"}` (`rows` 0: no limit), so the caller can cut them at
+ * line starts for several workers (`parse_pcd_ascii_range`). Empty for any
+ * other encoding, a header without x/y/z, or when `head` does not hold the
+ * whole header.
+ */
+export function pcd_ascii_plan(head: Uint8Array): string;
 
 /**
  * Where a `DATA binary` PCD's records are, as JSON

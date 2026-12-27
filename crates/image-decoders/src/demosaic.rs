@@ -165,22 +165,35 @@ pub fn neutralize_cfa_photometric(data: &[u8]) -> Option<Vec<u8>> {
         if next == 0 {
             break;
         }
-        let ifd = next as usize;
-        let (count, entry_size, entries_at) = if big {
-            if ifd + 8 > data.len() {
-                break;
-            }
-            (u64_at(data, ifd) as usize, 20usize, ifd + 8)
-        } else {
-            if ifd + 2 > data.len() {
-                break;
-            }
-            (u16_at(data, ifd) as usize, 12usize, ifd + 2)
+        // Offsets come from the file: on 32-bit WebAssembly an unchecked sum
+        // near the top of the address space wraps to a small, in-range index.
+        let Ok(ifd) = usize::try_from(next) else {
+            break;
         };
-        let end = entries_at + count * entry_size;
-        if end + if big { 8 } else { 4 } > data.len() {
+        let header = if big { 8 } else { 2 };
+        if ifd.checked_add(header).is_none_or(|at| at > data.len()) {
             break;
         }
+        let (count, entry_size, entries_at) = if big {
+            (
+                usize::try_from(u64_at(data, ifd)).unwrap_or(usize::MAX),
+                20usize,
+                ifd + 8,
+            )
+        } else {
+            (u16_at(data, ifd) as usize, 12usize, ifd + 2)
+        };
+        let next_size = if big { 8 } else { 4 };
+        let Some(end) = count
+            .checked_mul(entry_size)
+            .and_then(|bytes| bytes.checked_add(entries_at))
+            .filter(|end| {
+                end.checked_add(next_size)
+                    .is_some_and(|tail| tail <= data.len())
+            })
+        else {
+            break;
+        };
         for i in 0..count {
             let e = entries_at + i * entry_size;
             if u16_at(data, e) != 262 {
@@ -598,6 +611,20 @@ pub fn demosaic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cfa_scan_ignores_offsets_past_the_end() {
+        for next in [u32::MAX, u32::MAX - 1, 0xffff_fff0] {
+            let mut data = b"II\x2a\x00".to_vec();
+            data.extend(next.to_le_bytes());
+            data.extend([0u8; 16]);
+            assert!(neutralize_cfa_photometric(&data).is_none());
+        }
+        let mut big = b"II\x2b\x00\x08\x00\x00\x00".to_vec();
+        big.extend(u64::MAX.to_le_bytes());
+        big.extend([0u8; 16]);
+        assert!(neutralize_cfa_photometric(&big).is_none());
+    }
 
     /// Mosaic an RGB source, demosaic it back, and report PSNR. Mirrors what
     /// `verify_bayer_testdata.py` does against the generated test files.

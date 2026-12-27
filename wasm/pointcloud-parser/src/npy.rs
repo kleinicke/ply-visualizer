@@ -100,15 +100,16 @@ fn parse_header(data: &[u8]) -> Result<NpyHeader, String> {
     let major = data[6];
     // v1 has a u16 header length, v2 and v3 a u32; v3 differs only in that the
     // header is UTF-8 rather than latin-1, which changes nothing here.
-    let (header_len, header_start) = match major {
+    let (header_len, header_start): (usize, usize) = match major {
         1 => (u16::from_le_bytes([data[8], data[9]]) as usize, 10),
-        2 | 3 => (
+        2 | 3 if data.len() >= 12 => (
             u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize,
             12,
         ),
+        2 | 3 => return Err("NPY header runs past the end of the file".into()),
         other => return Err(format!("unsupported NPY version: {other}")),
     };
-    let end = header_start + header_len;
+    let end = header_start.saturating_add(header_len);
     if end > data.len() {
         return Err("NPY header runs past the end of the file".into());
     }
@@ -174,13 +175,21 @@ struct NpyArray {
 /// it, and the element count. Only the header has to be in `data`.
 fn checked_layout(data: &[u8], total_len: usize) -> Result<(NpyHeader, usize), String> {
     let header = parse_header(data)?;
-    let count: usize = header.shape.iter().product();
+    // A corrupt shape can overflow the product, which in release builds would
+    // wrap to a small count that passes the length check below.
+    let count = header
+        .shape
+        .iter()
+        .try_fold(1usize, |total, &dim| total.checked_mul(dim))
+        .ok_or("NPY shape is too large")?;
     if header.fortran_order && header.shape.len() > 1 {
         // Reading column-major data as row-major produces a transposed image
         // rather than an error, which is worse than refusing it.
         return Err("NPY arrays saved in Fortran order are not supported".into());
     }
-    let needed = count * header.dtype.size;
+    let needed = count
+        .checked_mul(header.dtype.size)
+        .ok_or("NPY shape is too large")?;
     let available = total_len.saturating_sub(header.data_start);
     if available < needed {
         return Err(format!(
@@ -271,6 +280,8 @@ fn npz_keys(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Vec<(usize, String)
 /// The start of member `index`: enough for its header, not its data. Inflating
 /// every member in full just to list their shapes held the whole archive,
 /// decompressed, in wasm memory, which never shrinks.
+const MAX_HEADER_BYTES: usize = 1 << 20;
+
 fn npz_member_header(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     index: usize,
@@ -289,6 +300,13 @@ fn npz_member_header(
             }
             _ => prefix.len(),
         };
+        // NumPy itself refuses headers over 10 kB by default; anything near
+        // this limit is a corrupt length, not a header worth reading.
+        if header_end > MAX_HEADER_BYTES {
+            return Err(format!(
+                "NPY header claims {header_end} bytes; the file is corrupt"
+            ));
+        }
         if header_end > prefix.len() {
             let start = prefix.len();
             prefix.resize(header_end, 0);
@@ -322,7 +340,12 @@ fn npz_member(
     let mut entry = archive
         .by_index(index)
         .map_err(|e| format!("unreadable NPZ entry {index}: {e}"))?;
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    // The declared size comes from the archive and may be corrupt. Deflate
+    // expands at most 1032:1, so reserve no more than the compressed bytes
+    // could produce; read_to_end grows the buffer if the claim was low.
+    let plausible = entry.compressed_size().saturating_mul(1032);
+    let reserve = usize::try_from(entry.size().min(plausible)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(reserve);
     entry
         .read_to_end(&mut bytes)
         .map_err(|e| format!("could not decompress {name}.npy: {e}"))?;
@@ -440,6 +463,21 @@ fn npy_read_inner(data: &[u8], name: &str) -> Result<NpyArrayResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_shapes_and_header_lengths_are_errors_not_panics() {
+        let header =
+            b"{'descr': '<f4', 'fortran_order': False, 'shape': (3, 4611686018427387904), }";
+        let mut data = b"\x93NUMPY\x01\x00".to_vec();
+        data.extend((header.len() as u16).to_le_bytes());
+        data.extend(header);
+        let error = checked_layout(&data, data.len()).err().unwrap();
+        assert!(error.contains("too large"), "{error}");
+        // A version 2 file cut off inside its header length.
+        assert!(parse_header(b"\x93NUMPY\x02\x00\xff\xff").is_err());
+        // A version 2 header length that runs off the end of the address space.
+        assert!(parse_header(b"\x93NUMPY\x02\x00\xff\xff\xff\xff{}").is_err());
+    }
 
     /// Builds an NPY the way numpy does, header padding included.
     fn npy(descr: &str, shape: &[usize], body: &[u8]) -> Vec<u8> {

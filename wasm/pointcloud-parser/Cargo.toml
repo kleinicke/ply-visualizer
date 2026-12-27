@@ -21,6 +21,8 @@ las = { version = "0.9.11", features = ["laz"] }
 # Already in the tree through `las`; named directly for its chunk-table API.
 laz = { version = "0.12", default-features = false }
 e57 = { version = "0.11.13", features = ["crc32c"] }
+# Page checksums for the direct E57 point decoder; already in the tree through `e57`.
+crc32c = "0.6.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # NPZ is a zip container. Default features pull in encryption and time

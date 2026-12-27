@@ -82,6 +82,41 @@ suite('Parallel LAS decode', function () {
     assert.deepStrictEqual(shape(scans), shape(expected));
   });
 
+  test('one large E57 scan split across workers decodes exactly as a whole', async function () {
+    // A downloaded dataset: one 4M-point scan, so only the split parallelises it.
+    const file = path.join(__dirname, '../../../../testfiles/lidar/e57/Station018.e57');
+    if (!fs.existsSync(file)) {
+      this.skip();
+    }
+    const bytes = fs.readFileSync(file);
+    const wasm = (await loadRegistrationWasm()) as any;
+    const collection = wasm.parse_e57(bytes, 'Station018.e57');
+    const expected = marshalLidarScan(collection.take_scan(0));
+    associateE57Images([expected], takeE57Images(collection));
+    collection.free();
+
+    const scans = await parallelParseE57(bytes, 'Station018.e57', { workers: 4 });
+    assert.ok(scans, 'the scan was split');
+    assert.strictEqual(scans.length, 1);
+    const [scan] = scans;
+    const same = (a: ArrayBufferView | null, b: ArrayBufferView | null) =>
+      a?.constructor === b?.constructor &&
+      Buffer.compare(
+        Buffer.from(a?.buffer ?? new ArrayBuffer(0), a?.byteOffset, a?.byteLength),
+        Buffer.from(b?.buffer ?? new ArrayBuffer(0), b?.byteOffset, b?.byteLength)
+      ) === 0;
+    assert.strictEqual(scan.vertexCount, expected.vertexCount);
+    assert.ok(same(scan.positionsArray, expected.positionsArray), 'positions');
+    assert.ok(same(scan.colorsArray, expected.colorsArray), 'colours');
+    assert.deepStrictEqual(Object.keys(scan.scalarFields), Object.keys(expected.scalarFields));
+    for (const name of Object.keys(expected.scalarFields)) {
+      assert.ok(same(scan.scalarFields[name], expected.scalarFields[name]), name);
+    }
+    assert.ok(same(scan.sourceOrigin, expected.sourceOrigin), 'origin');
+    assert.ok(same(scan.bbox, expected.bbox), 'bounds');
+    assert.deepStrictEqual(scan.metadata, expected.metadata);
+  });
+
   test('a worker decode returns exactly what the in-process decoder does', async () => {
     const stl = Buffer.from(
       'solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n'

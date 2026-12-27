@@ -31,7 +31,10 @@ module.exports = [
   // Extension source
   {
     target: 'node',
-    mode: 'none',
+    // Minified: VS Code compiles the whole of extension.js on activation, and
+    // every parse-pool worker compiles parseWorker.js when it starts. Source
+    // maps still map stack traces back to the TypeScript.
+    mode: 'production',
     entry: {
       extension: './src/extension.ts',
       registrationWorker: './src/providerHandlers/registrationWorker.ts',
@@ -105,6 +108,14 @@ module.exports = [
       rules: [
         sharedDecoderAssets(''),
         {
+          // Registration needs only Matrix4 in the host; without this alias it
+          // drags all of three.js into activation (see hostThree.ts).
+          test: /engine[\\/]src[\\/]registration[\\/]index\.ts$/,
+          resolve: {
+            alias: { three$: path.resolve(__dirname, 'engine/src/registration/hostThree.ts') },
+          },
+        },
+        {
           test: /\.ts$/,
           exclude: [/node_modules/, /src\/test\/ui/],
           use: [
@@ -119,7 +130,7 @@ module.exports = [
   {
     name: 'web-extension',
     target: 'webworker',
-    mode: 'none',
+    mode: 'production',
     entry: './src/web/extension.ts',
     output: {
       path: path.resolve(__dirname, 'out/web'),
@@ -185,6 +196,13 @@ module.exports = [
       },
       rules: [
         sharedDecoderAssets('../'),
+        {
+          // DRACOLoader names its default decoders (including a 600 KB asm.js
+          // fallback) with new URL(); loadSceneModel.ts passes the glTF decoder
+          // explicitly, so the defaults are not emitted.
+          test: /DRACOLoader\.js$/,
+          parser: { url: false },
+        },
         {
           // Matches both `.svelte` components and `.svelte.ts`/`.svelte.js`
           // rune-only state modules (Phase 1's engine/src/state/* stores).

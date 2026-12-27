@@ -800,10 +800,11 @@ export async function handleBrowserFiles(
     const colmap = collectColmapModelFiles(regularFiles);
     if (colmap) {
       try {
-        const model = parseColmapModel(colmap.model);
+        const model = await parseColmapModel(colmap.model);
         const cloud = buildSparseCloud(model, colmapReconstructionName(regularFiles));
         if (cloud) {
-          cloud.metadata = { ...cloud.metadata, colmapModel: model };
+          // The points now live in the cloud's own buffers; the model keeps poses.
+          cloud.metadata = { ...cloud.metadata, colmapModel: { ...model, points: null } };
           spatialDataArray.push(cloud);
         } else {
           host.showError(

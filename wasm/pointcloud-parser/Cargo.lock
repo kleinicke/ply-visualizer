@@ -327,6 +327,7 @@ name = "pointcloud-parser"
 version = "0.1.0"
 dependencies = [
  "camera-models",
+ "crc32c",
  "e57",
  "fast-float",
  "flate2",

@@ -3,8 +3,8 @@
  * `SpatialData`, for the page's decoder workers: `lidarWorker.ts` (a whole
  * file) and `textRangeWorker.ts` (one E57 scan). No loader and no DOM.
  */
-import { E57EmbeddedImage, SpatialData } from '../interfaces';
-import { positionBounds } from '../visualization/positionBounds';
+import { E57EmbeddedImage, ScalarArray, SpatialData } from '../interfaces';
+import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
 
 function takeField(scan: any, method: string): Float32Array | null {
   const values = scan[method]() as Float32Array;
@@ -136,4 +136,61 @@ export function lidarTransferables(scans: SpatialData[]): Transferable[] {
     }
   }
   return [...buffers];
+}
+
+function concatArrays<T extends ScalarArray>(parts: T[]): T {
+  const out = new (parts[0].constructor as new (length: number) => T)(
+    parts.reduce((sum, part) => sum + part.length, 0)
+  );
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part as never, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/**
+ * Join the parts of one E57 scan, decoded on separate workers from
+ * consecutive record ranges, into the scan the whole-scan decode gives: the
+ * arrays in record order, the invalid-record counts summed, and the bounds
+ * from the parts' boxes (`Math.min`/`Math.max` do not depend on order) with
+ * one radius pass over the joined points.
+ */
+export function mergeE57Parts(parts: SpatialData[]): SpatialData {
+  if (parts.length === 1) {
+    return parts[0];
+  }
+  const [first] = parts;
+  const vertexCount = parts.reduce((sum, part) => sum + part.vertexCount, 0);
+  const positions = concatArrays(parts.map(part => part.positionsArray as Float32Array));
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (const part of parts) {
+    const bounds = part.positionBounds ?? positionBounds(part.positionsArray!, part.vertexCount);
+    for (let axis = 0; axis < 3; axis++) {
+      min[axis] = Math.min(min[axis], bounds.min[axis]);
+      max[axis] = Math.max(max[axis], bounds.max[axis]);
+    }
+  }
+  const scalarFields: Record<string, ScalarArray> = {};
+  for (const name of Object.keys(first.scalarFields ?? {})) {
+    scalarFields[name] = concatArrays(parts.map(part => part.scalarFields![name]));
+  }
+  const invalid = parts.reduce(
+    (sum, part) => sum + Number(part.metadata?.invalidCartesianRecords ?? 0),
+    0
+  );
+  return {
+    ...first,
+    vertexCount,
+    positionsArray: positions,
+    positionBounds: boundsAroundBox(positions, vertexCount, min, max),
+    colorsArray: first.colorsArray
+      ? concatArrays(parts.map(part => part.colorsArray as Uint8Array))
+      : null,
+    intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+    scalarFields,
+    metadata: { ...first.metadata, invalidCartesianRecords: invalid },
+  };
 }

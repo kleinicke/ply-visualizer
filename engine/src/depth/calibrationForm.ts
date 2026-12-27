@@ -2,6 +2,8 @@ import type { EntryRequest } from '../hosts/viewerProtocol';
 import type { CameraModel } from './types';
 import { groupsFromCoefficients, normalizeToOfferedCameraModel } from './cameraModels';
 import { parseCalibrationFile } from './calibrationFileParser';
+// Not alert(): VS Code webviews silently block browser dialogs.
+import { showError } from '../ui/status';
 
 import {
   getDepthForm,
@@ -50,8 +52,7 @@ export async function loadCalibrationFile(
     // Display calibration file info and populate camera selection
     host.displayCalibrationInfo(calibrationData, file.name, fileIndex);
   } catch (error) {
-    console.error('Error loading calibration file:', error);
-    alert(
+    showError(
       `Failed to load calibration file: ${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -89,8 +90,7 @@ export function handleCalibrationFileSelected(host: CalibrationFormHost, message
       );
     }
   } catch (error) {
-    console.error('Error processing calibration file:', error);
-    alert(
+    showError(
       `Failed to process calibration file: ${error instanceof Error ? error.message : String(error)}`
     );
   }

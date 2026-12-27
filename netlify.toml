@@ -13,3 +13,17 @@
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+
+# Lazy chunks and emitted assets carry a content hash in their names (see
+# output.chunkFilename/assetModuleFilename in engine/webpack.config.js), so a
+# returning visitor can reuse them without revalidating. bundle.js,
+# bundle.css and index.html keep fixed names and stay revalidated.
+[[headers]]
+  for = "/chunks/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

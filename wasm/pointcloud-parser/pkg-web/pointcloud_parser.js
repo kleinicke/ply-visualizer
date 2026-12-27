@@ -1895,6 +1895,20 @@ export class StonexScanPoints {
         wasm.__wbg_stonexscanpoints_free(ptr, 0);
     }
     /**
+     * `[minX, minY, minZ, maxX, maxY, maxZ, cx, cy, cz, radius]` of the
+     * positions, bit-identical to the viewer's `positionBounds`, or empty when
+     * that cannot be promised (no points, or a NaN coordinate). Read it before
+     * `take_positions`. Computed here, on the decoding thread, so the geometry
+     * builder skips two passes over every scan on the page's main thread.
+     * @returns {Float64Array}
+     */
+    bounds() {
+        const ret = wasm.stonexscanpoints_bounds(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
      * @returns {number}
      */
     get point_count() {
@@ -2560,20 +2574,22 @@ export function e57_images_only(data, origin_x, origin_y, origin_z, has_origin) 
 }
 
 /**
- * Plan a scan-per-worker decode of a multi-scan E57.
+ * Plan a parallel decode of an E57 across `workers`: one job per scan, and
+ * a scan larger than its share split into record ranges.
  *
  * # Errors
  * Fails on a file the whole-file decoder would also reject.
  * @param {Uint8Array} data
+ * @param {number} workers
  * @returns {string}
  */
-export function e57_scan_plan(data) {
+export function e57_scan_plan(data, workers) {
     let deferred3_0;
     let deferred3_1;
     try {
         const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.e57_scan_plan(ptr0, len0);
+        const ret = wasm.e57_scan_plan(ptr0, len0, workers);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {
@@ -2880,6 +2896,74 @@ export function parse_at(ptr, len, format) {
 }
 
 /**
+ * Cameras as JSON: `{"cameras":[{id,model,width,height,params}],"warnings":[]}`.
+ * @param {Uint8Array} data
+ * @returns {string}
+ */
+export function parse_colmap_cameras(data) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.parse_colmap_cameras(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Images as JSON: `{"images":[{id,qvec,tvec,cameraId,name}]}`.
+ * @param {Uint8Array} data
+ * @returns {string}
+ */
+export function parse_colmap_images(data) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.parse_colmap_images(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The sparse cloud: positions, colours and the reprojection error as the
+ * `reprojection_error` scalar field.
+ * @param {Uint8Array} data
+ * @returns {PointCloudResult}
+ */
+export function parse_colmap_points3d(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_colmap_points3d(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
  * Decode every scan and image of an E57.
  *
  * # Errors
@@ -2929,6 +3013,21 @@ export function parse_e57_scan(head, xml, body, job_json, origin_x, origin_y, or
         throw takeFromExternrefTable0(ret[1]);
     }
     return E57ScanJobResult.__wrap(ret[0]);
+}
+
+/**
+ * A glTF or GLB flattened into one triangle mesh; see the module comment.
+ * @param {Uint8Array} data
+ * @returns {MeshResult}
+ */
+export function parse_gltf(data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_gltf(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return MeshResult.__wrap(ret[0]);
 }
 
 /**
@@ -3058,13 +3157,39 @@ export function parse_pcd(data) {
 }
 
 /**
+ * Rows of a `DATA ascii` PCD from `body`, a run of whole lines of its data,
+ * decoded as [`parse_pcd`] decodes them: so a file cut at line starts parses
+ * on several threads. Every row in `body` is read (the caller trims to the
+ * declared POINTS), and source indices count from the body's first row - the
+ * caller, knowing how many rows the earlier ranges held, offsets them.
+ *
+ * # Errors
+ *
+ * A header that is incomplete or not `DATA ascii`, or one without x/y/z.
+ * @param {Uint8Array} head
+ * @param {Uint8Array} body
+ * @returns {PointCloudResult}
+ */
+export function parse_pcd_ascii_range(head, body) {
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.parse_pcd_ascii_range(ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
  * `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
  * (`body`; whole records only) with the header read from `head`.
  *
- * Source row indices are absolute, so the ranges of a file concatenate into
- * exactly what `parse_pcd` returns - except that this never collapses an
- * all-rows-kept map to the identity flag: only the caller, holding every
- * range, can tell.
+ * Source row indices are absolute. A range that kept every row reports
+ * `source_rows_identity` with no indices instead: the caller expands that to
+ * `first_row..first_row + rows` when another range dropped a row, so the
+ * ranges of a file join into exactly what `parse_pcd` returns.
  *
  * # Errors
  *
@@ -3192,7 +3317,8 @@ export function parse_text_table(data, options) {
 
 /**
  * Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
- * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb).
+ * the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
+ * semicolon-separated rows are accepted as well.
  * @param {Uint8Array} data
  * @param {string} variant
  * @param {string} color_mode
@@ -3207,6 +3333,30 @@ export function parse_xyz(data, variant, color_mode) {
     const len2 = WASM_VECTOR_LEN;
     const ret = wasm.parse_xyz(ptr0, len0, ptr1, len1, ptr2, len2);
     return PointCloudResult.__wrap(ret);
+}
+
+/**
+ * Where a `DATA ascii` PCD's rows start and how many it declares, as JSON
+ * `{"dataStart","rows"}` (`rows` 0: no limit), so the caller can cut them at
+ * line starts for several workers (`parse_pcd_ascii_range`). Empty for any
+ * other encoding, a header without x/y/z, or when `head` does not hold the
+ * whole header.
+ * @param {Uint8Array} head
+ * @returns {string}
+ */
+export function pcd_ascii_plan(head) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.pcd_ascii_plan(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
 }
 
 /**
