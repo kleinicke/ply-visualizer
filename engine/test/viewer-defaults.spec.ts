@@ -56,7 +56,7 @@ test('a size starred on a file row is used by clouds opened later', async ({ pag
   await open(page, cloud('first.ply', 1), cloud('second.ply', 1));
   await page.locator('#size-input-0').fill('0.02');
   await page.locator('#size-input-0').press('Enter');
-  const star = page.locator('.default-size-button').first();
+  const star = page.locator('.default-star').first();
   await expect(star).toHaveAttribute('aria-pressed', 'false');
   await star.click();
   await expect(star).toHaveAttribute('aria-pressed', 'true');
@@ -131,7 +131,7 @@ test('the slider resizes the open cloud, keeps its look across units and returns
   expect((await sizes(page))[0].drawn / inPixels).toBeCloseTo(1, 1);
   // The same number as the file row, whose star shows it is the default.
   await expect(page.locator('#size-input-0')).toHaveValue(await value.inputValue());
-  await expect(page.locator('.default-size-button')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#file-list .default-star')).toHaveAttribute('aria-pressed', 'true');
   await page.locator('#default-point-size-unit').selectOption('pixels');
   await expect(value).toHaveValue('6');
 
@@ -231,4 +231,23 @@ test('damaged stored defaults fall back to the built-in ones', async ({ page }) 
     return { controls: v.controlType, background: v.backgroundBrightness };
   });
   expect(result).toEqual({ controls: 'legacy-trackball', background: 100 });
+});
+
+test('a background starred in the controls is used by the next page', async ({ page }) => {
+  await start(page);
+  await page.locator('.tab-button[data-tab="controls"]').click();
+  const star = page.locator('#background-default-star');
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#background-brightness-slider').fill('70');
+  await expect(star).toHaveAttribute('aria-pressed', 'false');
+  await star.click();
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+
+  await reload(page);
+  expect(await page.evaluate(() => (window as any).visualizer.backgroundBrightness)).toBe(70);
+  // Resetting the slider returns to the starred value, not the built-in one.
+  await page.locator('.tab-button[data-tab="controls"]').click();
+  await page.locator('#background-brightness-slider').fill('20');
+  await page.locator('#background-brightness-slider').dblclick();
+  await expect(page.locator('#background-brightness-slider')).toHaveValue('70');
 });

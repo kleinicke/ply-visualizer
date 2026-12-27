@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { SpatialData } from '../interfaces';
+  import { measurementState } from '../state/measurement.svelte';
   import { filesState } from '../state/files.svelte';
+  import { fileLengthUnit } from '../utils/lengthUnit';
   import { canCheckMesh, checkMesh, describeMeshCheck, type MeshCheck } from '../utils/meshCheck';
 
   let { host }: { host: any } = $props();
@@ -44,7 +46,7 @@
         {#if meshes.length > 1}
           <div style="margin-top: 6px; overflow-wrap: anywhere;">{data.fileName}</div>
         {/if}
-        {#each describeMeshCheck(check, data) as row (row.label)}
+        {#each describeMeshCheck(check, fileLengthUnit(data, measurementState.unitChoice)) as row (row.label)}
           <div><strong>{row.label}:</strong> {row.value}</div>
         {/each}
       {/if}

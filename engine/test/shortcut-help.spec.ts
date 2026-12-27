@@ -24,6 +24,16 @@ test('H opens the Info tab at the shortcut list', async ({ page }) => {
   await expect(page.locator('#shortcuts-info')).toHaveCount(0);
 });
 
+test('? opens the same list, as in the image viewer', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.locator('#hiddenFileInput').setInputFiles(sample);
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await page.locator('#three-canvas').press('Shift+?');
+  await expect(page.locator('.tab-button[data-tab="info"]')).toHaveClass(/active/);
+  await expect(page.locator('#keyboard-shortcuts h4')).toBeInViewport();
+});
+
 test('the shortcut list names every key the viewer handles', async ({ page }) => {
   // The handler is one switch over bare letters; read its keys from source so
   // a new shortcut cannot ship without a line in the list.

@@ -12,6 +12,7 @@
 //! also what makes list properties and unknown elements skippable rather than
 //! fatal.
 
+use super::{parse_line, Col, ColorMode, RowHeader, MAX_ROW_COLUMNS};
 use wasm_bindgen::prelude::*;
 
 /// Degree-0 spherical-harmonics basis constant. A 3DGS colour channel is
@@ -533,6 +534,100 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
     })
 }
 
+/// How a row parser reads an ASCII PLY point cloud, one vertex per line, so a
+/// large one can be cut into line ranges; `None` for everything only
+/// [`parse_ply_inner`] reads: polygons, records before the vertices, lists,
+/// Gaussian splats, more columns than a row holds, and colours whose scale the
+/// whole body decides (wide integers, signed bytes, floats past 0..1).
+///
+/// The columns come from the same [`plan_vertex`], so the rows carry every
+/// field `parse_ply_inner` returns.
+pub(crate) fn ascii_row_header(data: &[u8]) -> Option<RowHeader> {
+    let header = parse_header(data).ok()?;
+    let at = header.elements.iter().position(|e| e.name == "vertex")?;
+    let (before, rest) = header.elements.split_at(at);
+    let (vertex, after) = rest.split_first()?;
+    if header.encoding != Encoding::Ascii
+        || before.iter().any(|e| e.count > 0)
+        || after
+            .iter()
+            .any(|e| is_face_element(&e.name) && e.count > 0)
+        || vertex.properties.len() > MAX_ROW_COLUMNS
+        || vertex
+            .properties
+            .iter()
+            .any(|p| matches!(p, Property::List { .. }))
+    {
+        return None;
+    }
+    let plan = plan_vertex(vertex).ok()?;
+    if plan.is_splat {
+        return None;
+    }
+    let mut layout = Vec::with_capacity(plan.targets.len());
+    for (target, ty) in plan.targets.iter().zip(&plan.types) {
+        layout.push(match target {
+            Target::X => Col::X,
+            Target::Y => Col::Y,
+            Target::Z => Col::Z,
+            Target::Red | Target::Green | Target::Blue
+                if *ty == ScalarType::I8
+                    || ty.wide_int_max().is_some()
+                    || ty.is_float() != plan.unit_colors =>
+            {
+                return None;
+            }
+            Target::Red => Col::R,
+            Target::Green => Col::G,
+            Target::Blue => Col::B,
+            Target::Nx => Col::Nx,
+            Target::Ny => Col::Ny,
+            Target::Nz => Col::Nz,
+            Target::Intensity => Col::Intensity,
+            Target::Scalar(index) => Col::Extra(u8::try_from(*index).ok()?),
+            Target::Ignore => Col::Skip,
+        });
+    }
+    if plan.unit_colors && float_colours_exceed_unit(data, header.data_start, &layout) {
+        return None;
+    }
+    Some(RowHeader {
+        layout,
+        count: vertex.count,
+        data_start: header.data_start,
+        color: if plan.unit_colors {
+            ColorMode::Unit
+        } else {
+            ColorMode::Byte
+        },
+        extra_names: plan.scalar_names,
+        metadata: metadata_json(&header),
+    })
+}
+
+/// Whether the first rows hold float colours above the 0..1 range (the
+/// threshold of `parse_ply_inner`), so the file most likely stores 0..255.
+fn float_colours_exceed_unit(data: &[u8], start: usize, layout: &[Col]) -> bool {
+    let sample = &data[..data.len().min(start + 64 * 1024)];
+    let mut vals = [0f64; MAX_ROW_COLUMNS];
+    let mut pos = start;
+    while pos < sample.len() {
+        let n = parse_line(sample, &mut pos, &mut vals);
+        let columns = layout.iter().zip(&vals[..n.min(layout.len())]);
+        if columns
+            .filter(|(col, _)| matches!(col, Col::R | Col::G | Col::B))
+            .any(|(_, value)| *value > UNIT_COLOUR_PEAK)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Float colours past this hold 0..255: a little headroom over 1 keeps
+/// HDR-ish values.
+const UNIT_COLOUR_PEAK: f64 = 2.0;
+
 /// Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
 #[wasm_bindgen]
 pub struct PlyResult {
@@ -818,9 +913,12 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
 
     // Integer colour channels wider than a byte that never exceed 255 hold
     // 8-bit colour in a wide type; anything larger is full-range colour.
-    // Float channels are 0..1 unless they clearly exceed it (a little
-    // headroom keeps HDR-ish values), in which case they hold 0..255.
-    let alternative_above = if sink.plan.unit_colors { 2.0 } else { 255.0 };
+    // Float channels are 0..1 unless they clearly exceed it.
+    let alternative_above = if sink.plan.unit_colors {
+        UNIT_COLOUR_PEAK
+    } else {
+        255.0
+    };
     if sink.color_peak > alternative_above {
         sink.colors = std::mem::take(&mut sink.full_scale_colors);
     }
@@ -1046,6 +1144,15 @@ fn split_vertices_by_face_color(sink: &mut VertexSink, faces: &mut Faces) {
     sink.plan.has_colors = true;
 }
 
+/// `text` as a JSON string (header text holds no control characters but tabs).
+pub(crate) fn json_text(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(char::is_control, " ");
+    format!("\"{escaped}\"")
+}
+
 /// Header facts as JSON: format, version and comments.
 fn metadata_json(header: &PlyHeader) -> String {
     format!(
@@ -1059,7 +1166,7 @@ fn metadata_json(header: &PlyHeader) -> String {
         header
             .comments
             .iter()
-            .map(|c| format!("\"{}\"", c.replace('\\', "\\\\").replace('"', "\\\"")))
+            .map(|c| json_text(c))
             .collect::<Vec<_>>()
             .join(",")
     )

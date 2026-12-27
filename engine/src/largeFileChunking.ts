@@ -9,6 +9,11 @@ import {
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
 import { uiState } from './state/ui.svelte';
+import {
+  LAS_BYTES_PER_POINT,
+  noteExpectedPoints,
+  PLAIN_BYTES_PER_POINT,
+} from './utils/expectedMemory';
 import { expandStonexChunk } from './parsers/stonexCompact';
 
 export interface LargeFileChunkingHost {
@@ -53,10 +58,12 @@ export interface LargeFileChunkingHost {
       compactRowTrig?: Float64Array;
       /** A LAS or LAZ whose decoded ranges arrive as they finish, in any order. */
       lasAssembly?: LasAssembly;
+      deferredScalarFields?: SpatialData['deferredScalarFields'];
     }
   >;
+  readonly spatialFiles: readonly SpatialData[];
+  setLoadingDetail(text: string): void;
   updateWelcomeMessageVisibility(): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
 }
 
@@ -70,12 +77,15 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
   uiState.fileLoading = true;
   host.updateWelcomeMessageVisibility();
 
-  // Show loading progress
-  const loadingEl = document.getElementById('loading');
-  if (loadingEl) {
-    loadingEl.classList.remove('hidden');
-    loadingEl.textContent = `Loading ${message.fileName} (0/${message.totalChunks} chunks)...`;
+  if (host.spatialFiles.length === 0) {
+    uiState.loadingVisible = true;
+    uiState.loadingTitle = `Loading ${message.fileName}…`;
   }
+
+  noteExpectedPoints(
+    message.totalVertices,
+    message.lasRanges ? LAS_BYTES_PER_POINT : PLAIN_BYTES_PER_POINT
+  );
 
   // Initialize chunked file state
   const useTypedArrays = !!message.useTypedArrays;
@@ -134,6 +144,7 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
         ? new Float64Array(message.compactRowTrig)
         : undefined,
     lasAssembly,
+    deferredScalarFields: message.deferredScalarFields,
   });
 }
 
@@ -212,12 +223,9 @@ export function handleLargeFileChunk(host: LargeFileChunkingHost, message: any):
   fileState.receivedChunks++;
   fileState.lastChunkTime = chunkReceiveTime;
 
-  // Update loading progress
-  const loadingEl = document.getElementById('loading');
-  if (loadingEl) {
-    const progress = Math.round((fileState.receivedChunks / fileState.totalChunks) * 100);
-    loadingEl.textContent = `Loading ${message.fileName} (${fileState.receivedChunks}/${fileState.totalChunks} chunks, ${progress}%)...`;
-  }
+  host.setLoadingDetail(
+    `${Math.round((fileState.receivedChunks / fileState.totalChunks) * 100)}% read`
+  );
 
   // Only log every 10th chunk to reduce console spam
   if (message.chunkIndex % 10 === 0 || fileState.receivedChunks === fileState.totalChunks) {
@@ -234,7 +242,7 @@ export function handleCancelLargeFile(host: LargeFileChunkingHost, message: any)
     if (!host.runningInVSCode) {
       uiState.fileLoading = false;
     }
-    document.getElementById('loading')?.classList.add('hidden');
+    uiState.loadingVisible = false;
   }
 }
 
@@ -300,6 +308,7 @@ export async function handleLargeFileComplete(
     // Intensity is never compacted (see compactScalarFields).
     intensityArray: fileState.scalarFields?.intensity ?? null,
     scalarFields: fileState.scalarFields,
+    deferredScalarFields: fileState.deferredScalarFields,
     useTypedArrays: fileState.useTypedArrays,
     sourcePointCount: fileState.sourcePointCount,
     sourceOrigin: fileState.sourceOrigin,
@@ -311,13 +320,8 @@ export async function handleLargeFileComplete(
 
   const assemblyTime = performance.now() - assemblyStartTime;
 
-  // Process the completed file based on original message type
   const processStartTime = performance.now();
-  if (message.messageType === 'multiSpatialData') {
-    await host.displayFiles([spatialData]);
-  } else if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
 
   // Normals visualizer will be created on-demand when user clicks normals button
   const processTime = performance.now() - processStartTime;
@@ -332,7 +336,7 @@ export async function handleLargeFileComplete(
   noteContainerScanLoaded(fileState.container, fileState.totalVertices);
 
   // Hide loading indicator
-  document.getElementById('loading')?.classList.add('hidden');
+  uiState.loadingVisible = false;
 
   // Clean up chunked file state
   host.chunkedFileState.delete(stateKey);

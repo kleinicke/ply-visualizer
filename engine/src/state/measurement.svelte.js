@@ -16,6 +16,8 @@ export const measurementState = $state(
    *   segmentOffsets: [number, number, number][];
    *   totalLength: number;
    *   unit: import('../utils/lengthUnit').LengthUnit | null;
+   *   unitChoice: import('../utils/lengthUnit').LengthUnitChoice;
+   *   unitNamedByFiles: boolean;
    * }}
    */ ({
     pathPointCount: 0,
@@ -27,5 +29,9 @@ export const measurementState = $state(
     segmentOffsets: [],
     totalLength: 0,
     unit: 'm',
+    // For files that name no unit; starts as the user's default.
+    unitChoice: 'automatic',
+    // Every open file names its own, so the choice changes nothing.
+    unitNamedByFiles: false,
   })
 );

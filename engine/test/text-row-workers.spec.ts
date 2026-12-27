@@ -10,6 +10,16 @@ import { expect, test } from '@playwright/test';
  */
 
 test.beforeEach(async ({ page }) => {
+  // How many PCD ranges the page has handed to its workers.
+  await page.addInitScript(() => {
+    let ranges = 0;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: any[]) {
+      ranges += args[0]?.type === 'pcdRange' ? 1 : 0;
+      return post.apply(this, args as [any]);
+    };
+    (window as any).__countPcdRanges = () => ranges;
+  });
   await page.goto('/');
   await page.waitForFunction(() => (window as any).__plyTextRows);
 });
@@ -25,14 +35,14 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
       'property float x\nproperty float y\nproperty float z\n' +
       'property float nx\nproperty float ny\nproperty float nz\n' +
       'property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\n' +
-      'property float intensity\nend_header\n';
+      'property float intensity\nproperty float confidence\nend_header\n';
     const parts: string[] = [header];
     for (let i = 0; i < rows; i++) {
       const x = ((i * 7919) % 100003) / 1000 - 50;
       const line =
         `${i % 99_991 === 5 ? 'nan' : x.toFixed(5)} ${(i % 977) * -0.0125} ${i % 3 === 0 ? '-0' : (i / 13).toFixed(4)}  ` +
         `0.577350 -0.577350 0.577350 ${i % 256} ${(i * 3) % 256} ${(i * 7) % 256} 255 ` +
-        `${(i % 1000) / 7}`;
+        `${(i % 1000) / 7} ${(i % 100) / 100}`;
       parts.push(line, i % 5 === 0 ? '\r\n' : '\n');
       if (i % 9973 === 0) {
         parts.push('\n');
@@ -72,7 +82,9 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
       normals: same(split.normalsArray, whole.normalsArray),
       intensity: same(split.intensityArray, whole.intensityArray),
       scalarNames: [Object.keys(split.scalarFields), Object.keys(whole.scalarFields)],
-      scalarIntensity: same(split.scalarFields.intensity, whole.scalarFields.intensity),
+      scalars: Object.keys(whole.scalarFields).every(name =>
+        same(split.scalarFields[name], whole.scalarFields[name])
+      ),
       facts: [
         [split.format, split.version, split.comments, split.faceCount, split.isGaussianSplat],
         [whole.format, whole.version, whole.comments, whole.faceCount, whole.isGaussianSplat],
@@ -93,7 +105,8 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
   expect(result.normals).toBe(true);
   expect(result.intensity).toBe(true);
   expect(result.scalarNames[0]).toEqual(result.scalarNames[1]);
-  expect(result.scalarIntensity).toBe(true);
+  expect(result.scalarNames[0]).toEqual(['intensity', 'confidence']);
+  expect(result.scalars).toBe(true);
   expect(result.facts[0]).toEqual(result.facts[1]);
   expect(result.flags[0]).toEqual(result.flags[1]);
 });
@@ -173,12 +186,13 @@ test('XYZ and PTS drop non-finite rows on the chunked and whole-file paths', asy
   expect(result.whole).toEqual({ count: 2_991, nonFinite: 0 });
 });
 
-test('ASCII PLY with a property the rows cannot carry stays on parse_ply', async ({ page }) => {
+test('ASCII PLY with colours the rows cannot scale stays on parse_ply', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const hooks = (window as any).__plyTextRows;
     const text =
       'ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\n' +
-      'property float z\nproperty float curvature\nend_header\n0 0 0 0.5\n1 2 3 0.25\n';
+      'property float z\nproperty ushort red\nproperty ushort green\nproperty ushort blue\n' +
+      'end_header\n0 0 0 65535 0 32768\n1 2 3 0 65535 0\n';
     let calls = 0;
     hooks.use(async (data: Uint8Array, plan: unknown) => {
       calls++;
@@ -186,10 +200,10 @@ test('ASCII PLY with a property the rows cannot carry stays on parse_ply', async
     });
     const parsed = await hooks.parsePlyBytes(new TextEncoder().encode(text));
     hooks.use(hooks.parseRowSlices);
-    return { calls, curvature: Array.from(parsed.scalarFields.curvature ?? []) };
+    return { calls, colors: Array.from(parsed.colorsArray) };
   });
   expect(result.calls).toBe(0);
-  expect(result.curvature).toEqual([0.5, 0.25]);
+  expect(result.colors).toEqual([255, 0, 128, 0, 255, 0]);
 });
 
 test('binary PCD: the worker ranges equal the one-thread decode', async ({ page }) => {
@@ -222,14 +236,15 @@ test('binary PCD: the worker ranges equal the one-thread decode', async ({ page 
       view.setFloat32(o + 16, (i % 1000) / 7, true);
     }
     let calls = 0;
+    const countRanges = (window as any).__countPcdRanges;
     let ranges = 0;
     hooks.usePcd(async (data: Uint8Array, plan: unknown, n: number) => {
       calls++;
       // The pool is started by an earlier file; the first call only starts it.
-      const parts =
+      const cloud =
         (await hooks.parsePcdRanges(data, plan, n)) ?? (await hooks.parsePcdRanges(data, plan, n));
-      ranges = parts?.length ?? 0;
-      return parts;
+      ranges = countRanges();
+      return cloud;
     });
     const split = await hooks.parsePcdWasm(bytes);
     hooks.usePcd(null);
@@ -308,15 +323,16 @@ test('ASCII PCD: the worker slices equal the one-thread decode', async ({ page }
       '\n';
     const bytes = new TextEncoder().encode(text);
     let calls = 0;
+    const countRanges = (window as any).__countPcdRanges;
     let slices = 0;
     hooks.usePcdAscii(async (data: Uint8Array, plan: unknown) => {
       calls++;
       // The pool is started by an earlier file; the first call only starts it.
-      const parts =
+      const cloud =
         (await hooks.parsePcdAsciiSlices(data, plan)) ??
         (await hooks.parsePcdAsciiSlices(data, plan));
-      slices = parts?.length ?? 0;
-      return parts;
+      slices = countRanges();
+      return cloud;
     });
     const split = await hooks.parsePcdWasm(bytes);
     hooks.usePcdAscii(null);

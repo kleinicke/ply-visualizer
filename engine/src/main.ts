@@ -1,4 +1,4 @@
-import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
+import { hasStoredColors, openingColorMode } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -41,7 +41,12 @@ import { CustomArcballControls, TurntableControls, VirtualBallControls } from '.
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
 import { RotationCenterManager, RotationCenterMode } from './RotationCenterManager';
 import { MeasurementManager } from './MeasurementManager';
-import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
+import {
+  measurementUnit,
+  namedLengthUnit,
+  type LengthUnit,
+  type LengthUnitChoice,
+} from './utils/lengthUnit';
 import { computePositionBounds } from './visualization/fastBounds';
 import { pickedPointState } from './state/pickedPoint.svelte';
 import { describeCloudPoint, describePosition } from './utils/pickedPoint';
@@ -81,6 +86,7 @@ import {
 import { ColorImageLoader } from './colorImageLoader';
 import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
 import { presentedFrame } from './utils/presentedFrame';
+import { configurePointGaps } from './visualization/pointGaps';
 import { PositionPreupload } from './visualization/positionPreupload';
 import { createRotationMatrix, parseMatrixInput } from './utils/matrix';
 import { messageBytes } from './utils/messageBytes';
@@ -125,6 +131,13 @@ import * as controlSchemeSwitcher from './controlSchemeSwitcher';
 import * as cameraConvention from './cameraConvention';
 import * as edl from './edl';
 import * as transparency from './transparency';
+import {
+  configureDeferredFields,
+  handleScalarFieldRange,
+  handleScalarFieldsDone,
+  loadScalarFields,
+  loadForColorMode,
+} from './deferredFields';
 import * as plyExport from './plyExport';
 import * as colorModeModule from './colorMode';
 import * as registrationFeature from './registrationFeature';
@@ -141,7 +154,7 @@ import {
   shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
-  shouldOrientZUp,
+  opensZUp,
 } from './cameraOrientation';
 import { applyFixedClipPlanes, FIXED_CAMERA_FAR, FIXED_CAMERA_NEAR } from './cameraClipping';
 import * as axesFeature from './axesFeature';
@@ -164,6 +177,9 @@ import { setupContextRecovery, type ContextResidency } from './visualization/con
 import { RenderLoopSleep } from './rendering/renderLoopSleep';
 import { describeStartupFailure } from './utils/startupFailure';
 import { mountLoadingOverlay } from './loadingOverlayMount';
+import { handleLoadingStopped, loadAgain, stopLoading } from './stopLoadingFeature';
+import { loadsStopping } from './utils/loadStop';
+import { setExpectedMemoryDisplay } from './utils/expectedMemory';
 import { mountTabNav } from './tabNavMount';
 import { mountWelcomeMessage } from './welcomeMessageMount';
 import { installBrowserAgent } from './hosts/browserAgent';
@@ -264,7 +280,14 @@ import {
   parseRowSlices,
   textRowPoolRunning,
 } from './parsers/textRangePool';
-import { parseLidarFile, setParallelLidarDecoder } from './parsers/lidarParser';
+import {
+  parseLidarFile,
+  setParallelLidarDecoder,
+  setStreamedLidarOpener,
+} from './parsers/lidarParser';
+import { openCopc, openLargeCopc, openCopcFromHost, receiveCopcBytes } from './copc/openCopc';
+import { blobSource } from './copc/copcScan';
+import { CopcStreaming } from './copc/copcStreaming';
 import { parseNrrdWasm, setVolumeDecoder } from './visualization/volumeWasm';
 import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
 import { prefersReducedData } from './utils/reducedData';
@@ -291,6 +314,7 @@ setPlyFileDecoder(decodePlyFileOnWorkers);
 setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
+setStreamedLidarOpener(openLargeCopc);
 setVolumeDecoder(decodeNrrdOnWorker);
 setStonexWorkers({
   colourScans: colourStonexScansOnWorkers,
@@ -372,6 +396,7 @@ export class PointCloudVisualizer {
    */
   webglRenderer: THREE.WebGLRenderer | null = null;
   sectionPlanes = new SectionPlaneManager();
+  readonly copcStreaming = new CopcStreaming(this);
   /** Original voxel arrays retained for local threshold/mode changes. */
   private volumeSources = new Map<
     string,
@@ -455,7 +480,7 @@ export class PointCloudVisualizer {
   // Welcome message state
   isFileLoading: boolean = false;
   /** Host-side loads can overlap; the activity dot stays up until all finish. */
-  private pendingFileLoads = 0;
+  pendingFileLoads = 0;
   // When loading additional file(s) into a non-empty scene, we show progress as a
   // row in the Files list instead of a blocking overlay (the current cloud stays
   // interactive). Holds the label/detail of the in-progress add, or null.
@@ -541,7 +566,7 @@ export class PointCloudVisualizer {
   // Depth converter instance
   private depthConverter: DepthConverter = new DepthConverter();
   private depthWorkerClient: DepthWorkerClient = new DepthWorkerClient(this.depthConverter);
-  private positionPreupload: PositionPreupload | null = null;
+  positionPreupload: PositionPreupload | null = null;
 
   get poseGroups(): readonly THREE.Group[] {
     return this.fileEntries.ofKind('pose').map(entry => entry.pose!.object);
@@ -620,7 +645,6 @@ export class PointCloudVisualizer {
       data: ArrayBuffer;
       fileName: string;
       shortPath?: string;
-      isAddFile: boolean;
       requestId: string;
       sceneMetadata?: any;
     }
@@ -815,7 +839,11 @@ export class PointCloudVisualizer {
       this.applyEnvironmentSpecificUI();
       this.setupEventListeners();
       mountSvelteSmokeTest(this.lifetime);
-      mountLoadingOverlay(this.lifetime);
+      setExpectedMemoryDisplay(text => (uiState.loadingMemory = text));
+      mountLoadingOverlay(this.lifetime, {
+        onStop: () => this.stopLoading(),
+        onLoadAgain: () => loadAgain(this),
+      });
       mountFileActivityIndicator(this.lifetime);
       mountPerformanceStats(this.lifetime);
       mountTabNav(this.lifetime, this);
@@ -846,6 +874,7 @@ export class PointCloudVisualizer {
         // VSCode extension environment
         if (!isWebExtension) {
           configureRegistrationExtensionHost(message => this.vscode.postMessage(message));
+          configureDeferredFields(message => this.vscode.postMessage(message));
         }
         this.setupMessageHandler();
         // Boot phases on the webview's own clock (0 = navigation start).
@@ -1395,6 +1424,7 @@ export class PointCloudVisualizer {
       }
     } else {
       uiState.loadingVisible = false;
+      uiState.loadingMemory = null;
       // Clear any in-progress Files-list loading row.
       if (this.pendingLoadLabel !== null) {
         this.pendingLoadLabel = null;
@@ -2422,6 +2452,7 @@ export class PointCloudVisualizer {
 
       switch (e.key.toLowerCase()) {
         case 'h':
+        case '?': // the image viewer's key for the same list
           this.showKeyboardShortcuts();
           e.preventDefault();
           break;
@@ -2807,6 +2838,7 @@ export class PointCloudVisualizer {
         startLoading: async message => {
           this.showImmediateLoading(message);
         },
+        loadingStopped: async message => handleLoadingStopped(),
         backgroundOperationComplete: async message => {
           this.completeBackgroundOperation();
         },
@@ -2837,9 +2869,9 @@ export class PointCloudVisualizer {
             const dataArray = Array.isArray(message.data) ? message.data : [message.data];
             await this.loadWithPerf('ply', message, () => this.displayFiles(dataArray));
           } catch (error) {
-            console.error('Error displaying PLY data:', error);
+            console.error('Error displaying 3D data:', error);
             this.showError(
-              'Failed to display PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
@@ -2850,13 +2882,19 @@ export class PointCloudVisualizer {
             const dataArray = Array.isArray(message.data) ? message.data : [message.data];
             await this.loadWithPerf('ply', message, () => this.displayFiles(dataArray));
           } catch (error) {
-            console.error('Error displaying PLY data:', error);
+            console.error('Error displaying 3D data:', error);
             this.showError(
-              'Failed to display PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
         },
+        copcOpen: async message => {
+          await this.loadWithPerf('copc', message, async () =>
+            this.displayFiles([await openCopcFromHost(this.vscode, message)])
+          );
+        },
+        copcBytes: async message => receiveCopcBytes(message),
         sceneModelData: async message => {
           await this.loadWithPerf('model', message, () => handleSceneModelMessage(this, message));
         },
@@ -2898,16 +2936,16 @@ export class PointCloudVisualizer {
             await this.loadWithPerf('ply', message, () => this.handleBinarySpatialData(message));
             stationPipelineFeature.flushPendingLoadTimeColors(this);
           } catch (error) {
-            console.error('Error handling binary PLY data:', error);
+            console.error('Error handling binary 3D data:', error);
             this.showError(
-              'Failed to handle binary PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
         },
         addFiles: async message => {
           try {
-            this.addNewFiles(message.data);
+            await this.displayFiles(message.data);
           } catch (error) {
             console.error('Error adding new files:', error);
             this.showError(
@@ -2949,6 +2987,12 @@ export class PointCloudVisualizer {
         largeFileComplete: async message => {
           await this.handleLargeFileComplete(message);
         },
+        scalarFieldRange: async message => {
+          handleScalarFieldRange(message);
+        },
+        scalarFieldsDone: async message => {
+          handleScalarFieldsDone(message);
+        },
         cancelLargeFile: async message => {
           largeFileChunking.handleCancelLargeFile(this, message);
         },
@@ -2956,32 +3000,29 @@ export class PointCloudVisualizer {
           this.handleDepthData(message);
         },
         objData: async message => {
-          await this.loadWithPerf('obj', message, () => this.handleObjData(message));
+          await this.loadWithPerf('obj', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         stlData: async message => {
-          await this.loadWithPerf('stl', message, () => this.handleStlData(message));
-        },
-        xyzData: async message => {
-          await this.loadWithPerf('xyz', message, () => this.handleXyzData(message));
+          await this.loadWithPerf('stl', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         pcdData: async message => {
-          await this.loadWithPerf('pcd', message, () => this.handlePcdData(message));
+          await this.loadWithPerf('pcd', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         ptsData: async message => {
           await this.loadWithPerf('pts', message, () =>
-            formatDataHandlers.handlePointData(this, message)
-          );
-        },
-        kittiBinData: async message => {
-          await this.loadWithPerf('kitti-bin', message, () =>
-            formatDataHandlers.handlePointData(this, message)
+            formatDataHandlers.handleDecodedFile(this, message)
           );
         },
         offData: async message => {
-          await this.loadWithPerf('off', message, () => this.handleOffData(message));
-        },
-        gltfData: async message => {
-          await this.loadWithPerf('gltf', message, () => this.handleGltfData(message));
+          await this.loadWithPerf('off', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         volumeData: async message => {
           if (!acceptVolumeResponse(message.data?.metadata?.volumeSessionId, message.requestId)) {
@@ -3004,7 +3045,7 @@ export class PointCloudVisualizer {
         },
         npyData: async message => {
           await this.loadWithPerf('npy', message, () =>
-            formatDataHandlers.handlePointData(this, message)
+            formatDataHandlers.handleDecodedFile(this, message)
           );
         },
         browserFiles: async message => {
@@ -3025,7 +3066,7 @@ export class PointCloudVisualizer {
         },
         xyzVariantData: async message => {
           await this.loadWithPerf('xyz', message, () =>
-            formatDataHandlers.handlePointData(this, message)
+            formatDataHandlers.handleDecodedFile(this, message)
           );
         },
         pointStreamPart: async message => {
@@ -3040,11 +3081,12 @@ export class PointCloudVisualizer {
           // handled exactly like one that arrived whole.
           const closing = message.message as { data: Record<string, unknown> };
           const flags = closing.data;
-          const arrays = finishPointStream(message.streamId) ?? {
+          const arrays = finishPointStream(message.streamId, flags.scalarNames as string[]) ?? {
             positionsArray: new Float32Array(0),
             colorsArray: flags.hasColors ? new Uint8Array(0) : null,
             normalsArray: flags.hasNormals ? new Float32Array(0) : null,
             intensityArray: flags.hasIntensity ? new Float32Array(0) : null,
+            scalarFields: {},
           };
           const whole = readViewerMessage({
             ...closing,
@@ -3054,7 +3096,7 @@ export class PointCloudVisualizer {
           // The PERF tag names the format; PTS streams through the same route.
           const kind = (closing as { variant?: string }).variant === 'pts' ? 'pts' : 'xyz';
           await this.loadWithPerf(kind, whole, () =>
-            formatDataHandlers.handlePointData(this, whole)
+            formatDataHandlers.handleDecodedFile(this, whole)
           );
         },
         cameraParams: async message => {
@@ -3208,7 +3250,7 @@ export class PointCloudVisualizer {
   // # VSCode changes: the functions above are used in the browser and were not used for the extension
 
   async displayFiles(dataArray: SpatialData[]): Promise<void> {
-    if (this.lifetime.disposed) {
+    if (this.lifetime.disposed || loadsStopping()) {
       dataArray.forEach(data => data.sceneModel?.dispose());
       return;
     }
@@ -3339,6 +3381,7 @@ export class PointCloudVisualizer {
       material.userData.srgbDecode = this.pointColorsNeedSrgbDecode(data, colorMode);
       // Intensity / field colours from a table in the shader, where exact.
       configureGpuColormap(material, gpuColormapFor(this, data, colorMode));
+      configurePointGaps(material, data);
 
       return material;
     }
@@ -3431,7 +3474,7 @@ export class PointCloudVisualizer {
     // the formats that specify a vertical axis.
     const capturePoint = scannerCapturePointFor(this.spatialFiles);
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
-      if (shouldOrientZUp(this.spatialFiles) || viewerDefaultsState.orientation === 'z-up') {
+      if (opensZUp(this.spatialFiles, viewerDefaultsState.orientation)) {
         applyZUpOrientation(this);
       } else if (shouldOrientYDown(this.spatialFiles)) {
         applyYDownOrientation(this);
@@ -3454,6 +3497,9 @@ export class PointCloudVisualizer {
     }
     filesState.statsLoadingFileName = null;
     filesState.statsTick++;
+    measurementState.unitNamedByFiles =
+      this.spatialFiles.length > 0 &&
+      this.spatialFiles.every(data => namedLengthUnit(data) !== null);
     this.measurementManager?.refreshUnit();
   }
 
@@ -3488,9 +3534,26 @@ export class PointCloudVisualizer {
   }
 
   /** Also the entry point for code that switches a mode, not just the picker. */
-  onFileColorModeChange(fileIndex: number, value: string): void {
-    if (this.spatialFiles[fileIndex]?.sceneModel) {
+  onFileColorModeChange(fileIndex: number, value: string): void | Promise<void> {
+    const data = this.spatialFiles[fileIndex];
+    if (data?.sceneModel) {
       return;
+    }
+    // A field not decoded yet: the cloud keeps its colours until it is here.
+    const loading = data && loadForColorMode(data, value);
+    if (loading) {
+      return loading.then(
+        wanted => {
+          const index = this.spatialFiles.indexOf(data);
+          if (wanted && index >= 0) {
+            return this.onFileColorModeChange(index, value);
+          }
+        },
+        error => {
+          this.showError(error instanceof Error ? error.message : String(error));
+          this.updateFileList();
+        }
+      );
     }
     this.fileEntries.require(fileIndex).state.colorMode = value;
 
@@ -3668,6 +3731,9 @@ export class PointCloudVisualizer {
     const uiStartTime = performance.now();
     console.log(`Load: UI start ${fileName} at ${uiStartTime.toFixed(1)}ms`);
 
+    uiState.loadingFileName = fileName;
+    uiState.stoppedFileName = null;
+    uiState.loadingMemory = null;
     this.isFileLoading = true;
     if (this.runningInVSCode) {
       this.pendingFileLoads++;
@@ -3717,7 +3783,11 @@ export class PointCloudVisualizer {
    * Update the live phase line during a load — the centered spinner's detail for
    * a first load, or the in-progress Files-list row for an additional load.
    */
-  private setLoadingDetail(text: string): void {
+  hideLoading(): void {
+    uiState.loadingVisible = false;
+  }
+
+  setLoadingDetail(text: string): void {
     if (!this.isFileLoading) {
       return;
     }
@@ -3737,7 +3807,7 @@ export class PointCloudVisualizer {
   }
 
   showError(message: string, kind: 'error' | 'notice' = 'error'): void {
-    if (this.lifetime.disposed) {
+    if (this.lifetime.disposed || loadsStopping()) {
       return;
     }
     uiStatus.showError(message, kind);
@@ -3777,7 +3847,7 @@ export class PointCloudVisualizer {
   }
 
   addNewFiles(newFiles: SpatialData[]): void {
-    if (this.lifetime.disposed) {
+    if (this.lifetime.disposed || loadsStopping()) {
       newFiles.forEach(data => data.sceneModel?.dispose());
       return;
     }
@@ -3839,10 +3909,15 @@ export class PointCloudVisualizer {
           ? 'original'
           : this.useOriginalColors && hasStoredColors(data)
             ? 'original'
-            : hasMeasuredIntensity(data)
-              ? 'intensity'
-              : (defaultClassColorMode(data) ?? 'assigned');
+            : (openingColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;
+      if (initialColorMode.endsWith(':classes')) {
+        // Classes invite a look at the other attributes: they follow as soon as
+        // the cloud is on screen (`deferredFields.ts`).
+        setTimeout(() => {
+          loadScalarFields(data).catch(error => console.warn(error));
+        }, 0);
+      }
 
       console.log(
         `🎨 addNewFiles - fileIndex: ${data.fileIndex}, hasColors: ${data.hasColors}, colorMode: ${initialColorMode}, useOriginalColors: ${this.useOriginalColors}`
@@ -3861,6 +3936,13 @@ export class PointCloudVisualizer {
       viewerDefaults.applyOpeningPointSize(this, entry);
       this.scene.add(object);
       this.fileEntries.commit(entry);
+      if (data.initialTransform) {
+        this.setTransformationMatrix(
+          data.fileIndex,
+          new THREE.Matrix4().fromArray(data.initialTransform)
+        );
+      }
+      this.copcStreaming.track(entry);
       this.updateWelcomeMessageVisibility();
       this.requestRender();
       // If sequence mode is active, only the current frame stays visible to avoid overloading the scene
@@ -3913,8 +3995,7 @@ export class PointCloudVisualizer {
     this.updateFileStats();
     this.showLoading(false);
 
-    // Splat containers (.spz/.splat/…) render as splats right away.
-    this.splatMode.autoEnablePending();
+    this.splatMode.showAsSplats(newFiles);
   }
 
   /**
@@ -4059,6 +4140,14 @@ export class PointCloudVisualizer {
   private async handleLargeFileComplete(message: any): Promise<void> {
     await largeFileChunking.handleLargeFileComplete(this, message);
     stationPipelineFeature.flushPendingLoadTimeColors(this);
+  }
+
+  useBackgroundAsDefault(): void {
+    const background = Math.round(this.backgroundBrightness);
+    viewerDefaults.changeViewerDefaults(this, { background }, false);
+    this.showStatus(
+      `New files now open with a ${background}% background. Change it under Info → Defaults for new files.`
+    );
   }
 
   /** Called from the file rows and from the all-clouds slider in the controls. */
@@ -4256,6 +4345,14 @@ export class PointCloudVisualizer {
     this.depthWorkerClient.prepare(fileName);
   }
 
+  checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void> {
+    return this.depthWorkerClient.checkDecodes(depthData, fileName);
+  }
+
+  forgetDepthSource(depthData: ArrayBuffer | DepthBytes): void {
+    this.depthWorkerClient.forget(depthData);
+  }
+
   async processDepthToPointCloud(
     depthData: ArrayBuffer | DepthBytes,
     fileName: string,
@@ -4270,18 +4367,6 @@ export class PointCloudVisualizer {
       colorImageData,
       signal
     );
-  }
-
-  async handleObjData(message: any): Promise<void> {
-    await formatDataHandlers.handleObjData(this, message);
-  }
-
-  async handleStlData(message: any): Promise<void> {
-    await formatDataHandlers.handleStlData(this, message);
-  }
-
-  async handleXyzData(message: any): Promise<void> {
-    await formatDataHandlers.handleXyzData(this, message);
   }
 
   async handleCameraParams(message: any): Promise<void> {
@@ -4312,10 +4397,6 @@ export class PointCloudVisualizer {
         console.error('PLY save error:', message.error);
       }
     }
-  }
-
-  private async handlePcdData(message: any): Promise<void> {
-    await formatDataHandlers.handlePcdData(this, message);
   }
 
   /**
@@ -4416,14 +4497,6 @@ export class PointCloudVisualizer {
       profile.userData.imageProgress = null;
       filesState.entries = [...this.fileEntries.all];
     }
-  }
-
-  private async handleOffData(message: any): Promise<void> {
-    await formatDataHandlers.handleOffData(this, message);
-  }
-
-  private async handleGltfData(message: any): Promise<void> {
-    await formatDataHandlers.handleGltfData(this, message);
   }
 
   private async handleVolumeData(message: any): Promise<void> {
@@ -4745,7 +4818,7 @@ export class PointCloudVisualizer {
     // applying a generic OpenCV/OpenGL view here would deterministically tip
     // the survey onto its side. Applied before geometry it is still safe: the
     // first fit establishes the format-defined up axis.
-    if (!shouldApplySavedViewConvention(this.spatialFiles)) {
+    if (!shouldApplySavedViewConvention(this.spatialFiles, viewerDefaultsState.orientation)) {
       return;
     }
     const convention = viewerDefaults.defaultViewConvention(lastUsed);
@@ -4850,7 +4923,13 @@ export class PointCloudVisualizer {
   }
 
   measurementUnit(): LengthUnit | null {
-    return measurementUnit(this.spatialFiles);
+    return measurementUnit(this.spatialFiles, measurementState.unitChoice);
+  }
+
+  /** The unit for open files that name none. */
+  setLengthUnit(choice: LengthUnitChoice): void {
+    measurementState.unitChoice = choice;
+    this.measurementManager?.refreshUnit();
   }
 
   /** Extent of a file's own coordinates, before any transform applied here. */
@@ -4928,6 +5007,11 @@ export class PointCloudVisualizer {
 
   private handleMtlData(message: any): void {
     formatDataHandlers.handleMtlData(this, message);
+  }
+
+  stopLoading(): void {
+    void stopLoading(this);
+    this.depthWorkerClient.stop();
   }
 
   endImmediateLoading(): void {
@@ -5035,6 +5119,7 @@ export class PointCloudVisualizer {
 // Same reason again: the depth kernels are reached through a camera-parameters
 // dialog and a worker, neither of which a spec can use to check the arithmetic
 // of a single pixel.
+(window as any).__plyCopc = { openCopc, blobSource, openLargeCopc };
 (window as any).__plyDepth = {
   initTiffWasm,
   normalizeDepth,

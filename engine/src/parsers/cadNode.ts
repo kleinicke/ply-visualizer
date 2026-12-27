@@ -10,7 +10,9 @@ export async function decodeCadInNode(
   decoderPath: string,
   format: CadFormat
 ): Promise<CadResult> {
-  if (!isCadFormat(format)) {throw new Error('Unsupported CAD format.');}
+  if (!isCadFormat(format)) {
+    throw new Error('Unsupported CAD format.');
+  }
   const worker = new Worker(
     `
     const { parentPort, workerData } = require('node:worker_threads');

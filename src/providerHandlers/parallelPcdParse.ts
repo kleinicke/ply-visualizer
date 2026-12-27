@@ -3,150 +3,147 @@ import {
   type PcdHeaderInfo,
   type WasmPointCloudResult,
 } from '../../engine/src/parsers/pointcloudWasm';
+import {
+  inOrder,
+  joinAsciiPcd,
+  MIN_PARALLEL_BYTES,
+  MIN_PARALLEL_PCD_ROWS,
+  MIN_SLICE_BYTES,
+  PcdAssembly,
+  pcdRanges,
+  pcdRowsPresent,
+  type PcdAsciiPlan,
+  type PcdBinaryPlan,
+} from '../../engine/src/parsers/textRanges';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type { PcdRangeJob } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
-import { shareSource, sourceHead, sourceSize, type DecodeSource } from './fileRanges';
+import {
+  cutSourceLines,
+  shareSource,
+  sourceHead,
+  sourceSize,
+  type DecodeSource,
+} from './fileRanges';
 
 /**
- * `DATA binary` PCD files decoded in row ranges on the decoder threads.
+ * Large PCD files decoded in row ranges on the decoder threads, cut and joined
+ * as the page's workers do it (`engine/src/parsers/textRanges.ts`).
  *
- * The records are fixed-size, so the file splits into independent ranges and
- * each worker decodes its own (`parse_pcd_binary_range`); the parts are
- * concatenated in row order into exactly the payload one `parse_pcd` produces -
- * positions, colours, normals, intensity, every extra field, and the
- * source-row map of an organized cloud with NaN rows. One thread took about
- * 300 ms of an eight-million-point file's load.
+ * `DATA binary` records are fixed-size, so the file splits into independent
+ * ranges; `DATA ascii` is cut at line starts. Each worker decodes its own part
+ * (`parse_pcd_binary_range`, `parse_pcd_ascii_range`), and the parts joined in
+ * row order are exactly the payload one `parse_pcd` produces - positions,
+ * colours, normals, intensity, every extra field, and the source-row map of an
+ * organized cloud with NaN rows. One thread took about 300 ms of an
+ * eight-million-point binary file's load.
  *
- * Null for anything else (ASCII, `binary_compressed`, a small cloud); the
- * caller then decodes the whole file in one worker as before.
+ * Null for anything else (`binary_compressed`, a small cloud); the caller then
+ * decodes the whole file in one worker.
  */
-
-const MIN_PARALLEL_ROWS = 1_000_000;
 
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
 interface PcdPlanWasm {
   pcd_binary_plan?(head: Uint8Array): string;
+  pcd_ascii_plan?(head: Uint8Array): string;
 }
 /* eslint-enable @typescript-eslint/naming-convention */
 
-function join<T extends Float32Array | Uint8Array | Uint32Array>(
-  parts: Array<T | null | undefined>,
-  make: (length: number) => T
-): T | null {
-  if (parts.some(part => !part)) {
-    return null;
-  }
-  const out = make(parts.reduce((sum, part) => sum + part!.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part!, offset);
-    offset += part!.length;
-  }
-  return out;
+/** Overrides for tests, which need small files split many ways. */
+interface SplitOptions {
+  workers: number;
+  minRows: number;
+  minBytes: number;
 }
 
 export async function parallelParsePcd(
   source: DecodeSource,
-  { workers = defaultParallelism(), minRows = MIN_PARALLEL_ROWS } = {}
+  options: Partial<SplitOptions> = {}
 ): Promise<Record<string, unknown> | null> {
+  const { workers, minRows, minBytes } = {
+    workers: defaultParallelism(),
+    minRows: MIN_PARALLEL_PCD_ROWS,
+    minBytes: MIN_PARALLEL_BYTES,
+    ...options,
+  };
   const wasm = (await loadRegistrationWasm()) as unknown as PcdPlanWasm | null;
-  const planJson = wasm?.pcd_binary_plan?.(await sourceHead(source, 65536));
-  if (!planJson) {
+  if (!wasm || workers < 2) {
     return null;
   }
-  const plan = JSON.parse(planJson) as { dataStart: number; stride: number; rows: number };
-  // Whole records actually present, as `parse_pcd` clamps them.
-  const rows = Math.min(plan.rows, Math.floor((sourceSize(source) - plan.dataStart) / plan.stride));
-  if (rows < minRows || workers < 2) {
+  const head = await sourceHead(source, 65536);
+  const binary = wasm.pcd_binary_plan?.(head);
+  const ascii = binary ? '' : wasm.pcd_ascii_plan?.(head);
+  let joined: WasmPointCloudResult | null = null;
+  if (binary) {
+    joined = await decodeRecords(source, JSON.parse(binary) as PcdBinaryPlan, workers, minRows);
+  } else if (ascii) {
+    joined = await decodeLines(source, JSON.parse(ascii) as PcdAsciiPlan, workers, minBytes);
+  }
+  return (
+    joined && toPcdPayload({ ...joined, header: JSON.parse(joined.metadataJson) as PcdHeaderInfo })
+  );
+}
+
+async function decodeRecords(
+  source: DecodeSource,
+  plan: PcdBinaryPlan,
+  workers: number,
+  minRows: number
+): Promise<WasmPointCloudResult | null> {
+  const rows = pcdRowsPresent(plan, sourceSize(source));
+  if (rows < Math.max(1, minRows)) {
     return null;
   }
   const shared = shareSource(source);
-  const perPart = Math.ceil(rows / workers);
-  const jobs: Array<{ message: PcdRangeJob }> = [];
-  for (let firstRow = 0; firstRow < rows; firstRow += perPart) {
-    const count = Math.min(perPart, rows - firstRow);
-    jobs.push({
+  const ranges = pcdRanges(plan, rows, Math.ceil(rows / workers));
+  const assembly = new PcdAssembly(rows);
+  const inRowOrder = inOrder<[WasmPointCloudResult, number]>(([part, count]) =>
+    assembly.add(part, count)
+  );
+  await runParseJobs<WasmPointCloudResult>(
+    ranges.map(({ firstRow, start, end }) => ({
       message: {
         kind: 'pcdRange',
         source: shared,
         headEnd: plan.dataStart,
-        bodyStart: plan.dataStart + firstRow * plan.stride,
-        bodyEnd: plan.dataStart + (firstRow + count) * plan.stride,
+        bodyStart: start,
+        bodyEnd: end,
         firstRow,
-      },
-    });
-  }
-  const parts = await runParseJobs<WasmPointCloudResult>(jobs, workers);
+      } satisfies PcdRangeJob,
+    })),
+    workers,
+    (index, part) => inRowOrder(index, [part, ranges[index].count]),
+    true
+  );
+  return assembly.finish();
+}
 
-  const positions = join(
-    parts.map(part => part.positionsArray),
-    n => new Float32Array(n)
-  )!;
-  const vertexCount = positions.length / 3;
-  const first = parts[0];
-  // As parse_pcd: when every row was kept, say so instead of a map.
-  const identity = vertexCount === rows;
-  // A range that kept every row says so instead of listing them.
-  const indexParts = identity
-    ? []
-    : parts.map(
-        (part, index) =>
-          part.sourcePointIndices ??
-          (part.sourceRowsIdentity
-            ? Uint32Array.from(
-                { length: part.vertexCount },
-                (_, k) => jobs[index].message.firstRow + k
-              )
-            : new Uint32Array(0))
-      );
-  const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-  for (const part of parts) {
-    if (part.vertexCount === 0) {
-      continue;
-    }
-    for (let axis = 0; axis < 3; axis++) {
-      bbox[axis] = Math.min(bbox[axis], part.bbox[axis]);
-      bbox[axis + 3] = Math.max(bbox[axis + 3], part.bbox[axis + 3]);
-    }
+async function decodeLines(
+  source: DecodeSource,
+  plan: PcdAsciiPlan,
+  workers: number,
+  minBytes: number
+): Promise<WasmPointCloudResult | null> {
+  const dataBytes = sourceSize(source) - plan.dataStart;
+  if (dataBytes < Math.max(1, minBytes)) {
+    return null;
   }
-  const scalarFields: Record<string, Float32Array> = {};
-  for (const name of Object.keys(first.scalarFields ?? {})) {
-    scalarFields[name] = join(
-      parts.map(part => part.scalarFields?.[name]),
-      n => new Float32Array(n)
-    )!;
-  }
-  const joined: WasmPointCloudResult = {
-    vertexCount,
-    positionsArray: positions,
-    colorsArray: first.hasColors
-      ? join(
-          parts.map(part => part.colorsArray),
-          n => new Uint8Array(n)
-        )
-      : null,
-    normalsArray: first.hasNormals
-      ? join(
-          parts.map(part => part.normalsArray),
-          n => new Float32Array(n)
-        )
-      : null,
-    intensityArray: first.hasIntensity
-      ? join(
-          parts.map(part => part.intensityArray),
-          n => new Float32Array(n)
-        )
-      : null,
-    hasColors: first.hasColors,
-    hasNormals: first.hasNormals,
-    hasIntensity: first.hasIntensity,
-    bbox: vertexCount === 0 ? new Float32Array(6) : bbox,
-    metadataJson: first.metadataJson,
-    scalarFields,
-    sourcePointCount: rows,
-    sourcePointIndices: identity ? undefined : join(indexParts, n => new Uint32Array(n))!,
-    sourceRowsIdentity: identity || undefined,
-  };
-  return toPcdPayload({ ...joined, header: JSON.parse(joined.metadataJson) as PcdHeaderInfo });
+  const count = Math.max(2, Math.min(workers, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
+  const cuts = await cutSourceLines(source, plan.dataStart, count);
+  const shared = shareSource(source);
+  const parts = await runParseJobs<WasmPointCloudResult>(
+    cuts.map(([bodyStart, bodyEnd]) => ({
+      message: {
+        kind: 'pcdRange',
+        source: shared,
+        headEnd: plan.dataStart,
+        bodyStart,
+        bodyEnd,
+        firstRow: 0,
+        ascii: true,
+      } satisfies PcdRangeJob,
+    })),
+    workers
+  );
+  return joinAsciiPcd(parts, plan);
 }

@@ -54,6 +54,7 @@ export interface PoseHost {
   updateFileList(): void;
   updateFileStats(): void;
   autoFitCameraOnFirstLoad(): void;
+  hideLoading(): void;
   handleCameraProfile(data: any, fileName: string): void;
   showError(message: string): void;
   fileEntries: FileEntryRegistry;
@@ -797,7 +798,7 @@ export async function handlePoseData(host: PoseHost, message: any): Promise<void
       host.updateFileStats();
       host.autoFitCameraOnFirstLoad();
       // Hide loading overlay for pose JSONs
-      document.getElementById('loading')?.classList.add('hidden');
+      host.hideLoading();
     } else {
       const parsedPose = normalizePose(data);
       const { unifiedIndex, poseIndex } = registerPoseEntry(host);
@@ -851,7 +852,7 @@ export async function handlePoseData(host: PoseHost, message: any): Promise<void
       host.updateFileStats();
       host.autoFitCameraOnFirstLoad();
       // Hide loading overlay for pose JSONs
-      document.getElementById('loading')?.classList.add('hidden');
+      host.hideLoading();
     }
   } catch (err) {
     host.showError('Pose parse error: ' + (err instanceof Error ? err.message : String(err)));

@@ -1,3 +1,4 @@
+import { loadScalarFields, missingScalarFields } from '../deferredFields';
 import type { SpatialData } from '../interfaces';
 import { className } from './classColors';
 import { getIntensityArray } from './intensity';
@@ -8,6 +9,8 @@ export interface PickedPoint {
   data: SpatialData | null;
   title: string;
   rows: { label: string; value: string }[];
+  /** With the attributes not decoded yet, while there are any (`deferredFields.ts`). */
+  complete?: () => Promise<PickedPoint>;
 }
 
 /**
@@ -64,7 +67,14 @@ export function describeCloudPoint(
     const value = formatValue(values[index]);
     rows.push({ label: field, value: name ? `${value} (${name})` : value });
   }
-  return { data, title: `Point ${index.toLocaleString()}`, rows };
+  const complete =
+    missingScalarFields(data).length > 0
+      ? async () => {
+          await loadScalarFields(data);
+          return describeCloudPoint(data, index, offset);
+        }
+      : undefined;
+  return { data, title: `Point ${index.toLocaleString()}`, rows, complete };
 }
 
 /** A place on a mesh, splat, camera or pose: only where it is. */

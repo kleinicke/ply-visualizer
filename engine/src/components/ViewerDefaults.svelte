@@ -3,6 +3,7 @@
   import type { ViewerDefaults } from '../hosts/viewerDefaults';
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import { filesState } from '../state/files.svelte';
+  import { LENGTH_UNIT_CHOICES } from '../utils/lengthUnit';
   import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import {
@@ -181,7 +182,7 @@
     <select
       id="default-orientation"
       class="control-input"
-      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define"
+      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define. PCD files open Z up unless you choose another orientation here."
       value={viewerDefaultsState.orientation}
       onchange={choose('orientation')}
     >
@@ -234,6 +235,20 @@
     <span class="default-value">{Math.round(viewerDefaultsState.background)}%</span>
   </div>
   <div class="default-row">
+    <label for="default-length-unit">Unit of distances</label>
+    <select
+      id="default-length-unit"
+      class="control-input"
+      title="For files that do not name their unit. Automatic: metres for scans, plain numbers for mesh formats. Numbers are not converted."
+      value={viewerDefaultsState.lengthUnit}
+      onchange={choose('lengthUnit')}
+    >
+      {#each LENGTH_UNIT_CHOICES as { value, label } (value)}
+        <option {value}>{label}</option>
+      {/each}
+    </select>
+  </div>
+  <div class="default-row">
     <label for="default-gamma">Gamma correction (brighter colors)</label>
     <input
       id="default-gamma"
@@ -244,6 +259,36 @@
           gammaCorrection: (event.target as HTMLInputElement).checked,
         })}
     />
+  </div>
+  <div class="default-row">
+    <label for="default-stream-copc">Load only visible detail of large COPC scans</label>
+    <input
+      id="default-stream-copc"
+      type="checkbox"
+      title="For COPC files (.copc.laz) above 20 million points: opens faster and uses less memory, but shows fewer points until you zoom in. Scans too large to open whole always load this way."
+      checked={viewerDefaultsState.streamCopc}
+      onchange={event =>
+        changeViewerDefaults(host, {
+          streamCopc: (event.target as HTMLInputElement).checked,
+        })}
+    />
+  </div>
+  <div class="default-row">
+    <label for="default-copc-points">Points loaded of such a scan</label>
+    <select
+      id="default-copc-points"
+      class="control-input"
+      title="The most points held at once of a COPC scan that loads only its visible detail. More points show finer detail, but need more memory and a faster graphics card."
+      value={viewerDefaultsState.copcMillionPoints}
+      onchange={event =>
+        changeViewerDefaults(host, {
+          copcMillionPoints: Number((event.target as HTMLSelectElement).value) as 10 | 20 | 40,
+        })}
+    >
+      <option value={10}>10 million</option>
+      <option value={20}>20 million</option>
+      <option value={40}>40 million</option>
+    </select>
   </div>
   {#if changed}
     <button id="reset-viewer-defaults" class="control-button" onclick={() => resetViewerDefaults(host)}>
@@ -298,7 +343,8 @@
     text-decoration: underline;
     cursor: pointer;
   }
-  .default-row label[for='default-gamma'] {
+  .default-row label[for='default-gamma'],
+  .default-row label[for='default-stream-copc'] {
     flex: 1;
   }
   .default-row input[type='checkbox'] {

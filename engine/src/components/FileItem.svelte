@@ -1,5 +1,6 @@
 <script lang="ts">
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
+  import CopcStatus from './CopcStatus.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
   import { pointSizeText } from '../utils/pointSizeText';
@@ -155,11 +156,12 @@
     // state here so Shift means "held while choosing this option", regardless
     // of whether it was held when the list was first opened.
     const applyToAll = kind === 'pointcloud' && isShiftPressed();
-    await runWithFileActivity(() => {
+    await runWithFileActivity(async () => {
       if (!applyToAll) {
-        host.onFileColorModeChange(index, value);
+        await host.onFileColorModeChange(index, value);
         return;
       }
+      const changes: (void | Promise<void>)[] = [];
       for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
         const fileData = host.spatialFiles[fileIndex];
         if (
@@ -169,9 +171,10 @@
             (option) => option.value === value,
           )
         ) {
-          host.onFileColorModeChange(fileIndex, value);
+          changes.push(host.onFileColorModeChange(fileIndex, value));
         }
       }
+      await Promise.all(changes);
     });
   }
 
@@ -598,6 +601,7 @@
   <div class="file-item-content" id={`file-content-${index}`} style="display: {collapsed ? 'none' : 'block'}">
     {#if kind === 'pointcloud' && data}
       <div class="file-info">{data.vertexCount.toLocaleString()} vertices, {data.faceCount.toLocaleString()} faces{data.isGaussianSplat ? ' · 3DGS' : ''}</div>
+      {#if data.copcScan}<CopcStatus entryId={row.entry.id} />{/if}
 
       {#if isDepthDerivedFile}
         <DepthSettingsPanel {host} fileIndex={index} {data} />
@@ -681,7 +685,7 @@
             class="size-input"
             aria-label="Point size value"
             value={sizeText(pointSize)}
-            style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
+            style="font-size: 10px; width: 42px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
             onblur={onSizeInputCommit}
             onkeydown={onSizeInputKeydown}
             onfocus={onSizeInputFocus}
@@ -689,7 +693,7 @@
           {#if data?.faceCount === 0}
             <button
               type="button"
-              class="default-size-button"
+              class="default-star"
               class:active={isDefaultPointSize}
               aria-pressed={isDefaultPointSize}
               aria-label="Use this point size for new files"

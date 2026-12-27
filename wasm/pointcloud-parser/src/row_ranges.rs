@@ -21,6 +21,9 @@ use super::{
 };
 use wasm_bindgen::prelude::*;
 
+/// Codes from here on are the scalar fields a plan's `fields` names.
+const FIRST_EXTRA_CODE: u8 = 16;
+
 fn col_code(col: Col) -> u8 {
     match col {
         Col::X => 0,
@@ -36,6 +39,7 @@ fn col_code(col: Col) -> u8 {
         Col::Intensity => 10,
         Col::Skip => 11,
         Col::PackedRgbInt => 12,
+        Col::Extra(index) => FIRST_EXTRA_CODE + index,
     }
 }
 
@@ -53,6 +57,7 @@ fn col_from_code(code: u8) -> Col {
         9 => Col::Nz,
         10 => Col::Intensity,
         12 => Col::PackedRgbInt,
+        code if code >= FIRST_EXTRA_CODE => Col::Extra(code - FIRST_EXTRA_CODE),
         _ => Col::Skip,
     }
 }
@@ -135,12 +140,15 @@ fn pts_layout(head: &[u8]) -> Option<Vec<Col>> {
 /// `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
 /// is the caller's `byte`/`unit` decision for XYZRGB (ignored elsewhere).
 /// Returns JSON - `{"layout":[..],"color":c,"start":offset,"expected":n}` - or
+/// plus, for a PLY, `"fields"` (the names of the layout's scalar columns) and
+/// `"header"` (its format, version and comments) - or
 /// an empty string when the sample is not enough to decide (a header longer
 /// than the sample) or the file is not a plain point table (binary data, a
 /// PLY with faces); the caller then uses the sequential parser.
 #[wasm_bindgen]
 #[must_use]
 pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
+    let mut described = None;
     let plan = match format {
         "ply" | "pcd" => {
             let state = if format == "ply" {
@@ -149,8 +157,11 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
                 pcd_header_stream(head)
             };
             match state {
-                HeaderState::Ready(layout, expected, start, color) => {
-                    Some((layout, color, start, expected))
+                HeaderState::Ready(header) => {
+                    if !header.metadata.is_empty() {
+                        described = Some((header.extra_names, header.metadata));
+                    }
+                    Some((header.layout, header.color, header.data_start, header.count))
                 }
                 HeaderState::NeedMore | HeaderState::Reject => None,
             }
@@ -177,8 +188,15 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
     // Every format drops points with a non-finite coordinate, as `parse_ply`,
     // `parse_pcd` and `parse_xyz` do (PCL marks invalid pixels of an organized
     // cloud with NaN); the row parser is told so through `row_stream`.
+    let described = described.map_or(String::new(), |(names, metadata)| {
+        let names: Vec<String> = names
+            .iter()
+            .map(|name| super::ply::json_text(name))
+            .collect();
+        format!(",\"fields\":[{}],\"header\":{metadata}", names.join(","))
+    });
     format!(
-        "{{\"layout\":[{}],\"color\":{},\"start\":{start},\"expected\":{expected},\"skipNonFinite\":{}}}",
+        "{{\"layout\":[{}],\"color\":{},\"start\":{start},\"expected\":{expected},\"skipNonFinite\":{}{described}}}",
         codes.join(","),
         color_code(color),
         true
@@ -445,6 +463,53 @@ mod tests {
         assert!(plan(leading, "ply", "auto").is_none());
         let mut parsed = crate::ply::parse_ply_inner(leading).unwrap();
         assert_eq!(parsed.take_positions(), vec![1.0, 2.0, 3.0]);
+    }
+
+    /// `row_stream` over the whole body, against `parse_ply` of the file.
+    fn assert_rows_equal_parse_ply(text: &[u8]) {
+        let p = plan(text, "ply", "auto").unwrap();
+        let mut stream = row_stream(&p.layout, p.color, 0, Some(true));
+        stream.push(&text[p.start..]);
+        let mut rows = stream.finish();
+        let mut whole = crate::ply::parse_ply_inner(text).unwrap();
+        assert_eq!(rows.take_positions(), whole.take_positions());
+        assert_eq!(rows.take_colors(), whole.take_colors());
+        assert_eq!(rows.take_normals(), whole.take_normals());
+        assert_eq!(rows.take_intensity(), whole.take_intensity());
+        for i in 0..whole.scalar_field_names().len() {
+            assert_eq!(rows.take_scalar_at(i), whole.take_scalar_at(i));
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(&plan_rows(text, "ply", "auto")).unwrap();
+        assert_eq!(
+            json["fields"],
+            serde_json::json!(whole.scalar_field_names()),
+            "names in the order of the values"
+        );
+        assert_eq!(json["header"].to_string().replace(' ', ""), {
+            let whole: serde_json::Value = serde_json::from_str(&whole.metadata_json()).unwrap();
+            whole.to_string().replace(' ', "")
+        });
+    }
+
+    #[test]
+    fn ply_rows_keep_every_column_parse_ply_keeps() {
+        assert_rows_equal_parse_ply(b"ply\nformat ascii 1.0\ncomment a \"quoted\" \\ name\nelement vertex 3\nproperty float X\nproperty float confidence\nproperty float y\nproperty float z\nproperty uchar alpha\nproperty uchar Red\nproperty uchar green\nproperty uchar blue\nproperty float normal_x\nproperty float ny\nproperty float nz\nproperty float remission\nproperty int Label\nend_header\n1 0.5 2 3 255 10 20 30 0 0 1 9 7\nnan 1 0 0 255 1 2 3 0 0 1 8 6\n4 0.25 5 6 255 40 50 60 0 1 0 7 -5\n");
+        assert_rows_equal_parse_ply(b"ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty float r\nproperty float g\nproperty float b\nend_header\n1 2 3 0 0.5 1\n4 5 6 1.5 0.25 0\n");
+    }
+
+    #[test]
+    fn ply_colours_the_rows_cannot_scale_are_left_to_parse_ply() {
+        for (ty, row) in [
+            ("ushort", "1 2 3"),
+            ("char", "1 2 3"),
+            ("float", "10 200 30"),
+        ] {
+            let text = format!("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty {ty} red\nproperty {ty} green\nproperty {ty} blue\nend_header\n1 2 3 {row}\n");
+            assert!(plan(text.as_bytes(), "ply", "auto").is_none(), "{ty}");
+        }
+        let splat = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\nend_header\n1 2 3 0 0 0\n";
+        assert!(plan(splat, "ply", "auto").is_none());
     }
 
     #[test]

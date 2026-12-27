@@ -65,6 +65,17 @@ export interface SpatialData {
   depthSource?: DepthSource;
   /** Browser-owned full scene; never serialized through postMessage. */
   sceneModel?: SceneModelData;
+  /**
+   * Set on a cloud that holds only part of its scan: the octree the rest is
+   * read from as the view needs it (copc/copcStreaming.ts). Owned by the viewer.
+   */
+  copcScan?: import('./copc/copcScan').CopcScan;
+  /**
+   * With `copcScan`: per point, 1 + the octree level whose spacing it has to
+   * cover because finer points there are not loaded, or 0. Level 0 is
+   * `spacing` units wide, each further one half as much.
+   */
+  pointGaps?: { levels: Uint8Array; spacing: number };
   vertices: SpatialVertex[];
   faces: SpatialFace[];
   format: 'ascii' | 'binary_little_endian' | 'binary_big_endian';
@@ -76,7 +87,7 @@ export interface SpatialData {
   hasNormals: boolean;
   hasIntensity?: boolean;
   /** Unit of the coordinates; 'unspecified' for mesh formats that store none. See utils/lengthUnit.ts. */
-  lengthUnit?: 'm' | 'cm' | 'mm' | 'unspecified';
+  lengthUnit?: import('./utils/lengthUnit').LengthUnit | 'unspecified';
   /** 3D Gaussian Splatting PLY layout: colors synthesized from f_dc_0..2. */
   isGaussianSplat?: boolean;
   /**
@@ -96,6 +107,8 @@ export interface SpatialData {
    * notice, when the file is displayed.
    */
   loadNotice?: string;
+  /** Transform the file itself asks for (a PCD's VIEWPOINT), column-major. */
+  initialTransform?: readonly number[];
   positionsArray?: Float32Array;
   colorsArray?: Uint8Array | null;
   /**
@@ -125,6 +138,11 @@ export interface SpatialData {
    * type that holds them exactly (`compactScalarFields`).
    */
   scalarFields?: Record<string, ScalarArray>;
+  /**
+   * Every scalar field of a LAZ opened without some of them, in file order.
+   * Those not in `scalarFields` are decoded on demand (`deferredFields.ts`).
+   */
+  deferredScalarFields?: { sourceId: string; names: string[] };
   useTypedArrays?: boolean;
   /** Full source point count (can differ from vertexCount for filtered invalid records). */
   sourcePointCount?: number;

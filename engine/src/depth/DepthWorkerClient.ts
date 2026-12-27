@@ -1,10 +1,11 @@
 import { CameraParams, DepthBytes, DepthConversionResult } from '../interfaces';
 import { DecodedDepthImage, DepthConverter } from './DepthConverter';
+import { DepthDecodeError } from './depthDecodeError';
 import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { initTiffWasm, tiffWasmModule } from './readers/tiffWasm';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { bandWorkerScript } from './depthProjectionPool';
-import type { PositionBand, PositionBandSink } from '../visualization/positionPreupload';
+import type { PositionBand, PositionBandSink } from '../visualization/positionBands';
 import { rememberRobustExtents } from '../visualization/robustBounds';
 
 interface PendingRequest {
@@ -96,6 +97,15 @@ export class DepthWorkerClient {
     this.resetWorker();
   }
 
+  /** End the conversions under way; later ones start a new worker. */
+  stop(): void {
+    if (!this.lifetime.signal.aborted && this.active > 0) {
+      this.lifetime.abort();
+      this.lifetime = new AbortController();
+      this.resetWorker();
+    }
+  }
+
   /**
    * A removed file's decoded images are no use any more. Parked ones go now,
    * and an idle worker parks at once, dropping its copies and its memory.
@@ -158,6 +168,19 @@ export class DepthWorkerClient {
   ): Promise<DepthConversionResult> {
     return this.enqueue(signal, combined =>
       this.process(depthData, fileName, cameraParams, colorImageData, combined)
+    );
+  }
+
+  /**
+   * Decode the image before anyone fills in the camera form for it; rejects
+   * with a `DepthDecodeError` when its pixels cannot be read. The worker keeps
+   * the decoded image under the key the conversion of the same `depthData`
+   * asks for, so that conversion does not decode it again. The form offers no
+   * setting that changes the decoded image, hence none here.
+   */
+  async checkDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void> {
+    await this.enqueue(undefined, combined =>
+      this.process(depthData, fileName, {} as CameraParams, undefined, combined, undefined, true)
     );
   }
 
@@ -276,7 +299,9 @@ export class DepthWorkerClient {
     colorImageData: ImageData | undefined,
     signal: AbortSignal,
     /** Set instead of `depthData`: project this image once, keeping source pixels. */
-    given?: DecodedDepthImage
+    given?: DecodedDepthImage,
+    /** Only decode and cache the image (`checkDecodes`). */
+    decodeOnly = false
   ): Promise<DepthConversionResult> {
     await this.parking;
     // NumPy files are read with the point-cloud crate, which a blob worker
@@ -295,10 +320,14 @@ export class DepthWorkerClient {
     signal.throwIfAborted();
     // A worker that failed while it was starting (its script did not load or
     // did not parse) is dead: a request posted to it would never be answered.
-    if (!worker || this.brokenWorkers.has(worker)) {
-      return given
+    const onMainThread = () =>
+      given
         ? this.projectOnMainThread(given, fileName, cameraParams, signal)
-        : this.processOnMainThread(depthData!, fileName, cameraParams, colorImageData, signal);
+        : decodeOnly
+          ? this.decodeOnMainThread(depthData!, fileName, cameraParams, signal)
+          : this.processOnMainThread(depthData!, fileName, cameraParams, colorImageData, signal);
+    if (!worker || this.brokenWorkers.has(worker)) {
+      return onMainThread();
     }
 
     const id = this.nextRequestId++;
@@ -313,7 +342,7 @@ export class DepthWorkerClient {
           tiffWasm,
         },
         transfers: [],
-        fallback: () => this.projectOnMainThread(given, fileName, cameraParams, signal),
+        fallback: onMainThread,
       });
     }
     const source = depthData!;
@@ -348,6 +377,7 @@ export class DepthWorkerClient {
       message: {
         depthData: copiedDepthData,
         decoded: parkedImage,
+        decodeOnly,
         fileName,
         cameraParams: { ...cameraParams },
         colorImageData,
@@ -358,8 +388,7 @@ export class DepthWorkerClient {
         ...(copiedDepthData ? [copiedDepthData] : []),
         ...(transferParked ? [parkedImage.image.data.buffer] : []),
       ],
-      fallback: () =>
-        this.processOnMainThread(source, fileName, cameraParams, colorImageData, signal),
+      fallback: onMainThread,
     });
   }
 
@@ -504,6 +533,25 @@ export class DepthWorkerClient {
       signal,
       { pixelCoords: true }
     );
+  }
+
+  private async decodeOnMainThread(
+    depthData: ArrayBuffer | DepthBytes,
+    fileName: string,
+    cameraParams: CameraParams,
+    signal: AbortSignal
+  ): Promise<DepthConversionResult> {
+    if (!(await initTiffWasm())) {
+      throw new Error('Depth conversion requires the Rust/WASM kernel, which failed to load');
+    }
+    const bytes = depthData instanceof ArrayBuffer ? depthData : await depthData.load();
+    signal.throwIfAborted();
+    try {
+      await this.fallbackConverter.decodeDepthImage(bytes, fileName, cameraParams);
+    } catch (error) {
+      throw new DepthDecodeError(fileName, error);
+    }
+    return { vertices: new Float32Array(0), pointCount: 0 };
   }
 
   private async processOnMainThread(

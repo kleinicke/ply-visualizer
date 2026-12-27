@@ -1,5 +1,4 @@
 import { requestTextImport } from '../textImport/bridge';
-import { pcdCutShortNotice } from '../utils/loadMessages';
 import { PlyParser } from '../parsers/plyParser';
 import {
   describeLayout,
@@ -26,79 +25,43 @@ import {
   volumeSliceRanges,
 } from '../visualization/volumePresentation';
 import { initTiffWasm, projectCameraPointsWasmSync } from '../depth/readers/tiffWasm';
-import { FormatRegistry, UnifiedConverter } from './formatRegistry';
-import { boundsFromDecoder } from '../visualization/positionBounds';
+import type { SpatialData } from '../interfaces';
+import { FormatRegistry } from './formatRegistry';
+import {
+  convertToUnifiedFormat,
+  pcdSpatialData,
+  pointSpatialData,
+  textCloudSpatialData,
+} from './pointSpatialData';
 import type { WasmPointCloudResult } from '../parsers/pointcloudWasm';
 import type { StonexColourScans, StonexDecodeScans } from '../parsers/stonexWasm';
 import { gltfSpatialData, objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
 
-/**
- * A decoded XYZ (or variant) or PTS cloud as the viewer's file data, whether
- * its bytes were parsed or its file was read by the workers
- * (`parseTextRowsFromBlob`). The extension names the variant.
- */
-export function textCloudSpatialData(
+/** A text cloud decoded in this page, from its bytes or straight from its file. */
+export function decodedTextCloud(
   parsed: WasmPointCloudResult,
   fileName: string,
-  convertToUnifiedFormat: UnifiedConverter,
   timingCallback?: (message: string) => void
-) {
-  const variant = fileName.split('.').pop()?.toLowerCase() ?? 'xyz';
-  if (variant === 'pts') {
-    timingCallback?.(
-      `✅ PTS: parsed ${parsed.vertexCount.toLocaleString()} points (${describeLayout(parsed)})`
-    );
-    return convertToUnifiedFormat(
-      withDecoderBounds(toPointCloudPayload(parsed, 'pts'), parsed),
-      fileName
-    );
-  }
-  timingCallback?.(`✅ XYZ: parsed ${parsed.vertexCount.toLocaleString()} points`);
-  const payload = toPointCloudPayload(parsed, 'ascii', [
-    `Converted from ${variant.toUpperCase()}: ${fileName}`,
-    `Format variant: ${variant}`,
-  ]);
-  return convertToUnifiedFormat(withDecoderBounds(payload, parsed), fileName);
+): SpatialData {
+  const pts = /\.pts$/i.test(fileName);
+  timingCallback?.(
+    `✅ ${pts ? 'PTS' : 'XYZ'}: parsed ${parsed.vertexCount.toLocaleString()} points ` +
+      `(${describeLayout(parsed)})`
+  );
+  return textCloudSpatialData(toPointCloudPayload(parsed, pts ? 'pts' : 'ascii'), { fileName });
 }
 
-/**
- * A decoded PCD as the viewer's file data, whether its bytes were decoded
- * (the `pcd` format below) or its file was read by the workers
- * (`parsePcdFromBlob`).
- */
-export function pcdSpatialData(
+/** A PCD decoded in this page, from its bytes or straight from its file. */
+export function decodedPcd(
   parsed: Awaited<ReturnType<typeof parsePcdWasm>>,
   fileName: string,
-  convertToUnifiedFormat: UnifiedConverter,
   timingCallback?: (message: string) => void
-) {
+): SpatialData {
   timingCallback?.(
     `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
       `fields: ${parsed.header.fields.join(' ')})`
   );
-  const unified = convertToUnifiedFormat(withDecoderBounds(toPcdPayload(parsed), parsed), fileName);
-  const notice = pcdCutShortNotice(
-    fileName,
-    parsed.header.width * parsed.header.height,
-    parsed.sourcePointCount ?? parsed.vertexCount
-  );
-  if (notice) {
-    unified.loadNotice = notice;
-  }
-  return unified;
-}
-
-/**
- * A point-cloud payload plus bounds built from the decoder's box, so the
- * geometry builder runs only its radius pass. The browser hosts parse here;
- * the extension host posts the bare payload and the webview takes both passes.
- */
-function withDecoderBounds(
-  payload: Record<string, unknown>,
-  parsed: WasmPointCloudResult
-): Record<string, unknown> {
-  const positionBounds = boundsFromDecoder(parsed.positionsArray, parsed.vertexCount, parsed.bbox);
-  return positionBounds ? { ...payload, positionBounds } : payload;
+  return pcdSpatialData(toPcdPayload(parsed), { fileName });
 }
 
 /**
@@ -106,10 +69,6 @@ function withDecoderBounds(
  *
  * Defines detection, decoding, and raw-byte delivery policy. Host-only streaming
  * paths remain in their adapters; formats using decodeInViewer need no host dispatch.
- *
- * `convertToUnifiedFormat` arrives as an argument rather than an import
- * because it lives in fileHandler.ts, which imports this module - taking it as
- * a dependency keeps that one-directional instead of a cycle.
  */
 
 /**
@@ -145,10 +104,7 @@ export async function createStonexParser(): Promise<StonexX3aParser> {
 
 const registered = new WeakSet<FormatRegistry>();
 
-export function registerBuiltinFormats(
-  registry: FormatRegistry,
-  convertToUnifiedFormat: UnifiedConverter
-): void {
+export function registerBuiltinFormats(registry: FormatRegistry): void {
   // `register` throws on a duplicate extension, which is the right behaviour
   // for a genuine mistake but would be a module-load crash if this ever ran
   // twice against the same registry (two entry bundles sharing the module, a
@@ -197,7 +153,7 @@ export function registerBuiltinFormats(
       timingCallback?.(`🔍 XYZ: parsing ${variant} in Rust...`);
       const parsed = await parseXyzWasm(data, variant);
       return {
-        data: textCloudSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
+        data: decodedTextCloud(parsed, fileName, timingCallback),
         type: 'xyzData',
       };
     },
@@ -210,7 +166,7 @@ export function registerBuiltinFormats(
       timingCallback?.('🔍 PCD: parsing in Rust...');
       const parsed = await parsePcdWasm(data);
       return {
-        data: pcdSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
+        data: decodedPcd(parsed, fileName, timingCallback),
         type: 'pcdData',
       };
     },
@@ -223,7 +179,7 @@ export function registerBuiltinFormats(
       timingCallback?.('🔍 PTS: parsing in Rust...');
       const parsed = await parsePtsWasm(data);
       return {
-        data: textCloudSpatialData(parsed, fileName, convertToUnifiedFormat, timingCallback),
+        data: decodedTextCloud(parsed, fileName, timingCallback),
         type: 'ptsData',
       };
     },
@@ -363,7 +319,7 @@ export function registerBuiltinFormats(
         );
       }
       const npyData = await new NpyParser().parse(data, timingCallback);
-      return { data: { ...npyData, fileName }, type: 'npyData' };
+      return { data: pointSpatialData(npyData, { fileName }), type: 'npyData' };
     },
   });
 

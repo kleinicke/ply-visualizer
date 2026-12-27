@@ -40,7 +40,7 @@ export function loadingErrorMessage(message: {
  * shows the points it holds; this says so. `held` counts source records, not
  * drawn points, so rows dropped for NaN coordinates are not reported as missing.
  */
-export function pcdCutShortNotice(
+export function cutShortNotice(
   fileName: string,
   declared: number | undefined,
   held: number | undefined

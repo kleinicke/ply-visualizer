@@ -16,6 +16,10 @@ interface Viewer {
   panel: vscode.WebviewPanel;
   ready: ReturnType<typeof createWebviewReadyGate>;
   initial: Promise<void>;
+  /** What the tab was opened with, for "Load again". */
+  files: readonly vscode.Uri[];
+  /** How often loading was stopped; a load that began before the last one ends. */
+  stops: number;
   sources: Map<string, vscode.Uri>;
   sequence: Set<string>;
   sendDefaults(message: { type: 'viewerDefaults'; defaults: object }): void;
@@ -50,6 +54,8 @@ export class WebPointCloudEditorProvider
       panel,
       ready,
       initial: Promise.resolve(),
+      files: [],
+      stops: 0,
       sources: new Map(),
       sequence: new Set(),
       pending: new Map(),
@@ -93,6 +99,7 @@ export class WebPointCloudEditorProvider
     );
     const files = this.queuedFiles.get(key) ?? [document.uri];
     this.queuedFiles.delete(key);
+    viewer.files = files;
     viewer.initial = this.sendFiles(viewer, files);
     try {
       const template = await vscode.workspace.fs.readFile(
@@ -155,6 +162,7 @@ export class WebPointCloudEditorProvider
         data: await vscode.workspace.fs.readFile(uri),
       }))
     );
+    const { stops } = viewer;
     // Reported below once the viewer can show it; never an unhandled rejection.
     reading.catch(() => undefined);
     if (!(await viewer.ready.wait())) {
@@ -162,6 +170,9 @@ export class WebPointCloudEditorProvider
     }
     try {
       const selected = await reading;
+      if (viewer.stops !== stops) {
+        return;
+      }
       const hasModels = selected.some(file => isSceneModel(file.name));
       const resources = selected
         .filter(file => isModelCompanion(file.name))
@@ -292,6 +303,13 @@ export class WebPointCloudEditorProvider
         break;
       case 'info':
         void vscode.window.showInformationMessage(message.message);
+        break;
+      case 'stopLoading':
+        viewer.stops++;
+        await post({ type: 'loadingStopped' });
+        break;
+      case 'loadAgain':
+        await this.sendFiles(viewer, viewer.files);
         break;
       case 'addFile': {
         const files = await this.pickFiles();

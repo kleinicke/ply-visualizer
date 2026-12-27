@@ -88,13 +88,13 @@ test('a damaged model names the file that failed', async ({ page }) => {
   await expect(error(page)).toContainText('Failed to load broken.glb:');
 });
 
-test('a depth image that fails after the camera form reports the reason once', async ({ page }) => {
+test('a depth image that fails in the decoder reports the reason once', async ({ page }) => {
   // A TIFF header whose image directory is present but empty passes the
-  // signature check, so it fails in the decoder.
+  // signature check, so only decoding finds the problem.
   await open(page, 'hollow.tif', Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-  await page.locator('#depth-ok').click();
-  await expect(error(page)).toContainText('Failed to process depth image hollow.tif:');
+  await expect(error(page)).toContainText('hollow.tif could not be decoded');
   await expect(error(page)).not.toContainText('Error: ');
+  await expect(page.locator('#depth-ok')).toHaveCount(0);
 });
 
 for (const [name, label] of [

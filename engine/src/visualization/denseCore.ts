@@ -26,8 +26,20 @@ const MAX_OUTLIER_SHARE = 0.25;
 /** Smaller clouds are cheap to draw whole. */
 const MIN_POINTS = 1 << 18;
 
+/**
+ * Which point the GPU's buffers hold at each place, where that is not the
+ * array's order (pointOrder.ts): `order[place]` below `sorted`, and the point
+ * numbered like the place from there on.
+ */
+export interface PointPlaces {
+  order: Uint32Array;
+  sorted: number;
+}
+
 interface Entry {
   version: number;
+  /** Strays are listed by their places on the GPU. */
+  places: PointPlaces | null;
   box: THREE.Box3 | null;
   list: Uint32Array;
   found: number;
@@ -44,11 +56,13 @@ const entries = new WeakMap<THREE.BufferAttribute, Entry>();
  * The dense core of a position attribute, or null while it is being worked
  * out (in short timer slices) and when the cloud has none. `onReady` is told
  * once when a core becomes available. Tied to the attribute's version, so an
- * in-place edit starts again.
+ * in-place edit starts again. With `places` the stray points are listed by
+ * their places on the GPU.
  */
 export function denseCore(
   attribute: THREE.BufferAttribute,
-  onReady?: () => void
+  onReady?: () => void,
+  places: PointPlaces | null = null
 ): DenseCore | null {
   if (
     !(attribute.array instanceof Float32Array) ||
@@ -62,6 +76,7 @@ export function denseCore(
   if (!entry || entry.version !== attribute.version) {
     entry = {
       version: attribute.version,
+      places,
       box: robustPointBounds(attribute.array),
       list: new Uint32Array(1024),
       found: 0,
@@ -127,11 +142,14 @@ function classify(positions: Float32Array, entry: Entry, end: number): void {
   const maxX = max.x;
   const maxY = max.y;
   const maxZ = max.z;
+  const order = entry.places?.order;
+  const sorted = entry.places?.sorted ?? 0;
   let { list, found } = entry;
   for (let index = entry.next; index < end; index++) {
-    const x = positions[index * 3];
-    const y = positions[index * 3 + 1];
-    const z = positions[index * 3 + 2];
+    const at = (order && index < sorted ? order[index] : index) * 3;
+    const x = positions[at];
+    const y = positions[at + 1];
+    const z = positions[at + 2];
     // Written so that a NaN coordinate counts as outside.
     if (!(x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ)) {
       if (found === list.length) {
@@ -145,6 +163,50 @@ function classify(positions: Float32Array, entry: Entry, end: number): void {
   entry.list = list;
   entry.found = found;
   entry.next = end;
+}
+
+/**
+ * Keeps a core, finished or not, in step when the points at places
+ * `[start, end)` change places among themselves, so that the spread draw need
+ * not pause. `places` already describes the new places.
+ */
+export function moveDenseCorePoints(
+  attribute: THREE.BufferAttribute,
+  places: PointPlaces,
+  start: number,
+  end: number
+): void {
+  const entry = entries.get(attribute);
+  if (!entry || entry.version !== attribute.version) {
+    return;
+  }
+  entry.places = places;
+  if (!entry.done && entry.next > start) {
+    // Partly listed under the old places.
+    entry.next = 0;
+    entry.found = 0;
+    return;
+  }
+  const outliers = entry.core?.outliers;
+  if (!outliers) {
+    return;
+  }
+  const list = outliers.array;
+  let at = lowerBound(list, start);
+  const last = lowerBound(list, end);
+  if (at === last) {
+    return;
+  }
+  const stray = new Uint8Array(end - start);
+  for (let i = at; i < last; i++) {
+    stray[list[i] - start] = 1;
+  }
+  for (let place = start; place < end; place++) {
+    if (stray[places.order[place] - start]) {
+      list[at++] = place;
+    }
+  }
+  outliers.needsUpdate = true;
 }
 
 /** First position in an ascending index list whose value is at least `value`. */

@@ -20,6 +20,7 @@ export interface CameraProfileHost {
   updateFileList(): void;
   updateFileStats(): void;
   autoFitCameraOnFirstLoad(): void;
+  hideLoading(): void;
   applyTransformationMatrix(fileIndex: number): void;
   showError(message: string): void;
   fileEntries: FileEntryRegistry;
@@ -117,7 +118,7 @@ export function handleCameraProfile(host: CameraProfileHost, data: any, fileName
     host.autoFitCameraOnFirstLoad();
 
     // Hide loading overlay
-    document.getElementById('loading')?.classList.add('hidden');
+    host.hideLoading();
 
     console.log(`Successfully loaded camera profile with ${cameraCount} cameras from ${fileName}`);
   } catch (err) {
@@ -147,7 +148,7 @@ function handleCameraRig(host: CameraProfileHost, data: any, fileName: string): 
     host.updateFileList();
     host.updateFileStats();
     host.autoFitCameraOnFirstLoad();
-    document.getElementById('loading')?.classList.add('hidden');
+    host.hideLoading();
     console.log(`Loaded ${cameras.length} rig cameras (${cameras[0].convention}) from ${fileName}`);
   } catch (err) {
     host.showError('Camera rig parse error: ' + (err instanceof Error ? err.message : String(err)));
@@ -359,7 +360,7 @@ export function updateCameraButtonState(host: CameraProfileHost): void {
 
   if (host.cameraVisibility) {
     toggleBtn.classList.add('active');
-    toggleBtn.innerHTML = 'Show Cameras';
+    toggleBtn.innerHTML = 'Hide Cameras';
   } else {
     toggleBtn.classList.remove('active');
     toggleBtn.innerHTML = 'Show Cameras';
