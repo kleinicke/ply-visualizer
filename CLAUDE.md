@@ -232,7 +232,7 @@ and tests rebuilt WASM as well.
   while loading, recording or showing splats. Work that must draw while hidden
   awaits `gpuResidency.ensureResident()` first, as agent requests do.
 - Picking runs on the CPU by default. The optional WebGPU picker and visibility
-  renderer start only when chosen in the Controls tab
+  renderer start only when chosen in the Controls tab under Advanced
   (`setPointPickingImplementation`/`setPointRenderingImplementation`, which
   return a promise); `viewerState` holds whether they can be chosen. Specs that
   need one choose it and await that promise. CPU picking is prepared in the
@@ -254,9 +254,9 @@ and tests rebuilt WASM as well.
   OpenCV axis conventions).
 - Supported formats: PLY, XYZ, XYZN, XYZRGB, PCD, PTS, NPY (points), PLY, OBJ,
   STL, OFF, GLTF, GLB (meshes), TIFF, PNG, PFM, NPY, NPZ, EXR (depth), `.json`
-  (poses, experimental). Gaussian splats: 3DGS PLY gets DC-colored points plus a
-  per-file Spark splat-render toggle; SPZ/SPLAT/KSPLAT/SOG containers open
-  through Spark with splat mode on by default
+  (poses, experimental). Gaussian splats: 3DGS PLY and SPZ/SPLAT/KSPLAT/SOG
+  containers open in Spark's splat mode, with a per-file Points/Splats choice; a
+  3DGS PLY shows DC-colored points until its splats are decoded
   (`engine/src/visualization/splatMode.ts`).
 - Control schemes: "Legacy Trackball" (`I`), the delta-based three.js
   TrackballControls implementation, is the default. The CloudCompare-style

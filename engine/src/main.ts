@@ -152,7 +152,7 @@ import {
   shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
-  shouldOrientZUp,
+  opensZUp,
 } from './cameraOrientation';
 import { applyFixedClipPlanes, FIXED_CAMERA_FAR, FIXED_CAMERA_NEAR } from './cameraClipping';
 import * as axesFeature from './axesFeature';
@@ -3445,7 +3445,7 @@ export class PointCloudVisualizer {
     // the formats that specify a vertical axis.
     const capturePoint = scannerCapturePointFor(this.spatialFiles);
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
-      if (shouldOrientZUp(this.spatialFiles) || viewerDefaultsState.orientation === 'z-up') {
+      if (opensZUp(this.spatialFiles, viewerDefaultsState.orientation)) {
         applyZUpOrientation(this);
       } else if (shouldOrientYDown(this.spatialFiles)) {
         applyYDownOrientation(this);
@@ -3953,8 +3953,7 @@ export class PointCloudVisualizer {
     this.updateFileStats();
     this.showLoading(false);
 
-    // Splat containers (.spz/.splat/…) render as splats right away.
-    this.splatMode.autoEnablePending();
+    this.splatMode.showAsSplats(newFiles);
   }
 
   /**
@@ -4777,7 +4776,7 @@ export class PointCloudVisualizer {
     // applying a generic OpenCV/OpenGL view here would deterministically tip
     // the survey onto its side. Applied before geometry it is still safe: the
     // first fit establishes the format-defined up axis.
-    if (!shouldApplySavedViewConvention(this.spatialFiles)) {
+    if (!shouldApplySavedViewConvention(this.spatialFiles, viewerDefaultsState.orientation)) {
       return;
     }
     const convention = viewerDefaults.defaultViewConvention(lastUsed);
