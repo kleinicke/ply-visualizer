@@ -689,7 +689,7 @@
           {#if data?.faceCount === 0}
             <button
               type="button"
-              class="default-size-button"
+              class="default-star"
               class:active={isDefaultPointSize}
               aria-pressed={isDefaultPointSize}
               aria-label="Use this point size for new files"

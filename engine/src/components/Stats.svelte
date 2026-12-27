@@ -1,7 +1,8 @@
 <script lang="ts">
   import { filesState } from '../state/files.svelte';
   import { formatFileSize } from '../utils/format';
-  import { formatDimensions, knownLengthUnit } from '../utils/lengthUnit';
+  import { fileLengthUnit, formatDimensions } from '../utils/lengthUnit';
+  import { measurementState } from '../state/measurement.svelte';
   import MeshCheck from './MeshCheck.svelte';
   import PickedPoint from './PickedPoint.svelte';
   import { objectSummary } from '../visualization/objectSummary';
@@ -37,7 +38,7 @@
         {#if dimensions}
           <div id="model-dimensions" title="Extent along X, Y and Z of the coordinates in the file">
             <strong>Dimensions:</strong>
-            {formatDimensions(dimensions, knownLengthUnit(data))}
+            {formatDimensions(dimensions, fileLengthUnit(data, measurementState.unitChoice))}
           </div>
         {/if}
         <div><strong>Format:</strong> {data.format}</div>

@@ -21,7 +21,7 @@ suite('Viewer defaults', () => {
         .map(([key, value]) => [key.slice(prefix.length), value.default])
     );
     assert.deepStrictEqual(declared, { ...BUILT_IN_DEFAULTS });
-    assert.strictEqual(VIEWER_DEFAULT_KEYS.length, 7);
+    assert.strictEqual(VIEWER_DEFAULT_KEYS.length, 8);
   });
 
   test('unusable values fall back one by one', () => {

@@ -3,6 +3,7 @@
   import type { ViewerDefaults } from '../hosts/viewerDefaults';
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import { filesState } from '../state/files.svelte';
+  import { LENGTH_UNIT_CHOICES } from '../utils/lengthUnit';
   import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import {
@@ -232,6 +233,20 @@
       ondblclick={resetBackground}
     />
     <span class="default-value">{Math.round(viewerDefaultsState.background)}%</span>
+  </div>
+  <div class="default-row">
+    <label for="default-length-unit">Unit of distances</label>
+    <select
+      id="default-length-unit"
+      class="control-input"
+      title="For files that do not name their unit. Automatic: metres for scans, plain numbers for mesh formats. Numbers are not converted."
+      value={viewerDefaultsState.lengthUnit}
+      onchange={choose('lengthUnit')}
+    >
+      {#each LENGTH_UNIT_CHOICES as { value, label } (value)}
+        <option {value}>{label}</option>
+      {/each}
+    </select>
   </div>
   <div class="default-row">
     <label for="default-gamma">Gamma correction (brighter colors)</label>

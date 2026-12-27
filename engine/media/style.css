@@ -664,7 +664,7 @@ button:focus-visible {
   color: var(--vscode-descriptionForeground);
 }
 
-.default-size-button {
+.default-star {
   flex: none;
   padding: 0 2px;
   border: none;
@@ -675,8 +675,8 @@ button:focus-visible {
   cursor: pointer;
 }
 
-.default-size-button:hover,
-.default-size-button.active {
+.default-star:hover,
+.default-star.active {
   color: var(--vscode-foreground);
 }
 

@@ -167,6 +167,32 @@
           "order": 7,
           "default": false,
           "description": "Open files with gamma correction on, which makes point cloud colors brighter."
+        },
+        "plyViewer.defaults.lengthUnit": {
+          "type": "string",
+          "order": 8,
+          "enum": [
+            "automatic",
+            "m",
+            "cm",
+            "mm",
+            "ft",
+            "us-ft",
+            "in",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Metres for scans, plain numbers for mesh formats.",
+            "Metres.",
+            "Centimetres.",
+            "Millimetres.",
+            "Feet (international).",
+            "US survey feet.",
+            "Inches.",
+            "Plain numbers without a unit."
+          ],
+          "default": "automatic",
+          "description": "Unit shown for distances in files that do not name one. It only labels the numbers and converts nothing."
         }
       }
     },

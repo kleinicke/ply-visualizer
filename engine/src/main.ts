@@ -41,7 +41,12 @@ import { CustomArcballControls, TurntableControls, VirtualBallControls } from '.
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
 import { RotationCenterManager, RotationCenterMode } from './RotationCenterManager';
 import { MeasurementManager } from './MeasurementManager';
-import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
+import {
+  measurementUnit,
+  namedLengthUnit,
+  type LengthUnit,
+  type LengthUnitChoice,
+} from './utils/lengthUnit';
 import { computePositionBounds } from './visualization/fastBounds';
 import { pickedPointState } from './state/pickedPoint.svelte';
 import { describeCloudPoint, describePosition } from './utils/pickedPoint';
@@ -3454,6 +3459,9 @@ export class PointCloudVisualizer {
     }
     filesState.statsLoadingFileName = null;
     filesState.statsTick++;
+    measurementState.unitNamedByFiles =
+      this.spatialFiles.length > 0 &&
+      this.spatialFiles.every(data => namedLengthUnit(data) !== null);
     this.measurementManager?.refreshUnit();
   }
 
@@ -4059,6 +4067,14 @@ export class PointCloudVisualizer {
   private async handleLargeFileComplete(message: any): Promise<void> {
     await largeFileChunking.handleLargeFileComplete(this, message);
     stationPipelineFeature.flushPendingLoadTimeColors(this);
+  }
+
+  useBackgroundAsDefault(): void {
+    const background = Math.round(this.backgroundBrightness);
+    viewerDefaults.changeViewerDefaults(this, { background }, false);
+    this.showStatus(
+      `New files now open with a ${background}% background. Change it under Info → Defaults for new files.`
+    );
   }
 
   /** Called from the file rows and from the all-clouds slider in the controls. */
@@ -4850,7 +4866,13 @@ export class PointCloudVisualizer {
   }
 
   measurementUnit(): LengthUnit | null {
-    return measurementUnit(this.spatialFiles);
+    return measurementUnit(this.spatialFiles, measurementState.unitChoice);
+  }
+
+  /** The unit for open files that name none. */
+  setLengthUnit(choice: LengthUnitChoice): void {
+    measurementState.unitChoice = choice;
+    this.measurementManager?.refreshUnit();
   }
 
   /** Extent of a file's own coordinates, before any transform applied here. */

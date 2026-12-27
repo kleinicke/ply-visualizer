@@ -1,3 +1,5 @@
+import type { LengthUnitChoice } from '../utils/lengthUnit';
+
 /**
  * The settings every newly opened file starts with, editable in the Info tab.
  *
@@ -17,6 +19,8 @@ export interface ViewerDefaults {
   eyeDomeLighting: 'auto' | 'all' | 'off';
   background: number;
   gammaCorrection: boolean;
+  /** For files that name no unit. `automatic`: metres for scans, none for meshes. */
+  lengthUnit: LengthUnitChoice;
 }
 
 export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
@@ -27,6 +31,7 @@ export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
   eyeDomeLighting: 'auto',
   background: 13,
   gammaCorrection: false,
+  lengthUnit: 'automatic',
 };
 
 export const VIEWER_DEFAULT_KEYS = Object.keys(BUILT_IN_DEFAULTS) as (keyof ViewerDefaults)[];
@@ -36,6 +41,7 @@ const CHOICES = {
   orientation: ['last-used', 'y-up', 'y-down', 'z-up'],
   controls: ['legacy-trackball', 'trackball', 'orbit', 'arcball'],
   eyeDomeLighting: ['auto', 'all', 'off'],
+  lengthUnit: ['automatic', 'm', 'cm', 'mm', 'ft', 'us-ft', 'in', 'none'],
 } as const;
 
 /** Stored values are hand-editable: anything unusable falls back to the built-in value. */
