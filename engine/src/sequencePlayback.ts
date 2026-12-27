@@ -1,4 +1,4 @@
-import { defaultClassColorMode, hasMeasuredIntensity } from './colorOptions';
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import { isConvertedDepthCloud } from './colorMode';
 import { estimateSequenceBytes } from './sequenceMemory';
 import * as THREE from 'three';
@@ -269,7 +269,7 @@ async function decodeFrame(
     entry = host.fileEntries.prepare('spatial');
     entry.state.colorMode = isConvertedDepthCloud(data)
       ? '0'
-      : data.hasColors
+      : hasStoredColors(data)
         ? 'original'
         : hasMeasuredIntensity(data)
           ? 'intensity'

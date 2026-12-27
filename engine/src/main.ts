@@ -1,4 +1,4 @@
-import { defaultClassColorMode, hasMeasuredIntensity } from './colorOptions';
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -3828,7 +3828,7 @@ export class PointCloudVisualizer {
               data.metadata?.volumeRenderMode === 'voxels') &&
             data.hasColors
           ? 'original'
-          : this.useOriginalColors && data.hasColors
+          : this.useOriginalColors && hasStoredColors(data)
             ? 'original'
             : hasMeasuredIntensity(data)
               ? 'intensity'

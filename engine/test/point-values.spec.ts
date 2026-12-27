@@ -298,3 +298,37 @@ test('a LAS file whose intensity is 0 everywhere starts in class colours', async
   }
   expect(await open(las)).toEqual({ mode: 'scalar:classification:classes', rgb: false });
 });
+
+test('a LAS file that was never coloured does not open black', async ({ page }) => {
+  const las = fs.readFileSync(path.join(__dirname, 'fixtures/lidar/attributes.las'));
+  const start = las.readUInt32LE(96);
+  const record = las.readUInt16LE(105);
+  const count = Math.floor((las.length - start) / record);
+  const open = async () => {
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+    await page
+      .locator('#hiddenFileInput')
+      .setInputFiles({ name: 'scan.las', mimeType: 'application/octet-stream', buffer: las });
+    await expect(page.locator('#color-0')).toBeVisible({ timeout: 30_000 });
+  };
+  await open();
+  await expect(page.locator('#color-0')).toHaveValue('original');
+
+  for (let i = 0; i < count; i++) {
+    // Point format 3 keeps its colours in the last three 16-bit fields.
+    las.fill(0, start + i * record + 28, start + i * record + 34);
+    las.writeUInt16LE(100 + i, start + i * record + 12);
+    las.writeUInt8(i % 2 ? 2 : 6, start + i * record + 15);
+  }
+  await open();
+  await expect(page.locator('#color-0')).toHaveValue('intensity');
+  await page.locator('#color-0').selectOption('original');
+  await expect(page.locator('#color-0')).toHaveValue('original');
+
+  for (let i = 0; i < count; i++) {
+    las.writeUInt16LE(0, start + i * record + 12);
+  }
+  await open();
+  await expect(page.locator('#color-0')).toHaveValue('scalar:classification:classes');
+});
