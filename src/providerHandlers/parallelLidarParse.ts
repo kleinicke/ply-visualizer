@@ -32,7 +32,7 @@ import {
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { parallelParseStl } from './parallelStlParse';
 import { parallelParseOff } from './parallelOffParse';
-import { compactScalarFields } from '../../engine/src/utils/scalarFields';
+import { compactLidarScan } from '../../engine/src/utils/scalarFields';
 import { e57PartCount, releaseBuffer } from '../../engine/src/parsers/lidarMarshal';
 import {
   lasHeaderPointCount,
@@ -218,7 +218,7 @@ export class E57PartJoin {
       vertexCount: this.count,
       positionsArray: shrink(this.positions!, this.count * 3),
       colorsArray: this.colors ? shrink(this.colors, this.count * 3) : null,
-      intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+      intensityArray: scalarFields.intensity ?? null,
       scalarFields,
       metadata: { ...first.metadata, invalidCartesianRecords: this.invalid },
       bbox: this.bbox,
@@ -468,13 +468,8 @@ export async function decodeLidar(
   fileName: string
 ): Promise<WasmLidarCloud[]> {
   // Small whole-number attributes (classification, return numbers, ...) are
-  // stored and sent at their natural width - see compactScalarFields.
-  const compacted = (clouds: WasmLidarCloud[]) => {
-    for (const cloud of clouds) {
-      cloud.scalarFields = compactScalarFields(cloud.scalarFields) ?? {};
-    }
-    return clouds;
-  };
+  // stored and sent at their natural width - see compactLidarScan.
+  const compacted = (clouds: WasmLidarCloud[]) => clouds.map(compactLidarScan);
   if (extension === 'e57') {
     const scans = await parallelParseE57(source, fileName);
     if (scans) {

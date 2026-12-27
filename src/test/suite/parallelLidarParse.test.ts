@@ -203,7 +203,7 @@ suite('Parallel LAS decode', function () {
         );
       }
       assert.ok(parsed.scalarFields.classification instanceof Uint8Array);
-      assert.ok(parsed.scalarFields.intensity instanceof Float32Array);
+      assert.ok(parsed.scalarFields.intensity instanceof Uint16Array);
     }
   });
 

@@ -31,7 +31,7 @@ import {
 } from './plyRecords';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
-import { compactScalarFields } from '../utils/scalarFields';
+import { compactLidarScan } from '../utils/scalarFields';
 import {
   runStonexColourScanJob,
   runStonexDecodeScanJob,
@@ -593,7 +593,7 @@ async function e57Scan(message: E57ScanRequest): Promise<void> {
     // A whole scan is narrowed here, off the page, as the one-worker decode
     // narrows it; a part's type depends on every part (`mergeE57Parts`).
     if (scan && !job.part) {
-      compactScalarFields(scan.scalarFields);
+      compactLidarScan(scan);
     }
   } finally {
     raw.free();

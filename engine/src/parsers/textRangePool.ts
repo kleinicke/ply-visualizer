@@ -1478,7 +1478,7 @@ export async function decodeLasOnWorkers(
         positionBounds(positions, vertexCount),
       colorsArray: cloud.colors,
       normalsArray: null,
-      intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+      intensityArray: scalarFields.intensity ?? null,
       scalarFields,
       useTypedArrays: true,
       sourceOrigin: [...plan.sourceOrigin],

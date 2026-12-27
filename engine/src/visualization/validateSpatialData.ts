@@ -73,7 +73,6 @@ export function validateSpatialData(value: unknown): asserts value is SpatialDat
     ['positionsArray', Float32Array, data.vertexCount * 3],
     ['colorsArray', Uint8Array, data.vertexCount * 3],
     ['normalsArray', Float32Array, data.vertexCount * 3],
-    ['intensityArray', Float32Array, data.vertexCount],
     ['sourcePointIndices', Uint32Array, data.vertexCount],
   ] as const) {
     const array = data[key];
@@ -86,6 +85,20 @@ export function validateSpatialData(value: unknown): asserts value is SpatialDat
       length(key, array, count);
     }
   }
+  const scalar = (field: string, array: unknown) => {
+    if (!(
+      array instanceof Float32Array ||
+      array instanceof Uint8Array ||
+      array instanceof Uint16Array ||
+      array instanceof Int16Array
+    )) {
+      fail(field, 'must be Float32Array, Uint8Array, Uint16Array or Int16Array');
+    }
+    length(field, array as Float32Array, data.vertexCount);
+  };
+  if (data.intensityArray != null) {
+    scalar('intensityArray', data.intensityArray);
+  }
   if (typed && data.hasColors && !data.colorsArray) {
     fail('colorsArray', 'is required when hasColors is true');
   }
@@ -97,15 +110,7 @@ export function validateSpatialData(value: unknown): asserts value is SpatialDat
       fail('scalarFields', 'must be a record');
     }
     for (const [name, array] of Object.entries(data.scalarFields)) {
-      if (!(
-        array instanceof Float32Array ||
-        array instanceof Uint8Array ||
-        array instanceof Uint16Array ||
-        array instanceof Int16Array
-      )) {
-        fail(`scalarFields.${name}`, 'must be Float32Array, Uint8Array, Uint16Array or Int16Array');
-      }
-      length(`scalarFields.${name}`, array, data.vertexCount);
+      scalar(`scalarFields.${name}`, array);
     }
   }
   const checkIndex = (index: number) => {

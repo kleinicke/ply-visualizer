@@ -1,12 +1,12 @@
 import { SpatialData, type ScalarArray } from '../interfaces';
 
-export function getIntensityArray(data: SpatialData): Float32Array | null {
-  const direct = (data as any).intensityArray as Float32Array | null | undefined;
+export function getIntensityArray(data: SpatialData): ScalarArray | null {
+  const direct = (data as any).intensityArray as ScalarArray | null | undefined;
   if (direct) {
     return direct;
   }
 
-  const scalarFields = (data as any).scalarFields as Record<string, Float32Array> | undefined;
+  const scalarFields = (data as any).scalarFields as Record<string, ScalarArray> | undefined;
   if (scalarFields) {
     return (
       scalarFields.intensity ||
@@ -79,7 +79,7 @@ export function mapIntensityValue(
 }
 
 export function buildIntensityColorArrayForMode(
-  values: Float32Array,
+  values: ScalarArray,
   pointCount: number,
   colorMode: string
 ): Float32Array {
@@ -119,7 +119,7 @@ export function buildScalarColorArray16(
 }
 
 export function buildIntensityColorArray16ForMode(
-  values: Float32Array,
+  values: ScalarArray,
   pointCount: number,
   colorMode: string
 ): Uint16Array {

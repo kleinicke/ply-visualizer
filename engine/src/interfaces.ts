@@ -118,7 +118,7 @@ export interface SpatialData {
    * them (glTF POINTS primitives beside triangles).
    */
   pointIndicesArray?: Uint32Array | null;
-  intensityArray?: Float32Array | null;
+  intensityArray?: ScalarArray | null;
   /**
    * Extra per-point fields. Float32, or - for fields whose values are all
    * small whole numbers, such as LAS classification - the narrowest integer

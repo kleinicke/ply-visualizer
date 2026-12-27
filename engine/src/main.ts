@@ -34,6 +34,7 @@ import {
   CameraParams,
   DepthBytes,
   DepthConversionResult,
+  ScalarArray,
 } from './interfaces';
 import { CustomArcballControls, TurntableControls, VirtualBallControls } from './controls';
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
@@ -2235,7 +2236,7 @@ export class PointCloudVisualizer {
     rotationCenterFeature.showRotationCenterFeedback(this, point);
   }
 
-  private getIntensityArray(data: SpatialData): Float32Array | null {
+  private getIntensityArray(data: SpatialData): ScalarArray | null {
     return intensity.getIntensityArray(data);
   }
 
@@ -2244,7 +2245,7 @@ export class PointCloudVisualizer {
   }
 
   private buildIntensityColorArrayForMode(
-    values: Float32Array,
+    values: ScalarArray,
     pointCount: number,
     colorMode: string
   ): Float32Array {
