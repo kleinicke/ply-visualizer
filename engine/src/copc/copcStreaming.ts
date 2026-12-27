@@ -22,7 +22,7 @@ import {
   replaceSpatialGeometry,
   type GeometryReplacementHost,
 } from '../visualization/replaceSpatialGeometry';
-import type { PositionBandSink } from '../visualization/positionPreupload';
+import type { PositionBandSink } from '../visualization/positionBands';
 import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
 import type { CopcScan, CopcView } from './copcScan';
 

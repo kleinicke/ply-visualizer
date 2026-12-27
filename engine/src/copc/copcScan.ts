@@ -18,7 +18,7 @@ import {
   positionBoxPart,
   type PositionBoxPart,
 } from '../visualization/positionBounds';
-import type { PositionBandSink } from '../visualization/positionPreupload';
+import type { PositionBandSink } from '../visualization/positionBands';
 import { narrowestTypeOf, wholeNumbers, type WholeNumbers } from '../utils/scalarFields';
 import { markMissingDetail } from './missingDetail';
 

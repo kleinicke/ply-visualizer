@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { rememberPointBuffer } from './pointOrder';
+import type { PositionBand, PositionBandSink } from './positionBands';
 
 /**
  * Uploads a depth image's positions to the GPU while the image is still being
@@ -26,24 +27,6 @@ import { rememberPointBuffer } from './pointOrder';
  * disposing that stand-in (abandoned or never claimed) or, once claimed, by
  * disposing the cloud's own geometry, exactly like any other attribute.
  */
-
-/** Positions handed over per band, as the depth worker posts them. */
-export interface PositionBand {
-  /** Points the whole cloud can have (the image's valid pixels). */
-  capacity: number;
-  /** First point of the band in the joined array. */
-  at: number;
-  vertices: Float32Array;
-}
-
-/** Receives a conversion's positions as they are projected (DepthWorkerClient). */
-export interface PositionBandSink {
-  /** The bands will fill `capacity` points; sent before the first of them. */
-  reserve(requestId: number, capacity: number): void;
-  band(requestId: number, band: PositionBand): void;
-  /** The conversion finished with `vertices`, or failed (null). */
-  finish(requestId: number, vertices: Float32Array | null): void;
-}
 
 interface Upload {
   attribute: THREE.BufferAttribute;
