@@ -899,6 +899,15 @@ export function combine_point_indices(a: Uint32Array | number[], b: Uint32Array 
 export function dealloc(ptr: number, len: number): void;
 
 /**
+ * `e57_images_only` for a file read on demand.
+ *
+ * # Errors
+ * Fails on a file the whole-file decoder would also reject, or when a range
+ * cannot be read.
+ */
+export function e57_images_from(file: any, file_len: number, origin_x: number, origin_y: number, origin_z: number, has_origin: boolean): LidarCollectionResult;
+
+/**
  * The embedded images of an E57 on their own, for a file whose scans were
  * decoded elsewhere. `has_origin` false records a zero origin.
  *
@@ -915,6 +924,16 @@ export function e57_images_only(data: Uint8Array | number[], origin_x: number, o
  * Fails on a file the whole-file decoder would also reject.
  */
 export function e57_scan_plan(data: Uint8Array | number[], workers: number): string;
+
+/**
+ * `e57_scan_plan` for a file read on demand: the plan needs the XML, the
+ * packet headers and the first points, not the rest.
+ *
+ * # Errors
+ * Fails on a file the whole-file decoder would also reject, or when a range
+ * cannot be read.
+ */
+export function e57_scan_plan_from(file: any, file_len: number, workers: number): string;
 
 export function export_inspection_ply(positions: Float32Array | number[], colors: Uint8Array | number[], normals: Float32Array | number[], scalars: Float32Array | number[], names_json: string, decoded: Uint32Array | number[], original: Uint32Array | number[], metadata: string): Uint8Array;
 

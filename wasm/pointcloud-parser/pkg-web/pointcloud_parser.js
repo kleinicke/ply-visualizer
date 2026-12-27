@@ -3397,6 +3397,28 @@ export function dealloc(ptr, len) {
 }
 
 /**
+ * `e57_images_only` for a file read on demand.
+ *
+ * # Errors
+ * Fails on a file the whole-file decoder would also reject, or when a range
+ * cannot be read.
+ * @param {any} file
+ * @param {number} file_len
+ * @param {number} origin_x
+ * @param {number} origin_y
+ * @param {number} origin_z
+ * @param {boolean} has_origin
+ * @returns {LidarCollectionResult}
+ */
+export function e57_images_from(file, file_len, origin_x, origin_y, origin_z, has_origin) {
+    const ret = wasm.e57_images_from(file, file_len, origin_x, origin_y, origin_z, has_origin);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LidarCollectionResult.__wrap(ret[0]);
+}
+
+/**
  * The embedded images of an E57 on their own, for a file whose scans were
  * decoded elsewhere. `has_origin` false records a zero origin.
  *
@@ -3452,6 +3474,37 @@ export function e57_scan_plan(data, workers) {
         return getStringFromWasm0(ptr3, len3);
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * `e57_scan_plan` for a file read on demand: the plan needs the XML, the
+ * packet headers and the first points, not the rest.
+ *
+ * # Errors
+ * Fails on a file the whole-file decoder would also reject, or when a range
+ * cannot be read.
+ * @param {any} file
+ * @param {number} file_len
+ * @param {number} workers
+ * @returns {string}
+ */
+export function e57_scan_plan_from(file, file_len, workers) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.e57_scan_plan_from(file, file_len, workers);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -5191,6 +5244,13 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
+        __wbg_read_4aaeae337ee45438: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg1.read(arg2, arg3);
+            const ptr1 = passArray8ToWasm0(ret, wasm.__wbindgen_malloc);
+            const len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+        }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
@@ -5311,6 +5371,12 @@ const VoxelMeshFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_voxelmesh_free(ptr, 1));
 
+function addToExternrefTable0(obj) {
+    const idx = wasm.__externref_table_alloc();
+    wasm.__wbindgen_externrefs.set(idx, obj);
+    return idx;
+}
+
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
@@ -5398,6 +5464,15 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function handleError(f, args) {
+    try {
+        return f.apply(this, args);
+    } catch (e) {
+        const idx = addToExternrefTable0(e);
+        wasm.__wbindgen_exn_store(idx);
+    }
 }
 
 function isLikeNone(x) {

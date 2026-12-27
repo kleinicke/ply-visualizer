@@ -17,17 +17,18 @@
 //! which then produces its usual result or errors.
 
 use e57::{PointCloud, RecordDataType, RecordName, RecordValue};
+use std::borrow::Cow;
 
 /// The physical pages of an E57 file, which may be only partly present.
 pub(crate) trait E57Pages {
     /// The bytes `[start, start + len)`, when all of them are present.
-    fn bytes(&self, start: u64, len: usize) -> Option<&[u8]>;
+    fn bytes(&self, start: u64, len: usize) -> Option<Cow<'_, [u8]>>;
 }
 
 impl E57Pages for &[u8] {
-    fn bytes(&self, start: u64, len: usize) -> Option<&[u8]> {
+    fn bytes(&self, start: u64, len: usize) -> Option<Cow<'_, [u8]>> {
         let start = usize::try_from(start).ok()?;
-        self.get(start..start.checked_add(len)?)
+        self.get(start..start.checked_add(len)?).map(Cow::Borrowed)
     }
 }
 
@@ -56,20 +57,26 @@ impl LogicalReader<'_> {
         Some(())
     }
 
-    fn page(&mut self, page: u64) -> Option<&[u8]> {
+    fn page(&mut self, page: u64) -> Option<Cow<'_, [u8]>> {
         if page >= self.page_count {
             return None;
         }
         let size = usize::try_from(self.page_size).ok()?;
         let bytes = self.pages.bytes(page * self.page_size, size)?;
-        let (data, checksum) = bytes.split_at(size - 4);
         if self.verified_page != Some(page) {
+            let (data, checksum) = bytes.split_at(size - 4);
             if crc32c::crc32c(data).to_be_bytes() != checksum {
                 return None;
             }
             self.verified_page = Some(page);
         }
-        Some(data)
+        Some(match bytes {
+            Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..size - 4]),
+            Cow::Owned(mut bytes) => {
+                bytes.truncate(size - 4);
+                Cow::Owned(bytes)
+            }
+        })
     }
 
     /// Append `len` logical bytes to `out`.

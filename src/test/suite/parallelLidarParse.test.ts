@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
+import { localFile, type DecodeSource } from '../../providerHandlers/fileRanges';
 import {
   decodeInWorker,
   decodeLidar,
@@ -9,7 +10,6 @@ import {
 } from '../../providerHandlers/parallelLidarParse';
 import { parseOffWasm, parseStlWasm } from '../../../engine/src/parsers/pointcloudWasm';
 import { associateE57Images, marshalLidarScan, takeE57Images } from '../../wasmPointcloud';
-import { localFile, type DecodeSource } from '../../providerHandlers/fileRanges';
 import { sendStreamedLas } from '../../providerHandlers/lasStream';
 import { LasAssembly, unpackLasRange } from '../../../engine/src/parsers/lasAssembly';
 import { releaseParseWorkers } from '../../providerHandlers/parsePool';
@@ -271,6 +271,14 @@ suite('Parallel LAS decode', function () {
       }));
     assert.strictEqual(scans.length, 2);
     assert.deepStrictEqual(shape(scans), shape(expected));
+
+    // From the path: the workers read only the parts they need.
+    const fromPath = await parallelParseE57(await localFile(file), 'multi-scan.e57', {
+      workers: 2,
+      minPoints: 0,
+    });
+    assert.ok(fromPath, 'the parallel decoder accepted the path');
+    assert.deepStrictEqual(shape(fromPath), shape(expected));
   });
 
   test('one large E57 scan split across workers decodes exactly as a whole', async function () {

@@ -228,7 +228,7 @@ export class E57PartJoin {
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
 interface LidarWasm {
   las_range_plan?(data: Uint8Array, parts: number): string;
-  e57_scan_plan?(data: Uint8Array): string;
+  e57_scan_plan_from?(file: unknown, fileLen: number, workers: number): string;
 }
 /* eslint-enable @typescript-eslint/naming-convention */
 
@@ -314,26 +314,26 @@ export async function decodeLasRanges(
  * scans, as before.
  */
 export async function parallelParseE57(
-  bytes: Uint8Array,
+  source: DecodeSource,
   fileName: string,
   options: ParallelLidarOptions = {}
 ): Promise<WasmLidarCloud[] | null> {
   try {
     const wasm = (await loadRegistrationWasm()) as unknown as LidarWasm | null;
-    if (!wasm?.e57_scan_plan) {
+    if (!wasm?.e57_scan_plan_from) {
       return null;
     }
-    const shared = sharedBytes(bytes);
+    const shared = shareSource(source);
+    const fileLen = sourceSize(source);
     const workers = options.workers ?? defaultParallelism();
     const planJob: E57PlanJob = {
       kind: 'e57Plan',
-      bytes: shared,
-      parts: e57PartCount(bytes.byteLength, workers),
+      source: shared,
+      fileLen,
+      parts: e57PartCount(fileLen, workers),
     };
-    // The E57 plan reads the whole file through wasm memory, which never
-    // shrinks: a worker kept for the scans would hold a file-sized heap
-    // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
-    // while the scans decode; its replacement starts from the shared module.
+    // Images pass through the plan worker's wasm memory, which never shrinks;
+    // ending it frees that while the scans decode.
     const [planned] = await runParseJobs<E57PlanResult>([{ message: planJob, retire: true }]);
     const plan = JSON.parse(planned.plan) as E57Plan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
@@ -388,13 +388,14 @@ export async function parallelParseE57(
         const { index, part, start, end } = jobs[at];
         const message: E57ScanJob = {
           kind: 'e57',
-          bytes: shared,
+          source: shared,
+          fileLen,
           pageSize: plan.pageSize,
           xmlStart: plan.xmlStart,
           bodyStart: start,
           bodyEnd: end,
           job: JSON.stringify({
-            fileLen: bytes.byteLength,
+            fileLen,
             xmlStart: plan.xmlStart,
             bodyStart: start,
             scanIndex: index,
@@ -474,7 +475,6 @@ export async function decodeLidar(
     return clouds;
   };
   if (extension === 'e57') {
-    source = await wholeSource(source);
     const scans = await parallelParseE57(source, fileName);
     if (scans) {
       return compacted(scans);

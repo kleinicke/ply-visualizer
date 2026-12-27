@@ -125,7 +125,8 @@ export interface LasPlanJob {
 /** Plan an E57 split, and read its images. */
 export interface E57PlanJob {
   kind: 'e57Plan';
-  bytes: Uint8Array;
+  source: DecodeSource;
+  fileLen: number;
   parts: number;
 }
 
@@ -198,7 +199,8 @@ export type LasRangeResult = PackedLasRange;
  */
 export interface E57ScanJob {
   kind: 'e57';
-  bytes: Uint8Array;
+  source: DecodeSource;
+  fileLen: number;
   pageSize: number;
   xmlStart: number;
   bodyStart: number;
@@ -237,8 +239,15 @@ interface RowWasm {
     parts: number
   ): string;
   parse_pcd_binary_range(head: Uint8Array, body: Uint8Array, firstRow: number): unknown;
-  e57_scan_plan(data: Uint8Array, workers: number): string;
-  e57_images_only(data: Uint8Array, x: number, y: number, z: number, hasOrigin: boolean): unknown;
+  e57_scan_plan_from(file: { read: ReadRange }, fileLen: number, workers: number): string;
+  e57_images_from(
+    file: { read: ReadRange },
+    fileLen: number,
+    x: number,
+    y: number,
+    z: number,
+    hasOrigin: boolean
+  ): unknown;
   parse_e57_scan(
     head: Uint8Array,
     xml: Uint8Array,
@@ -367,13 +376,14 @@ function e57Scan(
   wasm: RowWasm,
   job: E57ScanJob
 ): { result: E57ScanResult; transfer: ArrayBuffer[] } {
-  const { bytes } = job;
-  const raw = wasm.parse_e57_scan(
-    bytes.subarray(0, job.pageSize),
-    bytes.subarray(job.xmlStart),
-    bytes.subarray(job.bodyStart, job.bodyEnd),
-    job.job,
-    ...job.origin
+  const raw = withRanges(job.source, read =>
+    wasm.parse_e57_scan(
+      read(0, job.pageSize),
+      read(job.xmlStart, job.fileLen),
+      read(job.bodyStart, job.bodyEnd),
+      job.job,
+      ...job.origin
+    )
   );
   const decoded = raw.take_scan();
   const errors = JSON.parse(raw.errors_json) as string[];
@@ -475,14 +485,16 @@ function planLas(wasm: RowWasm, { fileLen, parts }: LasPlanJob, read: ReadRange)
   return planWith(LAS_GPS_PROBE_BYTES);
 }
 
-function planE57(wasm: RowWasm, job: E57PlanJob): E57PlanResult {
-  const plan = wasm.e57_scan_plan(job.bytes, job.parts);
+/** The plan reads the XML, the packet headers and the images, not the whole file. */
+function planE57(wasm: RowWasm, job: E57PlanJob, read: ReadRange): E57PlanResult {
+  const plan = wasm.e57_scan_plan_from({ read }, job.fileLen, job.parts);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   let images: WasmE57Image[] = [];
   if (parsed.imageCount > 0) {
     const origin = parsed.origin ?? [0, 0, 0];
-    const collection = wasm.e57_images_only(
-      job.bytes,
+    const collection = wasm.e57_images_from(
+      { read },
+      job.fileLen,
       origin[0],
       origin[1],
       origin[2],
@@ -729,7 +741,7 @@ async function run(
       return { result, transfer: [] };
     }
     case 'e57Plan': {
-      const result = planE57(wasm, job);
+      const result = withRanges(job.source, read => planE57(wasm, job, read));
       return { result, transfer: transferables(result) };
     }
   }

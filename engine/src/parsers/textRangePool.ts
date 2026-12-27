@@ -1532,7 +1532,7 @@ export async function decodeE57OnWorkers(
       throw new Error(planned.error ?? 'E57 plan failed');
     }
     const plan = JSON.parse(planned.plan) as E57ScanPlan;
-    // The plan's worker reads the images (always: it holds the file for
+    // The plan's worker reads the images (always: it keeps the file for
     // them) while the others decode, and decodes once it has them.
     const images =
       plan.imageCount > 0
