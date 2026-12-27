@@ -287,3 +287,45 @@ test('a short non-PLY response never reaches the file input', async ({ page }) =
   expect(error).toContain('ended after 3 of 8 bytes');
   expect(await page.locator('html').getAttribute('data-jetbrains-file-delivered')).toBeNull();
 });
+
+for (const cloud of [true, false]) {
+  const name = cloud ? 'cloud.ply' : 'triangle.ply';
+  test(
+    'removing the initial JetBrains file releases the download and geometry of ' + name,
+    async ({ page }) => {
+      await page.addInitScript(() => {
+        // The bridge hands the bytes of a non-streamed file to the input reader.
+        // Keep only a weak reference, even if the viewer takes them immediately.
+        Object.defineProperty(window, '__plyHeldFileBytes', {
+          configurable: true,
+          set(value) {
+            (window as any).download = new WeakRef(value.bytes);
+            Object.defineProperty(window, '__plyHeldFileBytes', {
+              configurable: true,
+              writable: true,
+              value,
+            });
+          },
+        });
+      });
+      await open(page, name, cloud ? binaryCloud(5000) : asciiMesh);
+      await page.waitForFunction(() => !(window as any).visualizer.isFileLoading);
+      expect(await page.evaluate(() => !!(window as any).download)).toBe(!cloud);
+      await page.evaluate(() => {
+        const host = (window as any).visualizer;
+        const file = host.spatialFiles[0];
+        (window as any).positions = new WeakRef(file.positionsArray);
+        host.removeFileByIndex(0);
+      });
+      const cdp = await page.context().newCDPSession(page);
+      await expect
+        .poll(async () => {
+          await cdp.send('HeapProfiler.collectGarbage');
+          return page.evaluate(() =>
+            ['download', 'positions'].filter(key => (window as any)[key]?.deref())
+          );
+        })
+        .toEqual([]);
+    }
+  );
+}

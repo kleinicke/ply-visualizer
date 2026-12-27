@@ -112,16 +112,20 @@ let claimed: Promise<{
   bytes?: ArrayBuffer;
   file?: File;
 }> | null = null;
-let claimedName: Promise<string> = Promise.resolve('');
+let claimedName: Promise<string> | undefined;
 
 export function claimJetBrainsSource(): void {
-  if (!isJetBrainsHost || claimed) {
+  if (!isJetBrainsHost || claimedName) {
     return;
   }
   // The plugin's page requests both before its scripts load
   // (jetbrains/scripts/early-source.js); fetched here otherwise.
-  const early = (window as Window & { jetbrainsEarlySource?: Promise<Response>[] })
-    .jetbrainsEarlySource;
+  const host = window as Window & {
+    jetbrainsEarlySource?: Promise<Response>[];
+    jetbrainsSource?: Promise<SourceResult>;
+  };
+  const early = host.jetbrainsEarlySource;
+  delete host.jetbrainsEarlySource;
   const stop = loadSignal();
   const requests = Promise.all(early ?? [fetch('../source'), fetch('../filename')]);
   claimedName = requests.then(([, filename]) => filename.clone().text());
@@ -129,6 +133,7 @@ export function claimJetBrainsSource(): void {
   const work = requests
     .then(async ([source, filename]) => {
       if (!source.ok || !filename.ok) {
+        void source.body?.cancel().catch(() => undefined);
         throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
       }
       const name = await filename.text();
@@ -198,7 +203,7 @@ export function claimJetBrainsSource(): void {
     }
   );
   forBridge.catch(() => undefined);
-  (window as Window & { jetbrainsSource?: Promise<SourceResult> }).jetbrainsSource = forBridge;
+  host.jetbrainsSource = forBridge;
 }
 
 /** Display the decoded cloud, once the viewer is ready; no-op for other files. */
@@ -211,12 +216,16 @@ export async function displayClaimedJetBrainsSource(host: {
     return;
   }
   const stop = loadSignal();
-  void claimedName.then(
+  void claimedName?.then(
     fileName => stop.aborted || arrived || host.showImmediateLoading({ fileName }),
     () => undefined
   );
   let arrived = false;
-  const result = await claimed.catch(() => null);
+  // Take this once. A settled promise kept at module scope would retain
+  // the input bytes or decoded arrays even after the last file is removed.
+  const source = claimed;
+  claimed = null;
+  const result = await source.catch(() => null);
   arrived = true;
   if (!result) {
     host.endImmediateLoading();
