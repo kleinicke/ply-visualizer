@@ -20,6 +20,13 @@ test('CSV import detects reordered XYZ headers', async ({ page }) => {
   expect(await positions(page)).toEqual([1, 2, 3, 4, 5, 6]);
 });
 
+test('a semicolon CSV with decimal commas, as German Excel saves it, imports', async ({ page }) => {
+  await open(page, 'messung.csv', 'X;Y;Z\r\n1,5;-2,25;3\r\n4;5,5;6\r\n');
+  await expect(page.getByLabel('Separator')).toHaveValue('semicolon');
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  expect(await positions(page)).toEqual([1.5, -2.25, 3, 4, 5.5, 6]);
+});
+
 test('height grid spacing and holes survive import', async ({ page }) => {
   await open(page, 'heights.tsv', '1\t\t3\t4\n5\t6\t7\t8');
   await page.getByLabel('X spacing').fill('2');

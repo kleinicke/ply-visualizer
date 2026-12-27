@@ -63,7 +63,7 @@ const toFile = (bytes, name) => {
 // decode a binary PLY while it downloads; it then displays that file itself.
 const sourceRequest = window.jetbrainsSource
   ? window.jetbrainsSource.then(source =>
-      source.handled ? source : toFile(source.bytes, source.name)
+      source.handled || source.file ? source.file || source : toFile(source.bytes, source.name)
     )
   : Promise.all([fetch('../source'), fetch('../filename')]).then(async ([source, filename]) => {
       if (!source.ok || !filename.ok)

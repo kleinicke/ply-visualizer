@@ -51,7 +51,16 @@ fn cells(line: &str, delimiter: &str) -> Result<Vec<String>, String> {
     Ok(result)
 }
 
-fn number(cell: &str, missing: &str, row: usize) -> Result<Option<f64>, String> {
+/// A value written with a decimal comma, as spreadsheets in many locales export
+/// semicolon- or tab-separated files: `-1,5` but not `1,234,5` or `1.234,5`.
+fn decimal_comma(value: &str) -> Option<f64> {
+    if value.matches(',').count() != 1 || value.contains('.') {
+        return None;
+    }
+    value.replace(',', ".").parse().ok()
+}
+
+fn number(cell: &str, missing: &str, row: usize, delimiter: &str) -> Result<Option<f64>, String> {
     let value = cell.trim();
     if value.is_empty()
         || value.eq_ignore_ascii_case("nan")
@@ -60,7 +69,13 @@ fn number(cell: &str, missing: &str, row: usize) -> Result<Option<f64>, String> 
     {
         return Ok(None);
     }
-    let number: f64 = value.parse().map_err(|_| {
+    // A comma cannot be a decimal mark where it separates the cells.
+    let comma_decimal = || {
+        (delimiter != "comma")
+            .then(|| decimal_comma(value))
+            .flatten()
+    };
+    let number: f64 = value.parse().ok().or_else(comma_decimal).ok_or_else(|| {
         format!(
             "Row {row}: ‘{value}’ is not a number. Check the delimiter and skipped header rows."
         )
@@ -196,7 +211,7 @@ impl TableReader {
                 return Err(format!("Row {} has a different number of heights", r + 1));
             }
             for (c, value) in values.iter().enumerate() {
-                if let Some(z) = number(value, o.missing.trim(), r + 1)? {
+                if let Some(z) = number(value, o.missing.trim(), r + 1, &o.delimiter)? {
                     push([
                         c as f64 * o.spacing[0],
                         (r - o.skip_rows) as f64 * o.spacing[1],
@@ -216,7 +231,7 @@ impl TableReader {
                 let cell = values.get(o.columns[axis]).ok_or_else(|| {
                     format!("Row {} does not contain the selected columns", r + 1)
                 })?;
-                match number(cell, o.missing.trim(), r + 1)? {
+                match number(cell, o.missing.trim(), r + 1, &o.delimiter)? {
                     Some(v) => xyz[axis] = v,
                     None => valid = false,
                 }
@@ -323,6 +338,28 @@ mod tests {
         o["columns"] = serde_json::json!([2, 0, 1]);
         let result = parse(b"instrument\nY,Z,X\n\"2\",3,1\nNaN,5,6", &o.to_string()).unwrap();
         assert_eq!(result.positions, vec![0.001, 0.002, 0.003]);
+    }
+    #[test]
+    fn decimal_commas_where_the_comma_does_not_separate() {
+        let mut o = options("xyz");
+        o["delimiter"] = "semicolon".into();
+        o["skipRows"] = 1.into();
+        let result = parse(b"x;y;z\n1,5;-2,25;3\n", &o.to_string()).unwrap();
+        assert_eq!(result.positions, vec![0.0015, -0.00225, 0.003]);
+        o["delimiter"] = "tab".into();
+        assert_eq!(
+            parse(b"x\ty\tz\n1,5\t2\t3\n", &o.to_string())
+                .unwrap()
+                .positions[0],
+            0.0015
+        );
+        // Grouping or mixed marks stay errors rather than guesses.
+        o["delimiter"] = "semicolon".into();
+        assert!(parse(b"x;y;z\n1.234,5;2;3\n", &o.to_string()).is_err());
+        assert!(parse(b"x;y;z\n1,234,5;2;3\n", &o.to_string()).is_err());
+        // In a comma-separated file a quoted "1,5" is not read as 1.5.
+        o["delimiter"] = "comma".into();
+        assert!(parse(b"x,y,z\n\"1,5\",2,3\n", &o.to_string()).is_err());
     }
     #[test]
     fn rejects_bad_grid_and_wrong_layout() {

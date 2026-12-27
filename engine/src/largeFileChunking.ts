@@ -6,7 +6,7 @@ import {
   scalarArrayType,
 } from './utils/scalarFields';
 import { noteContainerScanLoaded } from './utils/containerPerf';
-import { boundsFromDecoder } from './visualization/positionBounds';
+import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
 import { uiState } from './state/ui.svelte';
 import { expandStonexChunk } from './parsers/stonexCompact';
 
@@ -42,6 +42,7 @@ export interface LargeFileChunkingHost {
       sourcePointCount?: number;
       sourceOrigin?: [number, number, number];
       positionBox?: number[];
+      positionBounds?: unknown;
       metadata?: Record<string, unknown>;
       fileSizeInBytes?: number;
       container?: unknown;
@@ -115,6 +116,7 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
     sourcePointCount: message.sourcePointCount,
     sourceOrigin: message.sourceOrigin,
     positionBox: message.positionBox,
+    positionBounds: message.positionBounds,
     metadata: message.metadata,
     fileSizeInBytes: message.fileSizeInBytes,
     container: message.container,
@@ -269,7 +271,8 @@ export async function handleLargeFileComplete(
     positionsArray: fileState.positionsArray,
     // The host decoder's box, where it sent one (see boundsFromDecoder).
     positionBounds: fileState.positionsArray
-      ? boundsFromDecoder(fileState.positionsArray, fileState.totalVertices, fileState.positionBox)
+      ? (sentBounds(fileState.positionBounds, fileState.totalVertices) ??
+        boundsFromDecoder(fileState.positionsArray, fileState.totalVertices, fileState.positionBox))
       : undefined,
     colorsArray: fileState.colorsArray ?? null,
     normalsArray: fileState.normalsArray ?? null,

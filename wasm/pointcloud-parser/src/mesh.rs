@@ -308,11 +308,17 @@ struct StlWelder<K, M> {
     key: std::marker::PhantomData<K>,
     positions: Vec<f32>,
     normals: Vec<f32>,
+    /// Empty until the first coloured facet: most STL files colour none, and
+    /// their grey would be a third buffer nobody reads.
     colors: Vec<u8>,
+    colored: bool,
     indices: Vec<u32>,
     /// Every corner the file declares, and how many have been pushed.
     corners: usize,
     pushed: usize,
+    /// Size for the sample's projection whenever it outgrows the guess, not
+    /// only for a file that barely welds (see `reserve_for_sample`).
+    trust_sample: bool,
 }
 
 impl<K, M: WeldIndex<K>> StlWelder<K, M> {
@@ -325,10 +331,12 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             key: std::marker::PhantomData,
             positions: Vec::with_capacity(vertices * 3),
             normals: Vec::with_capacity(vertices * 3),
-            colors: Vec::with_capacity(vertices * 3),
+            colors: Vec::new(),
+            colored: false,
             indices: Vec::with_capacity(triangles * 3),
             corners: triangles * 3,
             pushed: 0,
+            trust_sample: false,
         }
     }
 
@@ -337,12 +345,13 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
     /// closed-surface guess several times over, and every doubling of the map
     /// and the vertex buffers held the old and new allocations at once in
     /// wasm memory, which never shrinks. Once a sample says so, size them for
-    /// the projected count in one step. A closed surface is left alone.
+    /// the projected count in one step. A closed surface is left alone,
+    /// unless `trust_sample` is set.
     #[cold]
     fn reserve_for_sample(&mut self) {
         let unique = self.positions.len() / 3;
         // Below one new vertex per two corners the guess holds.
-        if unique * 2 <= self.pushed {
+        if !self.trust_sample && unique * 2 <= self.pushed {
             return;
         }
         let projected = (unique as f64 * self.corners as f64 / self.pushed as f64 * 1.05) as usize;
@@ -354,11 +363,31 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
         self.map.reserve(more, &self.positions);
         self.positions.reserve_exact(more * 3);
         self.normals.reserve_exact(more * 3);
-        self.colors.reserve_exact(more * 3);
+        if self.colored {
+            self.colors.reserve_exact(more * 3);
+        }
+    }
+
+    /// The first coloured facet: earlier vertices were grey.
+    #[cold]
+    fn start_colors(&mut self) {
+        self.colored = true;
+        self.colors.reserve_exact(self.positions.capacity());
+        self.colors.resize(self.positions.len(), STL_GREY);
     }
 
     #[inline]
-    fn push_corner(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: [u8; 3]) {
+    fn push_corner(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: Option<[u8; 3]>) {
+        let index = self.weld(key, xyz, normal, color);
+        self.indices.push(index);
+    }
+
+    /// The vertex of a corner, added with this normal and colour if new.
+    #[inline]
+    fn weld(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: Option<[u8; 3]>) -> u32 {
+        if color.is_some() && !self.colored {
+            self.start_colors();
+        }
         self.pushed += 1;
         if self.pushed == WELD_PROBE_CORNERS && self.corners > WELD_PROBE_CORNERS {
             self.reserve_for_sample();
@@ -368,9 +397,11 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
         if index == next {
             self.positions.extend(xyz);
             self.normals.extend(normal);
-            self.colors.extend(color);
+            if self.colored {
+                self.colors.extend(color.unwrap_or([STL_GREY; 3]));
+            }
         }
-        self.indices.push(index);
+        index
     }
 
     fn finish(self, metadata: String) -> MeshResult {
@@ -380,7 +411,7 @@ impl<K, M: WeldIndex<K>> StlWelder<K, M> {
             colors: self.colors,
             indices: self.indices,
             has_normals: true,
-            has_colors: true,
+            has_colors: self.colored,
             metadata,
         }
     }
@@ -447,14 +478,7 @@ pub fn parse_stl(data: &[u8]) -> MeshResult {
 }
 
 fn parse_binary_stl(data: &[u8]) -> MeshResult {
-    let header = if data.len() >= 80 {
-        String::from_utf8_lossy(&data[..80])
-            .replace('\0', "")
-            .trim()
-            .to_string()
-    } else {
-        String::new()
-    };
+    let header = stl_header_text(data);
     let declared = if data.len() >= 84 {
         u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize
     } else {
@@ -526,12 +550,10 @@ fn push_binary_facet(
         |at: usize| f32::from_le_bytes([facet[at], facet[at + 1], facet[at + 2], facet[at + 3]]);
     let normal = [f32_at(0), f32_at(4), f32_at(8)];
     let attribute = u16::from_le_bytes([facet[48], facet[49]]);
-    let color = if let Some(rgb) = facet_color(attribute, magics) {
+    let color = facet_color(attribute, magics);
+    if color.is_some() {
         *has_colors = true;
-        rgb
-    } else {
-        [STL_GREY; 3]
-    };
+    }
     for corner in 0..3 {
         let base = 12 + corner * 12;
         let xyz = [f32_at(base), f32_at(base + 4), f32_at(base + 8)];
@@ -567,6 +589,23 @@ pub struct StlStream {
 #[wasm_bindgen]
 #[must_use]
 pub fn stl_stream(head: &[u8], total_len: f64) -> Option<StlStream> {
+    let count = binary_stl_facets(head, total_len)? as usize;
+    Some(StlStream {
+        welder: StlWelder::with_triangles(count),
+        header: stl_header_text(head),
+        count,
+        done: 0,
+        pending: Vec::with_capacity(50),
+        has_colors: false,
+        magics: magics_default_color(head),
+    })
+}
+
+/// The facets a binary STL holds - its declared count, or fewer when the file
+/// ends early - from its first bytes (at least 1024, or the whole file) and
+/// its length. `None` for a file [`parse_stl`] would read as ASCII, or one too
+/// short to hold a header.
+fn binary_stl_facets(head: &[u8], total_len: f64) -> Option<u32> {
     if !(total_len.is_finite() && total_len >= 84.0 && total_len <= usize::MAX as f64) {
         return None;
     }
@@ -574,20 +613,18 @@ pub fn stl_stream(head: &[u8], total_len: f64) -> Option<StlStream> {
     if head.len() < 84 || looks_like_ascii_stl_of(head, total_len) {
         return None;
     }
-    let header = String::from_utf8_lossy(&head[..80])
-        .replace('\0', "")
-        .trim()
-        .to_string();
-    let declared = u32::from_le_bytes([head[80], head[81], head[82], head[83]]) as usize;
-    let count = declared.min((total_len - 84) / 50);
-    Some(StlStream {
-        welder: StlWelder::with_triangles(count),
-        header,
-        count,
-        done: 0,
-        pending: Vec::with_capacity(50),
-        has_colors: false,
-        magics: magics_default_color(head),
+    let declared = u32::from_le_bytes([head[80], head[81], head[82], head[83]]);
+    // At most the declared u32, so the narrowing cannot truncate.
+    Some(declared.min(((total_len - 84) / 50) as u32))
+}
+
+/// The header text of a binary STL whose first 80 bytes `head` holds.
+fn stl_header_text(head: &[u8]) -> String {
+    head.get(..80).map_or_else(String::new, |header| {
+        String::from_utf8_lossy(header)
+            .replace('\0', "")
+            .trim()
+            .to_string()
     })
 }
 
@@ -637,6 +674,183 @@ impl StlStream {
             self.done,
             self.has_colors,
         ))
+    }
+}
+
+/// One facet range of a binary STL split for welding on several threads: push
+/// its `facets` facets (`50 * facets` bytes, in pieces of any size), then
+/// `finish`. `head` is the file's first 84 bytes, whose header may name a
+/// Magics default colour. The part welds as a file of only its facets would,
+/// and [`StlMerge`] joins the parts into the mesh of the whole file.
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_part_stream(head: &[u8], facets: u32) -> StlStream {
+    let count = facets as usize;
+    let mut welder = StlWelder::with_triangles(count);
+    // A range of a closed surface has an open edge, and may not be a surface
+    // at all (a file can list one kind of facet before another), so its
+    // vertices often outnumber the closed-surface guess. Doubling there held
+    // up to three times the part's buffers in each worker's wasm memory: size
+    // a part from its sample whenever the sample outgrows the guess.
+    welder.trust_sample = true;
+    StlStream {
+        welder,
+        header: String::new(),
+        count,
+        done: 0,
+        pending: Vec::with_capacity(50),
+        has_colors: false,
+        magics: magics_default_color(head),
+    }
+}
+
+/// Joins the parts of a binary STL welded by [`stl_part_stream`], in file
+/// order, into exactly the mesh [`parse_stl`] makes of the whole file.
+///
+/// Welding a part numbers its vertices in first-seen order, and keeps the
+/// actual coordinates, normal and colour of each vertex's first corner in
+/// the part. The whole file's vertices are first seen in the first part that
+/// has them, in that part's order, so welding each part's vertex list in turn
+/// - as if each vertex were a corner - reproduces the whole file's vertex
+/// list, and the vertex each one welds to is its part's local-to-global
+/// renumbering.
+///
+/// Colours: the sequential welder greys the vertices before its first
+/// coloured facet and every vertex an uncoloured facet introduces. A
+/// coloured part already holds that grey for such vertices, and an
+/// uncoloured part's vertices weld uncoloured, so they turn grey in the same
+/// places.
+#[wasm_bindgen]
+pub struct StlMerge {
+    welder: BinaryWelder,
+    header: String,
+    count: usize,
+    /// Facets of the parts added so far.
+    merged: usize,
+    has_colors: bool,
+}
+
+/// A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+/// holds. `vertices` sizes the buffers: the parts' vertex count between them
+/// when all are welded, or 0 to merge parts as they finish, sizing for the
+/// whole file from the vertices per facet so far.
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_merge(head: &[u8], facets: u32, vertices: u32) -> StlMerge {
+    let (count, vertices) = (facets as usize, vertices as usize);
+    StlMerge {
+        welder: StlWelder {
+            map: IndexTable32::for_vertices(vertices),
+            key: std::marker::PhantomData,
+            positions: Vec::with_capacity(vertices * 3),
+            normals: Vec::with_capacity(vertices * 3),
+            colors: Vec::new(),
+            colored: false,
+            indices: Vec::with_capacity(count * 3),
+            // Sized from the parts' vertex counts: no sampled resizing.
+            corners: 0,
+            pushed: 0,
+            trust_sample: false,
+        },
+        header: stl_header_text(head),
+        count,
+        merged: 0,
+        has_colors: false,
+    }
+}
+
+#[wasm_bindgen]
+impl StlMerge {
+    /// The next part's welded buffers; `colors` is empty for a part without
+    /// a coloured facet.
+    pub fn add_part(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        colors: &[u8],
+        indices: &[u32],
+    ) -> Result<(), JsValue> {
+        self.add_part_native(positions, normals, colors, indices)
+            .map_err(|message| JsValue::from_str(&message))
+    }
+
+    /// The welded mesh of the whole file.
+    #[must_use]
+    pub fn finish(self) -> MeshResult {
+        self.welder.finish(stl_metadata(
+            "binary",
+            &self.header,
+            self.count,
+            self.has_colors,
+        ))
+    }
+}
+
+impl StlMerge {
+    /// Room for a part of `vertices` vertices. Growing by doubling would hold
+    /// the old and new buffers at once in wasm memory, which never shrinks,
+    /// so a merge that outgrows its buffers sizes them for the whole file in
+    /// one step: the vertices per facet so far (this part's counted as all
+    /// new), over every facet, plus 2%.
+    fn reserve_for(&mut self, vertices: usize) {
+        let welder = &mut self.welder;
+        let have = welder.positions.len() / 3;
+        let need = have + vertices;
+        if need <= welder.positions.capacity() / 3 {
+            return;
+        }
+        let projected = need as f64 * self.count as f64 / self.merged.max(1) as f64 * 1.02;
+        let more = (projected as usize).max(need) - have;
+        welder.map.reserve(more, &welder.positions);
+        welder.positions.reserve_exact(more * 3);
+        welder.normals.reserve_exact(more * 3);
+        if welder.colored {
+            welder.colors.reserve_exact(more * 3);
+        }
+    }
+
+    fn add_part_native(
+        &mut self,
+        positions: &[f32],
+        normals: &[f32],
+        colors: &[u8],
+        indices: &[u32],
+    ) -> Result<(), String> {
+        let colored = !colors.is_empty();
+        if !positions.len().is_multiple_of(3)
+            || normals.len() != positions.len()
+            || (colored && colors.len() != positions.len())
+        {
+            return Err("STL part buffers disagree in length".to_string());
+        }
+        // A part with a facet has a vertex, so a part's colours are empty
+        // exactly when none of its facets is coloured.
+        self.has_colors |= colored;
+        self.merged += indices.len() / 3;
+        self.reserve_for(positions.len() / 3);
+        let remap: Vec<u32> = (0..positions.len() / 3)
+            .map(|vertex| {
+                let at = vertex * 3;
+                let xyz = [positions[at], positions[at + 1], positions[at + 2]];
+                let key = Key32([
+                    weld_bits32(xyz[0]),
+                    weld_bits32(xyz[1]),
+                    weld_bits32(xyz[2]),
+                ]);
+                let normal = [normals[at], normals[at + 1], normals[at + 2]];
+                let color = colored.then(|| [colors[at], colors[at + 1], colors[at + 2]]);
+                self.welder.weld(key, xyz, normal, color)
+            })
+            .collect();
+        let global = &mut self.welder.indices;
+        global.reserve(indices.len());
+        for &local in indices {
+            let Some(&vertex) = remap.get(local as usize) else {
+                return Err(format!("STL part index {local} out of range"));
+            };
+            global.push(vertex);
+        }
+        Ok(())
     }
 }
 
@@ -730,7 +944,7 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
                         weld_bits(corner[2]),
                     ]);
                     let xyz = [corner[0] as f32, corner[1] as f32, corner[2] as f32];
-                    welder.push_corner(key, xyz, normal, [STL_GREY; 3]);
+                    welder.push_corner(key, xyz, normal, None);
                 }
                 count += 1;
                 cursor += 7;
@@ -1550,7 +1764,9 @@ mod tests {
         let normals = mesh.take_normals();
         assert_eq!(&normals[9..12], &[0.0, 0.0, -1.0]);
         assert_eq!(&normals[3..6], &[0.0, 0.0, 1.0]);
-        assert_eq!(mesh.take_colors(), vec![STL_GREY; 12]);
+        // No facet is coloured, so no colour buffer is built.
+        assert!(!mesh.has_colors());
+        assert!(mesh.take_colors().is_empty());
     }
 
     #[test]
@@ -1641,6 +1857,194 @@ mod tests {
         }
     }
 
+    /// The extension's parallel path: `parts` facet ranges welded apart,
+    /// each pushed in pieces of `piece` bytes, then merged in order.
+    fn parse_stl_split(data: &[u8], parts: usize, piece: usize) -> Option<MeshResult> {
+        let head = &data[..data.len().min(1024)];
+        let facets = binary_stl_facets(head, data.len() as f64)? as usize;
+        let welded: Vec<_> = (0..parts)
+            .map(|part| {
+                let (first, end) = (facets * part / parts, facets * (part + 1) / parts);
+                let mut stream = stl_part_stream(head, (end - first) as u32);
+                for chunk in data[84 + first * 50..84 + end * 50].chunks(piece) {
+                    stream.push(chunk);
+                }
+                let mut mesh = stream.finish();
+                (
+                    mesh.take_positions(),
+                    mesh.take_normals(),
+                    mesh.take_colors(),
+                    mesh.take_indices(),
+                )
+            })
+            .collect();
+        // Odd splits merge as parts finish: no vertex count up front.
+        let vertices = if parts % 2 == 1 {
+            0
+        } else {
+            welded.iter().map(|part| part.0.len() / 3).sum::<usize>()
+        };
+        let mut merge = stl_merge(head, facets as u32, vertices as u32);
+        for (positions, normals, colors, indices) in &welded {
+            merge
+                .add_part_native(positions, normals, colors, indices)
+                .unwrap();
+        }
+        Some(merge.finish())
+    }
+
+    fn assert_same_mesh(mut split: MeshResult, mut whole: MeshResult, case: &str) {
+        let bits = |values: Vec<f32>| values.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        assert_eq!(split.metadata_json(), whole.metadata_json(), "{case}");
+        assert_eq!(split.has_colors(), whole.has_colors(), "{case}");
+        assert_eq!(split.has_normals(), whole.has_normals(), "{case}");
+        assert_eq!(
+            bits(split.take_positions()),
+            bits(whole.take_positions()),
+            "{case}"
+        );
+        assert_eq!(
+            bits(split.take_normals()),
+            bits(whole.take_normals()),
+            "{case}"
+        );
+        assert_eq!(split.take_colors(), whole.take_colors(), "{case}");
+        assert_eq!(split.take_indices(), whole.take_indices(), "{case}");
+    }
+
+    /// A deterministic sequence for the synthetic files.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as u32
+        }
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn a_binary_stl_welded_in_parts_matches_the_whole_file_parse() {
+        let mut rng = Lcg(7);
+        let red = 0x8000_u16 | (31 << 10);
+        // A closed grid surface, its facets in file order and shuffled.
+        let side = 12u16;
+        let mut grid: Vec<Facet> = Vec::new();
+        for row in 0..side {
+            for column in 0..side {
+                let corner = |dr: u16, dc: u16| [f32::from(row + dr), f32::from(column + dc), 0.0];
+                let (low, right, up, far) =
+                    (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
+                grid.push(([0.0, 0.0, 1.0], [low, right, up], 0));
+                grid.push(([0.0, 0.0, -1.0], [right, far, up], 0));
+            }
+        }
+        let mut shuffled = grid.clone();
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, rng.below(i as u32 + 1) as usize);
+        }
+        // A soup: no two corners alike.
+        let soup: Vec<Facet> = (0..150)
+            .map(|_| {
+                let mut corner = || [rng.next() as f32, rng.next() as f32, rng.next() as f32];
+                ([1.0, 0.0, 0.0], [corner(), corner(), corner()], 0)
+            })
+            .collect();
+        // Corners from a handful of values, so every part shares vertices
+        // with its neighbours: 0 and -0 (welded, first bits kept), NaNs of
+        // several payloads and signs (welded), and normals and colours that
+        // differ per facet so the first occurrence decides.
+        let values = [
+            0.0,
+            -0.0,
+            1.0,
+            f32::NAN,
+            -f32::NAN,
+            f32::from_bits(0x7fc0_1234),
+            2.5,
+        ];
+        let tangled = |attribute: &mut dyn FnMut(&mut Lcg) -> u16| -> Vec<Facet> {
+            let mut rng = Lcg(11);
+            (0..200)
+                .map(|i| {
+                    let mut corner = || {
+                        [
+                            values[rng.below(7) as usize],
+                            values[rng.below(7) as usize],
+                            values[rng.below(3) as usize],
+                        ]
+                    };
+                    let corners = [corner(), corner(), corner()];
+                    let normal = [i as f32, -(i as f32), 0.5];
+                    (normal, corners, attribute(&mut rng))
+                })
+                .collect()
+        };
+        let plain = tangled(&mut |_| 0);
+        // VisCAM colours on some facets, the first well into the file.
+        let mut count = 0;
+        let viscam = tangled(&mut |rng| {
+            count += 1;
+            if count > 90 && rng.below(3) == 0 {
+                0x8000 | (rng.next() as u16 & 0x7fff)
+            } else {
+                rng.next() as u16 & 0x7fff
+            }
+        });
+        // Only the very last facet coloured.
+        let mut last_red = plain.clone();
+        last_red.last_mut().unwrap().2 = red;
+        // Magics: own colours (bit 15 clear) and the header default (set).
+        let magics_facets = tangled(&mut |rng| rng.next() as u16);
+        let mut magics = binary_stl(&magics_facets);
+        magics[..10].copy_from_slice(b"COLOR=\x10\x20\x30\xff");
+
+        let mut files = vec![
+            ("grid", binary_stl(&grid)),
+            ("shuffled grid", binary_stl(&shuffled)),
+            ("soup", binary_stl(&soup)),
+            ("tangled", binary_stl(&plain)),
+            ("viscam", binary_stl(&viscam)),
+            ("last facet coloured", binary_stl(&last_red)),
+            ("magics", magics),
+            ("one facet", binary_stl(&grid[..1])),
+        ];
+        // A truncated file with a partial last facet, and one declaring
+        // fewer facets than it holds.
+        let mut truncated = binary_stl(&viscam);
+        truncated.truncate(truncated.len() - 30);
+        files.push(("truncated", truncated));
+        let mut short = binary_stl(&viscam);
+        short[80..84].copy_from_slice(&150u32.to_le_bytes());
+        files.push(("declares fewer", short));
+
+        for (name, data) in &files {
+            for parts in 1..=8 {
+                for piece in [37, 50, 4096] {
+                    let split = parse_stl_split(data, parts, piece).unwrap();
+                    assert_same_mesh(
+                        split,
+                        parse_stl(data),
+                        &format!("{name}, {parts} parts, pieces of {piece}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn binary_stl_facets_counts_what_the_file_holds() {
+        let data = binary_stl(&[([0.0; 3], [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 0); 3]);
+        assert_eq!(binary_stl_facets(&data, data.len() as f64), Some(3));
+        assert_eq!(binary_stl_facets(&data, (data.len() - 1) as f64), Some(2));
+        let text = b"solid cube\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n";
+        assert_eq!(binary_stl_facets(text, text.len() as f64), None);
+    }
+
     fn stream_in_pieces(data: &[u8], piece: usize) -> Option<MeshResult> {
         let mut stream = stl_stream(&data[..data.len().min(1024)], data.len() as f64)?;
         for chunk in data[84..].chunks(piece) {
@@ -1707,7 +2111,22 @@ mod tests {
         // other values there).
         let mut plain = parse_stl(&binary_stl(&[([0.0; 3], tri, 31 << 10)]));
         assert!(plain.metadata_json().contains("\"sourceHasColors\":false"));
-        assert_eq!(&plain.take_colors()[..3], &[STL_GREY; 3]);
+        assert!(!plain.has_colors());
+        assert!(plain.take_colors().is_empty());
+    }
+
+    #[test]
+    fn binary_stl_greys_vertices_welded_before_the_first_coloured_facet() {
+        let red = 0x8000_u16 | (31 << 10);
+        let (a, b, c, d) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        let mut mesh = parse_stl(&binary_stl(&[
+            ([0.0; 3], [a, b, c], 0),
+            ([0.0; 3], [b, d, c], red),
+        ]));
+        assert!(mesh.has_colors());
+        let mut expected = vec![STL_GREY; 9];
+        expected.extend([255, 0, 0]);
+        assert_eq!(mesh.take_colors(), expected);
     }
 
     #[test]

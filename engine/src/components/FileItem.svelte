@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
   import ModelAnimationPanel from './ModelAnimationPanel.svelte';
@@ -270,7 +271,7 @@
 
   function onMaxSplatSizeCommit(e: Event) {
     const input = e.target as HTMLInputElement;
-    const parsed = parseFloat(input.value);
+    const parsed = parseUserNumber(input.value);
     const value =
       Number.isFinite(parsed) && parsed > 0
         ? host.splatMode.setMaxSplatSizeValue(index, parsed)
@@ -360,7 +361,7 @@
 
   function onSizeInputCommit(e: Event) {
     const input = e.target as HTMLInputElement;
-    const newSize = parseFloat(input.value);
+    const newSize = parseUserNumber(input.value);
     if (!isNaN(newSize) && newSize > 0) {
       setPointSize(newSize);
     } else {

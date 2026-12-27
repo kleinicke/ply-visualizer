@@ -29,6 +29,12 @@ import {
   toPointCloudPayload,
 } from '../../engine/src/parsers/pointcloudWasm';
 import {
+  mergeStlParts,
+  weldStlPart,
+  type MeshWasm,
+  type StlPart,
+} from '../../engine/src/parsers/meshDecode';
+import {
   runStonexColourScanJob,
   runStonexDecodeScanJob,
   type StonexColourScanJob,
@@ -55,6 +61,8 @@ import {
  * - `text`: a byte range of a text point cloud (parallelTextParse.ts).
  * - `lasPlan`/`las`: the plan and one point range of a LAS/LAZ file, and
  *   `e57Plan`/`e57`: the plan and one scan of an E57 (parallelLidarParse.ts).
+ * - `stlPart`/`stlMerge`: one facet range of a binary STL welded on its own,
+ *   and the ranges joined into the whole file's mesh (parallelStlParse.ts).
  * - `stonexColour`: one group of X3A scans coloured from their photographs,
  *   `stonexDecode`: one X3A scan record decoded from shared memory, and
  *   `stonexStation`: an archive coloured from every station, reporting each
@@ -458,6 +466,23 @@ export interface StonexStationColourJob extends StonexStationJob {
   kind: 'stonexStation';
 }
 
+/** Facets `[first, first + count)` of the binary STL in the shared `bytes`. */
+export interface StlPartJob {
+  kind: 'stlPart';
+  bytes: Uint8Array;
+  first: number;
+  count: number;
+}
+
+/** The welded ranges of a binary STL, in file order, to join. */
+export interface StlMergeJob {
+  kind: 'stlMerge';
+  /** The file's first 84 bytes. */
+  head: Uint8Array;
+  facets: number;
+  parts: StlPart[];
+}
+
 /** A whole NRRD volume, with its detached payload when the header names one. */
 export interface NrrdJob {
   kind: 'nrrd';
@@ -473,6 +498,8 @@ type Job =
   | DecodeJob
   | PlanJob
   | PcdRangeJob
+  | StlPartJob
+  | StlMergeJob
   | StonexColourJob
   | StonexDecodeJob
   | StonexStationColourJob;
@@ -501,6 +528,14 @@ async function run(
     }
     case 'decode': {
       const result = await decode(job);
+      return { result, transfer: transferables(result) };
+    }
+    case 'stlPart': {
+      const result = weldStlPart(wasm as unknown as MeshWasm, job.bytes, job.first, job.count);
+      return { result, transfer: transferables(result) };
+    }
+    case 'stlMerge': {
+      const result = mergeStlParts(wasm as unknown as MeshWasm, job.head, job.facets, job.parts);
       return { result, transfer: transferables(result) };
     }
     case 'stonexDecode': {

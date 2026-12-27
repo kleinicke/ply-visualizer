@@ -9,6 +9,8 @@ import {
 } from '../formats/meshSpatialData';
 
 import { createOptimizedPointCloud } from './PointCloudRenderer';
+import { computeVertexNormals } from './vertexNormals';
+import { prepareTriangleRaycast } from '../utils/triangleRaycast';
 
 export type FileObject = THREE.Mesh | THREE.Points | THREE.LineSegments;
 export interface FileObjectHost {
@@ -136,7 +138,7 @@ export function buildFileObject(
             const g = own(new THREE.BufferGeometry());
             g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
             g.setIndex(indices);
-            g.computeVertexNormals();
+            computeVertexNormals(g);
             // Lit like every other mesh unless the unlit toggle chose a basic material.
             const m = own(
               material instanceof THREE.MeshLambertMaterial
@@ -190,10 +192,14 @@ export function buildFileObject(
         tag(root);
       }
     } else {
-      root =
-        data.faceCount > 0
-          ? new THREE.Mesh(geometry, material)
-          : createOptimizedPointCloud(geometry, material as THREE.PointsMaterial);
+      if (data.faceCount > 0) {
+        const mesh = new THREE.Mesh(geometry, material);
+        // Bounds for double-click picking, built in the background.
+        prepareTriangleRaycast(mesh);
+        root = mesh;
+      } else {
+        root = createOptimizedPointCloud(geometry, material as THREE.PointsMaterial);
+      }
     }
     // Discard allocations superseded by a specialized OBJ representation.
     root.traverse(object => {

@@ -431,6 +431,39 @@ export class RegistrationResult {
 }
 
 /**
+ * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
+ * order, into exactly the mesh [`parse_stl`] makes of the whole file.
+ *
+ * Welding a part numbers its vertices in first-seen order, and keeps the
+ * actual coordinates, normal and colour of each vertex's first corner in
+ * the part. The whole file's vertices are first seen in the first part that
+ * has them, in that part's order, so welding each part's vertex list in turn
+ * - as if each vertex were a corner - reproduces the whole file's vertex
+ * list, and the vertex each one welds to is its part's local-to-global
+ * renumbering.
+ *
+ * Colours: the sequential welder greys the vertices before its first
+ * coloured facet and every vertex an uncoloured facet introduces. A
+ * coloured part already holds that grey for such vertices, and an
+ * uncoloured part's vertices weld uncoloured, so they turn grey in the same
+ * places.
+ */
+export class StlMerge {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next part's welded buffers; `colors` is empty for a part without
+     * a coloured facet.
+     */
+    add_part(positions: Float32Array | number[], normals: Float32Array | number[], colors: Uint8Array | number[], indices: Uint32Array | number[]): void;
+    /**
+     * The welded mesh of the whole file.
+     */
+    finish(): MeshResult;
+}
+
+/**
  * A binary STL fed in pieces: the same mesh as [`parse_stl`] without the whole
  * file in wasm memory, which never shrinks. A 200 MB file was a 200 MB copy
  * beside the welded mesh it decodes to.
@@ -1103,6 +1136,27 @@ export function pick_points_screen_space(positions: Float32Array | number[], fir
  */
 export function plan_rows(head: Uint8Array | number[], format: string, color_mode: string): string;
 
+/**
+ * `3 a b c` face lines for consecutive index triples; a trailing partial
+ * triple is left out, as the header counts only whole ones.
+ */
+export function ply_ascii_triangle_lines(indices: Uint32Array | number[]): Uint8Array;
+
+/**
+ * One block of `x y z [r g b] [nx ny nz] [fields...]` lines.
+ *
+ * * `matrix` is the object's column-major `matrixWorld`, `origin` the source
+ *   origin added after it; `wide` prints coordinates as doubles.
+ * * One colour slice is non-empty: 8-bit levels are written as they are,
+ *   16-bit and float ones are scaled to 0..255 and rounded as `Math.round`.
+ * * One normal slice is non-empty when normals are written; snorm16 normals
+ *   are divided by 32767 first. `normal_matrix` is three.js' column-major
+ *   normal matrix; each normal keeps its length.
+ * * `fields` holds `field_count` scalar fields one after another, each one
+ *   value per vertex of this block.
+ */
+export function ply_ascii_vertex_lines(positions: Float32Array | number[], matrix: Float64Array | number[], origin: Float64Array | number[], wide: boolean, colors_u8: Uint8Array | number[], colors_u16: Uint16Array | number[], colors_f32: Float32Array | number[], normals_i16: Int16Array | number[], normals_f32: Float32Array | number[], normal_matrix: Float64Array | number[], fields: Float64Array | number[], field_count: number): Uint8Array;
+
 export function point_distances(source: Float32Array | number[], target: Float32Array | number[], radius: number, paired: boolean): Float32Array;
 
 /**
@@ -1129,6 +1183,23 @@ export function row_stream(layout: Uint8Array | number[], color: number, rows_hi
 export function scalar_summary(values: Float32Array | number[]): string;
 
 export function select_point_indices(positions: Float32Array | number[], values: Float32Array | number[], accepted: Float32Array | number[], matrix: Float64Array | number[], bounds: Float64Array | number[], plane: Float64Array | number[]): Uint32Array;
+
+/**
+ * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+ * holds. `vertices` sizes the buffers: the parts' vertex count between them
+ * when all are welded, or 0 to merge parts as they finish, sizing for the
+ * whole file from the vertices per facet so far.
+ */
+export function stl_merge(head: Uint8Array | number[], facets: number, vertices: number): StlMerge;
+
+/**
+ * One facet range of a binary STL split for welding on several threads: push
+ * its `facets` facets (`50 * facets` bytes, in pieces of any size), then
+ * `finish`. `head` is the file's first 84 bytes, whose header may name a
+ * Magics default colour. The part welds as a file of only its facets would,
+ * and [`StlMerge`] joins the parts into the mesh of the whole file.
+ */
+export function stl_part_stream(head: Uint8Array | number[], facets: number): StlStream;
 
 /**
  * A stream for a binary STL whose first bytes (at least 1024, or the whole
@@ -1202,6 +1273,7 @@ export interface InitOutput {
     readonly __wbg_registrationresult_free: (a: number, b: number) => void;
     readonly __wbg_set_npycolorrgba_height: (a: number, b: number) => void;
     readonly __wbg_set_npycolorrgba_width: (a: number, b: number) => void;
+    readonly __wbg_stlmerge_free: (a: number, b: number) => void;
     readonly __wbg_stlstream_free: (a: number, b: number) => void;
     readonly __wbg_stonexcolourresult_free: (a: number, b: number) => void;
     readonly __wbg_stonexcoloursession_free: (a: number, b: number) => void;
@@ -1362,6 +1434,8 @@ export interface InitOutput {
     readonly pcd_binary_plan: (a: number, b: number) => [number, number];
     readonly pick_points_screen_space: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: any) => void;
     readonly plan_rows: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly ply_ascii_triangle_lines: (a: number, b: number) => [number, number];
+    readonly ply_ascii_vertex_lines: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number) => [number, number, number, number];
     readonly plyresult_bbox: (a: number) => [number, number];
     readonly plyresult_face_count: (a: number) => number;
     readonly plyresult_has_colors: (a: number) => number;
@@ -1422,7 +1496,11 @@ export interface InitOutput {
     readonly row_stream: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly scalar_summary: (a: number, b: number) => [number, number];
     readonly select_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
+    readonly stl_merge: (a: number, b: number, c: number, d: number) => number;
+    readonly stl_part_stream: (a: number, b: number, c: number) => number;
     readonly stl_stream: (a: number, b: number, c: number) => number;
+    readonly stlmerge_add_part: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly stlmerge_finish: (a: number) => number;
     readonly stlstream_finish: (a: number) => number;
     readonly stlstream_push: (a: number, b: number, c: number) => void;
     readonly stonex_decode_frame: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

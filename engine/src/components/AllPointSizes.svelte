@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { parseUserNumber } from '../utils/userNumber';
   import { filesState } from '../state/files.svelte';
   import { DEFAULT_POINT_SIZE } from '../visualization/PointCloudRenderer';
 
@@ -57,7 +58,7 @@
   /** Typed entry, so a size beyond the slider's range is still reachable. */
   function onNumberCommit(event: Event) {
     const input = event.target as HTMLInputElement;
-    const size = parseFloat(input.value);
+    const size = parseUserNumber(input.value);
     if (size > 0) {
       applyToAll(size);
     } else {

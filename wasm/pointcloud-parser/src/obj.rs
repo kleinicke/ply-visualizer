@@ -155,14 +155,39 @@ fn parse_f32(token: &[u8]) -> f32 {
     }
 }
 
+/// `str::parse::<i64>` for the common case, an optional `-` and at most 18
+/// digits, without the UTF-8 check and the general parser: most of a face
+/// line's cost. `None` sends anything else to the general parser.
+#[inline]
+fn plain_integer(text: &[u8]) -> Option<i64> {
+    let (negative, digits) = match text.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, text),
+    };
+    if digits.is_empty() || digits.len() > 18 {
+        return None;
+    }
+    let mut value: i64 = 0;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + i64::from(byte - b'0');
+    }
+    Some(if negative { -value } else { value })
+}
+
 /// The vertex reference at the start of a corner token (`v`, `v/vt`,
 /// `v//vn`, `v/vt/vn`), resolved to a 0-based index.
 fn vertex_ref(token: &[u8], vertex_count: usize) -> Result<u32, String> {
     let end = token.iter().position(|&b| b == b'/').unwrap_or(token.len());
-    let text = std::str::from_utf8(&token[..end]).unwrap_or("");
-    let value: i64 = text
-        .parse()
-        .map_err(|_| format!("OBJ: invalid vertex reference \"{text}\""))?;
+    let value = if let Some(value) = plain_integer(&token[..end]) {
+        value
+    } else {
+        let text = std::str::from_utf8(&token[..end]).unwrap_or("");
+        text.parse()
+            .map_err(|_| format!("OBJ: invalid vertex reference \"{text}\""))?
+    };
     let resolved = match value {
         v if v > 0 => v - 1,
         v if v < 0 => vertex_count as i64 + v,

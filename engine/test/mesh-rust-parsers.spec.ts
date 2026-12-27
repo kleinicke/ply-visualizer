@@ -241,17 +241,19 @@ test('OBJ: one material builds its id lists only when read', async ({ page }) =>
 
 test('PLY export writes the faces of a packed mesh', async ({ page }) => {
   await load(page, 'tri.off', Buffer.from('OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n'));
-  const exported = await page.evaluate(() => {
-    const viewer = (window as any).visualizer;
-    let content = '';
-    viewer.vscode.postMessage = (message: any) => {
-      if (message.type === 'savePlyFile') {
-        content = message.content;
-      }
-    };
-    viewer.savePlyFile(0);
-    return content;
-  });
+  // Saving is asynchronous since the vertex lines come from the Rust writer.
+  const exported = await page.evaluate(
+    () =>
+      new Promise<string>(resolve => {
+        const viewer = (window as any).visualizer;
+        viewer.vscode.postMessage = (message: any) => {
+          if (message.type === 'savePlyFile') {
+            resolve(message.content);
+          }
+        };
+        viewer.savePlyFile(0);
+      })
+  );
   expect(exported).toContain('element face 1');
   expect(exported.trim().split('\n').pop()).toBe('3 0 1 2');
 });

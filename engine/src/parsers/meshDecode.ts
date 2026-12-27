@@ -25,6 +25,27 @@ export interface RawStlStream {
   free?(): void;
 }
 
+/** `StlMerge`: welded parts of a binary STL joined in file order. */
+export interface RawStlMerge {
+  add_part(
+    positions: Float32Array,
+    normals: Float32Array,
+    colors: Uint8Array,
+    indices: Uint32Array
+  ): void;
+  finish(): RawMeshResult;
+  free?(): void;
+}
+
+/** One facet range of a binary STL, welded on its own. */
+export interface StlPart {
+  positions: Float32Array;
+  normals: Float32Array;
+  /** Empty when none of the range's facets is coloured. */
+  colors: Uint8Array;
+  indices: Uint32Array;
+}
+
 /** `ObjStream`: an OBJ pushed in pieces. */
 export interface RawObjStream {
   push(bytes: Uint8Array): void;
@@ -157,6 +178,9 @@ export interface MeshWasm {
   /** A binary STL in pieces; undefined for an ASCII one. Absent from older builds. */
   stl_stream?(head: Uint8Array, totalLength: number): RawStlStream | undefined;
   off_stream?(head: Uint8Array, totalLength: number): RawStlStream | undefined;
+  /** One facet range of a binary STL split across threads (see `weldStlPart`). */
+  stl_part_stream?(head: Uint8Array, facets: number): RawStlStream;
+  stl_merge?(head: Uint8Array, facets: number, vertices: number): RawStlMerge;
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
   parse_gltf(data: Uint8Array): RawMeshResult;
@@ -211,18 +235,28 @@ function decodeMeshUnwrapped<K extends MeshKind>(
     } as DecodedMesh<K>;
   }
   if (kind === 'stl') {
-    return {
-      ...mesh,
-      format: metadata.format as StlMesh['format'],
-      header: String(metadata.header ?? ''),
-      sourceHasColors: metadata.sourceHasColors === true,
-    } as DecodedMesh<K>;
+    return stlMesh(mesh, metadata) as DecodedMesh<K>;
   }
   return {
     ...mesh,
     offVariant: metadata.variant,
     comments: (metadata.comments as string[]) ?? [],
   } as DecodedMesh<K>;
+}
+
+function stlMesh(mesh: WasmMesh, metadata: Record<string, unknown>): StlMesh {
+  return {
+    ...mesh,
+    format: metadata.format as StlMesh['format'],
+    header: String(metadata.header ?? ''),
+    sourceHasColors: metadata.sourceHasColors === true,
+  };
+}
+
+/** A whole-file STL `MeshResult` (`parse_stl`, `StlStream`, `StlMerge`) as an `StlMesh`. */
+export function stlMeshOf(raw: RawMeshResult): StlMesh {
+  const { metadata, ...mesh } = marshalMesh(raw);
+  return stlMesh(mesh, metadata);
 }
 
 /** Pieces a large mesh file is pushed in. */
@@ -249,6 +283,172 @@ function streamBinaryStl(wasm: MeshWasm, data: Uint8Array): RawMeshResult | null
   return stream.finish();
 }
 
+/**
+ * Facets `[first, first + count)` of a binary STL welded on their own, for
+ * `mergeStlParts`. `data` is the whole file (only the range and the header
+ * are copied into wasm memory, a piece at a time).
+ */
+export function weldStlPart(
+  wasm: MeshWasm,
+  data: Uint8Array,
+  first: number,
+  count: number
+): StlPart {
+  return weldStlRange(
+    wasm,
+    data.subarray(0, 84),
+    data.subarray(84 + first * 50, 84 + (first + count) * 50),
+    count
+  );
+}
+
+/**
+ * `weldStlPart` from the range's own bytes: `head` is the file's first 84
+ * bytes and `range` holds exactly `count` facet records.
+ */
+export function weldStlRange(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  range: Uint8Array,
+  count: number
+): StlPart {
+  const part = openStlPart(wasm, head, count);
+  part.push(range);
+  return part.finish();
+}
+
+/**
+ * `weldStlRange` from pieces of the range pushed as they arrive (a
+ * download). `free` gives the stream up unfinished.
+ */
+export function openStlPart(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  count: number
+): { push(bytes: Uint8Array): void; finish(): StlPart; free(): void } {
+  const stream = wasm.stl_part_stream!(head, count);
+  return {
+    push: bytes => {
+      for (let at = 0; at < bytes.length; at += MESH_PIECE_BYTES) {
+        stream.push(bytes.subarray(at, Math.min(bytes.length, at + MESH_PIECE_BYTES)));
+      }
+    },
+    finish: () => {
+      // `finish` consumes the stream.
+      const raw = stream.finish();
+      const part = {
+        positions: raw.take_positions(),
+        normals: raw.take_normals(),
+        colors: raw.has_colors ? raw.take_colors() : new Uint8Array(0),
+        indices: raw.take_indices(),
+      };
+      raw.free?.();
+      return part;
+    },
+    free: () => stream.free?.(),
+  };
+}
+
+/** Facet ranges of a binary STL for `weldStlPart`, and the whole file's facet count. */
+export interface StlPartPlan {
+  facets: number;
+  ranges: Array<{ first: number; count: number }>;
+}
+
+/**
+ * How a binary STL splits into `parts` facet ranges, or null when it should
+ * be decoded whole. The crate reads a file whose first 1024 bytes mention
+ * `facet normal` as ASCII when its size does not fit the binary count; all of
+ * those are left to the whole-file decoder rather than repeat that test here.
+ * (Non-ASCII bytes cannot spell it, in either the crate's lossy UTF-8 or
+ * latin1.) Callers check the content first (`inspectStl`).
+ */
+export function planStlParts(data: Uint8Array, parts: number): StlPartPlan | null {
+  if (data.byteLength < 84) {
+    return null;
+  }
+  const head = data.subarray(0, Math.min(data.byteLength, 1024));
+  if (/facet normal/i.test(String.fromCharCode(...head))) {
+    return null;
+  }
+  const declared = new DataView(data.buffer, data.byteOffset, 84).getUint32(80, true);
+  const facets = Math.min(declared, Math.floor((data.byteLength - 84) / 50));
+  const count = Math.min(parts, facets);
+  if (count < 2) {
+    return null;
+  }
+  return {
+    facets,
+    ranges: Array.from({ length: count }, (_, part) => {
+      const first = Math.floor((facets * part) / count);
+      return { first, count: Math.floor((facets * (part + 1)) / count) - first };
+    }),
+  };
+}
+
+/**
+ * The parts of a binary STL, in file order, joined into exactly the mesh
+ * `parse_stl` makes of the whole file (`StlMerge` in mesh.rs says why).
+ * `head` is the file's first 80 bytes or more; `facets` the whole file's count.
+ * Each part's arrays are let go once copied in (when they own their buffers),
+ * so the parts and the merged mesh are not all held at once.
+ */
+export function mergeStlParts(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  facets: number,
+  parts: StlPart[]
+): StlMesh {
+  const vertices = parts.reduce((sum, part) => sum + part.positions.length / 3, 0);
+  const merge = openStlMerge(wasm, head, facets, vertices);
+  try {
+    for (const part of parts) {
+      merge.add(part);
+    }
+  } catch (error) {
+    merge.free();
+    throw error;
+  }
+  return merge.finish();
+}
+
+/**
+ * `mergeStlParts` a part at a time, for parts handed over as they finish (in
+ * file order). `vertices` sizes the merge (the parts' vertex count between
+ * them), or 0 when it is not known yet. `add` lets each part's arrays go once
+ * copied in (when they own their buffers); `free` gives the merge up.
+ */
+export function openStlMerge(
+  wasm: MeshWasm,
+  head: Uint8Array,
+  facets: number,
+  vertices = 0
+): { add(part: StlPart): void; finish(): StlMesh; free(): void } {
+  const merge = wasm.stl_merge!(head, facets, vertices);
+  return {
+    add: part => {
+      try {
+        merge.add_part(part.positions, part.normals, part.colors, part.indices);
+      } catch (error) {
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      for (const array of [part.positions, part.normals, part.colors, part.indices]) {
+        const buffer = array.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+        if (
+          typeof buffer.transfer === 'function' &&
+          array.byteOffset === 0 &&
+          array.byteLength === buffer.byteLength
+        ) {
+          buffer.transfer(0);
+        }
+      }
+    },
+    // `finish` consumes the merge.
+    finish: () => stlMeshOf(merge.finish()),
+    free: () => merge.free?.(),
+  };
+}
+
 /** `streamBinaryStl` for OBJ: the same result as `parse_obj`, a piece at a time. */
 function streamObj(wasm: MeshWasm, data: Uint8Array): RawObjResult | null {
   if (data.length < MESH_PIECE_BYTES || typeof wasm.ObjStream !== 'function') {
@@ -265,6 +465,40 @@ function streamObj(wasm: MeshWasm, data: Uint8Array): RawObjResult | null {
   }
   // `finish` consumes the stream.
   return stream.finish();
+}
+
+/**
+ * An OBJ decoded from pieces pushed as they arrive (a download), into the
+ * same mesh as `parse_obj`; null for a build without the stream. Throws with
+ * the decoder's message on a malformed file.
+ */
+export function openObjPieces(
+  wasm: MeshWasm,
+  totalLength: number
+): { push(bytes: Uint8Array): void; finish(): ObjMesh; free(): void } | null {
+  if (typeof wasm.ObjStream !== 'function') {
+    return null;
+  }
+  const stream = new wasm.ObjStream(totalLength);
+  const unwrap = <T>(call: () => T): T => {
+    try {
+      return call();
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+  };
+  return {
+    push: bytes => {
+      for (let at = 0; at < bytes.length; at += MESH_PIECE_BYTES) {
+        unwrap(() =>
+          stream.push(bytes.subarray(at, Math.min(bytes.length, at + MESH_PIECE_BYTES)))
+        );
+      }
+    },
+    // `finish` consumes the stream.
+    finish: () => objMesh(unwrap(() => stream.finish())),
+    free: () => stream.free?.(),
+  };
 }
 
 /**

@@ -1263,6 +1263,69 @@ let wasm_bindgen = (function(exports) {
     exports.TiffStripPlan = TiffStripPlan;
 
     /**
+     * Colour points from one E57 photograph, keeping per point the sample seen
+     * closest to an image's centre (see `camera_models::colour_points_from_image`).
+     * `colors` and `best` carry the state across the file's images and are
+     * written back; returns how many points were coloured for the first time.
+     * @param {string} camera_model
+     * @param {number} fx
+     * @param {number} fy
+     * @param {number} cx
+     * @param {number} cy
+     * @param {Float64Array | number[]} transform
+     * @param {Float32Array | number[]} positions
+     * @param {Uint8Array | number[]} rgba
+     * @param {number} width
+     * @param {number} height
+     * @param {number} scale_x
+     * @param {number} scale_y
+     * @param {boolean} spherical
+     * @param {Uint8Array} colors
+     * @param {Float32Array} best
+     * @returns {number}
+     */
+    function camera_colour_points_from_image(camera_model, fx, fy, cx, cy, transform, positions, rgba, width, height, scale_x, scale_y, spherical, colors, best) {
+        const val7 = +fx;
+        const val8 = +fy;
+        const val9 = +cx;
+        const val10 = +cy;
+        const val11 = +width;
+        const val12 = +height;
+        const val13 = +scale_x;
+        const val14 = +scale_y;
+        const val15 = +spherical;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+        try {
+            ptr0 = passStringToWasm0(camera_model, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArrayF64ToWasm0(transform, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+            ptr5 = passArrayF32ToWasm0(best, wasm.__wbindgen_malloc);
+            len5 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 4, 4); }
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 8, 8); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.camera_colour_points_from_image(ptr0, len0, val7, val8, val9, val10, ptr1, len1, ptr2, len2, ptr3, len3, val11, val12, val13, val14, val15, ptr4, len4, colors, ptr5, len5, best);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    exports.camera_colour_points_from_image = camera_colour_points_from_image;
+
+    /**
      * Project one OpenCV-coordinate ray. Returns
      * `[valid, converged, iterations, u, v]`.
      * @param {string} camera_model
@@ -2110,6 +2173,9 @@ let wasm_bindgen = (function(exports) {
     function __wbg_get_imports() {
         const import0 = {
             __proto__: null,
+            __wbg___wbindgen_copy_to_typed_array_680b191e71920dc1: function(arg0, arg1, arg2) {
+                new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+            },
             __wbg___wbindgen_memory_17a1178bc3328ea3: function() {
                 const ret = wasm.memory;
                 return ret;

@@ -16,6 +16,42 @@ test('standalone deployment serves the visualizer at its root', async ({ page })
   );
 });
 
+test('the first paint needs no stylesheet request and the welcome is hydrated in place', async ({
+  page,
+}) => {
+  // Record the server-rendered welcome paragraph as the parser inserts it.
+  await page.addInitScript(() => {
+    new MutationObserver((_, observer) => {
+      const node = document.querySelector('#welcome-message-mount .highlight');
+      if (node) {
+        (window as unknown as { prerenderedWelcome: Element }).prerenderedWelcome = node;
+        observer.disconnect();
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  const stylesheets: string[] = [];
+  page.on('request', request => {
+    if (request.resourceType() === 'stylesheet') {
+      stylesheets.push(request.url());
+    }
+  });
+  await page.goto('/');
+  await expect(page.locator('#welcome-message-mount')).not.toHaveAttribute('data-prerendered');
+  await expect(page.locator('#welcome-message')).toBeVisible();
+  expect(stylesheets).toEqual([]);
+  // A replaced copy would paint again and become a later largest paint.
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { prerenderedWelcome?: Element }).prerenderedWelcome ===
+        document.querySelector('#welcome-message .highlight')
+    )
+  ).toBe(true);
+  // Hydrated, not inert: the example button still drives the live component.
+  await page.getByRole('button', { name: 'Basic example' }).click();
+  await expect(page.locator('#welcome-message')).toHaveClass(/hidden/, { timeout: 30_000 });
+});
+
 test('can launch as a home-screen app without browser chrome', async ({ page }) => {
   await page.goto('/');
 

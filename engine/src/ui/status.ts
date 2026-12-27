@@ -121,7 +121,8 @@ export function showKeyboardShortcuts(): void {
 }
 
 export interface WelcomeMessageHost {
-  spatialFiles: { length: number };
+  /** Every loaded file: clouds and meshes, poses and camera profiles. */
+  fileEntries: { length: number };
   isFileLoading: boolean;
 }
 
@@ -135,7 +136,9 @@ export function updateWelcomeMessageVisibility(host: WelcomeMessageHost): void {
   }
 
   // Show welcome message ONLY if:
-  // 1. No files are currently loaded (spatialFiles.length === 0)
+  // 1. No files are currently loaded - of any kind: a camera profile or a pose
+  //    file alone has no spatial entry, and the card left over it took the
+  //    drags in the middle of the view.
   // 2. We are NOT currently loading a file (!isFileLoading)
-  uiState.showWelcomeMessage = host.spatialFiles.length === 0 && !host.isFileLoading;
+  uiState.showWelcomeMessage = host.fileEntries.length === 0 && !host.isFileLoading;
 }
