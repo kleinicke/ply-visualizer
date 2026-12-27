@@ -27,7 +27,7 @@ import {
   decodeStonexScansInParallel,
 } from './parallelStonexColour';
 import { readFileShared } from './binaryTransfer';
-import { logStonexPhases } from './documentLoader';
+import { logStonexPhases } from './stonexLoad';
 
 /** Panels whose running colour pass the user asked to stop. */
 const cancelRequests = new WeakSet<vscode.WebviewPanel>();

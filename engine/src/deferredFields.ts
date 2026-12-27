@@ -2,8 +2,8 @@
  * Attributes of a LAZ cloud that the host has not decoded yet.
  *
  * LAZ point formats 6-10 compress every attribute apart from the others, so a
- * file opens with its positions, colours and intensity, and the rest (GPS
- * time, classification, scan angle, ...) is decoded when something first
+ * file opens with its positions, colours and intensity (and, without colours,
+ * its classification), and the rest (GPS time, scan angle, ...) is decoded when something first
  * needs it: a colour mode, a double-clicked point's values in the Info tab, a
  * saved PLY or an agent command. (One without colours and intensity opens
  * with everything; the host decides, see `lasStream.ts`.) Until then

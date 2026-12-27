@@ -640,13 +640,13 @@ Parsing is NOT the bottleneck — IO is. Per-path IO behavior:
 
 **Fixed (July 2026):** the initial binary-PLY open used to read the full file in
 the extension host only to parse a few-KB header, then the webview fetched all
-bytes again — two full disk passes. `documentLoader` now reads a 64 KB header
-prefix (`readFileHead`, same pattern as the PCD gate) and falls back to a full
-read only for ascii files or over-long headers. Expected: `read+parse` drops
-from ~200 ms to single-digit ms on large clouds; the webview fetch may gain a
-little (it no longer starts with an OS cache pre-warmed by the extension read),
-net win expected clearly positive on SSDs — verify by comparing PERF lines
-before/after.
+bytes again — two full disk passes. The loader (now `plyLoad.ts`) reads a 64 KB
+header prefix (now `LoadSource.head`, same pattern as the PCD gate) and falls
+back to a full read only for ascii files or over-long headers. Expected:
+`read+parse` drops from ~200 ms to single-digit ms on large clouds; the webview
+fetch may gain a little (it no longer starts with an OS cache pre-warmed by the
+extension read), net win expected clearly positive on SSDs — verify by comparing
+PERF lines before/after.
 
 Remaining ideas, roughly by expected value:
 
@@ -982,34 +982,19 @@ LAS; E57 point data uses compressed vectors; PCD `DATA binary_compressed` uses
 LZF; and SPZ/SOG/other splat containers are compact delivery formats. Add a
 short compressed-format note to the README when the next format work ships.
 
-**Priority 1 — COPC (`.copc.laz`).** [COPC 1.0](https://copc.io/) is LAZ 1.4
-whose independently compressed chunks are arranged in an octree and addressable
-by byte range. The current `.laz` path will likely decode a COPC file as
-ordinary LAZ, but it reads the whole file and therefore discards COPC's central
-benefit. Treat this as a progressive rendering feature, not another filename
-alias:
+**COPC (`.copc.laz`): done for local files** (`engine/src/copc/`,
+`wasm/pointcloud-parser/src/copc.rs`). Scans above `MAX_WHOLE_POINTS` stream the
+octree nodes the view needs, up to 10 million points; smaller ones open whole
+unless the `streamCopc` default is on (off by default, from 20 million points).
+Still open:
 
-1. Detect the COPC info/hierarchy VLR while retaining ordinary full-file LAZ as
-   the compatibility fallback.
-2. Introduce a range source usable by local files (`File.slice` in the browser;
-   explicit offset reads in the extension host) and HTTP `Range` sources. Do not
-   require a complete `ArrayBuffer` before parsing the hierarchy.
-3. Select nodes from camera frustum plus screen-space error, request coarse
-   nodes first, and put the first meaningful cloud on screen before deeper
-   levels arrive.
-4. Decode independent LAZ chunks through a bounded worker pool. Limit both
-   in-flight compressed bytes and decoded point bytes; cancellation and
-   generation IDs must prevent stale nodes attaching after another file opens.
-5. Let the renderer add/remove node geometries incrementally and evict least
-   useful nodes under a configurable CPU/GPU memory budget. Preserve scalar
-   attributes consistently when a node is replaced by its children.
-6. Benchmark `first visible`, `settled current view`, bytes fetched and peak
-   memory, not only full decode. Verify a fixed camera path at 1/2/4/8 workers
-   against a full-LAZ reference cloud.
-
-This is the best place to transfer the image-viewer's strip/block architecture:
-COPC nodes are independent work units, but unlike image strips they need not all
-be decoded at all.
+1. HTTP `Range` sources, for scans that stay on a server. `RangeSource` is the
+   place for it.
+2. Measure on a real GPU: frame time at the 10 million point budget, the pause
+   when a step is shown (0.1 to 0.5 s on a cloud machine), and whether a larger
+   budget pays off. Procedure: `docs/performance-method.md`.
+3. Hosts that hand the page all bytes at once (JetBrains, the Python package)
+   stream the picture, but still transfer the whole file first.
 
 **Priority 2 — Draco.** [Draco](https://google.github.io/draco/) defines
 compressed point-cloud and mesh bitstreams. Support both forms that users will

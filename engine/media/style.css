@@ -921,6 +921,26 @@ button:focus-visible {
   margin-top: 8px;
 }
 
+.loading-button {
+  margin-top: 12px;
+  padding: 4px 14px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.loading-button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.file-item-loading .loading-button {
+  margin: 0 0 0 auto;
+  padding: 1px 8px;
+}
+
 /* Welcome Message */
 .welcome-message {
   position: fixed;
@@ -1413,9 +1433,8 @@ button:focus-visible {
   margin-top: -8px;
 }
 
-/* Design experiments (engine/src/experiments.ts). Nothing below applies while
-   every switch is off. */
-.experiment-visually-hidden {
+/* Read by screen readers, not shown. */
+.visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1424,11 +1443,12 @@ button:focus-visible {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
-/* zoomSafeLayout: at 200% zoom a 1280 px window is 640 CSS px wide, and the
+
+/* Narrow windows (or 200% zoom: a 1280 px window is 640 CSS px wide): the
    centred welcome card ran under the 300 px panel. Centre it in the space
    left of the panel, or below the panel when there is no such space. */
 @media (max-width: 980px) {
-  :root[data-experiment-zoom-safe-layout] .welcome-message {
+  .welcome-message {
     left: 10px;
     right: 330px;
     width: auto;
@@ -1436,12 +1456,12 @@ button:focus-visible {
     padding: 0;
     transform: translateY(-50%);
   }
-  :root[data-experiment-zoom-safe-layout] .welcome-content {
+  .welcome-content {
     padding: 20px;
   }
 }
 @media (max-width: 640px) {
-  :root[data-experiment-zoom-safe-layout] .welcome-message {
+  .welcome-message {
     top: auto;
     bottom: 10px;
     right: 10px;
@@ -1449,10 +1469,10 @@ button:focus-visible {
     max-height: calc(100vh - 20px - min(45vh, 360px));
     overflow: auto;
   }
-  :root[data-experiment-zoom-safe-layout] .main-ui-panel {
+  .main-ui-panel {
     max-height: min(45vh, 360px);
   }
-  :root[data-experiment-zoom-safe-layout] .main-ui-panel .tab-content {
+  .main-ui-panel .tab-content {
     max-height: calc(min(45vh, 360px) - 48px);
   }
 }

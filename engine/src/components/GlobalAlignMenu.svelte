@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { experimentState } from '../state/experiments.svelte';
   import { filesState } from '../state/files.svelte';
   import { measurementState } from '../state/measurement.svelte';
   import { registrationState, stationPipelineUi } from '../state/registration.svelte';
@@ -290,8 +289,7 @@
       <button
         id="tools-edl"
         class:active={viewerState.edlMode !== 'off'}
-        aria-label={experimentState.on.edlLabelsMatchText ? undefined : `Eye Dome Lighting: ${viewerState.edlMode}`}
-        aria-keyshortcuts={experimentState.on.edlLabelsMatchText ? 'E' : undefined}
+        aria-keyshortcuts="E"
         onclick={() => host.toggleEDL()}
         disabled={!host.effectComposer}
       >

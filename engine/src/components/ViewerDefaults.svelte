@@ -182,7 +182,7 @@
     <select
       id="default-orientation"
       class="control-input"
-      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define"
+      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define. PCD files open Z up unless you choose another orientation here."
       value={viewerDefaultsState.orientation}
       onchange={choose('orientation')}
     >
@@ -260,6 +260,19 @@
         })}
     />
   </div>
+  <div class="default-row">
+    <label for="default-stream-copc">Load only visible detail of large COPC scans</label>
+    <input
+      id="default-stream-copc"
+      type="checkbox"
+      title="For COPC files (.copc.laz) above 20 million points: opens faster and uses less memory, but shows fewer points until you zoom in. Scans too large to open whole always load this way."
+      checked={viewerDefaultsState.streamCopc}
+      onchange={event =>
+        changeViewerDefaults(host, {
+          streamCopc: (event.target as HTMLInputElement).checked,
+        })}
+    />
+  </div>
   {#if changed}
     <button id="reset-viewer-defaults" class="control-button" onclick={() => resetViewerDefaults(host)}>
       Reset defaults
@@ -313,7 +326,8 @@
     text-decoration: underline;
     cursor: pointer;
   }
-  .default-row label[for='default-gamma'] {
+  .default-row label[for='default-gamma'],
+  .default-row label[for='default-stream-copc'] {
     flex: 1;
   }
   .default-row input[type='checkbox'] {

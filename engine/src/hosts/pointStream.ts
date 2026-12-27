@@ -45,6 +45,11 @@ export function cancelPointStream(streamId: string): void {
   streams.delete(streamId);
 }
 
+/** Drop every unfinished stream: their loads were stopped. */
+export function dropPointStreams(): void {
+  streams.clear();
+}
+
 function join<T extends Float32Array | Uint8Array>(
   parts: PointStreamPart[],
   pick: (part: PointStreamPart) => T | null | undefined,

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { SpatialData } from '../../../engine/src/interfaces';
 import {
-  handlePointData,
+  handleDecodedFile,
   type FormatDataHandlersHost,
 } from '../../../engine/src/formatDataHandlers';
 import * as assert from 'assert';
@@ -91,7 +91,7 @@ suite('File entry ownership and decoding contracts', () => {
         fileEntries.add('spatial');
       },
     } as unknown as FormatDataHandlersHost;
-    await handlePointData(host, {
+    await handleDecodedFile(host, {
       type: 'npyData',
       fileName: 'normals.npy',
       data: {

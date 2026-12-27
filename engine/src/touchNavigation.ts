@@ -36,8 +36,12 @@ const POLAR_EPSILON = 1e-4;
 
 function wrappedAngleDelta(next: number, previous: number): number {
   let delta = next - previous;
-  while (delta > Math.PI) {delta -= Math.PI * 2;}
-  while (delta < -Math.PI) {delta += Math.PI * 2;}
+  while (delta > Math.PI) {
+    delta -= Math.PI * 2;
+  }
+  while (delta < -Math.PI) {
+    delta += Math.PI * 2;
+  }
   return delta;
 }
 
@@ -89,7 +93,9 @@ export class TouchNavigationController {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.pointerType !== 'touch') {return;}
+    if (event.pointerType !== 'touch') {
+      return;
+    }
     this.claim(event);
     this.inputMode = 'pointer';
     this.pointers.set(event.pointerId, new THREE.Vector2(event.clientX, event.clientY));
@@ -103,7 +109,9 @@ export class TouchNavigationController {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
-    if (event.pointerType !== 'touch' || !this.pointers.has(event.pointerId)) {return;}
+    if (event.pointerType !== 'touch' || !this.pointers.has(event.pointerId)) {
+      return;
+    }
     this.claim(event);
     this.pointers.set(event.pointerId, new THREE.Vector2(event.clientX, event.clientY));
     this.updateTap(event.pointerId, event.clientX, event.clientY);
@@ -111,7 +119,9 @@ export class TouchNavigationController {
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
-    if (event.pointerType !== 'touch' || !this.pointers.has(event.pointerId)) {return;}
+    if (event.pointerType !== 'touch' || !this.pointers.has(event.pointerId)) {
+      return;
+    }
     this.claim(event);
     if (!this.hadMultiple && event.type !== 'pointercancel') {
       this.finishTap(event.pointerId, event.clientX, event.clientY);
@@ -121,7 +131,9 @@ export class TouchNavigationController {
   };
 
   private readonly onTouchStart = (event: TouchEvent): void => {
-    if (this.inputMode === 'pointer') {return;}
+    if (this.inputMode === 'pointer') {
+      return;
+    }
     event.preventDefault();
     this.inputMode = 'touch';
     this.syncTouches(event.touches);
@@ -136,18 +148,24 @@ export class TouchNavigationController {
   };
 
   private readonly onTouchMove = (event: TouchEvent): void => {
-    if (this.inputMode !== 'touch') {return;}
+    if (this.inputMode !== 'touch') {
+      return;
+    }
     event.preventDefault();
     this.syncTouches(event.touches);
     if (this.pointers.size === 1 && this.tap) {
       const point = this.pointers.get(this.tap.pointerId);
-      if (point) {this.updateTap(this.tap.pointerId, point.x, point.y);}
+      if (point) {
+        this.updateTap(this.tap.pointerId, point.x, point.y);
+      }
     }
     this.applyGesture();
   };
 
   private readonly onTouchEnd = (event: TouchEvent): void => {
-    if (this.inputMode !== 'touch') {return;}
+    if (this.inputMode !== 'touch') {
+      return;
+    }
     if (!this.hadMultiple && event.type !== 'touchcancel' && this.tap) {
       this.finishTap(this.tap.pointerId, this.tap.current.x, this.tap.current.y);
     }
@@ -156,21 +174,27 @@ export class TouchNavigationController {
   };
 
   private beginSession(): void {
-    if (this.sessionControls) {return;}
+    if (this.sessionControls) {
+      return;
+    }
     const controls = this.getControls();
     this.sessionControls = controls;
     this.controlsWereEnabled = controls.enabled;
     controls.enabled = false;
     this.stopMomentum(controls);
     this.worldUp.copy(this.camera.up);
-    if (this.worldUp.lengthSq() === 0) {this.worldUp.set(0, 1, 0);}
+    if (this.worldUp.lengthSq() === 0) {
+      this.worldUp.set(0, 1, 0);
+    }
     this.worldUp.normalize();
     this.camera.up.copy(this.worldUp);
     this.hadMultiple = false;
   }
 
   private endSession(): void {
-    if (!this.sessionControls) {return;}
+    if (!this.sessionControls) {
+      return;
+    }
     this.stopMomentum(this.sessionControls);
     this.sessionControls.enabled = this.controlsWereEnabled;
     this.sessionControls = null;
@@ -201,15 +225,21 @@ export class TouchNavigationController {
   private applyGesture(): void {
     if (this.pointers.size === 1) {
       const point = [...this.pointers.values()][0];
-      if (this.lastOne) {this.orbit(point.x - this.lastOne.x, point.y - this.lastOne.y);}
+      if (this.lastOne) {
+        this.orbit(point.x - this.lastOne.x, point.y - this.lastOne.y);
+      }
       this.lastOne = point.clone();
       return;
     }
-    if (this.pointers.size < 2) {return;}
+    if (this.pointers.size < 2) {
+      return;
+    }
     const next = this.pair();
     const previous = this.lastPair;
     this.lastPair = next;
-    if (!previous) {return;}
+    if (!previous) {
+      return;
+    }
 
     // Two-finger translation deliberately does nothing: yaw/pitch orbit belongs
     // exclusively to one-finger dragging. Pinching zooms and twisting rolls the
@@ -230,10 +260,14 @@ export class TouchNavigationController {
   }
 
   private orbit(dx: number, dy: number, notify = true): void {
-    if (dx === 0 && dy === 0) {return;}
+    if (dx === 0 && dy === 0) {
+      return;
+    }
     const controls = this.getControls();
     const eye = this.camera.position.clone().sub(controls.target);
-    if (eye.lengthSq() === 0) {return;}
+    if (eye.lengthSq() === 0) {
+      return;
+    }
     const yUp = new THREE.Vector3(0, 1, 0);
     const toY = new THREE.Quaternion().setFromUnitVectors(this.worldUp, yUp);
     eye.applyQuaternion(toY);
@@ -246,14 +280,20 @@ export class TouchNavigationController {
     this.camera.position.copy(controls.target).add(eye);
     this.camera.up.copy(this.worldUp);
     this.camera.lookAt(controls.target);
-    if (notify) {this.onChange();}
+    if (notify) {
+      this.onChange();
+    }
   }
 
   private roll(angle: number): void {
-    if (angle === 0) {return;}
+    if (angle === 0) {
+      return;
+    }
     const controls = this.getControls();
     const viewDirection = controls.target.clone().sub(this.camera.position);
-    if (viewDirection.lengthSq() === 0) {return;}
+    if (viewDirection.lengthSq() === 0) {
+      return;
+    }
     viewDirection.normalize();
     this.camera.up.applyAxisAngle(viewDirection, -angle).normalize();
     // If one finger remains after the twist, its stable-up orbit must preserve
@@ -274,7 +314,9 @@ export class TouchNavigationController {
     this.pointers.clear();
     for (let i = 0; i < touches.length; i++) {
       const touch = touches.item(i);
-      if (touch) {this.pointers.set(touch.identifier, new THREE.Vector2(touch.clientX, touch.clientY));}
+      if (touch) {
+        this.pointers.set(touch.identifier, new THREE.Vector2(touch.clientX, touch.clientY));
+      }
     }
   }
 
@@ -289,18 +331,26 @@ export class TouchNavigationController {
   }
 
   private updateTap(pointerId: number, x: number, y: number): void {
-    if (!this.tap || this.tap.pointerId !== pointerId) {return;}
+    if (!this.tap || this.tap.pointerId !== pointerId) {
+      return;
+    }
     this.tap.current.set(x, y);
-    if (this.tap.current.distanceTo(this.tap.start) > TAP_MOVE) {this.tap = null;}
+    if (this.tap.current.distanceTo(this.tap.start) > TAP_MOVE) {
+      this.tap = null;
+    }
   }
 
   private finishTap(pointerId: number, x: number, y: number): void {
     const tap = this.tap;
     this.tap = null;
-    if (!tap || tap.pointerId !== pointerId) {return;}
+    if (!tap || tap.pointerId !== pointerId) {
+      return;
+    }
     const now = performance.now();
     const position = new THREE.Vector2(x, y);
-    if (now - tap.startedAt > TAP_TIME || position.distanceTo(tap.start) > TAP_MOVE) {return;}
+    if (now - tap.startedAt > TAP_TIME || position.distanceTo(tap.start) > TAP_MOVE) {
+      return;
+    }
     if (
       this.previousTap &&
       now - this.previousTap.completedAt <= DOUBLE_TAP_TIME &&
@@ -321,8 +371,14 @@ export class TouchNavigationController {
       _zoomEnd?: THREE.Vector2;
       _lastAngle?: number;
     };
-    if (native._panStart && native._panEnd) {native._panStart.copy(native._panEnd);}
-    if (native._zoomStart && native._zoomEnd) {native._zoomStart.copy(native._zoomEnd);}
-    if (native._lastAngle !== undefined) {native._lastAngle = 0;}
+    if (native._panStart && native._panEnd) {
+      native._panStart.copy(native._panEnd);
+    }
+    if (native._zoomStart && native._zoomEnd) {
+      native._zoomStart.copy(native._zoomEnd);
+    }
+    if (native._lastAngle !== undefined) {
+      native._lastAngle = 0;
+    }
   }
 }

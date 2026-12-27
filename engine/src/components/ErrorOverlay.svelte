@@ -41,6 +41,8 @@
   class="error"
   class:notice={noticeOnly}
   class:hidden={!uiState.isErrorVisible}
+  role="region"
+  aria-labelledby="error-title"
   aria-live="assertive"
 >
   <div class="error-header">

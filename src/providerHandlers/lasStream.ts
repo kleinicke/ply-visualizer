@@ -5,14 +5,18 @@ import {
   lasRangeTransferables,
   type PackedLasRange,
 } from '../../engine/src/parsers/lasAssembly';
+import { sendLargeCopc } from './copcSource';
 import { reportFallback } from './decodeFallback';
+import { DecodedEntry, DecodedWriter, lookupDecoded } from './decodedCache';
 import { isClassFieldName } from '../../engine/src/utils/classColors';
 import { sourceSize, type DecodeSource } from './fileRanges';
 import {
   decodeLasRanges,
   planLasSplit,
+  splitOnSource,
   type LasSplit,
   type ParallelLidarOptions,
+  type RangePlan,
 } from './parallelLidarParse';
 import { releaseBuffer, sendToWebview } from './webviewTransport';
 
@@ -27,13 +31,22 @@ export interface LasStreamFile {
  * What a LAZ with separately compressed attributes opens with; the rest waits
  * until used. An Extra Bytes field named like classes comes along, because
  * only its values tell whether it has class colours to offer in the menu. The
- * classification itself always does (`getPointCloudColorOptions`).
+ * classification itself always does (`getPointCloudColorOptions`); it comes
+ * along where there are no colours, because a cloud with several classes then
+ * opens in theirs (`openingColorMode`).
  */
-function openingFields(fields: Map<string, string>): string[] {
+function openingFields(fields: Map<string, string>, colored: boolean): string[] {
   const classes = [...fields].filter(
     ([name, field]) => field.startsWith('extra:') && isClassFieldName(name)
   );
-  return ['position', 'color', 'intensity', ...classes.map(([, field]) => field)];
+  const classification = colored ? [] : ['classification'];
+  return [
+    'position',
+    'color',
+    'intensity',
+    ...classification,
+    ...classes.map(([, field]) => field),
+  ];
 }
 
 /** An opened file whose other attributes the webview may still ask for. */
@@ -72,30 +85,53 @@ function deferrableFields(split: LasSplit): Map<string, string> | null {
   ]);
 }
 
+type OnRange = (index: number, part: PackedLasRange) => Promise<unknown> | undefined;
+
+/** Read the ranges an earlier open stored, a few at a time (`decodeLasRanges` without decoding). */
+async function readLasRanges(entry: DecodedEntry, onRange: OnRange): Promise<void> {
+  // Part 0 is the plan.
+  let next = 1;
+  let failure: unknown = null;
+  await Promise.all(
+    Array.from({ length: CACHED_READS }, async () => {
+      while (next < entry.partCount && !failure) {
+        const at = next++;
+        try {
+          await onRange(at - 1, await entry.part<PackedLasRange>(at));
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+    })
+  );
+  if (failure) {
+    throw failure;
+  }
+}
+
+/** Ranges read from the decoded cache at once. */
+const CACHED_READS = 3;
+
 /**
- * Decode the ranges and `send` each as it finishes. When the webview takes
- * longer to copy ranges than the workers to decode them, the workers wait
- * rather than pile the cloud up here.
+ * Get the ranges from `ranges` and `send` each as it finishes. When the
+ * webview takes longer to copy ranges than the workers to decode them, the
+ * workers wait rather than pile the cloud up here.
  */
 async function sendRanges(
-  split: LasSplit,
-  send: (index: number, part: PackedLasRange) => Promise<void>,
-  fields?: string[]
+  parallelism: number,
+  ranges: (onRange: OnRange) => Promise<void>,
+  send: (index: number, part: PackedLasRange) => Promise<unknown>
 ): Promise<void> {
-  const sending = new Set<Promise<void>>();
-  await decodeLasRanges(
-    split,
-    (index, part) => {
-      const sent = send(index, part).finally(() => {
-        sending.delete(sent);
-        lasRangeTransferables(part).forEach(releaseBuffer);
-      });
-      sent.catch(() => undefined);
-      sending.add(sent);
-      return sending.size > split.workers ? Promise.race(sending) : undefined;
-    },
-    fields
-  );
+  const sending = new Set<Promise<unknown>>();
+  await ranges((index, part) => {
+    const sent = send(index, part).finally(() => {
+      sending.delete(sent);
+      lasRangeTransferables(part).forEach(releaseBuffer);
+    });
+    sent.catch(() => undefined);
+    sending.add(sent);
+    return sending.size > parallelism ? Promise.race(sending) : undefined;
+  });
   await Promise.all(sending);
 }
 
@@ -118,17 +154,17 @@ export async function sendScalarFields(
       }
       return field;
     });
-    const { ranges } = source.split;
+    const { ranges, workers } = source.split;
     await sendRanges(
-      source.split,
+      workers,
+      onRange => decodeLasRanges(source.split, onRange, fields),
       async (index, lasRange) => {
         const { first: startIndex, count: vertexCount } = ranges[index];
         const message = { type: 'scalarFieldRange', requestId, startIndex, vertexCount, lasRange };
         if (!(await sendToWebview(panel, message))) {
           throw new Error('the webview is closed');
         }
-      },
-      fields
+      }
     );
   } catch (reason) {
     error = reason instanceof Error ? reason.message : String(reason);
@@ -148,6 +184,11 @@ export async function sendScalarFields(
  * Its other attributes are only named; the webview asks for them when one is
  * used (`sendScalarFields`).
  *
+ * A COPC scan too large for that is opened as a stream instead (copcSource.ts).
+ *
+ * A LAZ in the decoded cache (decodedCache.ts) is read from there instead of
+ * decoded; otherwise its ranges are stored while they are sent.
+ *
  * Returns the point count, or null - having told the webview to drop what it
  * received - when the file should be decoded whole instead. Throws when the
  * webview no longer takes messages.
@@ -158,6 +199,29 @@ export async function sendStreamedLas(
   file: LasStreamFile,
   options: ParallelLidarOptions = {}
 ): Promise<number | null> {
+  const copcPoints = await sendLargeCopc(panel, source, file);
+  if (copcPoints !== null) {
+    return copcPoints;
+  }
+  // A LAS stores its points plainly; a copy would save nothing.
+  const cache = /\.laz$/i.test(file.fileName) ? await lookupDecoded(source) : null;
+  if (!cache?.entry) {
+    return streamLas(panel, source, file, options, cache?.writer);
+  }
+  const points = await streamLas(panel, source, file, options, cache.entry);
+  // A damaged entry is gone now, and the file decodes as if it never was.
+  return points ?? streamLas(panel, source, file, options);
+}
+
+async function streamLas(
+  panel: vscode.WebviewPanel,
+  source: DecodeSource,
+  file: LasStreamFile,
+  options: ParallelLidarOptions,
+  cache?: DecodedEntry | DecodedWriter
+): Promise<number | null> {
+  const entry = cache instanceof DecodedEntry ? cache : undefined;
+  const writer = cache instanceof DecodedWriter ? cache : undefined;
   const { fileName, shortPath, container } = file;
   const transferId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let started = false;
@@ -172,10 +236,15 @@ export async function sendStreamedLas(
     }
   };
   try {
-    const plan = await planLasSplit(source, options);
+    const plan = entry
+      ? splitOnSource(await entry.part<RangePlan>(0), source, options)
+      : await planLasSplit(source, options);
     if (!plan) {
+      void writer?.abort();
       return null;
     }
+    const { workers, job: _job, ...storedPlan } = plan;
+    void writer?.add(0, storedPlan);
     started = true;
     const totalChunks = plan.ranges.length;
     let received = 0;
@@ -212,37 +281,57 @@ export async function sendStreamedLas(
     // Reported by the ranges' sends and the wait below.
     header.catch(() => undefined);
     await sendRanges(
-      plan,
+      workers,
+      onRange =>
+        entry
+          ? readLasRanges(entry, onRange)
+          : decodeLasRanges(
+              plan,
+              onRange,
+              fields ? openingFields(fields, plan.startsColored) : undefined
+            ),
       async (index, part) => {
         const vertexCount = part.positions.length / 3;
         received += vertexCount;
-        await header;
-        await send({
-          type: 'largeFileChunk',
-          chunkIndex: index,
-          startIndex: plan.ranges[index].first,
-          vertexCount,
-          totalChunks,
-          lasRange: part,
-        });
-      },
-      fields ? openingFields(fields) : undefined
+        // The range's memory is released once it is both stored and sent.
+        const stored = writer?.add(index + 1, part);
+        try {
+          await header;
+          await send({
+            type: 'largeFileChunk',
+            chunkIndex: index,
+            startIndex: plan.ranges[index].first,
+            vertexCount,
+            totalChunks,
+            lasRange: part,
+          });
+        } finally {
+          await stored;
+        }
+      }
     );
     await header;
     if (received !== plan.pointCount) {
       throw new Error(`LAS ranges hold ${received} of ${plan.pointCount} points`);
     }
     await send({ type: 'largeFileComplete', messageType: 'multiSpatialData' });
+    void writer?.commit();
+    await entry?.close();
     return plan.pointCount;
   } catch (error) {
+    void writer?.abort();
     deferredSources.get(panel)?.delete(transferId);
     if (undelivered) {
+      await entry?.close();
       throw undelivered;
     }
+    await entry?.discard(error);
     if (started) {
       await sendToWebview(panel, { type: 'cancelLargeFile', transferId, fileName });
     }
-    reportFallback('Parallel LAS decode', 'one worker', error, fileName);
+    if (!entry) {
+      reportFallback('Parallel LAS decode', 'one worker', error, fileName);
+    }
     return null;
   }
 }

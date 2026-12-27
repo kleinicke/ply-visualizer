@@ -40,7 +40,9 @@ color mapping to inspect its distribution. Whole-number fields named like a
 class or label also offer **(Classes)**, which gives every value its own color.
 LAS and LAZ classes show their standard names; for other files the viewer does
 not infer what a label means. A cloud with such a field but no colors or
-intensity, or with an intensity of 0 everywhere, opens in its class colors.
+intensity, or with an intensity of 0 everywhere, opens in its class colors. So
+does a LAS or LAZ scan without colors that has several classes, also when it has
+an intensity.
 
 Open **Show classes** below the selector to hide single classes. Shift-click a
 class to show it alone, for example only the ground, and again to show all.
@@ -58,6 +60,18 @@ reset on double-click; their tooltips describe the reset value. Eye-Dome
 Lighting defaults to Auto; **E** cycles Auto, All, and Off. Brightness and gamma
 controls affect presentation, so check these before interpreting unusually dark
 or bright source colors.
+
+## Scans larger than memory
+
+A cloud-optimized scan (COPC, usually named `.copc.laz`) with more than about
+250 million points loads only what the current view shows. The whole scan
+appears coarsely first, and zooming in loads more points there. The file's panel
+says how many of its points are loaded and whether this view is complete.
+Measuring, aligning and saving use the loaded points only.
+
+Smaller scans open whole. To load only the visible detail of COPC scans from 20
+million points too, which shows them sooner, tick **Load only visible detail of
+large COPC scans** under **Info → Defaults for new files**.
 
 ## Multiple objects and transforms
 
@@ -140,12 +154,12 @@ agent interface and its job-status behavior.
 
 ## Splats, volumes, and reconstruction data
 
-Gaussian splat files offer a **Splats** display mode. A 3DGS PLY can also be
-inspected as colored points. Its Y axis points down, so the view starts turned
-over and the scene stands upright; the coordinates stay as they are in the file.
-Press **Y** if a file was already turned. SPZ, SPLAT, KSPLAT, and SOG containers
-use the splat renderer. Point-cloud tools do not imply access to every splat
-parameter.
+Gaussian splat files open as splats; **Points** shows them as colored points
+instead. A 3DGS PLY shows its points until the splats are ready. Its Y axis
+points down, so the view starts turned over and the scene stands upright; the
+coordinates stay as they are in the file. Press **Y** if a file was already
+turned. SPZ, SPLAT, KSPLAT, and SOG containers use the splat renderer.
+Point-cloud tools do not imply access to every splat parameter.
 
 Volume inputs have their own controls for presentation and slicing. In VS Code,
 **Open DICOM Folder as Volume** opens a series from a directory. **Open COLMAP

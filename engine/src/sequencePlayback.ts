@@ -1,4 +1,4 @@
-import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
+import { hasStoredColors, openingColorMode } from './colorOptions';
 import { isConvertedDepthCloud } from './colorMode';
 import { estimateSequenceBytes } from './sequenceMemory';
 import * as THREE from 'three';
@@ -272,9 +272,7 @@ async function decodeFrame(
       ? '0'
       : hasStoredColors(data)
         ? 'original'
-        : hasMeasuredIntensity(data)
-          ? 'intensity'
-          : (defaultClassColorMode(data) ?? 'assigned');
+        : (openingColorMode(data) ?? 'assigned');
     // Frames use a fixed size in pixels, so a default in scene units does not fit.
     entry.state.pointSize =
       viewerDefaultsState.pointSizeMode === 'pixels' ? viewerDefaultsState.pointSize : 2.5;

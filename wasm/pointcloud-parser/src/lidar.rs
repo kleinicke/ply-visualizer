@@ -6,6 +6,9 @@ use las::Reader as LasReader;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+#[path = "copc.rs"]
+mod copc;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LasMetadata {
@@ -2566,6 +2569,8 @@ struct LasRangePlan {
     /// Whether one of the first points has a colour or an intensity. Known
     /// for layered files only; false for the others.
     starts_measured: bool,
+    /// Whether one of them has a colour; false for files that are not layered.
+    starts_colored: bool,
     has_gps_time: bool,
     /// The names of the Extra Bytes dimensions, in file order.
     extra_fields: Vec<String>,
@@ -2913,6 +2918,8 @@ struct LasStart {
     gps_offset: Option<f64>,
     /// See [`LasRangePlan::starts_measured`].
     measured: bool,
+    /// See [`LasRangePlan::starts_colored`].
+    colored: bool,
 }
 
 /// Read through a partial view of the file (the header, the start of the
@@ -2942,6 +2949,7 @@ fn las_start<B: LasBytes + ?Sized>(data: &B, layout: &LasLayout) -> Result<LasSt
     let header = reader.header().clone();
     let mut gps_offset = None;
     let mut measured = false;
+    let mut colored = false;
     if header.point_format().has_gps_time {
         let mut unprobed = if las_is_layered(&header) {
             LAS_MEASURED_PROBE_POINTS
@@ -2954,11 +2962,12 @@ fn las_start<B: LasBytes + ?Sized>(data: &B, layout: &LasLayout) -> Result<LasSt
             gps_offset = gps_offset.or(point.gps_time.filter(|time| time.is_finite()));
             if unprobed > 0 {
                 unprobed -= 1;
-                measured = point.intensity != 0
-                    || point
-                        .color
-                        .is_some_and(|c| c.red != 0 || c.green != 0 || c.blue != 0);
-                if measured {
+                colored = point
+                    .color
+                    .is_some_and(|c| c.red != 0 || c.green != 0 || c.blue != 0);
+                measured |= colored || point.intensity != 0;
+                // Without a colour here there is none anywhere.
+                if colored || (measured && point.color.is_none()) {
                     unprobed = 0;
                 }
             }
@@ -2969,6 +2978,7 @@ fn las_start<B: LasBytes + ?Sized>(data: &B, layout: &LasLayout) -> Result<LasSt
         header,
         gps_offset,
         measured,
+        colored,
     })
 }
 
@@ -3079,6 +3089,7 @@ fn las_range_plan_inner<B: LasBytes + ?Sized>(data: &B, parts: u32) -> Result<St
         header,
         gps_offset,
         measured,
+        colored,
     } = las_start(data, &layout)?;
     let point_count = header.number_of_points();
     validate_joined_size(point_count)?;
@@ -3093,6 +3104,7 @@ fn las_range_plan_inner<B: LasBytes + ?Sized>(data: &B, parts: u32) -> Result<St
         ranges: las_ranges(data, &header, &layout, parts)?,
         layered: las_is_layered(&header),
         starts_measured: measured,
+        starts_colored: colored,
         has_gps_time: header.point_format().has_gps_time,
         extra_fields: las_extra_fields(&header)
             .into_iter()
@@ -3400,6 +3412,7 @@ mod range_tests {
         ranges: Vec<Range>,
         layered: bool,
         starts_measured: bool,
+        starts_colored: bool,
         extra_fields: Vec<String>,
     }
     #[derive(serde::Deserialize)]
@@ -3552,6 +3565,10 @@ mod range_tests {
                 serde_json::from_str(&las_range_plan_inner(data.as_slice(), 2).unwrap()).unwrap();
             assert_eq!(plan.layered, compressed && format >= 6);
             assert_eq!(plan.starts_measured, plan.layered);
+            assert_eq!(
+                plan.starts_colored,
+                plan.layered && matches!(format, 7 | 8 | 10)
+            );
             assert_eq!(plan.extra_fields, names);
             let decode = |range: &Range, names: Option<&[&str]>| {
                 let job = LasRangeJob {

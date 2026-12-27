@@ -22,7 +22,6 @@ export interface DepthConversionPipelineHost {
       data: ArrayBuffer | DepthBytes;
       fileName: string;
       shortPath?: string;
-      isAddFile: boolean;
       requestId: string;
       sceneMetadata?: any;
       /** Load epochs carried from the extension for the single PERF line. */
@@ -43,7 +42,6 @@ export interface DepthConversionPipelineHost {
   currentCameraParams: CameraParams | null;
   showStatus(message: string): void;
   showError(message: string): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
   processDepthToPointCloud(
     depthData: ArrayBuffer | DepthBytes,
@@ -130,7 +128,6 @@ export async function handleDepthData(
       data: message.data,
       fileName: message.fileName,
       shortPath: message.shortPath,
-      isAddFile: message.isAddFile || false,
       requestId: requestId,
       loadStartedAt: message.loadStartedAt,
       postedAt: message.postedAt,
@@ -394,7 +391,6 @@ export async function processDepthWithParams(
     faceCount: 0,
     fileName: depthFileData.fileName,
     shortPath: depthFileData.shortPath,
-    fileIndex: depthFileData.isAddFile ? host.spatialFiles.length : 0,
     format: 'binary_little_endian',
     version: '1.0',
     comments: [
@@ -450,11 +446,7 @@ export async function processDepthWithParams(
     cameraParams,
     depthDimensions: dimensions,
   };
-  if (depthFileData.isAddFile) {
-    host.addNewFiles([spatialData]);
-  } else {
-    await host.displayFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
   const assignedIndex = spatialData.fileIndex!;
   perf.mark('geometry+display');
   perf.note('verts', result.pointCount);

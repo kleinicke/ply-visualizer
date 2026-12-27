@@ -5,7 +5,7 @@ import {
   getRecoloredColors,
   isConvertedDepthCloud,
 } from './colorMode';
-import { isClassField } from './utils/classColors';
+import { isClassField, isLasCloud } from './utils/classColors';
 import { getIntensityArray } from './utils/intensity';
 import { compactScalarFields, getExtraScalarFieldNames } from './utils/scalarFields';
 
@@ -64,6 +64,29 @@ export function defaultClassColorMode(data: SpatialData): string | null {
     return isClassField(name, values) && values.some(value => value !== values[0]);
   });
   return field ? `scalar:${field}:classes` : null;
+}
+
+/**
+ * Whether a LAS scan was classified. 0 and 1 both say that a point was not, so
+ * a file with only those has no classes to show.
+ */
+function isClassified(data: SpatialData): boolean {
+  const first = (value: number) => Math.max(value, 1);
+  const values = data.scalarFields?.classification;
+  return values?.some(value => first(value) !== first(values[0])) ?? false;
+}
+
+/**
+ * What a cloud without colours of its own opens in: a classified LAS or LAZ
+ * in its class colours, then intensity, then any other field of classes. Null
+ * leaves one flat colour.
+ */
+export function openingColorMode(data: SpatialData): string | null {
+  const measured = hasMeasuredIntensity(data);
+  if (measured && !(isLasCloud(data) && isClassified(data))) {
+    return 'intensity';
+  }
+  return defaultClassColorMode(data);
 }
 
 /** The exact choices shown by one point-cloud row. */

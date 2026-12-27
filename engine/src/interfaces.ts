@@ -65,6 +65,11 @@ export interface SpatialData {
   depthSource?: DepthSource;
   /** Browser-owned full scene; never serialized through postMessage. */
   sceneModel?: SceneModelData;
+  /**
+   * Set on a cloud that holds only part of its scan: the octree the rest is
+   * read from as the view needs it (copc/copcStreaming.ts). Owned by the viewer.
+   */
+  copcScan?: import('./copc/copcScan').CopcScan;
   vertices: SpatialVertex[];
   faces: SpatialFace[];
   format: 'ascii' | 'binary_little_endian' | 'binary_big_endian';
@@ -96,6 +101,8 @@ export interface SpatialData {
    * notice, when the file is displayed.
    */
   loadNotice?: string;
+  /** Transform the file itself asks for (a PCD's VIEWPOINT), column-major. */
+  initialTransform?: readonly number[];
   positionsArray?: Float32Array;
   colorsArray?: Uint8Array | null;
   /**

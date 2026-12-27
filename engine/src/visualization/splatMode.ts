@@ -65,12 +65,12 @@ export interface SplatModeHost {
  * Per-file "render as gaussian splats" mode, backed by Spark
  * (https://sparkjs.dev). Covers two kinds of files:
  *
- * - 3DGS PLY files: open as a DC-colored point cloud, with splat rendering
- *   behind the per-file toggle.
+ * - 3DGS PLY files: appear as a DC-colored point cloud, which the splats
+ *   replace as soon as Spark has decoded the file again.
  * - Splat-native containers (.spz/.splat/.ksplat/.sog): decoded by Spark up
  *   front (loadContainer), their gaussian centers extracted into a normal
- *   SpatialData entry, and splat mode enabled automatically after the file
- *   is added (autoEnablePending).
+ *   SpatialData entry, and splat mode enabled once the file is added
+ *   (showAsSplats).
  *
  * The point-cloud representation stays loaded but hidden while splat mode is
  * on — picking/measurement keep working against the gaussian centers
@@ -86,8 +86,9 @@ export class SplatModeManager {
   // Parallel to host.spatialFiles; kept aligned by onFileRemoved().
   private splatMeshes: (SplatMesh | null)[] = [];
   // Identity-based rather than index-based: file indices shift when an entry
-  // is removed while Spark is fetching/decoding.
-  private pending = new Set<SpatialData>();
+  // is removed while Spark is fetching/decoding. The token tells a decode
+  // whether it is still wanted, or was cancelled or started anew.
+  private pending = new Map<SpatialData, symbol>();
   // Actual local-space splat size threshold. Undefined means uncapped.
   private maxSplatSizeValue: (number | undefined)[] = [];
   private maxSplatSizeData = new WeakMap<SplatMesh, MaxSplatSizeData>();
@@ -288,7 +289,7 @@ export class SplatModeManager {
    * Decode a splat-native container (.spz/.splat/.ksplat/.sog) and extract
    * its gaussian centers/colors into a SpatialData entry. The decoded
    * SplatMesh is parked in pendingMeshes so the follow-up enable() (via
-   * autoEnablePending) doesn't decode twice.
+   * showAsSplats) doesn't decode twice.
    */
   async loadContainer(fileName: string, bytes: Uint8Array): Promise<SpatialData> {
     const t0 = performance.now();
@@ -344,23 +345,24 @@ export class SplatModeManager {
   }
 
   /**
-   * Enable splat mode for any freshly added container files. Called by
-   * main's displayFiles/addNewFiles after file indices exist; idempotent.
+   * Render freshly added splat files as splats. Only the new ones: a file
+   * switched back to points stays that way when another one is added.
    */
-  autoEnablePending(): void {
-    if (this.pendingMeshes.size === 0) {
+  showAsSplats(newFiles: readonly SpatialData[]): void {
+    const splats = newFiles.filter(data => this.canEnable(data));
+    if (splats.length === 0) {
       return;
     }
     if (!this.host.webglRenderer) {
-      // Container formats open with splat mode on by default; on WebGPU they
-      // stay as points instead of failing inside Spark.
+      // On WebGPU they stay points instead of failing inside Spark.
       this.pendingMeshes.clear();
       this.host.showStatus('Gaussian splat rendering requires the WebGL backend');
       return;
     }
-    for (let i = 0; i < this.host.spatialFiles.length; i++) {
-      if (this.pendingMeshes.has(this.host.spatialFiles[i]) && !this.isActive(i)) {
-        void this.enable(i);
+    for (const data of splats) {
+      const index = this.host.spatialFiles.indexOf(data);
+      if (index >= 0 && !this.isActive(index)) {
+        void this.enable(index);
       }
     }
   }
@@ -376,7 +378,8 @@ export class SplatModeManager {
       return;
     }
 
-    this.pending.add(data);
+    const token = Symbol();
+    this.pending.set(data, token);
     const t0 = performance.now();
     let fetchMs = 0;
     let sparkMs = 0;
@@ -425,9 +428,8 @@ export class SplatModeManager {
 
       const spark = await this.loadSpark();
       const currentIndex = this.host.spatialFiles.indexOf(data);
-      if (currentIndex < 0) {
+      if (currentIndex < 0 || this.pending.get(data) !== token) {
         mesh.dispose();
-        this.host.showStatus('');
         return;
       }
       if (!this.sparkRenderer) {
@@ -457,6 +459,9 @@ export class SplatModeManager {
         );
       }
     } catch (error) {
+      if (this.pending.get(data) !== token) {
+        return;
+      }
       console.error('Splat mode failed:', error);
       const currentIndex = this.host.spatialFiles.indexOf(data);
       if (currentIndex >= 0) {
@@ -471,7 +476,16 @@ export class SplatModeManager {
       }
       this.refreshButtons();
     } finally {
-      this.pending.delete(data);
+      if (this.pending.get(data) === token) {
+        this.pending.delete(data);
+      }
+    }
+  }
+
+  /** Points were chosen while the splats are still being decoded. */
+  cancelPending(fileIndex: number): void {
+    if (this.pending.delete(this.host.spatialFiles[fileIndex])) {
+      this.host.showStatus('');
     }
   }
 
@@ -528,7 +542,9 @@ export class SplatModeManager {
       parkedMesh.dispose();
       this.pendingMeshes.delete(data);
     }
-    this.pending.delete(data);
+    if (this.pending.delete(data)) {
+      this.host.showStatus('');
+    }
     this.disposeMesh(fileIndex);
     this.splatMeshes.splice(fileIndex, 1);
     this.maxSplatSizeValue.splice(fileIndex, 1);
@@ -555,7 +571,6 @@ export async function handleSplatContainerUri(
     splatMode: SplatModeManager;
     vscode: { postMessage(message: any): void };
     displayFiles(dataArray: SpatialData[]): Promise<void>;
-    addNewFiles(newFiles: SpatialData[]): void;
     showError?(message: string): void;
   },
   message: {
@@ -612,11 +627,7 @@ export async function handleSplatContainerUri(
     }
     data.shortPath = message.shortPath;
     data.fileSizeInBytes = message.fileSizeInBytes ?? bytes.byteLength;
-    if (message.messageType === 'addFiles') {
-      host.addNewFiles([data]);
-    } else {
-      await host.displayFiles([data]);
-    }
+    await host.displayFiles([data]);
   } catch (error) {
     const text = `Failed to load ${message.fileName}: ${
       error instanceof Error ? error.message : String(error)

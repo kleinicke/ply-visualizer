@@ -1,4 +1,5 @@
 import { sendToWebview } from './webviewTransport';
+import { throwIfLoadStopped } from './loadCancellation';
 import { constantScalarBits, scalarArrayTypes } from '../../engine/src/utils/scalarFields';
 import { compactPointNormals } from '../../engine/src/utils/normals';
 import type { ScalarArray } from '../../engine/src/interfaces';
@@ -27,10 +28,6 @@ export function toUint8Array(data: ArrayBuffer | Uint8Array): Uint8Array {
   return new Uint8Array(data);
 }
 
-export function toArrayBuffer(data: Uint8Array): ArrayBuffer {
-  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-}
-
 /**
  * Read a file's bytes. For local files this uses Node's fs directly, which is
  * markedly faster than vscode.workspace.fs on large files (the latter routes
@@ -54,6 +51,7 @@ export async function readFileFast(uri: vscode.Uri): Promise<Uint8Array> {
         await handle.close();
       }
     } catch {
+      throwIfLoadStopped();
       /* fall back to the workspace filesystem */
     }
   }
@@ -86,6 +84,7 @@ export async function readFileShared(uri: vscode.Uri): Promise<Uint8Array> {
     try {
       return await readPathShared(uri.fsPath);
     } catch {
+      throwIfLoadStopped();
       /* fall back to the workspace filesystem */
     }
   }
@@ -104,26 +103,11 @@ export async function decodeSource(uri: vscode.Uri): Promise<DecodeSource> {
     try {
       return await localFile(uri.fsPath);
     } catch {
+      throwIfLoadStopped();
       /* fall back to the workspace filesystem */
     }
   }
   return readFileShared(uri);
-}
-
-/**
- * Read just the first `maxBytes` of a local file (for header detection before
- * deciding whether to stream the body). Returns a copy sized to bytes actually
- * read; throws on non-file schemes / IO errors (callers fall back).
- */
-export async function readFileHead(uri: vscode.Uri, maxBytes: number): Promise<Uint8Array> {
-  const fh = await fs.promises.open(uri.fsPath, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(maxBytes);
-    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
-    return new Uint8Array(buf.subarray(0, bytesRead));
-  } finally {
-    await fh.close();
-  }
 }
 
 /**
@@ -199,9 +183,6 @@ export async function sendUltimateRawBinary(
     rawBinaryData: fileBuffer,
   });
 }
-
-/** Splat-native container formats decoded by Spark in the webview. */
-export const SPLAT_CONTAINER_EXTENSIONS = ['.spz', '.splat', '.ksplat', '.sog'];
 
 /**
  * Splat containers are not parsed in the extension: the webview fetches the

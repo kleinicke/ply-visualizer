@@ -9,6 +9,8 @@ import {
   toPointCloudPayload,
 } from '../../engine/src/parsers/pointcloudWasm';
 import { reportFallback } from './decodeFallback';
+import { lookupDecoded } from './decodedCache';
+import { LoadStoppedError, throwIfLoadStopped } from './loadCancellation';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type {
   DecodeFormat,
@@ -74,6 +76,8 @@ export interface RangePlan {
   layered: boolean;
   /** Whether one of a layered file's first points has a colour or an intensity. */
   startsMeasured: boolean;
+  /** Whether one of them has a colour. */
+  startsColored: boolean;
   hasGpsTime: boolean;
   /** The Extra Bytes dimensions the file names, in order. */
   extraFields: string[];
@@ -278,9 +282,27 @@ export async function planLasSplit(
   if (plan.pointCount < (options.minPoints ?? MIN_PARALLEL_POINTS) || plan.ranges.length < 2) {
     return null;
   }
+  return splitOnSource(plan, shared, { workers });
+}
+
+/** A plan of `source`, just made or stored earlier, with what its jobs need to read the file. */
+export function splitOnSource(
+  plan: RangePlan,
+  source: DecodeSource,
+  options: ParallelLidarOptions = {}
+): LasSplit {
   const { headEnd, tailStart } = plan;
-  const gpsOffset = plan.gpsOffset ?? Number.NaN;
-  return { ...plan, workers, job: { source: shared, fileLen, headEnd, tailStart, gpsOffset } };
+  return {
+    ...plan,
+    workers: options.workers ?? defaultParallelism(),
+    job: {
+      source,
+      fileLen: sourceSize(source),
+      headEnd,
+      tailStart,
+      gpsOffset: plan.gpsOffset ?? Number.NaN,
+    },
+  };
 }
 
 /**
@@ -470,8 +492,47 @@ export async function parallelParseE57(
  * everything else - and any failure of that - with the sequential decoder.
  * Large LAS and LAZ files are sent in ranges instead (`sendStreamedLas`) and
  * come here only when that declined or failed.
+ *
+ * An E57 in the decoded cache is read from there; otherwise it is stored once
+ * decoded, while the caller sends it.
  */
 export async function decodeLidar(
+  source: DecodeSource,
+  extension: 'las' | 'laz' | 'e57',
+  fileName: string
+): Promise<WasmLidarCloud[]> {
+  const cache = extension === 'e57' ? await lookupDecoded(source) : null;
+  if (cache?.entry) {
+    const { entry } = cache;
+    try {
+      const scans: WasmLidarCloud[] = [];
+      for (let at = 0; at < entry.partCount; at++) {
+        throwIfLoadStopped();
+        scans.push(await entry.part<WasmLidarCloud>(at));
+      }
+      await entry.close();
+      return scans;
+    } catch (error) {
+      if (error instanceof LoadStoppedError) {
+        await entry.close();
+        throw error;
+      }
+      await entry.discard(error);
+    }
+  }
+  try {
+    const scans = await decodeLidarFile(source, extension, fileName);
+    const writer = cache?.writer;
+    scans.forEach((scan, at) => void writer?.add(at, scan));
+    void writer?.commit();
+    return scans;
+  } catch (error) {
+    void cache?.writer?.abort();
+    throw error;
+  }
+}
+
+async function decodeLidarFile(
   source: DecodeSource,
   extension: 'las' | 'laz' | 'e57',
   fileName: string

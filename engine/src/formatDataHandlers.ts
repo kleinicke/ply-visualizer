@@ -5,15 +5,9 @@ import {
 import type { FileEntryRegistry } from './state/fileEntries';
 import { decodeFileMessage, readFileDataMessage } from './formats/fileMessage';
 import * as THREE from 'three';
-import { pcdCutShortNotice } from './utils/loadMessages';
-import { SpatialData, SpatialVertex } from './interfaces';
-import type { GltfMesh, ObjMesh, OffMesh, StlMesh } from './parsers/pointcloudWasm';
-import {
-  gltfSpatialData,
-  objSpatialData,
-  offSpatialData,
-  stlSpatialData,
-} from './formats/meshSpatialData';
+import { loadFailureMessage } from './utils/loadMessages';
+import type { SpatialData } from './interfaces';
+import { decodedSpatialData, type DecodedFileMessage } from './formats/decodedFile';
 
 export interface FormatDataHandlersHost extends GeometryReplacementHost {
   scene: THREE.Scene;
@@ -22,10 +16,8 @@ export interface FormatDataHandlersHost extends GeometryReplacementHost {
 
   showStatus(message: string): void;
   showError(message: string): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
   createNormalsVisualizer(data: SpatialData): THREE.LineSegments;
-  setTransformationMatrix(fileIndex: number, matrix: THREE.Matrix4): void;
   updateFileList(): void;
   updateFileStats(): void;
   requestRender(): void;
@@ -35,118 +27,30 @@ export interface FormatDataHandlersHost extends GeometryReplacementHost {
   fileEntries: FileEntryRegistry;
 }
 
-export async function handlePcdData(host: FormatDataHandlersHost, message: any): Promise<void> {
+/** Show a file the host decoded outside the page (see formats/decodedFile.ts). */
+export async function handleDecodedFile(
+  host: FormatDataHandlersHost,
+  message: DecodedFileMessage
+): Promise<void> {
   try {
-    console.log(`Load: recv PCD ${message.fileName}`);
-    host.showStatus(`PCD: processing ${message.fileName}`);
-
-    const pcdData = message.data;
-    console.log(
-      `PCD: ${pcdData.vertexCount} points, format=${pcdData.format}, colors=${pcdData.hasColors}, normals=${pcdData.hasNormals}, intensity=${pcdData.hasIntensity}`
-    );
-
-    // Convert PCD data to PLY format for rendering
-    const spatialData: SpatialData = {
-      vertices: [],
-      faces: [],
-      format: pcdData.format === 'binary' ? 'binary_little_endian' : 'ascii',
-      version: '1.0',
-      comments: [
-        `Converted from PCD: ${message.fileName}`,
-        `Original format: ${pcdData.format}`,
-        `Width: ${pcdData.width}, Height: ${pcdData.height}`,
-        `Fields: ${pcdData.fields?.join(', ') || 'unknown'}`,
-        ...pcdData.comments,
-      ],
-      sourcePointCount: pcdData.sourcePointCount,
-      sourcePointIndices: pcdData.sourcePointIndices,
-      sourceRowsIdentity: pcdData.sourceRowsIdentity,
-      vertexCount: pcdData.vertexCount,
-      faceCount: 0,
-      hasColors: pcdData.hasColors,
-      hasNormals: pcdData.hasNormals,
-      hasIntensity: pcdData.hasIntensity,
-      fileName: message.fileName,
-      shortPath: message.shortPath,
-      fileSizeInBytes: message.fileSizeInBytes,
-    };
-    const cutShort = pcdCutShortNotice(
-      message.fileName,
-      pcdData.declaredPointCount,
-      pcdData.sourcePointCount ?? pcdData.vertexCount
-    );
-    if (cutShort) {
-      spatialData.loadNotice = cutShort;
+    const data = decodedSpatialData(message);
+    if (message.type === 'stlData') {
+      // VS Code has always listed an STL as `<name>_mesh.ply`; the other
+      // hosts keep the file's own name.
+      data.fileName = message.fileName.replace(/\.stl$/i, '_mesh.ply');
     }
-    (spatialData as any).useTypedArrays = true;
-    (spatialData as any).positionsArray = pcdData.positionsArray;
-    (spatialData as any).colorsArray = pcdData.colorsArray;
-    (spatialData as any).normalsArray = pcdData.normalsArray;
-    (spatialData as any).intensityArray = pcdData.intensityArray;
-    (spatialData as any).scalarFields = pcdData.scalarFields ?? {};
-
-    // Carry the PCD viewpoint so we can set the initial transform after the
-    // file is registered (at which point we know the fileIndex).
-    const vp: number[] = pcdData.viewpoint ?? [0, 0, 0, 1, 0, 0, 0];
-    const isIdentityViewpoint =
-      vp[0] === 0 &&
-      vp[1] === 0 &&
-      vp[2] === 0 &&
-      vp[3] === 1 &&
-      vp[4] === 0 &&
-      vp[5] === 0 &&
-      vp[6] === 0;
-
-    if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
-    } else {
-      await host.displayFiles([spatialData]);
+    await host.displayFiles([data]);
+    if (message.materials) {
+      handleMtlData(host, { ...message.materials, fileIndex: data.fileIndex });
     }
-
-    // Apply PCD VIEWPOINT as the initial object transform (skip identity — it's the default).
-    // The point coordinates are stored as-is from the file (no axis conversion), so the
-    // viewpoint quaternion/translation is applied in the same PCL coordinate space.
-    // The user's OpenCV/OpenGL convention toggle handles the overall viewing perspective
-    // on top of this, just as it does for all other PCD data.
-    if (!isIdentityViewpoint) {
-      const fileIndex = spatialData.fileIndex ?? host.spatialFiles.length - 1;
-      if (fileIndex >= 0 && fileIndex < host.fileEntries.length) {
-        // PCD viewpoint: tx ty tz  qw qx qy qz
-        const [tx, ty, tz, qw, qx, qy, qz] = vp;
-        const q = new THREE.Quaternion(qx, qy, qz, qw).normalize();
-        const viewpointMatrix = new THREE.Matrix4();
-        viewpointMatrix.makeRotationFromQuaternion(q);
-        viewpointMatrix.setPosition(tx, ty, tz);
-        host.setTransformationMatrix(fileIndex, viewpointMatrix);
-      }
-    }
-
-    host.showStatus(`PCD: loaded ${pcdData.vertexCount} points from ${message.fileName}`);
-  } catch (error) {
-    console.error('Error handling PCD data:', error);
-    host.showError(
-      `PCD processing failed: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-}
-
-export async function handleOffData(host: FormatDataHandlersHost, message: any): Promise<void> {
-  try {
-    const off = message.data as OffMesh;
-    const spatialData = offSpatialData(off, message);
-    if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
-    } else {
-      await host.displayFiles([spatialData]);
-    }
-    const meshType = off.triangleCount > 0 ? 'mesh' : 'point cloud';
+    const faces = data.faceCount > 0 ? `, ${data.faceCount.toLocaleString()} faces` : '';
     host.showStatus(
-      `OFF: loaded ${off.vertexCount} vertices, ${off.triangleCount} faces as ${meshType} from ${message.fileName}`
+      `Loaded ${data.vertexCount.toLocaleString()} points${faces} from ${message.fileName}`
     );
   } catch (error) {
-    console.error('Error handling OFF data:', error);
+    console.error(`Error displaying ${message.fileName}:`, error);
     host.showError(
-      `OFF processing failed: ${error instanceof Error ? error.message : String(error)}`
+      loadFailureMessage(message.fileName, error instanceof Error ? error.message : String(error))
     );
   }
 }
@@ -177,8 +81,6 @@ export async function handleVolumeData(host: FormatDataHandlersHost, message: an
 
     if (replacing) {
       replaceVolumeGeometry(host, message.replaceFileIndex, spatialData);
-    } else if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
     } else {
       await host.displayFiles([spatialData]);
     }
@@ -234,184 +136,6 @@ function replaceVolumeGeometry(
   host.updateFileList();
   host.updateFileStats();
   host.requestRender();
-}
-
-export async function handleGltfData(host: FormatDataHandlersHost, message: any): Promise<void> {
-  try {
-    console.log(`Load: recv GLTF/GLB ${message.fileName}`);
-    host.showStatus(`GLTF: processing ${message.fileName}`);
-
-    const gltfData = message.data as GltfMesh;
-    const spatialData = gltfSpatialData(gltfData, message);
-
-    if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
-    } else {
-      await host.displayFiles([spatialData]);
-    }
-
-    const meshType = gltfData.triangleCount > 0 ? 'mesh' : 'point cloud';
-    host.showStatus(
-      `GLTF: loaded ${gltfData.vertexCount} vertices, ${gltfData.triangleCount} faces as ${meshType} from ${message.fileName}`
-    );
-  } catch (error) {
-    console.error('Error handling GLTF data:', error);
-    host.showError(
-      `GLTF processing failed: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-}
-
-export async function handleObjData(host: FormatDataHandlersHost, message: any): Promise<void> {
-  try {
-    const obj = message.data as ObjMesh;
-    const spatialData = objSpatialData(obj, message);
-    spatialData.fileIndex = host.spatialFiles.length;
-    if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
-    } else {
-      await host.displayFiles([spatialData]);
-    }
-
-    const statusParts = [`${obj.vertexCount.toLocaleString()} vertices`];
-    if (obj.pointCount > 0) {
-      statusParts.push(`${obj.pointCount} points`);
-    }
-    if (obj.faceCount > 0) {
-      statusParts.push(`${obj.faceCount.toLocaleString()} faces`);
-    }
-    if (obj.lineCount > 0) {
-      statusParts.push(`${obj.lineCount} line segments`);
-    }
-    if (obj.hasTextures) {
-      statusParts.push(`${obj.textureCoordCount} texture coords`);
-    }
-    if (obj.hasNormals) {
-      statusParts.push(`${obj.normalCount} normals`);
-    }
-    host.showStatus(
-      `OBJ ${obj.faceCount > 0 ? 'mesh' : 'wireframe'} loaded: ${statusParts.join(', ')}`
-    );
-  } catch (error) {
-    console.error('Error handling OBJ data:', error);
-    host.showError(
-      `Failed to process OBJ file: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-}
-
-export async function handleStlData(host: FormatDataHandlersHost, message: any): Promise<void> {
-  try {
-    const stl = message.data as StlMesh;
-    const spatialData = stlSpatialData(stl, message);
-    // The extension has always listed an STL as `<name>_mesh.ply`; the
-    // standalone page keeps the file's own name.
-    spatialData.fileName = message.fileName.replace(/\.stl$/i, '_mesh.ply');
-    spatialData.fileIndex = host.spatialFiles.length;
-    if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
-    } else {
-      await host.displayFiles([spatialData]);
-    }
-    if (stl.triangleCount === 0) {
-      host.showStatus(`STL: Empty mesh loaded (${message.fileName})`);
-      return;
-    }
-    const statusParts = [
-      `${stl.vertexCount.toLocaleString()} vertices`,
-      `${stl.triangleCount.toLocaleString()} triangles`,
-      `${stl.format} format`,
-    ];
-    if (stl.sourceHasColors) {
-      statusParts.push('with colors');
-    }
-    host.showStatus(`STL mesh loaded: ${statusParts.join(', ')}`);
-  } catch (error) {
-    console.error('Error handling STL data:', error);
-    host.showError(
-      `Failed to process STL file: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-}
-
-export async function handleXyzData(host: FormatDataHandlersHost, message: any): Promise<void> {
-  try {
-    console.log('Received XYZ data for processing:', message.fileName);
-    host.showStatus('Parsing XYZ file...');
-
-    // Parse XYZ file (simple format: x y z [r g b] per line)
-    const decoder = new TextDecoder('utf-8');
-    const text = decoder.decode(message.data);
-    const lines = text.split('\n').filter(line => line.trim().length > 0);
-
-    const vertices: SpatialVertex[] = [];
-    let hasColors = false;
-
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length >= 3) {
-        const x = parseFloat(parts[0]);
-        const y = parseFloat(parts[1]);
-        const z = parseFloat(parts[2]);
-
-        if (!isNaN(x) && !isNaN(y) && !isNaN(z)) {
-          const vertex: SpatialVertex = { x, y, z };
-
-          // Check for color data (RGB values)
-          if (parts.length >= 6) {
-            const r = parseInt(parts[3]);
-            const g = parseInt(parts[4]);
-            const b = parseInt(parts[5]);
-
-            if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
-              vertex.red = Math.max(0, Math.min(255, r));
-              vertex.green = Math.max(0, Math.min(255, g));
-              vertex.blue = Math.max(0, Math.min(255, b));
-              hasColors = true;
-            }
-          }
-
-          vertices.push(vertex);
-        }
-      }
-    }
-
-    if (vertices.length === 0) {
-      throw new Error('No valid vertices found in XYZ file');
-    }
-
-    // Create PLY data structure
-    const spatialData: SpatialData = {
-      vertices,
-      faces: [],
-      format: 'ascii',
-      version: '1.0',
-      comments: [`Converted from XYZ file: ${message.fileName}`],
-      vertexCount: vertices.length,
-      faceCount: 0,
-      hasColors,
-      hasNormals: false,
-      fileName: message.fileName.replace(/\.xyz$/i, '_pointcloud.ply'),
-      shortPath: message.shortPath,
-      fileIndex: host.spatialFiles.length,
-    };
-
-    // Add to visualization
-    if (message.isAddFile) {
-      host.addNewFiles([spatialData]);
-    } else {
-      await host.displayFiles([spatialData]);
-    }
-
-    host.showStatus(
-      `XYZ file loaded successfully! ${vertices.length.toLocaleString()} points${hasColors ? ' with colors' : ''}`
-    );
-  } catch (error) {
-    console.error('Error handling XYZ data:', error);
-    host.showError(
-      `Failed to process XYZ file: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
 }
 
 export function handleMtlData(host: FormatDataHandlersHost, message: any): void {
@@ -585,11 +309,7 @@ export async function handleFileData(
   try {
     const input = readFileDataMessage(message);
     const data = await decodeFileMessage(input);
-    if (input.isAddFile) {
-      host.addNewFiles([data]);
-    } else {
-      await host.displayFiles([data]);
-    }
+    await host.displayFiles([data]);
     host.showStatus(`Loaded ${data.vertexCount.toLocaleString()} points from ${input.fileName}`);
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -600,40 +320,4 @@ export async function handleFileData(
       );
     }
   }
-}
-
-/** Shared finalization for already-decoded point buffers from either host. */
-export async function handlePointData(
-  host: FormatDataHandlersHost,
-  message: {
-    type: 'ptsData' | 'kittiBinData' | 'npyData' | 'xyzVariantData';
-    data: import('./interfaces').PointDataPayload;
-    fileName: string;
-    shortPath?: string;
-    fileSizeInBytes?: number;
-    isAddFile?: boolean;
-  }
-): Promise<void> {
-  const input = message.data;
-  const data: SpatialData = {
-    ...input,
-    vertices: input.vertices ?? [],
-    faces: input.faces ?? [],
-    version: input.version ?? '1.0',
-    format: message.type === 'kittiBinData' ? 'binary_little_endian' : 'ascii',
-    comments: input.comments ?? [],
-    faceCount: input.faceCount ?? 0,
-    fileName: message.fileName,
-    shortPath: message.shortPath,
-    fileSizeInBytes: message.fileSizeInBytes,
-    useTypedArrays: input.positionsArray !== undefined,
-    scalarFields:
-      input.scalarFields ?? (input.intensityArray ? { intensity: input.intensityArray } : {}),
-  };
-  if (message.isAddFile) {
-    host.addNewFiles([data]);
-  } else {
-    await host.displayFiles([data]);
-  }
-  host.showStatus(`Loaded ${data.vertexCount.toLocaleString()} points from ${message.fileName}`);
 }

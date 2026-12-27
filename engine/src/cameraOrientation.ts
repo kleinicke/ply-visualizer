@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { applyFixedClipPlanes } from './cameraClipping';
+import type { ViewerDefaults } from './hosts/viewerDefaults';
 
 /**
  * Initial scene orientation for formats with a defined vertical axis.
@@ -11,7 +12,8 @@ import { applyFixedClipPlanes } from './cameraClipping';
  * with a Y-up camera tips the world on its side until the user orbits.
  *
  * Mesh and generic point formats (PLY, OBJ, STL, ...) carry no such promise —
- * plenty come out of Y-up authoring tools — so they are left alone.
+ * plenty come out of Y-up authoring tools — so they are left alone. PCD names
+ * no axis either, but mostly holds robot and lidar scans: see `opensZUp`.
  */
 const Z_UP_FORMATS = new Set(['e57', 'las', 'laz', 'x3a', 'x3r']);
 
@@ -35,6 +37,24 @@ export function shouldOrientZUp(
   return files.some(isZUpFormat);
 }
 
+const isPcd = (file: { fileName?: string }) => /\.pcd(?![a-z0-9])/i.test(file.fileName ?? '');
+
+/** PCD usually has Z up, but only as a guess: an orientation the user chose as default wins. */
+function assumeZUp(
+  files: ReadonlyArray<{ fileName?: string }>,
+  orientation: ViewerDefaults['orientation']
+): boolean {
+  return orientation === 'last-used' && files.some(isPcd);
+}
+
+/** Whether the first view of these files has Z up, given the default orientation. */
+export function opensZUp(
+  files: ReadonlyArray<{ fileName?: string; metadata?: { format?: unknown } }>,
+  orientation: ViewerDefaults['orientation']
+): boolean {
+  return shouldOrientZUp(files) || orientation === 'z-up' || assumeZUp(files, orientation);
+}
+
 /**
  * A persisted generic camera convention must not replace an axis convention
  * supplied by the data format. If the settings response arrives before the
@@ -47,9 +67,10 @@ export function shouldApplySavedViewConvention(
     fileName?: string;
     metadata?: { format?: unknown };
     isGaussianSplat?: boolean;
-  }>
+  }>,
+  orientation: ViewerDefaults['orientation']
 ): boolean {
-  return !shouldOrientZUp(files) && !shouldOrientYDown(files);
+  return !shouldOrientZUp(files) && !shouldOrientYDown(files) && !assumeZUp(files, orientation);
 }
 
 /**

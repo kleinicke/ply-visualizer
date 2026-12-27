@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { experimentState } from '../state/experiments.svelte';
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
@@ -18,8 +17,6 @@
   let gammaEnabled = $state(!host.convertSrgbToLinear);
   // svelte-ignore state_referenced_locally
   let rotationCenterMode = $state(host.rotationCenterManager.getMode());
-  // svelte-ignore state_referenced_locally
-  let pointRenderingImplementation = $state(host.pointRenderingImplementation);
 
   function onBrightnessInput(e: Event) {
     const val = parseFloat((e.target as HTMLInputElement).value);
@@ -145,14 +142,6 @@
   function onSetRotationOrigin() {
     host.setRotationCenterToOrigin();
     host.updateRotationOriginButtonState();
-  }
-  function setPointPickingImplementation(implementation: 'cpu' | 'webgpu') {
-    void host.setPointPickingImplementation(implementation);
-  }
-  async function setPointRenderingImplementation(implementation: 'current' | 'webgpu-visibility') {
-    // The first use of WebGPU creates its device before it takes effect.
-    await host.setPointRenderingImplementation(implementation);
-    pointRenderingImplementation = host.pointRenderingImplementation;
   }
 
   function onUndoPathPoint() {
@@ -352,8 +341,7 @@
         id="toggle-edl"
         class="control-button"
         class:active={viewerState.edlMode !== 'off'}
-        aria-label={experimentState.on.edlLabelsMatchText ? undefined : `Eye Dome Lighting: ${viewerState.edlMode}`}
-        aria-keyshortcuts={experimentState.on.edlLabelsMatchText ? 'E' : undefined}
+        aria-keyshortcuts="E"
         onclick={onToggleEdl}
       >
         Eye Dome Lighting: {viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} <span class="button-shortcut">E</span>
@@ -653,64 +641,6 @@
     Move Camera: Camera slides on view plane to center clicked point. Keep Camera: Only rotation
     target changes, camera stays in place. Keep Distance: Camera moves to maintain same distance
     from new center.
-  </p>
-</div>
-<div class="panel-section">
-  <h4>Point Picking</h4>
-  <div class="control-buttons">
-    <button
-      id="point-picking-cpu"
-      class="control-button"
-      class:active={viewerState.pointPickingImplementation === 'cpu'}
-      onclick={() => setPointPickingImplementation('cpu')}
-    >
-      CPU
-    </button>
-    <button
-      id="point-picking-webgpu"
-      class="control-button"
-      class:active={viewerState.pointPickingImplementation === 'webgpu'}
-      disabled={!viewerState.webgpuPickingAvailable}
-      title={viewerState.webgpuPickingAvailable
-        ? 'Use the GPU compute picker'
-        : `WebGPU unavailable: ${viewerState.webgpuPickingUnavailableReason}`}
-      onclick={() => setPointPickingImplementation('webgpu')}
-    >
-      WebGPU
-    </button>
-  </div>
-  <p class="setting-description">
-    CPU needs no extra memory. WebGPU scans the points on the graphics card, which can pick faster
-    in very large clouds, but keeps a second copy of their positions there.
-  </p>
-</div>
-<div class="panel-section">
-  <h4>Point Rendering</h4>
-  <div class="control-buttons">
-    <button
-      id="point-rendering-current"
-      class="control-button"
-      class:active={pointRenderingImplementation === 'current'}
-      onclick={() => setPointRenderingImplementation('current')}
-    >
-      Current
-    </button>
-    <button
-      id="point-rendering-webgpu"
-      class="control-button"
-      class:active={pointRenderingImplementation === 'webgpu-visibility'}
-      disabled={!viewerState.webgpuPointRenderingAvailable}
-      title={viewerState.webgpuPointRenderingAvailable
-        ? 'Resolve opaque one-pixel point visibility with WebGPU compute'
-        : `WebGPU unavailable: ${viewerState.webgpuPointRenderingUnavailableReason}`}
-      onclick={() => setPointRenderingImplementation('webgpu-visibility')}
-    >
-      WebGPU Visibility
-    </button>
-  </div>
-  <p class="setting-description">
-    Keeps every point and resolves the front-most opaque one-pixel point per screen pixel. Enlarged
-    points, transparency, EDL and incompatible scenes automatically use Current.
   </p>
 </div>
 <div class="panel-section">
