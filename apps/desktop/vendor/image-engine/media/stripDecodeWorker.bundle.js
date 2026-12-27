@@ -1,220 +1,312 @@
 var r,
-  I = null;
-function R() {
-  return ((I === null || I.byteLength === 0) && (I = new Uint8Array(r.memory.buffer)), I);
+  V = null;
+function N() {
+  return ((V === null || V.byteLength === 0) && (V = new Uint8Array(r.memory.buffer)), V);
 }
-var B = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 });
-B.decode();
-var Bt = 2146435072,
-  lt = 0;
-function Vt(n, t) {
+function j(n, t) {
+  return ((n = n >>> 0), N().subarray(n / 1, n / 1 + t));
+}
+var tt = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 });
+tt.decode();
+var xe = 2146435072,
+  Ft = 0;
+function ve(n, t) {
   return (
-    (lt += t),
-    lt >= Bt &&
-      ((B = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 })), B.decode(), (lt = t)),
-    B.decode(R().subarray(n, n + t))
+    (Ft += t),
+    Ft >= xe &&
+      ((tt = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 })), tt.decode(), (Ft = t)),
+    tt.decode(N().subarray(n, n + t))
   );
 }
 function y(n, t) {
-  return ((n = n >>> 0), Vt(n, t));
+  return ((n = n >>> 0), ve(n, t));
 }
-var T = null;
-function Ot() {
-  return ((T === null || T.byteLength === 0) && (T = new Uint16Array(r.memory.buffer)), T);
+var X = null;
+function ne() {
+  return ((X === null || X.byteLength === 0) && (X = new Uint16Array(r.memory.buffer)), X);
 }
-function dt(n, t) {
-  return ((n = n >>> 0), Ot().subarray(n / 2, n / 2 + t));
+function At(n, t) {
+  return ((n = n >>> 0), ne().subarray(n / 2, n / 2 + t));
 }
-function z(n, t) {
-  return ((n = n >>> 0), R().subarray(n / 1, n / 1 + t));
+var J = null;
+function _e() {
+  return ((J === null || J.byteLength === 0) && (J = new Float32Array(r.memory.buffer)), J);
 }
-var U = null;
-function It() {
-  return ((U === null || U.byteLength === 0) && (U = new Float32Array(r.memory.buffer)), U);
+function F(n, t) {
+  return ((n = n >>> 0), _e().subarray(n / 4, n / 4 + t));
 }
-function j(n, t) {
-  return ((n = n >>> 0), It().subarray(n / 4, n / 4 + t));
-}
-var u = 0,
-  D = new TextEncoder();
-'encodeInto' in D ||
-  (D.encodeInto = function (n, t) {
-    let e = D.encode(n);
+var p = 0,
+  H = new TextEncoder();
+'encodeInto' in H ||
+  (H.encodeInto = function (n, t) {
+    let e = H.encode(n);
     return (t.set(e), { read: n.length, written: e.length });
   });
-function Yt(n, t, e) {
+function jt(n, t, e) {
   if (e === void 0) {
-    let a = D.encode(n),
-      f = t(a.length, 1) >>> 0;
+    let c = H.encode(n),
+      d = t(c.length, 1) >>> 0;
     return (
-      R()
-        .subarray(f, f + a.length)
-        .set(a),
-      (u = a.length),
-      f
+      N()
+        .subarray(d, d + c.length)
+        .set(c),
+      (p = c.length),
+      d
     );
   }
   let _ = n.length,
     s = t(_, 1) >>> 0,
-    i = R(),
-    o = 0;
-  for (; o < _; o++) {
-    let a = n.charCodeAt(o);
-    if (a > 127) break;
-    i[s + o] = a;
+    o = N(),
+    i = 0;
+  for (; i < _; i++) {
+    let c = n.charCodeAt(i);
+    if (c > 127) break;
+    o[s + i] = c;
   }
-  if (o !== _) {
-    (o !== 0 && (n = n.slice(o)), (s = e(s, _, (_ = o + n.length * 3), 1) >>> 0));
-    let a = R().subarray(s + o, s + _),
-      f = D.encodeInto(n, a);
-    ((o += f.written), (s = e(s, _, o, 1) >>> 0));
+  if (i !== _) {
+    (i !== 0 && (n = n.slice(i)), (s = e(s, _, (_ = i + n.length * 3), 1) >>> 0));
+    let c = N().subarray(s + i, s + _),
+      d = H.encodeInto(n, c);
+    ((i += d.written), (s = e(s, _, i, 1) >>> 0));
   }
-  return ((u = o), s);
+  return ((p = i), s);
 }
-var S = null;
-function gt() {
+var I = null;
+function kt() {
   return (
-    (S === null ||
-      S.buffer.detached === !0 ||
-      (S.buffer.detached === void 0 && S.buffer !== r.memory.buffer)) &&
-      (S = new DataView(r.memory.buffer)),
-    S
+    (I === null ||
+      I.buffer.detached === !0 ||
+      (I.buffer.detached === void 0 && I.buffer !== r.memory.buffer)) &&
+      (I = new DataView(r.memory.buffer)),
+    I
   );
 }
-function k(n, t) {
-  let e = t(n.length * 1, 1) >>> 0;
-  return (R().set(n, e / 1), (u = n.length), e);
+function R(n, t) {
+  let e = t(n.length * 4, 4) >>> 0;
+  return (_e().set(n, e / 4), (p = n.length), e);
 }
-function g(n) {
+var q = null;
+function se() {
+  return ((q === null || q.byteLength === 0) && (q = new Float64Array(r.memory.buffer)), q);
+}
+function O(n, t) {
+  return ((n = n >>> 0), se().subarray(n / 8, n / 8 + t));
+}
+function C(n, t) {
+  let e = t(n.length * 2, 2) >>> 0;
+  return (ne().set(n, e / 2), (p = n.length), e);
+}
+function w(n) {
   let t = r.__wbindgen_externrefs.get(n);
   return (r.__externref_table_dealloc(n), t);
 }
-function v(n, t) {
+function x(n, t) {
+  let e = t(n.length * 1, 1) >>> 0;
+  return (N().set(n, e / 1), (p = n.length), e);
+}
+var K = null;
+function oe() {
+  return ((K === null || K.byteLength === 0) && (K = new Uint32Array(r.memory.buffer)), K);
+}
+function k(n, t) {
   let e = t(n.length * 4, 4) >>> 0;
-  return (It().set(n, e / 4), (u = n.length), e);
+  return (oe().set(n, e / 4), (p = n.length), e);
 }
-var E = null;
-function Tt() {
-  return ((E === null || E.byteLength === 0) && (E = new Float64Array(r.memory.buffer)), E);
+function ie(n, t, e, _, s, o, i, c, d, g, f, a, l, b, u, h, m, M, U, A) {
+  let z = x(n, r.__wbindgen_malloc),
+    T = p,
+    P = k(t, r.__wbindgen_malloc),
+    E = p,
+    v = r.decode_tiff_preview_range(
+      z,
+      T,
+      P,
+      E,
+      e,
+      _,
+      s,
+      o,
+      i,
+      c,
+      d,
+      g,
+      f,
+      a,
+      l,
+      b,
+      u,
+      h,
+      m,
+      M,
+      U,
+      A
+    );
+  if (v[2]) throw w(v[1]);
+  return Y.__wrap(v[0]);
 }
-function Xt(n, t) {
+function ae(n, t, e, _, s, o) {
+  let i = x(n, r.__wbindgen_malloc),
+    c = p,
+    d = k(t, r.__wbindgen_malloc),
+    g = p,
+    f = k(e, r.__wbindgen_malloc),
+    a = p,
+    l = k(s, r.__wbindgen_malloc),
+    b = p,
+    u = k(o, r.__wbindgen_malloc),
+    h = p,
+    m = r.decode_exr_zip_f32_blocks_selected(i, c, d, g, f, a, _, l, b, u, h);
+  if (m[2]) throw w(m[1]);
+  return D.__wrap(m[0]);
+}
+function ce(n, t, e, _) {
+  let s = x(n, r.__wbindgen_malloc),
+    o = p,
+    i = k(t, r.__wbindgen_malloc),
+    c = p,
+    d = k(e, r.__wbindgen_malloc),
+    g = p,
+    f = r.decode_exr_zip_f32_blocks_stats(s, o, i, c, d, g, _);
+  if (f[2]) throw w(f[1]);
+  return L.__wrap(f[0]);
+}
+function le(n, t, e, _, s, o, i, c) {
+  let d = x(n, r.__wbindgen_malloc),
+    g = p,
+    f = k(t, r.__wbindgen_malloc),
+    a = p,
+    l = x(s, r.__wbindgen_malloc),
+    b = p,
+    u = r.decode_psd_composite_rows(d, g, f, a, e, _, l, b, o, i, c);
+  if (u[3]) throw w(u[2]);
+  var h = j(u[0], u[1]).slice();
+  return (r.__wbindgen_free(u[0], u[1] * 1, 1), h);
+}
+function de(n, t, e) {
+  let _ = x(n, r.__wbindgen_malloc),
+    s = p,
+    o = r.decode_hdr_rows(_, s, t, e);
+  if (o[3]) throw w(o[2]);
+  var i = F(o[0], o[1]).slice();
+  return (r.__wbindgen_free(o[0], o[1] * 4, 4), i);
+}
+function pe(n, t, e) {
+  let _ = x(n, r.__wbindgen_malloc),
+    s = p,
+    o = r.decode_hdr_rgbe_rows(_, s, t, e);
+  if (o[2]) throw w(o[1]);
+  return L.__wrap(o[0]);
+}
+function je(n, t) {
   let e = t(n.length * 8, 8) >>> 0;
-  return (Tt().set(n, e / 8), (u = n.length), e);
+  return (se().set(n, e / 8), (p = n.length), e);
 }
-function A(n, t) {
-  let e = t(n.length * 2, 2) >>> 0;
-  return (Ot().set(n, e / 2), (u = n.length), e);
-}
-var L = null;
-function Ut() {
-  return ((L === null || L.byteLength === 0) && (L = new Uint32Array(r.memory.buffer)), L);
-}
-function W(n, t) {
-  let e = t(n.length * 4, 4) >>> 0;
-  return (Ut().set(n, e / 4), (u = n.length), e);
-}
-var N = null;
-function qt() {
-  return ((N === null || N.byteLength === 0) && (N = new Int32Array(r.memory.buffer)), N);
-}
-function st(n, t) {
-  return ((n = n >>> 0), qt().subarray(n / 4, n / 4 + t));
-}
-function Et(n, t) {
-  return ((n = n >>> 0), Ut().subarray(n / 4, n / 4 + t));
-}
-function Lt(n, t, e, _, s, i, o, a, f, d, c, l, p, h, w, b, m, M, O) {
-  let F = k(n, r.__wbindgen_malloc),
-    ot = u,
-    it = W(t, r.__wbindgen_malloc),
-    at = u,
-    x = r.decode_tiff_float_strip_range(
-      F,
-      ot,
-      it,
-      at,
+function ge(n, t, e, _, s, o, i, c, d, g, f, a, l, b, u, h, m, M, U) {
+  let A = x(n, r.__wbindgen_malloc),
+    z = p,
+    T = k(t, r.__wbindgen_malloc),
+    P = p,
+    E = r.decode_tiff_float_strip_range_stats(
+      A,
+      z,
+      T,
+      P,
       e,
       _,
       s,
-      i,
       o,
-      a,
-      f,
-      d,
+      i,
       c,
+      d,
+      g,
+      f,
+      a,
       l,
-      p,
-      h,
-      w,
       b,
+      u,
+      h,
       m,
       M,
-      O
+      U
     );
-  if (x[3]) throw g(x[2]);
-  var ct = j(x[0], x[1]).slice();
-  return (r.__wbindgen_free(x[0], x[1] * 4, 4), ct);
+  if (E[2]) throw w(E[1]);
+  return D.__wrap(E[0]);
 }
-function P(n, t) {
-  return ((n = n >>> 0), Tt().subarray(n / 8, n / 8 + t));
-}
-function Nt(n, t, e, _, s, i, o, a, f, d, c, l, p, h, w, b, m, M, O) {
-  let F = k(n, r.__wbindgen_malloc),
-    ot = u,
-    it = W(t, r.__wbindgen_malloc),
-    at = u,
-    x = r.decode_tiff_strip_range_raw(
-      F,
-      ot,
-      it,
-      at,
+function fe(n, t, e, _, s, o, i, c, d, g, f, a, l, b, u, h, m, M, U, A) {
+  let z = x(n, r.__wbindgen_malloc),
+    T = p,
+    P = k(t, r.__wbindgen_malloc),
+    E = p,
+    v = r.decode_tiff_strip_range_raw_stats(
+      z,
+      T,
+      P,
+      E,
       e,
       _,
       s,
-      i,
       o,
-      a,
-      f,
-      d,
+      i,
       c,
+      d,
+      g,
+      f,
+      a,
       l,
-      p,
-      h,
-      w,
       b,
+      u,
+      h,
       m,
       M,
-      O
+      U,
+      A
     );
-  if (x[3]) throw g(x[2]);
-  var ct = z(x[0], x[1]).slice();
-  return (r.__wbindgen_free(x[0], x[1] * 1, 1), ct);
+  if (v[2]) throw w(v[1]);
+  return L.__wrap(v[0]);
 }
-function Dt(n, t, e, _) {
-  let s = k(n, r.__wbindgen_malloc),
-    i = u,
-    o = W(t, r.__wbindgen_malloc),
-    a = u,
-    f = W(e, r.__wbindgen_malloc),
-    d = u,
-    c = r.decode_exr_zip_f32_blocks(s, i, o, a, f, d, _);
-  if (c[3]) throw g(c[2]);
-  var l = z(c[0], c[1]).slice();
-  return (r.__wbindgen_free(c[0], c[1] * 1, 1), l);
+function we(n, t, e, _) {
+  let s = x(n, r.__wbindgen_malloc),
+    o = p,
+    i = jt(t, r.__wbindgen_malloc, r.__wbindgen_realloc),
+    c = p,
+    d = x(e, r.__wbindgen_malloc),
+    g = p,
+    f = k(_, r.__wbindgen_malloc),
+    a = p,
+    l = r.decode_czi_region(s, o, i, c, d, g, f, a);
+  if (l[2]) throw w(l[1]);
+  return B.__wrap(l[0]);
 }
-var ut =
+function et(n, t) {
+  return ((n = n >>> 0), oe().subarray(n / 4, n / 4 + t));
+}
+var G = null;
+function Fe() {
+  return ((G === null || G.byteLength === 0) && (G = new Int32Array(r.memory.buffer)), G);
+}
+function Q(n, t) {
+  return ((n = n >>> 0), Fe().subarray(n / 4, n / 4 + t));
+}
+function Rt(n, t) {
+  n = n >>> 0;
+  let e = kt(),
+    _ = [];
+  for (let s = n; s < n + 4 * t; s += 4) _.push(r.__wbindgen_externrefs.get(e.getUint32(s, !0)));
+  return (r.__externref_drop_slice(n, t), _);
+}
+var Ut =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_decodedarray_free(n >>> 0, 1)),
-  V = class n {
+  B = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), ut.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Ut.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), ut.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Ut.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -255,8 +347,8 @@ var ut =
     }
     take_data_as_u8() {
       let t = r.decodedarray_take_data_as_u8(this.__wbg_ptr);
-      if (t[3]) throw g(t[2]);
-      var e = z(t[0], t[1]).slice();
+      if (t[3]) throw w(t[2]);
+      var e = j(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
     }
     get can_reuse_source() {
@@ -267,14 +359,14 @@ var ut =
     }
     take_data_as_f32() {
       let t = r.decodedarray_take_data_as_f32(this.__wbg_ptr);
-      if (t[3]) throw g(t[2]);
-      var e = j(t[0], t[1]).slice();
+      if (t[3]) throw w(t[2]);
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     take_data_as_u16() {
       let t = r.decodedarray_take_data_as_u16(this.__wbg_ptr);
-      if (t[3]) throw g(t[2]);
-      var e = dt(t[0], t[1]).slice();
+      if (t[3]) throw w(t[2]);
+      var e = At(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 2, 2), e);
     }
     get source_data_offset() {
@@ -291,15 +383,15 @@ var ut =
     }
     copy_data_as_u8_into(t) {
       let e = r.decodedarray_copy_data_as_u8_into(this.__wbg_ptr, t);
-      if (e[1]) throw g(e[0]);
+      if (e[1]) throw w(e[0]);
     }
     copy_data_as_f32_into(t) {
       let e = r.decodedarray_copy_data_as_f32_into(this.__wbg_ptr, t);
-      if (e[1]) throw g(e[0]);
+      if (e[1]) throw w(e[0]);
     }
     copy_data_as_u16_into(t) {
       let e = r.decodedarray_copy_data_as_u16_into(this.__wbg_ptr, t);
-      if (e[1]) throw g(e[0]);
+      if (e[1]) throw w(e[0]);
     }
     get width() {
       return r.decodedarray_width(this.__wbg_ptr) >>> 0;
@@ -326,20 +418,20 @@ var ut =
       return r.decodedarray_type_min(this.__wbg_ptr);
     }
   };
-Symbol.dispose && (V.prototype[Symbol.dispose] = V.prototype.free);
-var bt =
+Symbol.dispose && (B.prototype[Symbol.dispose] = B.prototype.free);
+var Mt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_demosaicresult_free(n >>> 0, 1)),
-  Y = class n {
+  rt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), bt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Mt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), bt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Mt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -365,24 +457,24 @@ var bt =
     }
     take_data() {
       let t = r.demosaicresult_take_data(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
   };
-Symbol.dispose && (Y.prototype[Symbol.dispose] = Y.prototype.free);
-var wt =
+Symbol.dispose && (rt.prototype[Symbol.dispose] = rt.prototype.free);
+var Tt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_exrresult_free(n >>> 0, 1)),
-  X = class n {
+  nt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), wt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Tt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), wt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Tt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -408,7 +500,7 @@ var wt =
     }
     take_data_as_f32() {
       let t = r.exrresult_take_data_as_f32(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get channel_names_csv() {
@@ -451,20 +543,20 @@ var wt =
       return r.decodedarray_channels(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (X.prototype[Symbol.dispose] = X.prototype.free);
-var ht =
+Symbol.dispose && (nt.prototype[Symbol.dispose] = nt.prototype.free);
+var Et =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_exrzipplanjs_free(n >>> 0, 1)),
-  q = class n {
+  _t = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), ht.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Et.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), ht.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Et.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -488,14 +580,29 @@ var ht =
         r.__wbindgen_free(t, e, 1);
       }
     }
+    get channel_kinds() {
+      let t = r.exrzipplanjs_channel_kinds(this.__wbg_ptr);
+      var e = et(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
+    }
+    get channel_names() {
+      let t = r.exrzipplanjs_channel_names(this.__wbg_ptr);
+      var e = Rt(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
+    }
     get y_coordinates() {
       let t = r.exrzipplanjs_y_coordinates(this.__wbg_ptr);
-      var e = st(t[0], t[1]).slice();
+      var e = Q(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
+    }
+    get displayed_names() {
+      let t = r.exrzipplanjs_displayed_names(this.__wbg_ptr);
+      var e = Rt(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     take_compressed() {
       let t = r.exrzipplanjs_take_compressed(this.__wbg_ptr);
-      var e = z(t[0], t[1]).slice();
+      var e = j(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
     }
     get width() {
@@ -503,30 +610,66 @@ var ht =
     }
     get counts() {
       let t = r.exrzipplanjs_counts(this.__wbg_ptr);
-      var e = Et(t[0], t[1]).slice();
+      var e = et(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get data_y() {
       return r.exrzipplanjs_data_y(this.__wbg_ptr);
     }
     get height() {
-      return r.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
+      return r.exrzipplanjs_height(this.__wbg_ptr) >>> 0;
+    }
+    get selection() {
+      let t = r.exrzipplanjs_selection(this.__wbg_ptr);
+      var e = Q(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
   };
-Symbol.dispose && (q.prototype[Symbol.dispose] = q.prototype.free);
-var yt =
+Symbol.dispose && (_t.prototype[Symbol.dispose] = _t.prototype.free);
+var Pt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
-      : new FinalizationRegistry(n => r.__wbg_hdrresult_free(n >>> 0, 1)),
-  G = class n {
+      : new FinalizationRegistry(n => r.__wbg_f32rangeresult_free(n >>> 0, 1)),
+  D = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), yt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Pt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), yt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Pt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_f32rangeresult_free(t, 0);
+    }
+    get max() {
+      return r.decodedarray_type_max(this.__wbg_ptr);
+    }
+    get min() {
+      return r.decodedarray_type_min(this.__wbg_ptr);
+    }
+    take_data() {
+      let t = r.f32rangeresult_take_data(this.__wbg_ptr);
+      var e = F(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
+    }
+  };
+Symbol.dispose && (D.prototype[Symbol.dispose] = D.prototype.free);
+var Wt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_hdrresult_free(n >>> 0, 1)),
+  st = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Wt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Wt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -543,39 +686,85 @@ var yt =
     }
     take_data_as_f32() {
       let t = r.hdrresult_take_data_as_f32(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     take_metadata_as_f64() {
       let t = r.hdrresult_take_metadata_as_f64(this.__wbg_ptr);
-      var e = P(t[0], t[1]).slice();
+      var e = O(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
     }
     get channels() {
       return r.hdrresult_channels(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (G.prototype[Symbol.dispose] = G.prototype.free);
-var mt =
+Symbol.dispose && (st.prototype[Symbol.dispose] = st.prototype.free);
+var It =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
-      : new FinalizationRegistry(n => r.__wbg_histogramresult_free(n >>> 0, 1)),
-  H = class n {
+      : new FinalizationRegistry(n => r.__wbg_hdrscanlineplanjs_free(n >>> 0, 1)),
+  ot = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), mt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), It.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), mt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), It.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_hdrscanlineplanjs_free(t, 0);
+    }
+    get all_tags_json() {
+      let t, e;
+      try {
+        let _ = r.hdrscanlineplanjs_all_tags_json(this.__wbg_ptr);
+        return ((t = _[0]), (e = _[1]), y(_[0], _[1]));
+      } finally {
+        r.__wbindgen_free(t, e, 1);
+      }
+    }
+    get gamma() {
+      return r.hdrscanlineplanjs_gamma(this.__wbg_ptr);
+    }
+    get width() {
+      return r.hdrscanlineplanjs_width(this.__wbg_ptr) >>> 0;
+    }
+    get height() {
+      return r.hdrscanlineplanjs_height(this.__wbg_ptr) >>> 0;
+    }
+    get offsets() {
+      let t = r.hdrscanlineplanjs_offsets(this.__wbg_ptr);
+      var e = O(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
+    }
+    get exposure() {
+      return r.demosaicresult_gain_b(this.__wbg_ptr);
+    }
+  };
+Symbol.dispose && (ot.prototype[Symbol.dispose] = ot.prototype.free);
+var Ot =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_histogramresult_free(n >>> 0, 1)),
+  it = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Ot.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Ot.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
       r.__wbg_histogramresult_free(t, 0);
     }
     get non_finite_count() {
-      return r.histogramresult_non_finite_count(this.__wbg_ptr) >>> 0;
+      return r.hdrscanlineplanjs_width(this.__wbg_ptr) >>> 0;
     }
     get max() {
       return r.decodedarray_type_max(this.__wbg_ptr);
@@ -588,24 +777,24 @@ var mt =
     }
     get counts() {
       let t = r.histogramresult_counts(this.__wbg_ptr);
-      var e = st(t[0], t[1]).slice();
+      var e = Q(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
   };
-Symbol.dispose && (H.prototype[Symbol.dispose] = H.prototype.free);
-var xt =
+Symbol.dispose && (it.prototype[Symbol.dispose] = it.prototype.free);
+var Bt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_imagestats_free(n >>> 0, 1)),
-  J = class n {
+  at = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), xt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Bt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), xt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Bt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -633,20 +822,20 @@ var xt =
       return r.decodedarray_data_min(this.__wbg_ptr);
     }
   };
-Symbol.dispose && (J.prototype[Symbol.dispose] = J.prototype.free);
-var vt =
+Symbol.dispose && (at.prototype[Symbol.dispose] = at.prototype.free);
+var Lt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_jpegresult_free(n >>> 0, 1)),
-  K = class n {
+  ct = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), vt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Lt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), vt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Lt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -654,7 +843,7 @@ var vt =
     }
     take_data_as_u8() {
       let t = r.jpegresult_take_data_as_u8(this.__wbg_ptr);
-      var e = z(t[0], t[1]).slice();
+      var e = j(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
     }
     get width() {
@@ -667,20 +856,20 @@ var vt =
       return r.demosaicresult_channels(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (K.prototype[Symbol.dispose] = K.prototype.free);
-var jt =
+Symbol.dispose && (ct.prototype[Symbol.dispose] = ct.prototype.free);
+var Ct =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_labelresult_free(n >>> 0, 1)),
-  Q = class n {
+  lt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), jt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Ct.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), jt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Ct.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -688,8 +877,8 @@ var jt =
     }
     take_labels_as_i32() {
       let t = r.labelresult_take_labels_as_i32(this.__wbg_ptr);
-      if (t[3]) throw g(t[2]);
-      var e = st(t[0], t[1]).slice();
+      if (t[3]) throw w(t[2]);
+      var e = Q(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get count() {
@@ -702,20 +891,127 @@ var jt =
       return r.demosaicresult_channels(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (Q.prototype[Symbol.dispose] = Q.prototype.free);
-var kt =
+Symbol.dispose && (lt.prototype[Symbol.dispose] = lt.prototype.free);
+var Nt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
-      : new FinalizationRegistry(n => r.__wbg_pngresult_free(n >>> 0, 1)),
-  Z = class n {
+      : new FinalizationRegistry(n => r.__wbg_lowbitpngjs_free(n >>> 0, 1)),
+  dt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), kt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Nt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), kt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Nt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_lowbitpngjs_free(t, 0);
+    }
+    get width() {
+      return r.__wbg_get_lowbitpngjs_width(this.__wbg_ptr) >>> 0;
+    }
+    set width(t) {
+      r.__wbg_set_lowbitpngjs_width(this.__wbg_ptr, t);
+    }
+    get height() {
+      return r.__wbg_get_lowbitpngjs_height(this.__wbg_ptr) >>> 0;
+    }
+    set height(t) {
+      r.__wbg_set_lowbitpngjs_height(this.__wbg_ptr, t);
+    }
+    get bit_depth() {
+      return r.__wbg_get_lowbitpngjs_bit_depth(this.__wbg_ptr) >>> 0;
+    }
+    set bit_depth(t) {
+      r.__wbg_set_lowbitpngjs_bit_depth(this.__wbg_ptr, t);
+    }
+    get color_type() {
+      return r.__wbg_get_lowbitpngjs_color_type(this.__wbg_ptr) >>> 0;
+    }
+    set color_type(t) {
+      r.__wbg_set_lowbitpngjs_color_type(this.__wbg_ptr, t);
+    }
+    take_data() {
+      let t = r.lowbitpngjs_take_data(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
+    }
+  };
+Symbol.dispose && (dt.prototype[Symbol.dispose] = dt.prototype.free);
+var Dt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_niftidataset_free(n >>> 0, 1)),
+  pt = class {
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Dt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_niftidataset_free(t, 0);
+    }
+    constructor(t) {
+      let e = x(t, r.__wbindgen_malloc),
+        _ = p,
+        s = r.niftidataset_new(e, _);
+      if (s[2]) throw w(s[1]);
+      return ((this.__wbg_ptr = s[0] >>> 0), Dt.register(this, this.__wbg_ptr, this), this);
+    }
+    decode(t) {
+      let e = jt(t, r.__wbindgen_malloc, r.__wbindgen_realloc),
+        _ = p,
+        s = r.niftidataset_decode(this.__wbg_ptr, e, _);
+      if (s[2]) throw w(s[1]);
+      return B.__wrap(s[0]);
+    }
+  };
+Symbol.dispose && (pt.prototype[Symbol.dispose] = pt.prototype.free);
+var Yt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_numpydataset_free(n >>> 0, 1)),
+  gt = class {
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Yt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_numpydataset_free(t, 0);
+    }
+    constructor(t) {
+      let e = x(t, r.__wbindgen_malloc),
+        _ = p,
+        s = r.numpydataset_new(e, _);
+      if (s[2]) throw w(s[1]);
+      return ((this.__wbg_ptr = s[0] >>> 0), Yt.register(this, this.__wbg_ptr, this), this);
+    }
+    decode(t) {
+      let e = jt(t, r.__wbindgen_malloc, r.__wbindgen_realloc),
+        _ = p,
+        s = r.numpydataset_decode(this.__wbg_ptr, e, _);
+      if (s[2]) throw w(s[1]);
+      return B.__wrap(s[0]);
+    }
+  };
+Symbol.dispose && (gt.prototype[Symbol.dispose] = gt.prototype.free);
+var Vt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_pngresult_free(n >>> 0, 1)),
+  ft = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Vt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Vt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -729,7 +1025,7 @@ var kt =
     }
     take_data_as_u16() {
       let t = r.pngresult_take_data_as_u16(this.__wbg_ptr);
-      var e = dt(t[0], t[1]).slice();
+      var e = At(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 2, 2), e);
     }
     get timing_decode_ms() {
@@ -754,286 +1050,406 @@ var kt =
       return r.exrresult_height(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (Z.prototype[Symbol.dispose] = Z.prototype.free);
-var Ft =
+Symbol.dispose && (ft.prototype[Symbol.dispose] = ft.prototype.free);
+var Xt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_pngrgba8js_free(n >>> 0, 1)),
+  wt = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Xt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Xt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_pngrgba8js_free(t, 0);
+    }
+    get width() {
+      return r.demosaicresult_width(this.__wbg_ptr) >>> 0;
+    }
+    get height() {
+      return r.demosaicresult_height(this.__wbg_ptr) >>> 0;
+    }
+    take_data() {
+      let t = r.pngrgba8js_take_data(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
+    }
+  };
+Symbol.dispose && (wt.prototype[Symbol.dispose] = wt.prototype.free);
+var Jt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_psdcompositeplanjs_free(n >>> 0, 1)),
+  ut = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Jt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Jt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_psdcompositeplanjs_free(t, 0);
+    }
+    get row_counts() {
+      let t = r.psdcompositeplanjs_row_counts(this.__wbg_ptr);
+      var e = et(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
+    }
+    get compression() {
+      return r.psdcompositeplanjs_compression(this.__wbg_ptr) >>> 0;
+    }
+    get row_offsets() {
+      let t = r.psdcompositeplanjs_row_offsets(this.__wbg_ptr);
+      var e = O(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
+    }
+    get global_alpha() {
+      return r.psdcompositeplanjs_global_alpha(this.__wbg_ptr) !== 0;
+    }
+    get width() {
+      return r.hdrresult_channels(this.__wbg_ptr) >>> 0;
+    }
+    get height() {
+      return r.pngresult_height(this.__wbg_ptr) >>> 0;
+    }
+    get targets() {
+      let t = r.psdcompositeplanjs_targets(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
+    }
+    get grayscale() {
+      return r.psdcompositeplanjs_grayscale(this.__wbg_ptr) !== 0;
+    }
+  };
+Symbol.dispose && (ut.prototype[Symbol.dispose] = ut.prototype.free);
+var qt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_rawrangeresult_free(n >>> 0, 1)),
+  L = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), qt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), qt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_rawrangeresult_free(t, 0);
+    }
+    take_planes() {
+      let t = r.rawrangeresult_take_planes(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
+    }
+    get max() {
+      return r.rawrangeresult_max(this.__wbg_ptr);
+    }
+    get min() {
+      return r.rawrangeresult_min(this.__wbg_ptr);
+    }
+    get has_range() {
+      return r.rawrangeresult_has_range(this.__wbg_ptr) !== 0;
+    }
+    take_data() {
+      let t = r.rawrangeresult_take_data(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
+    }
+  };
+Symbol.dispose && (L.prototype[Symbol.dispose] = L.prototype.free);
+var Kt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_rgbalayercompositor_free(n >>> 0, 1)),
-  $ = class {
+  bt = class {
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), Ft.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Kt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
       r.__wbg_rgbalayercompositor_free(t, 0);
     }
     get covered_count() {
-      return r.exrzipplanjs_width(this.__wbg_ptr) >>> 0;
+      return r.rgbalayercompositor_covered_count(this.__wbg_ptr) >>> 0;
     }
-    add_channels_i8(t, e, _, s, i, o, a, f, d) {
-      let c = k(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_i8(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_i8(t, e, _, s, o, i, c, d, g) {
+      let f = x(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_i8(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    add_channels_u8(t, e, _, s, i, o, a, f, d) {
-      let c = k(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_u8(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_u8(t, e, _, s, o, i, c, d, g) {
+      let f = x(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_u8(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
     finish_isolated(t, e) {
       let _ = r.rgbalayercompositor_finish_isolated(this.__wbg_ptr, t, e);
-      if (_[1]) throw g(_[0]);
+      if (_[1]) throw w(_[0]);
     }
-    add_channels_f32(t, e, _, s, i, o, a, f, d) {
-      let c = v(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_f32(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_f32(t, e, _, s, o, i, c, d, g) {
+      let f = R(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_f32(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    add_channels_f64(t, e, _, s, i, o, a, f, d) {
-      let c = Xt(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_f64(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_f64(t, e, _, s, o, i, c, d, g) {
+      let f = je(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_f64(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    add_channels_i16(t, e, _, s, i, o, a, f, d) {
-      let c = A(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_i16(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_i16(t, e, _, s, o, i, c, d, g) {
+      let f = C(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_i16(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    add_channels_i32(t, e, _, s, i, o, a, f, d) {
-      let c = W(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_i32(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_i32(t, e, _, s, o, i, c, d, g) {
+      let f = k(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_i32(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    add_channels_u16(t, e, _, s, i, o, a, f, d) {
-      let c = A(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_u16(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_u16(t, e, _, s, o, i, c, d, g) {
+      let f = C(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_u16(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    add_channels_u32(t, e, _, s, i, o, a, f, d) {
-      let c = W(t, r.__wbindgen_malloc),
-        l = u,
-        p = r.rgbalayercompositor_add_channels_u32(this.__wbg_ptr, c, l, e, _, s, i, o, a, f, d);
-      if (p[1]) throw g(p[0]);
+    add_channels_u32(t, e, _, s, o, i, c, d, g) {
+      let f = k(t, r.__wbindgen_malloc),
+        a = p,
+        l = r.rgbalayercompositor_add_channels_u32(this.__wbg_ptr, f, a, e, _, s, o, i, c, d, g);
+      if (l[1]) throw w(l[0]);
     }
-    begin_isolated_u8(t, e, _, s, i) {
-      let o = k(t, r.__wbindgen_malloc),
-        a = u,
-        f = r.rgbalayercompositor_begin_isolated_u8(this.__wbg_ptr, o, a, e, _, s, i);
-      if (f[1]) throw g(f[0]);
+    begin_isolated_u8(t, e, _, s, o) {
+      let i = x(t, r.__wbindgen_malloc),
+        c = p,
+        d = r.rgbalayercompositor_begin_isolated_u8(this.__wbg_ptr, i, c, e, _, s, o);
+      if (d[1]) throw w(d[0]);
     }
-    begin_isolated_f32(t, e, _, s, i, o) {
-      let a = v(t, r.__wbindgen_malloc),
-        f = u,
-        d = r.rgbalayercompositor_begin_isolated_f32(this.__wbg_ptr, a, f, e, _, s, i, o);
-      if (d[1]) throw g(d[0]);
+    begin_isolated_f32(t, e, _, s, o, i) {
+      let c = R(t, r.__wbindgen_malloc),
+        d = p,
+        g = r.rgbalayercompositor_begin_isolated_f32(this.__wbg_ptr, c, d, e, _, s, o, i);
+      if (g[1]) throw w(g[0]);
     }
-    begin_isolated_u16(t, e, _, s, i, o) {
-      let a = A(t, r.__wbindgen_malloc),
-        f = u,
-        d = r.rgbalayercompositor_begin_isolated_u16(this.__wbg_ptr, a, f, e, _, s, i, o);
-      if (d[1]) throw g(d[0]);
+    begin_isolated_u16(t, e, _, s, o, i) {
+      let c = C(t, r.__wbindgen_malloc),
+        d = p,
+        g = r.rgbalayercompositor_begin_isolated_u16(this.__wbg_ptr, c, d, e, _, s, o, i);
+      if (g[1]) throw w(g[0]);
     }
-    isolated_apply_hue(t, e, _, s, i) {
-      let o = r.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, t, e, _, s, i);
-      if (o[1]) throw g(o[0]);
+    isolated_apply_hue(t, e, _, s, o) {
+      let i = r.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, t, e, _, s, o);
+      if (i[1]) throw w(i[0]);
     }
     isolated_apply_lut(t, e) {
-      let _ = v(t, r.__wbindgen_malloc),
-        s = u,
-        i = r.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, _, s, e);
-      if (i[1]) throw g(i[0]);
+      let _ = R(t, r.__wbindgen_malloc),
+        s = p,
+        o = r.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, _, s, e);
+      if (o[1]) throw w(o[0]);
     }
     isolated_apply_direct(t, e, _) {
-      let s = v(e, r.__wbindgen_malloc),
-        i = u,
-        o = r.rgbalayercompositor_isolated_apply_direct(this.__wbg_ptr, t, s, i, _);
-      if (o[1]) throw g(o[0]);
+      let s = R(e, r.__wbindgen_malloc),
+        o = p,
+        i = r.rgbalayercompositor_isolated_apply_direct(this.__wbg_ptr, t, s, o, _);
+      if (i[1]) throw w(i[0]);
     }
     take_data_as_channels(t) {
       let e = r.rgbalayercompositor_take_data_as_channels(this.__wbg_ptr, t);
-      if (e[3]) throw g(e[2]);
-      var _ = j(e[0], e[1]).slice();
+      if (e[3]) throw w(e[2]);
+      var _ = F(e[0], e[1]).slice();
       return (r.__wbindgen_free(e[0], e[1] * 4, 4), _);
     }
     take_isolated_surface() {
       let t = r.rgbalayercompositor_take_isolated_surface(this.__wbg_ptr);
-      if (t[3]) throw g(t[2]);
-      var e = j(t[0], t[1]).slice();
+      if (t[3]) throw w(t[2]);
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     isolated_add_f32_surface(t, e, _, s) {
-      let i = v(t, r.__wbindgen_malloc),
-        o = u,
-        a = r.rgbalayercompositor_isolated_add_f32_surface(this.__wbg_ptr, i, o, e, _, s);
-      if (a[1]) throw g(a[0]);
+      let o = R(t, r.__wbindgen_malloc),
+        i = p,
+        c = r.rgbalayercompositor_isolated_add_f32_surface(this.__wbg_ptr, o, i, e, _, s);
+      if (c[1]) throw w(c[0]);
     }
     add_arithmetic_f32_surface(t, e, _, s) {
-      let i = v(t, r.__wbindgen_malloc),
-        o = u,
-        a = r.rgbalayercompositor_add_arithmetic_f32_surface(this.__wbg_ptr, i, o, e, _, s);
-      if (a[1]) throw g(a[0]);
+      let o = R(t, r.__wbindgen_malloc),
+        i = p,
+        c = r.rgbalayercompositor_add_arithmetic_f32_surface(this.__wbg_ptr, o, i, e, _, s);
+      if (c[1]) throw w(c[0]);
     }
-    isolated_apply_alpha_mask_u8(t, e, _, s, i, o, a, f) {
-      let d = k(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_isolated_apply_alpha_mask_u8(
+    isolated_apply_alpha_mask_u8(t, e, _, s, o, i, c, d) {
+      let g = x(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_isolated_apply_alpha_mask_u8(
           this.__wbg_ptr,
-          d,
-          c,
+          g,
+          f,
           e,
           _,
           s,
-          i,
           o,
-          a,
-          f
+          i,
+          c,
+          d
         );
-      if (l[1]) throw g(l[0]);
+      if (a[1]) throw w(a[0]);
     }
     isolated_apply_selective_hue(t, e) {
-      let _ = v(t, r.__wbindgen_malloc),
-        s = u,
-        i = r.rgbalayercompositor_isolated_apply_selective_hue(this.__wbg_ptr, _, s, e);
-      if (i[1]) throw g(i[0]);
+      let _ = R(t, r.__wbindgen_malloc),
+        s = p,
+        o = r.rgbalayercompositor_isolated_apply_selective_hue(this.__wbg_ptr, _, s, e);
+      if (o[1]) throw w(o[0]);
     }
-    isolated_apply_alpha_mask_f32(t, e, _, s, i, o, a, f) {
-      let d = v(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_isolated_apply_alpha_mask_f32(
+    isolated_apply_alpha_mask_f32(t, e, _, s, o, i, c, d) {
+      let g = R(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_isolated_apply_alpha_mask_f32(
           this.__wbg_ptr,
-          d,
-          c,
+          g,
+          f,
           e,
           _,
           s,
-          i,
           o,
-          a,
-          f
-        );
-      if (l[1]) throw g(l[0]);
-    }
-    isolated_apply_alpha_mask_u16(t, e, _, s, i, o, a, f) {
-      let d = A(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_isolated_apply_alpha_mask_u16(
-          this.__wbg_ptr,
-          d,
+          i,
           c,
+          d
+        );
+      if (a[1]) throw w(a[0]);
+    }
+    isolated_apply_alpha_mask_u16(t, e, _, s, o, i, c, d) {
+      let g = C(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_isolated_apply_alpha_mask_u16(
+          this.__wbg_ptr,
+          g,
+          f,
           e,
           _,
           s,
-          i,
           o,
-          a,
-          f
+          i,
+          c,
+          d
         );
-      if (l[1]) throw g(l[0]);
+      if (a[1]) throw w(a[0]);
     }
     isolated_begin_masked_adjustment() {
       let t = r.rgbalayercompositor_isolated_begin_masked_adjustment(this.__wbg_ptr);
-      if (t[1]) throw g(t[0]);
+      if (t[1]) throw w(t[0]);
     }
     apply_brightness_mask_f32_surface(t, e, _, s) {
-      let i = v(t, r.__wbindgen_malloc),
-        o = u,
-        a = r.rgbalayercompositor_apply_brightness_mask_f32_surface(this.__wbg_ptr, i, o, e, _, s);
-      if (a[1]) throw g(a[0]);
+      let o = R(t, r.__wbindgen_malloc),
+        i = p,
+        c = r.rgbalayercompositor_apply_brightness_mask_f32_surface(this.__wbg_ptr, o, i, e, _, s);
+      if (c[1]) throw w(c[0]);
     }
     isolated_add_arithmetic_f32_surface(t, e, _, s) {
-      let i = v(t, r.__wbindgen_malloc),
-        o = u,
-        a = r.rgbalayercompositor_isolated_add_arithmetic_f32_surface(
+      let o = R(t, r.__wbindgen_malloc),
+        i = p,
+        c = r.rgbalayercompositor_isolated_add_arithmetic_f32_surface(
           this.__wbg_ptr,
-          i,
           o,
+          i,
           e,
           _,
           s
         );
-      if (a[1]) throw g(a[0]);
+      if (c[1]) throw w(c[0]);
     }
-    isolated_finish_masked_adjustment_u8(t, e, _, s, i, o, a, f) {
-      let d = k(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_isolated_finish_masked_adjustment_u8(
+    isolated_finish_masked_adjustment_u8(t, e, _, s, o, i, c, d) {
+      let g = x(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_isolated_finish_masked_adjustment_u8(
           this.__wbg_ptr,
-          d,
-          c,
+          g,
+          f,
           e,
           _,
           s,
-          i,
           o,
-          a,
-          f
-        );
-      if (l[1]) throw g(l[0]);
-    }
-    isolated_finish_masked_adjustment_f32(t, e, _, s, i, o, a, f) {
-      let d = v(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_isolated_finish_masked_adjustment_f32(
-          this.__wbg_ptr,
-          d,
+          i,
           c,
+          d
+        );
+      if (a[1]) throw w(a[0]);
+    }
+    isolated_finish_masked_adjustment_f32(t, e, _, s, o, i, c, d) {
+      let g = R(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_isolated_finish_masked_adjustment_f32(
+          this.__wbg_ptr,
+          g,
+          f,
           e,
           _,
           s,
-          i,
           o,
-          a,
-          f
-        );
-      if (l[1]) throw g(l[0]);
-    }
-    isolated_finish_masked_adjustment_u16(t, e, _, s, i, o, a, f) {
-      let d = A(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_isolated_finish_masked_adjustment_u16(
-          this.__wbg_ptr,
-          d,
+          i,
           c,
+          d
+        );
+      if (a[1]) throw w(a[0]);
+    }
+    isolated_finish_masked_adjustment_u16(t, e, _, s, o, i, c, d) {
+      let g = C(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_isolated_finish_masked_adjustment_u16(
+          this.__wbg_ptr,
+          g,
+          f,
           e,
           _,
           s,
-          i,
           o,
-          a,
-          f
+          i,
+          c,
+          d
         );
-      if (l[1]) throw g(l[0]);
+      if (a[1]) throw w(a[0]);
     }
     constructor(t, e, _) {
       let s = r.rgbalayercompositor_new(t, e, _);
-      if (s[2]) throw g(s[1]);
-      return ((this.__wbg_ptr = s[0] >>> 0), Ft.register(this, this.__wbg_ptr, this), this);
+      if (s[2]) throw w(s[1]);
+      return ((this.__wbg_ptr = s[0] >>> 0), Kt.register(this, this.__wbg_ptr, this), this);
     }
-    add_u8(t, e, _, s, i, o, a) {
-      let f = k(t, r.__wbindgen_malloc),
-        d = u,
-        c = r.rgbalayercompositor_add_u8(this.__wbg_ptr, f, d, e, _, s, i, o, a);
-      if (c[1]) throw g(c[0]);
+    add_u8(t, e, _, s, o, i, c) {
+      let d = x(t, r.__wbindgen_malloc),
+        g = p,
+        f = r.rgbalayercompositor_add_u8(this.__wbg_ptr, d, g, e, _, s, o, i, c);
+      if (f[1]) throw w(f[0]);
     }
-    add_f32(t, e, _, s, i, o, a, f) {
-      let d = v(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_add_f32(this.__wbg_ptr, d, c, e, _, s, i, o, a, f);
-      if (l[1]) throw g(l[0]);
+    add_f32(t, e, _, s, o, i, c, d) {
+      let g = R(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_add_f32(this.__wbg_ptr, g, f, e, _, s, o, i, c, d);
+      if (a[1]) throw w(a[0]);
     }
-    add_u16(t, e, _, s, i, o, a, f) {
-      let d = A(t, r.__wbindgen_malloc),
-        c = u,
-        l = r.rgbalayercompositor_add_u16(this.__wbg_ptr, d, c, e, _, s, i, o, a, f);
-      if (l[1]) throw g(l[0]);
+    add_u16(t, e, _, s, o, i, c, d) {
+      let g = C(t, r.__wbindgen_malloc),
+        f = p,
+        a = r.rgbalayercompositor_add_u16(this.__wbg_ptr, g, f, e, _, s, o, i, c, d);
+      if (a[1]) throw w(a[0]);
     }
     get max_value() {
       return r.rgbalayercompositor_max_value(this.__wbg_ptr);
@@ -1043,24 +1459,24 @@ var Ft =
     }
     take_data() {
       let t = r.rgbalayercompositor_take_data(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
   };
-Symbol.dispose && ($.prototype[Symbol.dispose] = $.prototype.free);
-var zt =
+Symbol.dispose && (bt.prototype[Symbol.dispose] = bt.prototype.free);
+var Gt =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_stabilitycurveresult_free(n >>> 0, 1)),
-  tt = class n {
+  ht = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), zt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Gt.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), zt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Gt.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -1068,7 +1484,7 @@ var zt =
     }
     get object_counts() {
       let t = r.stabilitycurveresult_object_counts(this.__wbg_ptr);
-      var e = Et(t[0], t[1]).slice();
+      var e = et(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get plateau_width() {
@@ -1079,56 +1495,61 @@ var zt =
     }
     get area_fractions() {
       let t = r.stabilitycurveresult_area_fractions(this.__wbg_ptr);
-      var e = P(t[0], t[1]).slice();
+      var e = O(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
     }
     get bins() {
       let t = r.stabilitycurveresult_bins(this.__wbg_ptr);
-      var e = st(t[0], t[1]).slice();
+      var e = Q(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get values() {
       let t = r.stabilitycurveresult_values(this.__wbg_ptr);
-      var e = P(t[0], t[1]).slice();
+      var e = O(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
     }
   };
-Symbol.dispose && (tt.prototype[Symbol.dispose] = tt.prototype.free);
-var St =
+Symbol.dispose && (ht.prototype[Symbol.dispose] = ht.prototype.free);
+var Ht =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_tifffloatstripplanjs_free(n >>> 0, 1)),
-  et = class n {
+  mt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), St.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), Ht.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), St.unregister(this), t);
+      return ((this.__wbg_ptr = 0), Ht.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
       r.__wbg_tifffloatstripplanjs_free(t, 0);
     }
     get tile_width() {
-      return r.exrzipplanjs_data_y(this.__wbg_ptr) >>> 0;
+      return r.tifffloatstripplanjs_tile_width(this.__wbg_ptr) >>> 0;
     }
     get block_count() {
       return r.tifffloatstripplanjs_block_count(this.__wbg_ptr) >>> 0;
     }
     get compression() {
-      return r.pngresult_height(this.__wbg_ptr) >>> 0;
+      return r.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
+    }
+    get jpeg_tables() {
+      let t = r.tifffloatstripplanjs_jpeg_tables(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
     }
     get orientation() {
-      return r.decodedarray_height(this.__wbg_ptr) >>> 0;
+      return r.tifffloatstripplanjs_orientation(this.__wbg_ptr) >>> 0;
     }
     get strip_count() {
       return r.tifffloatstripplanjs_strip_count(this.__wbg_ptr) >>> 0;
     }
     get tile_length() {
-      return r.decodedarray_sample_kind(this.__wbg_ptr) >>> 0;
+      return r.tifffloatstripplanjs_tile_length(this.__wbg_ptr) >>> 0;
     }
     get blocks_across() {
       return r.tifffloatstripplanjs_blocks_across(this.__wbg_ptr) >>> 0;
@@ -1136,90 +1557,160 @@ var St =
     get little_endian() {
       return r.tifffloatstripplanjs_little_endian(this.__wbg_ptr) !== 0;
     }
+    preview_input() {
+      let t = r.tifffloatstripplanjs_preview_input(this.__wbg_ptr);
+      return Z.__wrap(t);
+    }
     get sample_format() {
-      return r.exrresult_height(this.__wbg_ptr) >>> 0;
+      return r.rgbalayercompositor_covered_count(this.__wbg_ptr) >>> 0;
     }
     get rows_per_strip() {
-      return r.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
+      return r.tifffloatstripplanjs_rows_per_strip(this.__wbg_ptr) >>> 0;
     }
     get bits_per_sample() {
-      return r.hdrresult_channels(this.__wbg_ptr) >>> 0;
+      return r.exrresult_height(this.__wbg_ptr) >>> 0;
     }
     get blocks_per_unit() {
       return r.tifffloatstripplanjs_blocks_per_unit(this.__wbg_ptr) >>> 0;
     }
     get planar_configuration() {
-      return r.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
+      return r.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
     }
     get photometric_interpretation() {
-      return r.exrzipplanjs_width(this.__wbg_ptr) >>> 0;
+      return r.decodedarray_sample_kind(this.__wbg_ptr) >>> 0;
     }
     get lerc_additional_compression() {
       return r.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr) >>> 0;
     }
     get width() {
-      return r.histogramresult_non_finite_count(this.__wbg_ptr) >>> 0;
+      return r.hdrresult_channels(this.__wbg_ptr) >>> 0;
     }
     get counts() {
       let t = r.tifffloatstripplanjs_counts(this.__wbg_ptr);
-      var e = P(t[0], t[1]).slice();
+      var e = O(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
     }
     get height() {
-      return r.tifffloatstripplanjs_height(this.__wbg_ptr) >>> 0;
+      return r.pngresult_height(this.__wbg_ptr) >>> 0;
     }
     get offsets() {
       let t = r.tifffloatstripplanjs_offsets(this.__wbg_ptr);
-      var e = P(t[0], t[1]).slice();
+      var e = O(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 8, 8), e);
     }
     get channels() {
-      return r.tifffloatstripplanjs_channels(this.__wbg_ptr) >>> 0;
+      return r.psdcompositeplanjs_compression(this.__wbg_ptr) >>> 0;
     }
     get predictor() {
-      return r.tifffloatstripplanjs_predictor(this.__wbg_ptr) >>> 0;
+      return r.decodedarray_height(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (et.prototype[Symbol.dispose] = et.prototype.free);
-var At =
+Symbol.dispose && (mt.prototype[Symbol.dispose] = mt.prototype.free);
+var Qt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_tiffpreviewinput_free(n >>> 0, 1)),
+  Z = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Qt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Qt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_tiffpreviewinput_free(t, 0);
+    }
+    get memory() {
+      return r.tiffpreviewinput_memory(this.__wbg_ptr);
+    }
+    sample(t, e, _, s) {
+      let o = k(t, r.__wbindgen_malloc),
+        i = p,
+        c = r.tiffpreviewinput_sample(this.__wbg_ptr, o, i, e, _, s);
+      if (c[2]) throw w(c[1]);
+      return Y.__wrap(c[0]);
+    }
+    input_ptr(t) {
+      let e = r.tiffpreviewinput_input_ptr(this.__wbg_ptr, t);
+      if (e[2]) throw w(e[1]);
+      return e[0] >>> 0;
+    }
+  };
+Symbol.dispose && (Z.prototype[Symbol.dispose] = Z.prototype.free);
+var Zt =
+    typeof FinalizationRegistry > 'u'
+      ? { register: () => {}, unregister: () => {} }
+      : new FinalizationRegistry(n => r.__wbg_tiffpreviewrangeresult_free(n >>> 0, 1)),
+  Y = class n {
+    static __wrap(t) {
+      t = t >>> 0;
+      let e = Object.create(n.prototype);
+      return ((e.__wbg_ptr = t), Zt.register(e, e.__wbg_ptr, e), e);
+    }
+    __destroy_into_raw() {
+      let t = this.__wbg_ptr;
+      return ((this.__wbg_ptr = 0), Zt.unregister(this), t);
+    }
+    free() {
+      let t = this.__destroy_into_raw();
+      r.__wbg_tiffpreviewrangeresult_free(t, 0);
+    }
+    get max() {
+      return r.tiffpreviewrangeresult_max(this.__wbg_ptr);
+    }
+    get min() {
+      return r.tiffpreviewrangeresult_min(this.__wbg_ptr);
+    }
+    take_data() {
+      let t = r.tiffpreviewrangeresult_take_data(this.__wbg_ptr);
+      var e = F(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
+    }
+  };
+Symbol.dispose && (Y.prototype[Symbol.dispose] = Y.prototype.free);
+var $t =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_tiffregiondecoder_free(n >>> 0, 1)),
-  rt = class {
+  yt = class {
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), At.unregister(this), t);
+      return ((this.__wbg_ptr = 0), $t.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
       r.__wbg_tiffregiondecoder_free(t, 0);
     }
     constructor(t) {
-      let e = k(t, r.__wbindgen_malloc),
-        _ = u,
+      let e = x(t, r.__wbindgen_malloc),
+        _ = p,
         s = r.tiffregiondecoder_new(e, _);
-      return ((this.__wbg_ptr = s >>> 0), At.register(this, this.__wbg_ptr, this), this);
+      return ((this.__wbg_ptr = s >>> 0), $t.register(this, this.__wbg_ptr, this), this);
     }
-    decode(t, e, _, s, i) {
-      let o = r.tiffregiondecoder_decode(this.__wbg_ptr, t, e, _, s, i);
-      if (o[2]) throw g(o[1]);
-      return C.__wrap(o[0]);
+    decode(t, e, _, s, o) {
+      let i = r.tiffregiondecoder_decode(this.__wbg_ptr, t, e, _, s, o);
+      if (i[2]) throw w(i[1]);
+      return $.__wrap(i[0]);
     }
   };
-Symbol.dispose && (rt.prototype[Symbol.dispose] = rt.prototype.free);
-var Rt =
+Symbol.dispose && (yt.prototype[Symbol.dispose] = yt.prototype.free);
+var te =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_tiffregionjs_free(n >>> 0, 1)),
-  C = class n {
+  $ = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), Rt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), te.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), Rt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), te.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
@@ -1232,11 +1723,11 @@ var Rt =
       return r.pngresult_height(this.__wbg_ptr) >>> 0;
     }
     get bits_per_sample() {
-      return r.tifffloatstripplanjs_channels(this.__wbg_ptr) >>> 0;
+      return r.tiffregionjs_bits_per_sample(this.__wbg_ptr) >>> 0;
     }
     take_data_as_f32() {
       let t = r.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get x() {
@@ -1249,30 +1740,35 @@ var Rt =
       return r.demosaicresult_channels(this.__wbg_ptr) >>> 0;
     }
     get height() {
-      return r.histogramresult_non_finite_count(this.__wbg_ptr) >>> 0;
+      return r.hdrscanlineplanjs_width(this.__wbg_ptr) >>> 0;
     }
     get channels() {
-      return r.tifffloatstripplanjs_height(this.__wbg_ptr) >>> 0;
+      return r.hdrscanlineplanjs_height(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (C.prototype[Symbol.dispose] = C.prototype.free);
-var Wt =
+Symbol.dispose && ($.prototype[Symbol.dispose] = $.prototype.free);
+var ee =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_tiffresult_free(n >>> 0, 1)),
-  _t = class n {
+  xt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), Wt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), ee.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), Wt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), ee.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
       r.__wbg_tiffresult_free(t, 0);
+    }
+    planes_f32() {
+      let t = r.tiffresult_planes_f32(this.__wbg_ptr);
+      var e = F(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get tile_count() {
       return r.tiffresult_tile_count(this.__wbg_ptr) >>> 0;
@@ -1309,26 +1805,26 @@ var Wt =
     }
     get_data_bytes() {
       let t = r.tiffresult_get_data_bytes(this.__wbg_ptr);
-      var e = z(t[0], t[1]).slice();
+      var e = j(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
     }
     get rows_per_strip() {
-      return r.tiffresult_rows_per_strip(this.__wbg_ptr) >>> 0;
+      return r.exrzipplanjs_height(this.__wbg_ptr) >>> 0;
     }
     get timing_pack_ms() {
       return r.tiffresult_timing_pack_ms(this.__wbg_ptr);
     }
     get bits_per_sample() {
-      return r.tiffresult_bits_per_sample(this.__wbg_ptr) >>> 0;
+      return r.tifffloatstripplanjs_blocks_across(this.__wbg_ptr) >>> 0;
     }
     get_data_as_f32() {
       let t = r.tiffresult_get_data_as_f32(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     take_data_as_u8() {
       let t = r.tiffresult_take_data_as_u8(this.__wbg_ptr);
-      var e = z(t[0], t[1]).slice();
+      var e = j(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
     }
     get timing_stats_ms() {
@@ -1336,7 +1832,7 @@ var Wt =
     }
     take_data_as_f32() {
       let t = r.tiffresult_take_data_as_f32(this.__wbg_ptr);
-      var e = j(t[0], t[1]).slice();
+      var e = F(t[0], t[1]).slice();
       return (r.__wbindgen_free(t[0], t[1] * 4, 4), e);
     }
     get timing_decode_ms() {
@@ -1373,7 +1869,7 @@ var Wt =
       return r.decodedarray_source_data_offset(this.__wbg_ptr) >>> 0;
     }
     get height() {
-      return r.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr) >>> 0;
+      return r.tifffloatstripplanjs_tile_width(this.__wbg_ptr) >>> 0;
     }
     get ome_xml() {
       let t, e;
@@ -1405,31 +1901,36 @@ var Wt =
     get min_value() {
       return r.decodedarray_data_min(this.__wbg_ptr);
     }
+    planes_u8() {
+      let t = r.tiffresult_planes_u8(this.__wbg_ptr);
+      var e = j(t[0], t[1]).slice();
+      return (r.__wbindgen_free(t[0], t[1] * 1, 1), e);
+    }
     get predictor() {
       return r.tiffresult_predictor(this.__wbg_ptr) >>> 0;
     }
   };
-Symbol.dispose && (_t.prototype[Symbol.dispose] = _t.prototype.free);
-var Mt =
+Symbol.dispose && (xt.prototype[Symbol.dispose] = xt.prototype.free);
+var re =
     typeof FinalizationRegistry > 'u'
       ? { register: () => {}, unregister: () => {} }
       : new FinalizationRegistry(n => r.__wbg_tiffstripmetadatajs_free(n >>> 0, 1)),
-  nt = class n {
+  vt = class n {
     static __wrap(t) {
       t = t >>> 0;
       let e = Object.create(n.prototype);
-      return ((e.__wbg_ptr = t), Mt.register(e, e.__wbg_ptr, e), e);
+      return ((e.__wbg_ptr = t), re.register(e, e.__wbg_ptr, e), e);
     }
     __destroy_into_raw() {
       let t = this.__wbg_ptr;
-      return ((this.__wbg_ptr = 0), Mt.unregister(this), t);
+      return ((this.__wbg_ptr = 0), re.unregister(this), t);
     }
     free() {
       let t = this.__destroy_into_raw();
       r.__wbg_tiffstripmetadatajs_free(t, 0);
     }
     get page_count() {
-      return r.exrresult_height(this.__wbg_ptr) >>> 0;
+      return r.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
     }
     get all_tags_json() {
       let t, e;
@@ -1439,6 +1940,9 @@ var Mt =
       } finally {
         r.__wbindgen_free(t, e, 1);
       }
+    }
+    get rows_per_strip() {
+      return r.exrresult_height(this.__wbg_ptr) >>> 0;
     }
     get page_directory_json() {
       let t, e;
@@ -1450,7 +1954,7 @@ var Mt =
       }
     }
     get photometric_interpretation() {
-      return r.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
+      return r.decodedarray_height(this.__wbg_ptr) >>> 0;
     }
     get ome_xml() {
       let t, e;
@@ -1471,15 +1975,15 @@ var Mt =
       }
     }
   };
-Symbol.dispose && (nt.prototype[Symbol.dispose] = nt.prototype.free);
-var Gt = new Set(['basic', 'cors', 'default']);
-async function Ht(n, t) {
+Symbol.dispose && (vt.prototype[Symbol.dispose] = vt.prototype.free);
+var ke = new Set(['basic', 'cors', 'default']);
+async function Ae(n, t) {
   if (typeof Response == 'function' && n instanceof Response) {
     if (typeof WebAssembly.instantiateStreaming == 'function')
       try {
         return await WebAssembly.instantiateStreaming(n, t);
       } catch (_) {
-        if (n.ok && Gt.has(n.type) && n.headers.get('Content-Type') !== 'application/wasm')
+        if (n.ok && ke.has(n.type) && n.headers.get('Content-Type') !== 'application/wasm')
           console.warn(
             '`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n',
             _
@@ -1493,10 +1997,16 @@ async function Ht(n, t) {
     return e instanceof WebAssembly.Instance ? { instance: e, module: n } : e;
   }
 }
-function Jt() {
+function ze() {
   let n = {};
   return (
     (n.wbg = {}),
+    (n.wbg.__wbg___wbindgen_copy_to_typed_array_33fbd71146904370 = function (t, e, _) {
+      new Uint8Array(_.buffer, _.byteOffset, _.byteLength).set(j(t, e));
+    }),
+    (n.wbg.__wbg___wbindgen_memory_27faa6e0e73716bd = function () {
+      return r.memory;
+    }),
     (n.wbg.__wbg___wbindgen_throw_b855445ff6a94295 = function (t, e) {
       throw new Error(y(t, e));
     }),
@@ -1524,19 +2034,19 @@ function Jt() {
       return Date.now();
     }),
     (n.wbg.__wbg_set_7a75d83ea249c6e0 = function (t, e, _) {
-      t.set(dt(e, _));
+      t.set(At(e, _));
     }),
     (n.wbg.__wbg_set_9e6516df7b7d0f19 = function (t, e, _) {
-      t.set(z(e, _));
+      t.set(j(e, _));
     }),
     (n.wbg.__wbg_set_eaa55bcb7597ecca = function (t, e, _) {
-      t.set(j(e, _));
+      t.set(F(e, _));
     }),
     (n.wbg.__wbg_stack_0ed75d68575b0f3c = function (t, e) {
       let _ = e.stack,
-        s = Yt(_, r.__wbindgen_malloc, r.__wbindgen_realloc),
-        i = u;
-      (gt().setInt32(t + 4, i, !0), gt().setInt32(t + 0, s, !0));
+        s = jt(_, r.__wbindgen_malloc, r.__wbindgen_realloc),
+        o = p;
+      (kt().setInt32(t + 4, o, !0), kt().setInt32(t + 0, s, !0));
     }),
     (n.wbg.__wbg_subarray_480600f3d6a9f26c = function (t, e, _) {
       return t.subarray(e >>> 0, _ >>> 0);
@@ -1562,22 +2072,22 @@ function Jt() {
     n
   );
 }
-function Kt(n, t) {
+function Se(n, t) {
   return (
     (r = n.exports),
-    (Pt.__wbindgen_wasm_module = t),
-    (S = null),
-    (U = null),
-    (E = null),
-    (N = null),
-    (T = null),
-    (L = null),
+    (ue.__wbindgen_wasm_module = t),
     (I = null),
+    (J = null),
+    (q = null),
+    (G = null),
+    (X = null),
+    (K = null),
+    (V = null),
     r.__wbindgen_start(),
     r
   );
 }
-async function Pt(n) {
+async function ue(n) {
   if (r !== void 0) return r;
   (typeof n < 'u' &&
     (Object.getPrototypeOf(n) === Object.prototype
@@ -1586,66 +2096,125 @@ async function Pt(n) {
           'using deprecated parameters for the initialization function; pass a single object instead'
         )),
     typeof n > 'u' && (n = new URL('wasm/tiff-wasm.wasm', import.meta.url)));
-  let t = Jt();
+  let t = ze();
   (typeof n == 'string' ||
     (typeof Request == 'function' && n instanceof Request) ||
     (typeof URL == 'function' && n instanceof URL)) &&
     (n = fetch(n));
-  let { instance: e, module: _ } = await Ht(await n, t);
-  return Kt(e, _);
+  let { instance: e, module: _ } = await Ae(await n, t);
+  return Se(e, _);
 }
-var Ct = Pt;
-function ft(n, t, e, _, s, i) {
-  if (i === 1) return { samples: n, transposed: !1, destinationStart: s, bandWidth: t };
-  let o = n.length / (t * _),
-    a = i >= 5 && i <= 8,
-    f = a ? (i === 6 || i === 7 ? e - s - o : s) : i === 3 || i === 4 ? e - s - o : s,
-    d = new n.constructor(n.length);
-  for (let c = 0; c < o; c++) {
-    let l = s + c;
-    for (let p = 0; p < t; p++) {
-      let h, w;
-      switch (i) {
-        case 2:
-          ((h = t - 1 - p), (w = l));
-          break;
-        case 3:
-          ((h = t - 1 - p), (w = e - 1 - l));
-          break;
-        case 4:
-          ((h = p), (w = e - 1 - l));
-          break;
-        case 5:
-          ((h = l), (w = p));
-          break;
-        case 6:
-          ((h = e - 1 - l), (w = p));
-          break;
-        case 7:
-          ((h = e - 1 - l), (w = t - 1 - p));
-          break;
-        case 8:
-          ((h = l), (w = t - 1 - p));
-          break;
-        default:
-          ((h = p), (w = l));
-      }
-      let b = a ? h - f : h,
-        m = a ? w : w - f,
-        M = (c * t + p) * _,
-        O = a ? (m * o + b) * _ : (m * t + b) * _;
-      for (let F = 0; F < _; F++) d[O + F] = n[M + F];
+var be = ue;
+function he(n, t, e) {
+  let { x: _, y: s, width: o, height: i } = e;
+  if (_ + o > t || (s + i) * t > n.length)
+    throw new Error('TIFF detail crop exceeds decoded block');
+  let c = n;
+  if (!(n instanceof Float32Array) || o !== t || o * i !== n.length) {
+    c = new Float32Array(o * i);
+    for (let d = 0; d < i; d++) {
+      let g = (s + d) * t + _;
+      c.set(n.subarray(g, g + o), d * o);
     }
   }
-  return { samples: d, transposed: a, destinationStart: f, bandWidth: a ? o : t };
+  return c;
 }
-var pt = null;
+function zt(n, t, e, _, s, o) {
+  if (o === 1) return { samples: n, transposed: !1, destinationStart: s, bandWidth: t };
+  let i = n.length / (t * _),
+    c = o >= 5 && o <= 8,
+    d = c ? (o === 6 || o === 7 ? e - s - i : s) : o === 3 || o === 4 ? e - s - i : s,
+    g = new n.constructor(n.length);
+  for (let f = 0; f < i; f++) {
+    let a = s + f;
+    for (let l = 0; l < t; l++) {
+      let b, u;
+      switch (o) {
+        case 2:
+          ((b = t - 1 - l), (u = a));
+          break;
+        case 3:
+          ((b = t - 1 - l), (u = e - 1 - a));
+          break;
+        case 4:
+          ((b = l), (u = e - 1 - a));
+          break;
+        case 5:
+          ((b = a), (u = l));
+          break;
+        case 6:
+          ((b = e - 1 - a), (u = l));
+          break;
+        case 7:
+          ((b = e - 1 - a), (u = t - 1 - l));
+          break;
+        case 8:
+          ((b = a), (u = t - 1 - l));
+          break;
+        default:
+          ((b = l), (u = a));
+      }
+      let h = c ? b - d : b,
+        m = c ? u : u - d,
+        M = (f * t + l) * _,
+        U = c ? (m * i + h) * _ : (m * t + h) * _;
+      for (let A = 0; A < _; A++) g[U + A] = n[M + A];
+    }
+  }
+  return { samples: g, transposed: c, destinationStart: d, bandWidth: c ? i : t };
+}
+var St = null;
+function Re(n, t) {
+  let e = n.length / t,
+    _ = new n.constructor(n.length);
+  for (let s = 0; s < t; s++) {
+    let o = s * e;
+    for (let i = 0, c = s; i < e; i++, c += t) _[o + i] = n[c];
+  }
+  return _;
+}
+function me(n, t) {
+  let e = t.outputChannels || t.channels,
+    _ = [n.samples.buffer];
+  if (!t.planes || e < 2 || n.transposed) return { message: n, transfer: _ };
+  let s = Re(n.samples, e);
+  return (_.push(s.buffer), { message: { ...n, planes: s }, transfer: _ });
+}
+function Ue(n) {
+  if (
+    !n.raw ||
+    n.compression !== 1 ||
+    n.predictor !== 1 ||
+    !n.littleEndian ||
+    n.sampleFormat !== 3 ||
+    n.bitsPerSample !== 32 ||
+    n.channels !== 1 ||
+    n.tileWidth ||
+    n.planarConfiguration !== 1 ||
+    n.orientation !== 1 ||
+    n.photometricInterpretation !== 1 ||
+    new Uint8Array(Uint16Array.of(1).buffer)[0] !== 1
+  )
+    return null;
+  let t = new Uint32Array(n.counts),
+    e = 0;
+  for (let _ = 0; _ < t.length; _++) {
+    let s = Math.min(n.rowsPerStrip, n.height - (n.firstStrip + _) * n.rowsPerStrip);
+    if (s <= 0 || t[_] !== s * n.width * 4) return null;
+    e += t[_];
+  }
+  return e === n.blob.byteLength ? new Float32Array(n.blob) : null;
+}
+function ye(n, t, e) {
+  let _ = he(t, n.width, n.crop);
+  self.postMessage({ id: n.id, samples: _, ms: performance.now() - e }, [_.buffer]);
+}
 self.onmessage = async n => {
   let t = n.data;
   if (t?.type === 'init') {
     try {
-      ((pt = Ct({ module_or_path: t.tiffWasmModule || t.tiffWasmBuffer })),
-        await pt,
+      ((St = be({ module_or_path: t.tiffWasmModule || t.tiffWasmBuffer })),
+        await St,
         self.postMessage({ type: 'ready' }));
     } catch (_) {
       self.postMessage({ type: 'ready', error: String(_?.message || _) });
@@ -1654,37 +2223,10 @@ self.onmessage = async n => {
   }
   let e = t;
   try {
-    await pt;
+    await St;
     let _ = performance.now();
-    if (e.kind === 'exr-zip') {
-      let d = Dt(
-          new Uint8Array(e.blob),
-          new Uint32Array(e.counts),
-          new Uint32Array(e.rows),
-          e.width
-        ),
-        c = new Float32Array(d.buffer, d.byteOffset, d.byteLength / 4),
-        l = 1 / 0,
-        p = -1 / 0,
-        h = !1;
-      for (let w = 0; w < c.length; w++) {
-        let b = c[w];
-        (b < l && (l = b), b > p && (p = b), Number.isFinite(b) || (h = !0));
-      }
-      if (h || !Number.isFinite(l) || !Number.isFinite(p)) {
-        ((l = 1 / 0), (p = -1 / 0));
-        for (let w = 0; w < c.length; w++) {
-          let b = c[w];
-          Number.isFinite(b) && (b < l && (l = b), b > p && (p = b));
-        }
-      }
-      self.postMessage({ id: e.id, samples: c, min: l, max: p, ms: performance.now() - _ }, [
-        d.buffer,
-      ]);
-      return;
-    }
-    if (e.raw) {
-      let d = Nt(
+    if (e.kind === 'tiff-preview') {
+      let a = ie(
           new Uint8Array(e.blob),
           new Uint32Array(e.counts),
           e.firstStrip,
@@ -1703,42 +2245,180 @@ self.onmessage = async n => {
           e.tileLength || 0,
           e.blocksAcross || 1,
           e.lercAdditionalCompression || 0,
-          e.photometricInterpretation || 1
+          e.photometricInterpretation || 1,
+          e.reduction
         ),
-        c =
-          e.bitsPerSample === 8
-            ? d
-            : e.sampleFormat === 3
-              ? new Float32Array(d.buffer, d.byteOffset, d.byteLength / 4)
-              : new Uint16Array(d.buffer, d.byteOffset, d.byteLength / 2),
-        l = 1 / 0,
-        p = -1 / 0,
-        h = !1;
-      for (let b = 0; b < c.length; b++) {
-        let m = c[b];
-        (m < l && (l = m), m > p && (p = m), m !== m && (h = !0));
+        l = a.min,
+        b = a.max,
+        u = a.take_data();
+      (a.free(),
+        self.postMessage({ id: e.id, samples: u, min: l, max: b, ms: performance.now() - _ }, [
+          u.buffer,
+        ]));
+      return;
+    }
+    if (e.kind === 'czi-tile') {
+      let a = we(
+          new Uint8Array(e.directory),
+          e.optionsJson,
+          new Uint8Array(e.blob),
+          Uint32Array.of(0)
+        ),
+        l = a.width,
+        b = a.height,
+        u = a.channels,
+        h = a.take_data_as_f32();
+      (a.free(),
+        self.postMessage(
+          { id: e.id, samples: h, width: l, height: b, channels: u, ms: performance.now() - _ },
+          [h.buffer]
+        ));
+      return;
+    }
+    if (e.kind === 'hdr-rows') {
+      let a = new Uint8Array(e.blob),
+        l = e.packed ? pe(a, e.width, e.rows) : null;
+      try {
+        let b = l ? l.take_data() : de(a, e.width, e.rows);
+        self.postMessage(
+          { id: e.id, samples: b, min: l?.min, max: l?.max, ms: performance.now() - _ },
+          [b.buffer]
+        );
+      } finally {
+        l?.free();
       }
-      if (h || !Number.isFinite(l) || !Number.isFinite(p)) {
-        ((l = 1 / 0), (p = -1 / 0));
-        for (let b = 0; b < c.length; b++) {
-          let m = c[b];
-          Number.isFinite(m) && (m < l && (l = m), m > p && (p = m));
-        }
-      }
-      let w = ft(
-        c,
+      return;
+    }
+    if (e.kind === 'psd-rows') {
+      let a = le(
+        new Uint8Array(e.blob),
+        new Uint32Array(e.counts),
         e.width,
-        e.height,
-        e.outputChannels || e.channels,
-        e.firstStrip * e.rowsPerStrip,
-        e.orientation || 1
+        e.rows,
+        new Uint8Array(e.targets),
+        e.compression,
+        e.globalAlpha,
+        e.grayscale
       );
-      self.postMessage({ id: e.id, ...w, min: l, max: p, ms: performance.now() - _ }, [
-        w.samples.buffer,
+      self.postMessage({ id: e.id, rgba: a, ms: performance.now() - _ }, [a.buffer]);
+      return;
+    }
+    if (e.kind === 'exr-zip' && e.selection) {
+      let a = ae(
+          new Uint8Array(e.blob),
+          new Uint32Array(e.counts),
+          new Uint32Array(e.rows),
+          e.width,
+          new Uint32Array(e.kinds),
+          new Int32Array(e.selection)
+        ),
+        l = a.min,
+        b = a.max,
+        u = a.take_data();
+      (a.free(),
+        self.postMessage({ id: e.id, samples: u, min: l, max: b, ms: performance.now() - _ }, [
+          u.buffer,
+        ]));
+      return;
+    }
+    if (e.kind === 'exr-zip') {
+      let a = ce(
+          new Uint8Array(e.blob),
+          new Uint32Array(e.counts),
+          new Uint32Array(e.rows),
+          e.width
+        ),
+        l = a.min,
+        b = a.max,
+        u = a.take_data();
+      a.free();
+      let h = new Float32Array(u.buffer, u.byteOffset, u.byteLength / 4);
+      self.postMessage({ id: e.id, samples: h, min: l, max: b, ms: performance.now() - _ }, [
+        u.buffer,
       ]);
       return;
     }
-    let s = Lt(
+    let s = Ue(e);
+    if (s && e.crop) return ye(e, s, _);
+    if (e.raw && !s) {
+      let a = e.outputChannels || e.channels,
+        l = !!e.planes && a > 1 && (e.orientation || 1) === 1,
+        b = fe(
+          new Uint8Array(e.blob),
+          new Uint32Array(e.counts),
+          e.firstStrip,
+          e.width,
+          e.height,
+          e.channels,
+          e.bitsPerSample,
+          e.compression,
+          e.rowsPerStrip,
+          e.predictor,
+          e.sampleFormat,
+          e.littleEndian,
+          e.planarConfiguration || 1,
+          e.orientation || 1,
+          e.tileWidth || 0,
+          e.tileLength || 0,
+          e.blocksAcross || 1,
+          e.lercAdditionalCompression || 0,
+          e.photometricInterpretation || 1,
+          l ? a : 0
+        ),
+        u = b.has_range,
+        h = b.min,
+        m = b.max,
+        M = b.take_data(),
+        U = l ? b.take_planes() : null;
+      b.free();
+      let A = v =>
+          e.bitsPerSample === 8
+            ? v
+            : e.sampleFormat === 3
+              ? new Float32Array(v.buffer, v.byteOffset, v.byteLength / 4)
+              : new Uint16Array(v.buffer, v.byteOffset, v.byteLength / 2),
+        z = A(M);
+      if (e.crop) return ye(e, z, _);
+      if (!u) {
+        ((h = 1 / 0), (m = -1 / 0));
+        let v = !1;
+        for (let W = 0; W < z.length; W++) {
+          let S = z[W];
+          (S < h && (h = S), S > m && (m = S), S !== S && (v = !0));
+        }
+        if (v || !Number.isFinite(h) || !Number.isFinite(m)) {
+          ((h = 1 / 0), (m = -1 / 0));
+          for (let W = 0; W < z.length; W++) {
+            let S = z[W];
+            Number.isFinite(S) && (S < h && (h = S), S > m && (m = S));
+          }
+        }
+      }
+      let T = zt(
+          z,
+          e.width,
+          e.height,
+          e.outputChannels || e.channels,
+          e.firstStrip * e.rowsPerStrip,
+          e.orientation || 1
+        ),
+        { message: P, transfer: E } = U
+          ? { message: { ...T, planes: A(U) }, transfer: [T.samples.buffer, U.buffer] }
+          : me(T, e);
+      self.postMessage({ id: e.id, ...P, min: h, max: m, ms: performance.now() - _ }, E);
+      return;
+    }
+    let o,
+      i = 1 / 0,
+      c = -1 / 0;
+    if (s) {
+      o = s;
+      for (let a = 0; a < o.length; a++) {
+        let l = o[a];
+        (l < i && l !== -1 / 0 && (i = l), l > c && l !== 1 / 0 && (c = l));
+      }
+    } else {
+      let a = ge(
         new Uint8Array(e.blob),
         new Uint32Array(e.counts),
         e.firstStrip,
@@ -1758,32 +2438,23 @@ self.onmessage = async n => {
         e.blocksAcross || 1,
         e.lercAdditionalCompression || 0,
         e.photometricInterpretation || 1
-      ),
-      i = 1 / 0,
-      o = -1 / 0,
-      a = !1;
-    for (let d = 0; d < s.length; d++) {
-      let c = s[d];
-      (c < i && (i = c), c > o && (o = c), c !== c && (a = !0));
-    }
-    if (a || !Number.isFinite(i) || !Number.isFinite(o)) {
-      ((i = 1 / 0), (o = -1 / 0));
-      for (let d = 0; d < s.length; d++) {
-        let c = s[d];
-        Number.isFinite(c) && (c < i && (i = c), c > o && (o = c));
+      );
+      try {
+        ((i = a.min), (c = a.max), (o = a.take_data()));
+      } finally {
+        a.free();
       }
     }
-    let f = ft(
-      s,
-      e.width,
-      e.height,
-      e.outputChannels || e.channels,
-      e.firstStrip * e.rowsPerStrip,
-      e.orientation || 1
-    );
-    self.postMessage({ id: e.id, ...f, min: i, max: o, ms: performance.now() - _ }, [
-      f.samples.buffer,
-    ]);
+    let d = zt(
+        o,
+        e.width,
+        e.height,
+        e.outputChannels || e.channels,
+        e.firstStrip * e.rowsPerStrip,
+        e.orientation || 1
+      ),
+      { message: g, transfer: f } = me(d, e);
+    self.postMessage({ id: e.id, ...g, min: i, max: c, ms: performance.now() - _ }, f);
   } catch (_) {
     self.postMessage({ id: e.id, error: String(_?.message || _) });
   }

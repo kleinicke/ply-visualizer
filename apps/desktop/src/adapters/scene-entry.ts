@@ -9,7 +9,13 @@ let queue = Promise.resolve();
 let generation = 0;
 let isolated: { id: number; visibility: Map<number, boolean> } | null = null;
 const scene = {
-  async open(file: File, id: string, append = false, preserveCamera = false) {
+  async open(
+    file: File,
+    id: string,
+    append = false,
+    preserveCamera = false,
+    readCompanion?: (relative: string) => Promise<ArrayBuffer>
+  ) {
     const request = ++generation;
     const job = queue.then(async () => {
       if (request !== generation) {
@@ -32,12 +38,23 @@ const scene = {
       }
       // Open through the engine pipeline without the embedding helper's retained
       // document map: workspace previews must release replaced geometry.
+      // Files arrive from the workspace window. Rewrap them in this frame so the
+      // buffers they produce pass this realm's `instanceof ArrayBuffer` checks
+      // (three's GLTFLoader treats a foreign buffer as parsed JSON).
+      file = new File([file], file.name, { type: file.type, lastModified: file.lastModified });
       const before = new Set(host().spatialFiles);
       const input = document.getElementById('hiddenFileInput') as HTMLInputElement;
       const transfer = new DataTransfer();
       transfer.items.add(file);
       input.files = transfer.files;
-      await handleBrowserFiles(host(), [file]);
+      // The reader lives in the workspace window; copy its bytes into this frame.
+      await handleBrowserFiles(
+        host(),
+        [file],
+        readCompanion
+          ? async relative => ({ bytes: new Uint8Array(await readCompanion(relative)) })
+          : undefined
+      );
       const result = host().spatialFiles.some((data: any) => !before.has(data));
       if (saved) {
         host().camera.position.copy(saved.position);
@@ -117,7 +134,9 @@ const scene = {
     if (isolated && isolated.id === id) {
       for (const [entryId, visible] of isolated.visibility) {
         const currentIndex = h.fileEntries.indexOf(entryId);
-        if (currentIndex >= 0) {h.setFileEntryVisibility(currentIndex, visible);}
+        if (currentIndex >= 0) {
+          h.setFileEntryVisibility(currentIndex, visible);
+        }
       }
       isolated = null;
     } else {

@@ -199,20 +199,29 @@ import {
   parsePlyFromRanges,
   parsePlyFromResponse,
   parsePlyWasm,
+  parsePtsWasm,
+  parseXyzWasm,
   readNpyWasm,
+  setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
+import { parseRowSlices } from './parsers/textRangePool';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 
+// Large text clouds decoded in the page (website, JetBrains) parse their
+// rows on workers; the extension host splits its own.
+setParallelRowParser(parseRowSlices);
+
 // As early as the bundle allows: a binary PLY the extension named in the page
 // starts streaming into the parser while the viewer below initialises.
 binaryDataHandlers.startPlyPrefetch(
   (window as any).__PLY_PREFETCH__,
-  (window as any).__PLY_PREFETCH_SIZE__
+  (window as any).__PLY_PREFETCH_SIZE__,
+  (window as any).__PLY_PREFETCH_HEADER__
 );
 depthConversionPipeline.startDepthPrefetch(
   (window as any).__DEPTH_PREFETCH__,
@@ -3546,6 +3555,25 @@ export class PointCloudVisualizer {
     this.splatMode.autoEnablePending();
   }
 
+  /**
+   * Browser hosts answer the viewer's file requests in-page. The reply names
+   * its entry, which may have moved or closed while the picker was open.
+   */
+  async deliverBrowserFileReply(message: any): Promise<void> {
+    const fileIndex = this.fileEntries.indexOf(message.entryId);
+    if (fileIndex < 0) {
+      return;
+    }
+    const reply = { ...message, fileIndex };
+    if (reply.type === 'mtlData') {
+      this.handleMtlData(reply);
+    } else if (reply.type === 'colorImageData') {
+      await this.handleColorImageData(reply);
+    } else if (reply.type === 'calibrationFileSelected') {
+      this.handleCalibrationFileSelected(reply);
+    }
+  }
+
   removeFileByIndex(fileIndex: number): void {
     registrationFeature.endSession(this);
     const removed = this.fileEntries.removeAt(fileIndex);
@@ -4503,6 +4531,16 @@ export class PointCloudVisualizer {
   parsePlyFromRanges,
   parsePlyFromResponse,
   parsePlyWasm,
+};
+// Test hook: a spec compares the worker-split text parse with the one-thread
+// parse on the same bytes, which needs the split switched off and on.
+(window as any).__plyTextRows = {
+  parsePlyBytes,
+  parsePlyWasm,
+  parsePtsWasm,
+  parseXyzWasm,
+  parseRowSlices,
+  use: setParallelRowParser,
 };
 // Same reason: the NumPy reader's dtype and shape handling is worth testing
 // directly, not only through a depth panel that shows one pixel of the result.

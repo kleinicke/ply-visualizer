@@ -127,14 +127,15 @@
         return;
       }
       const result = await openWorkspace();
-      if (result) {
-        workspace = result;
-        entries = await listDirectory(result.id);
-        selected = new Set();
-      }
+      if (result) await showWorkspace(result);
     } catch (e) {
       error = String(e);
     }
+  }
+  async function showWorkspace(result: Workspace) {
+    workspace = result;
+    entries = await listDirectory(result.id);
+    selected = new Set();
   }
   async function toggle(entry: FolderEntry) {
     try {
@@ -315,8 +316,19 @@
           'files-pending',
           () => void drain().catch(e => fail(String(e)))
         );
-        if (disposed) off();
-        else cleanup.push(off);
+        const offWorkspace = await native.event.listen<Workspace>(
+          'workspace-dropped',
+          event => void showWorkspace(event.payload).catch(e => fail(String(e)))
+        );
+        // Native drop handling reports refusals (unreadable paths) here.
+        const offError = await native.event.listen<string>('file-error', event =>
+          fail(String(event.payload))
+        );
+        if (disposed) {
+          off();
+          offWorkspace();
+          offError();
+        } else cleanup.push(off, offWorkspace, offError);
       })().catch(e => fail(String(e)));
     return () => {
       disposed = true;

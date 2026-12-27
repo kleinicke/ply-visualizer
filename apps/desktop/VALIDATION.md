@@ -39,11 +39,12 @@ predate this unified UI; they are not counted as a fresh extension test run.
 ## Scope
 
 This is a local review build, not a published/notarized release. Full format
-parity, multi-file DICOM/OME grouping, external companion assets, very large
-file stress tests, native drag/drop/overwrite combinations and Windows/Linux
-runtime behavior are not established by these checks. See [README.md](README.md)
-for the feature ledger. The macOS webview still runs near 60 FPS on this
-machine.
+parity, multi-file DICOM/OME grouping, external companion assets in the native
+shell (covered by the mocked `native-companions` spec and a Rust unit test),
+very large file stress tests, native drag/drop/overwrite combinations and
+Windows/Linux runtime behavior are not established by these checks. See
+[README.md](README.md) for the feature ledger. The macOS webview still runs near
+60 FPS on this machine.
 
 Artifact: `src-tauri/target/debug/bundle/macos/Visualizer.app`. Browser
 screenshots: `test-results/unified-image.png` and `unified-scene.png`.

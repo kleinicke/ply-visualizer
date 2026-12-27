@@ -1,11 +1,13 @@
-import { isWebExtension } from './hosts/ideEnvironment';
+import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
+import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
+import { MtlParser } from './parsers/mtlParser';
 import {
   saveBrowserCameraConvention,
   saveBrowserDefaultDepthSettings,
 } from './hosts/browserPreferences';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import { isSceneModel, isModelCompanion } from './models/modelFormats';
-import { loadSceneModel } from './models/loadSceneModel';
+import { loadSceneModel, type ModelResource } from './models/loadSceneModel';
 import { setupRemoteFileLoader } from './remoteFileLoader';
 import { CameraParams, DepthConversionResult, SpatialData } from './interfaces';
 import {
@@ -15,6 +17,7 @@ import {
   FileError,
   processFiles,
   convertDepthToUnified,
+  SUPPORTED_EXTENSIONS,
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
 import {
@@ -57,6 +60,7 @@ export interface BrowserFileDragDropHost {
   showImmediateLoading(message: any): void;
   showError(message: string): void;
   removeFileByIndex(fileIndex: number): void;
+  deliverBrowserFileReply(message: any): Promise<void>;
   handleCameraParams(message: any): Promise<void>;
   promptForCameraParameters(fileName: string): Promise<CameraParams | null>;
   /** The depth worker, shared with images opened in VS Code. */
@@ -97,6 +101,68 @@ export function initializeBrowserFileHandler(host: BrowserFileDragDropHost): voi
   );
 }
 
+const FILE_REQUEST_ACCEPT: Record<string, string> = {
+  loadMtl: '.mtl',
+  selectColorImage: 'image/*,.tif,.tiff,.exr,.pfm,.npy',
+  selectCalibrationFile: '',
+};
+
+/** Resolves with the picked file, or null when the picker is dismissed. */
+function pickLocalFile(accept: string): Promise<File | null> {
+  return new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    if (accept) {
+      input.accept = accept;
+    }
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
+    input.addEventListener('cancel', () => resolve(null), { once: true });
+    input.click();
+  });
+}
+
+/**
+ * The extension answers "Load MTL", "Select color image" and "Load calibration
+ * file" with its own file dialog. Browser hosts (website, JetBrains) use the
+ * browser picker and hand the viewer the same replies.
+ */
+async function answerFileRequest(host: BrowserFileDragDropHost, message: any): Promise<void> {
+  const file = await pickLocalFile(FILE_REQUEST_ACCEPT[message.type] ?? '');
+  if (!file) {
+    return;
+  }
+  const common = { fileIndex: message.fileIndex, entryId: message.entryId, fileName: file.name };
+  let reply: Record<string, unknown>;
+  try {
+    if (message.type === 'loadMtl') {
+      const parsed = await new MtlParser().parse(new Uint8Array(await file.arrayBuffer()));
+      reply = {
+        type: 'mtlData',
+        ...common,
+        data: {
+          materials: Object.fromEntries(parsed.materials),
+          materialCount: parsed.materials.size,
+        },
+      };
+    } else if (message.type === 'selectColorImage') {
+      reply = {
+        type: 'colorImageData',
+        ...common,
+        data: await file.arrayBuffer(),
+        mimeType: file.type || undefined,
+      };
+    } else {
+      reply = { type: 'calibrationFileSelected', ...common, content: await file.text() };
+    }
+  } catch (error) {
+    host.showError(
+      `Could not read ${file.name}: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return;
+  }
+  await host.deliverBrowserFileReply(reply);
+}
+
 export function handleBrowserMessage(host: BrowserFileDragDropHost, message: any): void {
   if (!host.browserFileHandler) {
     console.error('🌐 Browser file handler not initialized');
@@ -126,6 +192,12 @@ export function handleBrowserMessage(host: BrowserFileDragDropHost, message: any
 
     case 'saveCameraConvention':
       saveBrowserCameraConvention(message.convention);
+      break;
+
+    case 'loadMtl':
+    case 'selectColorImage':
+    case 'selectCalibrationFile':
+      void answerFileRequest(host, message);
       break;
 
     default:
@@ -363,7 +435,10 @@ export async function handleDropEvent(
   event.stopPropagation();
   document.body.style.backgroundColor = '';
 
-  const files = Array.from(event.dataTransfer?.files || []);
+  let files = Array.from(event.dataTransfer?.files || []);
+  if (!isVSCode) {
+    files = await expandDroppedFolders(event.dataTransfer, files);
+  }
   if (files.length > 0) {
     await handleDroppedFiles(host, files);
     return;
@@ -387,6 +462,73 @@ export async function handleDropEvent(
       return;
     }
   }
+}
+
+/** Names that open junk when a whole folder is dropped: tables, raw binaries, notes. */
+const AMBIGUOUS_IN_FOLDERS = new Set(['txt', 'csv', 'tsv', 'asc', 'bin', 'json']);
+
+/**
+ * Browser hosts receive a dropped folder as an empty file. Read the folder
+ * instead: a scene model opens with its buffers and textures beside it;
+ * otherwise the folder's point clouds and meshes open.
+ */
+export async function expandDroppedFolders(
+  transfer: DataTransfer | null,
+  files: File[]
+): Promise<File[]> {
+  const entries = Array.from(transfer?.items || []).map(item =>
+    item.kind === 'file' ? (item.webkitGetAsEntry?.() ?? null) : null
+  );
+  const folders = entries.filter(
+    (entry): entry is FileSystemDirectoryEntry => !!entry?.isDirectory
+  );
+  if (folders.length === 0) {
+    return files;
+  }
+  const plain = files.filter((_, index) => !entries[index]?.isDirectory);
+  const inside: File[] = [];
+  const walk = async (directory: FileSystemDirectoryEntry): Promise<void> => {
+    const reader = directory.createReader();
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+        reader.readEntries(resolve, reject)
+      );
+      if (batch.length === 0) {
+        return;
+      }
+      for (const entry of batch) {
+        if (inside.length >= 10_000 || entry.name.startsWith('.')) {
+          continue;
+        }
+        if (entry.isDirectory) {
+          await walk(entry as FileSystemDirectoryEntry);
+        } else {
+          inside.push(
+            await new Promise<File>((resolve, reject) =>
+              (entry as FileSystemFileEntry).file(resolve, reject)
+            )
+          );
+        }
+      }
+    }
+  };
+  for (const folder of folders) {
+    await walk(folder);
+  }
+  const extension = (file: File) => file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (inside.some(file => isSceneModel(file.name))) {
+    return [
+      ...plain,
+      ...inside.filter(file => isSceneModel(file.name) || isModelCompanion(file.name)),
+    ];
+  }
+  const geometry = new Set([...SUPPORTED_EXTENSIONS.pointClouds, ...SUPPORTED_EXTENSIONS.meshes]);
+  return [
+    ...plain,
+    ...inside.filter(
+      file => geometry.has(extension(file)) && !AMBIGUOUS_IN_FOLDERS.has(extension(file))
+    ),
+  ];
 }
 
 export function extractDroppedFilePaths(
@@ -546,7 +688,9 @@ export async function loadExamplePointCloud(
 
 export async function handleBrowserFiles(
   host: BrowserFileDragDropHost,
-  files: File[]
+  files: File[],
+  /** Reads a model's buffers and textures from the host, for hosts that open one file at a time. */
+  readResource?: (relative: string) => Promise<ModelResource>
 ): Promise<void> {
   console.log(`🌐 Loading ${files.length} files in browser...`);
   host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
@@ -558,6 +702,7 @@ export async function handleBrowserFiles(
         bytes: new Uint8Array(await file.arrayBuffer()),
         fileName: file.name,
         files,
+        readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
       });
       await host.displayFiles([model]);
     }

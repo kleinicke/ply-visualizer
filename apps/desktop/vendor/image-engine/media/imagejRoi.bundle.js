@@ -69,7 +69,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
   P = (e, n, t) => {
     O(e, t[n * 2], t[n * 2 + 1]);
   },
-  An = (e, n) => {
+  Mn = (e, n) => {
     let t = 0;
     do ((t |= e & 1), (e >>>= 1), (t <<= 1));
     while (--n > 0);
@@ -123,7 +123,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
               f--));
     }
   },
-  Mn = (e, n, t) => {
+  An = (e, n, t) => {
     let i = new Array(Q + 1),
       a = 0,
       r,
@@ -131,7 +131,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
     for (r = 1; r <= Q; r++) ((a = (a + t[r - 1]) << 1), (i[r] = a));
     for (s = 0; s <= n; s++) {
       let l = e[s * 2 + 1];
-      l !== 0 && (e[s * 2] = An(i[l]++, l));
+      l !== 0 && (e[s * 2] = Mn(i[l]++, l));
     }
   },
   xi = () => {
@@ -151,7 +151,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
     for (; e <= 255;) ((X[e * 2 + 1] = 9), e++, r[9]++);
     for (; e <= 279;) ((X[e * 2 + 1] = 7), e++, r[7]++);
     for (; e <= 287;) ((X[e * 2 + 1] = 8), e++, r[8]++);
-    for (Mn(X, ke + 1, r), e = 0; e < fe; e++) ((we[e * 2 + 1] = 5), (we[e * 2] = An(e, 5)));
+    for (An(X, ke + 1, r), e = 0; e < fe; e++) ((we[e * 2 + 1] = 5), (we[e * 2] = Mn(e, 5)));
     ((kn = new Ve(X, ft, Ue + 1, ke, Q)),
       (vn = new Ve(we, Pe, 0, fe, Q)),
       (En = new Ve(new Array(0), gi, 0, wt, bi)));
@@ -242,7 +242,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
         (e.heap[1] = o++),
         qe(e, t, 1));
     while (e.heap_len >= 2);
-    ((e.heap[--e.heap_max] = e.heap[1]), wi(e, n), Mn(t, d, e.bl_count));
+    ((e.heap[--e.heap_max] = e.heap[1]), wi(e, n), An(t, d, e.bl_count));
   },
   Dt = (e, n, t) => {
     let i,
@@ -338,7 +338,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
   Ri = e => {
     (O(e, gn << 1, 3), P(e, xt, X), pi(e));
   },
-  Ai = (e, n, t, i) => {
+  Mi = (e, n, t, i) => {
     let a,
       r,
       s = 0;
@@ -361,7 +361,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
       Sn(e),
       i && In(e));
   },
-  Mi = (e, n, t) => (
+  Ai = (e, n, t) => (
     (e.pending_buf[e.sym_buf + e.sym_next++] = n),
     (e.pending_buf[e.sym_buf + e.sym_next++] = n >> 8),
     (e.pending_buf[e.sym_buf + e.sym_next++] = t),
@@ -372,8 +372,8 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
   ),
   Si = Ei,
   Ii = Un,
-  Ui = Ai,
-  zi = Mi,
+  Ui = Mi,
+  zi = Ai,
   Ti = Ri,
   Di = { _tr_init: Si, _tr_stored_block: Ii, _tr_flush_block: Ui, _tr_tally: zi, _tr_align: Ti },
   Oi = (e, n, t, i) => {
@@ -388,7 +388,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
     }
     return a | (r << 16) | 0;
   },
-  Ae = Oi,
+  Me = Oi,
   Ni = () => {
     let e,
       n = [];
@@ -535,7 +535,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
       (e.block_start = e.strstart),
       N(e.strm));
   },
-  M = (e, n) => {
+  A = (e, n) => {
     e.pending_buf[e.pending++] = n;
   },
   ge = (e, n) => {
@@ -550,7 +550,7 @@ var Rn = e => (e < 256 ? ve[e] : ve[256 + (e >>> 7)]),
         : ((e.avail_in -= a),
           n.set(e.input.subarray(e.next_in, e.next_in + a), t),
           e.state.wrap === 1
-            ? (e.adler = Ae(e.adler, n, a, t))
+            ? (e.adler = Me(e.adler, n, a, t))
             : e.state.wrap === 2 && (e.adler = z(e.adler, n, a, t)),
           (e.next_in += a),
           (e.total_in += a),
@@ -1129,8 +1129,8 @@ var ze = e => {
         return ((t.last_flush = -1), T);
     }
     if (t.status === kt) {
-      if (((e.adler = 0), M(t, 31), M(t, 139), M(t, 8), t.gzhead))
-        (M(
+      if (((e.adler = 0), A(t, 31), A(t, 139), A(t, 8), t.gzhead))
+        (A(
           t,
           (t.gzhead.text ? 1 : 0) +
             (t.gzhead.hcrc ? 2 : 0) +
@@ -1138,26 +1138,26 @@ var ze = e => {
             (t.gzhead.name ? 8 : 0) +
             (t.gzhead.comment ? 16 : 0)
         ),
-          M(t, t.gzhead.time & 255),
-          M(t, (t.gzhead.time >> 8) & 255),
-          M(t, (t.gzhead.time >> 16) & 255),
-          M(t, (t.gzhead.time >> 24) & 255),
-          M(t, t.level === 9 ? 2 : t.strategy >= Ze || t.level < 2 ? 4 : 0),
-          M(t, t.gzhead.os & 255),
+          A(t, t.gzhead.time & 255),
+          A(t, (t.gzhead.time >> 8) & 255),
+          A(t, (t.gzhead.time >> 16) & 255),
+          A(t, (t.gzhead.time >> 24) & 255),
+          A(t, t.level === 9 ? 2 : t.strategy >= Ze || t.level < 2 ? 4 : 0),
+          A(t, t.gzhead.os & 255),
           t.gzhead.extra &&
             t.gzhead.extra.length &&
-            (M(t, t.gzhead.extra.length & 255), M(t, (t.gzhead.extra.length >> 8) & 255)),
+            (A(t, t.gzhead.extra.length & 255), A(t, (t.gzhead.extra.length >> 8) & 255)),
           t.gzhead.hcrc && (e.adler = z(e.adler, t.pending_buf, t.pending, 0)),
           (t.gzindex = 0),
           (t.status = ut));
       else if (
-        (M(t, 0),
-        M(t, 0),
-        M(t, 0),
-        M(t, 0),
-        M(t, 0),
-        M(t, t.level === 9 ? 2 : t.strategy >= Ze || t.level < 2 ? 4 : 0),
-        M(t, oa),
+        (A(t, 0),
+        A(t, 0),
+        A(t, 0),
+        A(t, 0),
+        A(t, 0),
+        A(t, t.level === 9 ? 2 : t.strategy >= Ze || t.level < 2 ? 4 : 0),
+        A(t, oa),
         (t.status = ee),
         N(e),
         t.pending !== 0)
@@ -1210,7 +1210,7 @@ var ze = e => {
           (t.gzindex < t.gzhead.name.length
             ? (r = t.gzhead.name.charCodeAt(t.gzindex++) & 255)
             : (r = 0),
-            M(t, r));
+            A(t, r));
         } while (r !== 0);
         (t.gzhead.hcrc && t.pending > a && (e.adler = z(e.adler, t.pending_buf, t.pending - a, a)),
           (t.gzindex = 0));
@@ -1236,7 +1236,7 @@ var ze = e => {
           (t.gzindex < t.gzhead.comment.length
             ? (r = t.gzhead.comment.charCodeAt(t.gzindex++) & 255)
             : (r = 0),
-            M(t, r));
+            A(t, r));
         } while (r !== 0);
         t.gzhead.hcrc && t.pending > a && (e.adler = z(e.adler, t.pending_buf, t.pending - a, a));
       }
@@ -1246,7 +1246,7 @@ var ze = e => {
       if (t.gzhead.hcrc) {
         if (t.pending + 2 > t.pending_buf_size && (N(e), t.pending !== 0))
           return ((t.last_flush = -1), T);
-        (M(t, e.adler & 255), M(t, (e.adler >> 8) & 255), (e.adler = 0));
+        (A(t, e.adler & 255), A(t, (e.adler >> 8) & 255), (e.adler = 0));
       }
       if (((t.status = ee), N(e), t.pending !== 0)) return ((t.last_flush = -1), T);
     }
@@ -1280,14 +1280,14 @@ var ze = e => {
       : t.wrap <= 0
         ? Lt
         : (t.wrap === 2
-            ? (M(t, e.adler & 255),
-              M(t, (e.adler >> 8) & 255),
-              M(t, (e.adler >> 16) & 255),
-              M(t, (e.adler >> 24) & 255),
-              M(t, e.total_in & 255),
-              M(t, (e.total_in >> 8) & 255),
-              M(t, (e.total_in >> 16) & 255),
-              M(t, (e.total_in >> 24) & 255))
+            ? (A(t, e.adler & 255),
+              A(t, (e.adler >> 8) & 255),
+              A(t, (e.adler >> 16) & 255),
+              A(t, (e.adler >> 24) & 255),
+              A(t, e.total_in & 255),
+              A(t, (e.total_in >> 8) & 255),
+              A(t, (e.total_in >> 16) & 255),
+              A(t, (e.total_in >> 24) & 255))
             : (ge(t, e.adler >>> 16), ge(t, e.adler & 65535)),
           N(e),
           t.wrap > 0 && (t.wrap = -t.wrap),
@@ -1304,7 +1304,7 @@ var ze = e => {
     let i = e.state,
       a = i.wrap;
     if (a === 2 || (a === 1 && i.status !== ce) || i.lookahead) return H;
-    if ((a === 1 && (e.adler = Ae(e.adler, n, t, 0)), (i.wrap = 0), t >= i.w_size)) {
+    if ((a === 1 && (e.adler = Me(e.adler, n, t, 0)), (i.wrap = 0), t >= i.w_size)) {
       a === 0 && (j(i.head), (i.strstart = 0), (i.block_start = 0), (i.insert = 0));
       let d = new Uint8Array(i.w_size);
       (d.set(n.subarray(t - i.w_size, t), 0), (n = d), (t = i.w_size));
@@ -1345,7 +1345,7 @@ var ze = e => {
   va = ba,
   Ea = ga,
   Ra = ma,
-  Aa = 'pako deflate (from Nodeca project)',
+  Ma = 'pako deflate (from Nodeca project)',
   xe = {
     deflateInit: pa,
     deflateInit2: wa,
@@ -1355,16 +1355,16 @@ var ze = e => {
     deflate: va,
     deflateEnd: Ea,
     deflateSetDictionary: Ra,
-    deflateInfo: Aa,
+    deflateInfo: Ma,
   },
-  Ma = (e, n) => Object.prototype.hasOwnProperty.call(e, n),
+  Aa = (e, n) => Object.prototype.hasOwnProperty.call(e, n),
   Sa = function (e) {
     let n = Array.prototype.slice.call(arguments, 1);
     for (; n.length;) {
       let t = n.shift();
       if (t) {
         if (typeof t != 'object') throw new TypeError(t + 'must be non-object');
-        for (let i in t) Ma(t, i) && (e[i] = t[i]);
+        for (let i in t) Aa(t, i) && (e[i] = t[i]);
       }
     }
     return e;
@@ -1386,10 +1386,10 @@ try {
 } catch {
   Zn = !1;
 }
-var Me = new Uint8Array(256);
+var Ae = new Uint8Array(256);
 for (let e = 0; e < 256; e++)
-  Me[e] = e >= 252 ? 6 : e >= 248 ? 5 : e >= 240 ? 4 : e >= 224 ? 3 : e >= 192 ? 2 : 1;
-Me[254] = Me[254] = 1;
+  Ae[e] = e >= 252 ? 6 : e >= 248 ? 5 : e >= 240 ? 4 : e >= 224 ? 3 : e >= 192 ? 2 : 1;
+Ae[254] = Ae[254] = 1;
 var Ua = e => {
     if (typeof TextEncoder == 'function' && TextEncoder.prototype.encode)
       return new TextEncoder().encode(e);
@@ -1447,7 +1447,7 @@ var Ua = e => {
         r[a++] = s;
         continue;
       }
-      let l = Me[s];
+      let l = Ae[s];
       if (l > 4) {
         ((r[a++] = 65533), (i += l - 1));
         continue;
@@ -1468,7 +1468,7 @@ var Ua = e => {
     ((n = n || e.length), n > e.length && (n = e.length));
     let t = n - 1;
     for (; t >= 0 && (e[t] & 192) === 128;) t--;
-    return t < 0 || t === 0 ? n : t + Me[e[t]] > n ? t : n;
+    return t < 0 || t === 0 ? n : t + Ae[e[t]] > n ? t : n;
   },
   Se = { string2buf: Ua, buf2string: Ta, utf8border: Da };
 function Oa() {
@@ -1625,11 +1625,11 @@ var Xa = Te,
       S,
       w,
       I,
-      A,
+      M,
       v,
       E = n.state;
     ((i = n.next_in),
-      (A = n.input),
+      (M = n.input),
       (a = i + (n.avail_in - 5)),
       (r = n.next_out),
       (v = n.output),
@@ -1647,7 +1647,7 @@ var Xa = Te,
       (g = (1 << E.lenbits) - 1),
       (k = (1 << E.distbits) - 1));
     e: do {
-      (m < 15 && ((c += A[i++] << m), (m += 8), (c += A[i++] << m), (m += 8)), (p = b[c & g]));
+      (m < 15 && ((c += M[i++] << m), (m += 8), (c += M[i++] << m), (m += 8)), (p = b[c & g]));
       t: for (;;) {
         if (((u = p >>> 24), (c >>>= u), (m -= u), (u = (p >>> 16) & 255), u === 0))
           v[r++] = p & 65535;
@@ -1655,18 +1655,18 @@ var Xa = Te,
           ((y = p & 65535),
             (u &= 15),
             u &&
-              (m < u && ((c += A[i++] << m), (m += 8)),
+              (m < u && ((c += M[i++] << m), (m += 8)),
               (y += c & ((1 << u) - 1)),
               (c >>>= u),
               (m -= u)),
-            m < 15 && ((c += A[i++] << m), (m += 8), (c += A[i++] << m), (m += 8)),
+            m < 15 && ((c += M[i++] << m), (m += 8), (c += M[i++] << m), (m += 8)),
             (p = _[c & k]));
           n: for (;;) {
             if (((u = p >>> 24), (c >>>= u), (m -= u), (u = (p >>> 16) & 255), u & 16)) {
               if (
                 ((S = p & 65535),
                 (u &= 15),
-                m < u && ((c += A[i++] << m), (m += 8), m < u && ((c += A[i++] << m), (m += 8))),
+                m < u && ((c += M[i++] << m), (m += 8), m < u && ((c += M[i++] << m), (m += 8))),
                 (S += c & ((1 << u) - 1)),
                 S > d)
               ) {
@@ -1784,7 +1784,7 @@ var Xa = Te,
       S,
       w,
       I = null,
-      A,
+      M,
       v = new Uint16Array(se + 1),
       E = new Uint16Array(se + 1),
       q = null,
@@ -1809,10 +1809,10 @@ var Xa = Te,
     for (f = 0; f < i; f++) n[t + f] !== 0 && (s[E[n[t + f]]++] = f);
     if (
       (e === Pt
-        ? ((I = q = s), (A = 20))
+        ? ((I = q = s), (M = 20))
         : e === tt
-          ? ((I = Qa), (q = er), (A = 257))
-          : ((I = tr), (q = nr), (A = 0)),
+          ? ((I = Qa), (q = er), (M = 257))
+          : ((I = tr), (q = nr), (M = 0)),
       (k = 0),
       (f = 0),
       (o = x),
@@ -1827,10 +1827,10 @@ var Xa = Te,
       return 1;
     for (;;) {
       ((Ut = o - b),
-        s[f] + 1 < A
+        s[f] + 1 < M
           ? ((Oe = 0), (Ne = s[f]))
-          : s[f] >= A
-            ? ((Oe = q[s[f] - A]), (Ne = I[s[f] - A]))
+          : s[f] >= M
+            ? ((Oe = q[s[f] - M]), (Ne = I[s[f] - M]))
             : ((Oe = 96), (Ne = 0)),
         (p = 1 << (o - b)),
         (u = 1 << m),
@@ -2063,7 +2063,7 @@ var oe = e => {
       S,
       w,
       I,
-      A = new Uint8Array(4),
+      M = new Uint8Array(4),
       v,
       E,
       q = new Uint8Array([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]);
@@ -2095,9 +2095,9 @@ var oe = e => {
           if (t.wrap & 2 && o === 35615) {
             (t.wbits === 0 && (t.wbits = 15),
               (t.check = 0),
-              (A[0] = o & 255),
-              (A[1] = (o >>> 8) & 255),
-              (t.check = z(t.check, A, 2, 0)),
+              (M[0] = o & 255),
+              (M[1] = (o >>> 8) & 255),
+              (t.check = z(t.check, M, 2, 0)),
               (o = 0),
               (f = 0),
               (t.mode = Xt));
@@ -2144,7 +2144,7 @@ var oe = e => {
           (t.head && (t.head.text = (o >> 8) & 1),
             t.flags & 512 &&
               t.wrap & 4 &&
-              ((A[0] = o & 255), (A[1] = (o >>> 8) & 255), (t.check = z(t.check, A, 2, 0))),
+              ((M[0] = o & 255), (M[1] = (o >>> 8) & 255), (t.check = z(t.check, M, 2, 0))),
             (o = 0),
             (f = 0),
             (t.mode = Kt));
@@ -2156,11 +2156,11 @@ var oe = e => {
           (t.head && (t.head.time = o),
             t.flags & 512 &&
               t.wrap & 4 &&
-              ((A[0] = o & 255),
-              (A[1] = (o >>> 8) & 255),
-              (A[2] = (o >>> 16) & 255),
-              (A[3] = (o >>> 24) & 255),
-              (t.check = z(t.check, A, 4, 0))),
+              ((M[0] = o & 255),
+              (M[1] = (o >>> 8) & 255),
+              (M[2] = (o >>> 16) & 255),
+              (M[3] = (o >>> 24) & 255),
+              (t.check = z(t.check, M, 4, 0))),
             (o = 0),
             (f = 0),
             (t.mode = jt));
@@ -2172,7 +2172,7 @@ var oe = e => {
           (t.head && ((t.head.xflags = o & 255), (t.head.os = o >> 8)),
             t.flags & 512 &&
               t.wrap & 4 &&
-              ((A[0] = o & 255), (A[1] = (o >>> 8) & 255), (t.check = z(t.check, A, 2, 0))),
+              ((M[0] = o & 255), (M[1] = (o >>> 8) & 255), (t.check = z(t.check, M, 2, 0))),
             (o = 0),
             (f = 0),
             (t.mode = Gt));
@@ -2186,7 +2186,7 @@ var oe = e => {
               t.head && (t.head.extra_len = o),
               t.flags & 512 &&
                 t.wrap & 4 &&
-                ((A[0] = o & 255), (A[1] = (o >>> 8) & 255), (t.check = z(t.check, A, 2, 0))),
+                ((M[0] = o & 255), (M[1] = (o >>> 8) & 255), (t.check = z(t.check, M, 2, 0))),
               (o = 0),
               (f = 0));
           } else t.head && (t.head.extra = null);
@@ -2596,7 +2596,7 @@ var oe = e => {
               (t.total += h),
               t.wrap & 4 &&
                 h &&
-                (e.adler = t.check = t.flags ? z(t.check, a, h, s - h) : Ae(t.check, a, h, s - h)),
+                (e.adler = t.check = t.flags ? z(t.check, a, h, s - h) : Me(t.check, a, h, s - h)),
               (h = d),
               t.wrap & 4 && (t.flags ? o : un(o)) !== t.check)
             ) {
@@ -2648,7 +2648,7 @@ var oe = e => {
       t.wrap & 4 &&
         h &&
         (e.adler = t.check =
-          t.flags ? z(t.check, a, h, e.next_out - h) : Ae(t.check, a, h, e.next_out - h)),
+          t.flags ? z(t.check, a, h, e.next_out - h) : Me(t.check, a, h, e.next_out - h)),
       (e.data_type =
         t.bits +
         (t.last ? 64 : 0) +
@@ -2675,7 +2675,7 @@ var oe = e => {
       r;
     return oe(e) || ((i = e.state), i.wrap !== 0 && i.mode !== Be)
       ? C
-      : i.mode === Be && ((a = 1), (a = Ae(a, n, t, 0)), a !== i.check)
+      : i.mode === Be && ((a = 1), (a = Me(a, n, t, 0)), a !== i.check)
         ? Pn
         : ((r = Wn(e, n, t, t)), r ? ((i.mode = Yn), Hn) : ((i.havedict = 1), ae));
   },
@@ -2685,8 +2685,8 @@ var oe = e => {
   vr = _r,
   Er = Gn,
   Rr = gr,
-  Ar = mr,
-  Mr = pr,
+  Mr = mr,
+  Ar = pr,
   Sr = wr,
   Ir = 'pako inflate (from Nodeca project)',
   K = {
@@ -2696,8 +2696,8 @@ var oe = e => {
     inflateInit: vr,
     inflateInit2: Er,
     inflate: Rr,
-    inflateEnd: Ar,
-    inflateGetHeader: Mr,
+    inflateEnd: Mr,
+    inflateGetHeader: Ar,
     inflateSetDictionary: Sr,
     inflateInfo: Ir,
   };
@@ -2853,7 +2853,7 @@ var Lr = De,
     constants: ro,
   };
 var oo = ['rect', 'ellipse', 'polygon', 'freehand', 'mask'];
-function At(e) {
+function Mt(e) {
   return oo.indexOf(e) >= 0;
 }
 var po = { x: 0, y: 0, width: 0, height: 0, mask: new Uint8Array(0), count: 0 };
@@ -2895,7 +2895,7 @@ function Jn(e, n = 0.75) {
 var F = 64,
   ii = 64,
   ai = 1232041332,
-  Mt = 0,
+  At = 0,
   ri = 1,
   oi = 2,
   li = 3,
@@ -2949,7 +2949,7 @@ function Qn(e, n = 'ROI') {
         w = t.getUint16(34, !1);
       return { roi: { ..._, kind: 'line', points: [p, u, y, S], lineWidth: w || 1 }, notes: i };
     }
-    case Mt:
+    case At:
     case si:
     case fi:
     case St:
@@ -2978,7 +2978,7 @@ function Qn(e, n = 'ROI') {
               roi: { ..._, kind: 'polyline', points: u, lineWidth: t.getUint16(34, !1) || 1 },
               notes: i,
             }
-          : { roi: { ..._, kind: r === Mt ? 'polygon' : 'freehand', points: u }, notes: i };
+          : { roi: { ..._, kind: r === At ? 'polygon' : 'freehand', points: u }, notes: i };
     }
     case so:
       return null;
@@ -3025,7 +3025,7 @@ function fo(e, n) {
       break;
     }
     case 'polygon':
-      ((t = Mt), (i = e.points));
+      ((t = At), (i = e.points));
       break;
     case 'freehand':
       ((t = si), (i = e.points));
@@ -3244,7 +3244,7 @@ function _o() {
   return (ni++, `roi-${Date.now().toString(36)}-${ni.toString(36)}`);
 }
 function Ro(e) {
-  return !(e.kind === 'mask' || (At(e.kind) && e.angle));
+  return !(e.kind === 'mask' || (Mt(e.kind) && e.angle));
 }
 export {
   Qn as decodeImageJRoi,

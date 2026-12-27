@@ -21,13 +21,13 @@ originalVscode.postMessage = (message: any) => {
     desktopError = String(message.message || message.value || 'Image decoding failed');
   }
   if (message.type === 'formatInfo' && message.value?.isInitialLoad) {
-    const generation = _loadGeneration;
+    const generation = navigation.generation;
     setTimeout(async () => {
       const deadline = performance.now() + 60000;
-      while (!canvas && generation === _loadGeneration && performance.now() < deadline) {
+      while (!canvas && generation === navigation.generation && performance.now() < deadline) {
         await new Promise(r => setTimeout(r, 10));
       }
-      if (generation === _loadGeneration && canvas) {
+      if (generation === navigation.generation && canvas) {
         await handleVSCodeMessage({
           type: 'updateSettings',
           settings: settingsManager.settings,
@@ -95,14 +95,14 @@ window.addEventListener('resize', () => {
       resourceUri: file.name,
       zoomState: { scale: 'fit', x: 0, y: 0 },
     });
-    const generation = _loadGeneration;
+    const generation = navigation.generation;
     const start = performance.now();
     while (
       !hasLoadedImage ||
       !imageElement?.isConnected ||
       !container.classList.contains('ready')
     ) {
-      if (_loadGeneration !== generation) {
+      if (navigation.generation !== generation) {
         throw new Error('Image open superseded');
       }
       if (desktopError || container.classList.contains('error')) {

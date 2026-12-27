@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack, tick } from 'svelte';
   import type { SourceDocument, FileRef, ViewKind } from '../documents';
-  import { resolveFile, readText, saveExport } from '../host';
+  import { resolveFile, readText, saveExport, companionReader } from '../host';
   let {
     document: doc,
     onstate,
@@ -76,7 +76,13 @@
           if (mine !== request) return;
           if (kind === 'scene') {
             adapter.configureExport(saveExport);
-            if (!(await adapter.open(file, source.id, false, doc.mode === 'sequence')))
+            if (!(await adapter.open(
+                file,
+                source.id,
+                false,
+                doc.mode === 'sequence',
+                companionReader(source)
+              )))
               throw new Error('Opening cancelled or no renderable geometry found.');
           } else await adapter.open(file);
           if (mine !== request) return;
@@ -84,7 +90,8 @@
             for (const extra of doc.sources.slice(1)) {
               const file = await resolveFile(extra);
               if (mine !== request) return;
-              if (kind === 'scene') await adapter.open(file, extra.id, true);
+              if (kind === 'scene')
+                await adapter.open(file, extra.id, true, false, companionReader(extra));
               else await adapter.addLayer(file);
             }
           }
@@ -141,7 +148,13 @@
       const adapter = await api();
       if (name === 'export') {
         const blob = await adapter.exportPng();
-        return saveExport(`${doc.name.replace(/\.[^.]+$/, '')}-view.png`, blob);
+        // Composed documents are named like "Layers · 2"; Chromium refuses a
+        // download name with "·" and saves the file as "download".
+        const base = doc.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/\s*·\s*/g, '-')
+          .replace(/[^\p{L}\p{N}._ -]+/gu, '_');
+        return saveExport(`${base}-view.png`, blob);
       }
       if (name === 'fit') return adapter.fit();
       if (name === 'settings') return adapter.settings(args[0]);
