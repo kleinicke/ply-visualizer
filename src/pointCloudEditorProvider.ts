@@ -41,6 +41,7 @@ import {
   handleRegistrationRequest,
   cancelRegistrationRequest,
 } from './providerHandlers/registration';
+import { sendScalarFields } from './providerHandlers/lasStream';
 import {
   loadDocumentContent,
   sendDepthImage,
@@ -335,6 +336,15 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           break;
         case 'registrationRequest':
           await handleRegistrationRequest(webviewPanel, message);
+          break;
+        case 'scalarFieldsRequest':
+          {
+            const startedAt = performance.now();
+            await sendScalarFields(webviewPanel, message);
+            this.logPerf(
+              `⏱️ PERF[laz/fields] decode+send ${(performance.now() - startedAt).toFixed(1)}ms for ${message.fields.join(', ')}`
+            );
+          }
           break;
         case 'volume:reextract':
           if (typeof message.sessionId !== 'string' || !message.sessionId) {
