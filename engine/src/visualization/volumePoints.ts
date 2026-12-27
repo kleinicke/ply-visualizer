@@ -1,6 +1,7 @@
 import type { SpatialData } from '../interfaces';
 import type { VolumeData } from '../parsers/nrrdParser';
 import { volumeGreyByteForSlice, type VolumeBrightnessRequest } from './volumePresentation';
+import { volumePointsSlabKernel, type VolumePointsSlabKernel } from './volumeWasm';
 
 export interface VolumePointsRequest extends VolumeBrightnessRequest {
   threshold: number;
@@ -46,7 +47,8 @@ export function buildVolumePoints(
     for (let j = 0; j < ny; j += sy) {
       for (let i = 0; i < nx; i += sx) {
         const value = volume.samples[i + j * nx + k * nx * ny];
-        if (value < request.threshold) {
+        // NaN is never kept, as the count decides.
+        if (!(value >= request.threshold)) {
           continue;
         }
         const p = point * 3;
@@ -80,6 +82,18 @@ export async function buildVolumePointsAsync(
   const base = request.step ?? [1, 1, 1];
   const maxPoints =
     request.maxPoints === undefined ? Number.POSITIVE_INFINITY : Math.max(1, request.maxPoints);
+  const kernel = await volumePointsSlabKernel(
+    volume.sizes,
+    volume.ijkToWorld,
+    request.threshold,
+    kernelBrightness(volume, request)
+  );
+  if (isCancelled()) {
+    return null;
+  }
+  if (kernel) {
+    return buildWithKernel(volume, request, base, maxPoints, kernel, isCancelled);
+  }
   let multiplier = 1;
   let count: number | null = 0;
   let step: [number, number, number] = [...base];
@@ -103,7 +117,8 @@ export async function buildVolumePointsAsync(
     for (let j = 0; j < ny; j += sy) {
       for (let i = 0; i < nx; i += sx) {
         const value = volume.samples[i + j * nx + k * nx * ny];
-        if (value < request.threshold) {
+        // NaN is never kept, as the count decides.
+        if (!(value >= request.threshold)) {
           continue;
         }
         const p = point * 3;
@@ -129,6 +144,67 @@ export async function buildVolumePointsAsync(
     await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   return packageVolumePoints(volume, request, step, positions, intensity, colors);
+}
+
+/** Voxels handed to the Rust kernel per call; see `volume/points.rs`. */
+const SLAB_VOXELS = 1 << 21;
+
+/**
+ * The Rust kernel, a slab of k-layers per call (a 256^3 volume took about
+ * 0.8 s in the timer-sliced loop). The count and the stride search stay here:
+ * a plain comparison loop needs no copy into wasm memory.
+ */
+async function buildWithKernel(
+  volume: VolumeData,
+  request: VolumePointsRequest,
+  base: readonly number[],
+  maxPoints: number,
+  kernel: VolumePointsSlabKernel,
+  isCancelled: () => boolean
+): Promise<VolumePointsResult | null> {
+  let multiplier = 1;
+  let count = 0;
+  let step: [number, number, number] = [1, 1, 1];
+  do {
+    step = base.map(value => Math.max(1, value * multiplier)) as [number, number, number];
+    count = countPoints(volume, request.threshold, step, maxPoints + 1);
+    multiplier++;
+  } while (count > maxPoints);
+
+  const positions = new Float32Array(count * 3);
+  const intensity = new Float32Array(count);
+  const colors = new Uint8Array(count * 3);
+  const [nx, ny, nz] = volume.sizes;
+  const layer = nx * ny;
+  const sz = step[2];
+  const layersPerSlab = Math.max(sz, Math.floor(SLAB_VOXELS / Math.max(1, layer) / sz) * sz);
+  let point = 0;
+  for (let k = 0; k < nz; k += layersPerSlab) {
+    if (isCancelled()) {
+      return null;
+    }
+    const end = Math.min(nz, k + layersPerSlab);
+    const part = kernel(slabSamples(volume.samples, k * layer, end * layer), k, step);
+    positions.set(part.positions, point * 3);
+    colors.set(part.colors, point * 3);
+    intensity.set(part.intensity, point);
+    point += part.intensity.length;
+    request.onProgress?.(end / nz);
+    if (end < nz) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    }
+  }
+  if (point !== count) {
+    throw new Error(`Volume points kernel kept ${point} voxels, expected ${count}`);
+  }
+  return packageVolumePoints(volume, request, step, positions, intensity, colors);
+}
+
+/** A slab as the f32 the kernel takes; a Float32Array source is only viewed. */
+function slabSamples(samples: VolumeData['samples'], start: number, end: number): Float32Array {
+  return samples instanceof Float32Array
+    ? samples.subarray(start, end)
+    : Float32Array.from(samples.subarray(start, end));
 }
 
 function packageVolumePoints(
@@ -235,4 +311,29 @@ function countPoints(
     }
   }
   return count;
+}
+
+/** The request's presentation as the Rust kernels take it (see `volumeVoxels.ts`). */
+function kernelBrightness(volume: VolumeData, request: VolumePointsRequest) {
+  const mode = request.brightnessMode ?? 'dicom-window';
+  const photometric = (volume.header['photometric interpretation'] ?? '').trim().toUpperCase();
+  return {
+    // The kernels call the whole-volume mode 'volume-auto'.
+    mode: mode === 'volume-range' ? 'volume-auto' : mode,
+    windowCenter: request.windowCenter ?? 0,
+    windowWidth: request.windowWidth ?? 1,
+    sliceRanges:
+      mode === 'slice-auto' && request.sliceRanges
+        ? Float64Array.from(
+            request.sliceRanges.flatMap(range =>
+              range ? [range.min, range.max] : [Number.NaN, Number.NaN]
+            )
+          )
+        : new Float64Array(0),
+    volumeRange:
+      mode === 'volume-range' && request.volumeRange
+        ? Float64Array.from([request.volumeRange.min, request.volumeRange.max])
+        : new Float64Array(0),
+    monochrome1: photometric === 'MONOCHROME1',
+  };
 }

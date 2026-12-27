@@ -45,14 +45,29 @@ window.jetbrainsScroll = (xRatio, yRatio, dx, dy) => {
  * existing file input. No decoder, renderer or privileged browser API is added.
  * The bytes are requested as soon as this script runs, so the transfer overlaps
  * the viewer's own start-up instead of following it. */
-const sourceRequest = Promise.all([fetch('../source'), fetch('../filename')]).then(
-  async ([source, filename]) => {
-    if (!source.ok || !filename.ok)
-      throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
-    // JCEF can reject large response.blob() reads despite a successful HTTP response.
-    return { bytes: await source.arrayBuffer(), name: await filename.text() };
-  }
-);
+// Built as soon as the bytes arrive, while the viewer may still be starting.
+const toFile = (bytes, name) => {
+  const file = new File([bytes], name);
+  // The viewer reads these instead of copying the file's bytes back out of it
+  // (takeHeldBytes in the engine); the key ties them to this one file.
+  window.__plyHeldFileBytes = {
+    key: `${file.name}\0${file.size}\0${file.lastModified}`,
+    bytes,
+  };
+  return file;
+};
+// The 3D viewer may already have claimed the source (window.jetbrainsSource) to
+// decode a binary PLY while it downloads; it then displays that file itself.
+const sourceRequest = window.jetbrainsSource
+  ? window.jetbrainsSource.then(source =>
+      source.handled ? source : toFile(source.bytes, source.name)
+    )
+  : Promise.all([fetch('../source'), fetch('../filename')]).then(async ([source, filename]) => {
+      if (!source.ok || !filename.ok)
+        throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
+      // JCEF can reject large response.blob() reads despite a successful HTTP response.
+      return toFile(await source.arrayBuffer(), await filename.text());
+    });
 // Reported through the delivery stage below, not as an unhandled rejection.
 sourceRequest.catch(() => {});
 window.addEventListener(
@@ -63,16 +78,31 @@ window.addEventListener(
       const input = document.querySelector('#hiddenFileInput');
       if (!input) throw new Error('Viewer file input is unavailable');
       if (input.id === 'hiddenFileInput') {
-        const deadline = Date.now() + 30000;
-        while (document.documentElement.dataset.visualizerReady !== 'true') {
-          if (Date.now() > deadline) throw new Error('3D viewer initialization timed out');
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
+        // The viewer announces readiness with an event; the timeout still guards it.
+        await new Promise((resolve, reject) => {
+          if (document.documentElement.dataset.visualizerReady === 'true') return resolve();
+          const timer = setTimeout(
+            () => reject(new Error('3D viewer initialization timed out')),
+            30000
+          );
+          window.addEventListener(
+            'visualizer-ready',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
       }
       stage = 'requesting file';
-      const { bytes, name } = await sourceRequest;
+      const file = await sourceRequest;
+      if (file.handled) {
+        document.documentElement.dataset.jetbrainsFileDelivered = 'true';
+        return;
+      }
       const transfer = new DataTransfer();
-      transfer.items.add(new File([bytes], name));
+      transfer.items.add(file);
       stage = 'delivering file to viewer';
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));

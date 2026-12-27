@@ -34,23 +34,28 @@ const AXIS_SHADE: [f64; 3] = [0.78, 0.89, 1.0];
 /// How a voxel value becomes a displayed grey. Mirrors
 /// `visualization/volumePresentation.ts`, which stays in TypeScript because
 /// choosing the mode is UI state; only the arithmetic is here.
-struct Brightness<'a> {
-    mode: &'a str,
-    window_center: f64,
-    window_width: f64,
-    slice_ranges: &'a [f64],
-    volume_range: &'a [f64],
-    monochrome1: bool,
+pub(super) struct Brightness<'a> {
+    pub(super) mode: &'a str,
+    pub(super) window_center: f64,
+    pub(super) window_width: f64,
+    pub(super) slice_ranges: &'a [f64],
+    pub(super) volume_range: &'a [f64],
+    pub(super) monochrome1: bool,
 }
 
 impl Brightness<'_> {
-    fn grey(&self, value: f64, k: usize) -> f64 {
-        let windowed = |center: f64, width: f64| {
-            let width = width.max(f64::EPSILON);
-            let low = center - width / 2.0;
-            ((value - low) / width).clamp(0.0, 1.0)
+    pub(super) fn grey(&self, value: f64, k: usize) -> f64 {
+        self.layer(k).grey(value)
+    }
+
+    /// The grey mapping of layer `k`, resolved once so per-voxel loops do no
+    /// mode or range lookups.
+    pub(super) fn layer(&self, k: usize) -> LayerGrey {
+        let windowed = || {
+            let width = self.window_width.max(f64::EPSILON);
+            (self.window_center - width / 2.0, width)
         };
-        let mapped = match self.mode {
+        let (low, width) = match self.mode {
             "slice-auto" | "volume-auto" => {
                 let range = if self.mode == "slice-auto" {
                     self.slice_ranges.get(k * 2..k * 2 + 2)
@@ -61,19 +66,49 @@ impl Brightness<'_> {
                     Some([min, max]) if min.is_finite() && max.is_finite() => {
                         let width = max - min;
                         if width > 0.0 {
-                            ((value - min) / width).clamp(0.0, 1.0)
+                            (*min, width)
                         } else {
                             // The 2D viewer renders a constant-valued image as
                             // black after auto normalization, MONOCHROME1
-                            // included — so this returns before the inversion.
-                            return 0.0;
+                            // included — so this skips the inversion.
+                            return LayerGrey {
+                                low: 0.0,
+                                width: 1.0,
+                                black: true,
+                                monochrome1: false,
+                            };
                         }
                     }
-                    _ => windowed(self.window_center, self.window_width),
+                    _ => windowed(),
                 }
             }
-            _ => windowed(self.window_center, self.window_width),
+            _ => windowed(),
         };
+        LayerGrey {
+            low,
+            width,
+            black: false,
+            monochrome1: self.monochrome1,
+        }
+    }
+}
+
+/// One layer's sample-to-grey mapping (see [`Brightness::layer`]).
+#[derive(Clone, Copy)]
+pub(super) struct LayerGrey {
+    low: f64,
+    width: f64,
+    black: bool,
+    monochrome1: bool,
+}
+
+impl LayerGrey {
+    #[inline]
+    pub(super) fn grey(&self, value: f64) -> f64 {
+        if self.black {
+            return 0.0;
+        }
+        let mapped = ((value - self.low) / self.width).clamp(0.0, 1.0);
         let mapped = if self.monochrome1 {
             1.0 - mapped
         } else {
@@ -319,7 +354,9 @@ pub fn build_volume_voxels(
             let mut i = clip_start(grid.clip[0], sx);
             while i <= grid.clip[0][1] && i < volume_sizes[0] {
                 let value = grid.value(i, j, k);
-                if value < threshold {
+                // NaN is not retained, as `count_faces` and `is_solid` decide:
+                // a voxel kept here but not counted there overran the buffers.
+                if value.is_nan() || value < threshold {
                     i += sx;
                     continue;
                 }
@@ -429,6 +466,16 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    /// A NaN sample is not retained: it used to be kept by the build but not
+    /// by the count, and the build ran past its buffers.
+    #[test]
+    fn nan_samples_are_not_retained() {
+        let samples = [1.0, f32::NAN, 1.0, 0.0, f32::NAN, 1.0, 0.0, 0.0];
+        let mesh = build(&samples, [2, 2, 2], 0.5, [1, 1, 1]);
+        assert_eq!(mesh.voxel_count, 3);
+        assert_eq!(mesh.face_count as usize * 4, mesh.vertex_count as usize);
     }
 
     /// One retained voxel is a closed box: six faces, twelve triangles, and

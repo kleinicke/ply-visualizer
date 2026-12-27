@@ -5,6 +5,7 @@
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { filesState } from '../state/files.svelte';
   import { getPointCloudColorOptions } from '../colorOptions';
+  import { assignedColorIndex } from '../colorMode';
   import {
     projectCoordinateGrid,
     registerSceneGuides,
@@ -35,7 +36,7 @@
       if (!data || host.fileEntries.require(index).state.visible === false) return [];
       const mode = host.fileEntries.require(index).state.colorMode;
       const flat = mode === 'assigned' || /^\d+$/.test(mode);
-      const colorIndex = mode === 'assigned' ? index % host.fileColors.length : Number(mode);
+      const colorIndex = mode === 'assigned' ? assignedColorIndex(index) : Number(mode);
       const color = flat ? host.fileColors[colorIndex] : null;
       const hex = color ? '#' + new Color(color[0], color[1], color[2]).getHexString() : null;
       const label =

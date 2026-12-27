@@ -686,6 +686,52 @@ export async function loadExamplePointCloud(
   }
 }
 
+const heldFileBytes = new WeakMap<File, Uint8Array<ArrayBuffer>>();
+
+/**
+ * Bytes this page already holds for `file` (as VS Code for the Web posts
+ * them), so `handleBrowserFiles` uses them instead of reading the File back.
+ */
+export function holdFileBytes(file: File, data: ArrayBuffer | Uint8Array): void {
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteLength === file.size) {
+    heldFileBytes.set(file, bytes as Uint8Array<ArrayBuffer>);
+  }
+}
+
+/**
+ * Bytes a host already holds for a file it delivers (posted by VS Code for the
+ * Web, or fetched by the JetBrains bridge for the file input), so they are not
+ * copied back out of the File: about 90 ms for 75 MB. Used once, and only for
+ * the file they match.
+ */
+function takeHeldBytes(file: File): ArrayBuffer | Uint8Array<ArrayBuffer> | undefined {
+  const own = heldFileBytes.get(file);
+  if (own) {
+    heldFileBytes.delete(file);
+    return own;
+  }
+  const scope = globalThis as {
+    __plyHeldFileBytes?: { key: string; bytes: ArrayBuffer };
+  };
+  const held = scope.__plyHeldFileBytes;
+  if (
+    !held ||
+    held.key !== `${file.name}\0${file.size}\0${file.lastModified}` ||
+    !(held.bytes instanceof ArrayBuffer) ||
+    held.bytes.byteLength !== file.size
+  ) {
+    return undefined;
+  }
+  delete scope.__plyHeldFileBytes;
+  return held.bytes;
+}
+
+async function readFileBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
+  const held = takeHeldBytes(file);
+  return held instanceof Uint8Array ? held : new Uint8Array(held ?? (await file.arrayBuffer()));
+}
+
 export async function handleBrowserFiles(
   host: BrowserFileDragDropHost,
   files: File[],
@@ -699,7 +745,7 @@ export async function handleBrowserFiles(
     const modelFiles = files.filter(file => isSceneModel(file.name));
     for (const file of modelFiles) {
       const model = await loadSceneModel({
-        bytes: new Uint8Array(await file.arrayBuffer()),
+        bytes: await readFileBytes(file),
         fileName: file.name,
         files,
         readResource: readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined),
@@ -716,7 +762,7 @@ export async function handleBrowserFiles(
     const fileData = await Promise.all(
       files.map(async file => ({
         name: file.name,
-        data: new Uint8Array(await file.arrayBuffer()),
+        data: await readFileBytes(file),
       }))
     );
 

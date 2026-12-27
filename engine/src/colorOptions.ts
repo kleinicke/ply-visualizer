@@ -1,5 +1,10 @@
 import type { SpatialData } from './interfaces';
-import { getColorName, getRecoloredColors, isConvertedDepthCloud } from './colorMode';
+import {
+  assignedColorIndex,
+  getColorName,
+  getRecoloredColors,
+  isConvertedDepthCloud,
+} from './colorMode';
 import { getExtraScalarFieldNames } from './utils/scalarFields';
 
 export interface PointCloudColorOption {
@@ -8,7 +13,7 @@ export interface PointCloudColorOption {
 }
 
 export interface PointCloudColorOptionsHost {
-  fileColors: { length: number };
+  fileColors: readonly (readonly [number, number, number])[];
   hasIntensityData(data: SpatialData): boolean;
 }
 
@@ -54,9 +59,15 @@ export function getPointCloudColorOptions(
     );
   }
 
-  options.push({ value: 'assigned', label: `Assigned (${getColorName(fileIndex)})` });
+  options.push({
+    value: 'assigned',
+    label: `Assigned (${getColorName(assignedColorIndex(fileIndex))})`,
+  });
   for (let colorIndex = 0; colorIndex < host.fileColors.length; colorIndex++) {
-    options.push({ value: colorIndex.toString(), label: getColorName(colorIndex) });
+    options.push({
+      value: colorIndex.toString(),
+      label: getColorName(colorIndex, host.fileColors),
+    });
   }
   return options;
 }

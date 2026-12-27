@@ -15,6 +15,9 @@ import {
   extractIsosurfaceAsync,
   type IsosurfaceMesh,
 } from './marchingCubes';
+import { sampleRange } from './volumeStats';
+
+export { sampleRange, volumeHistogram } from './volumeStats';
 
 /**
  * Hounsfield units are an absolute scale — air is -1000, water 0, cortical
@@ -49,47 +52,6 @@ export function defaultThreshold(volume: VolumeData): number {
 
 export function isHounsfield(volume: VolumeData): boolean {
   return (volume.intensityUnits || '').trim().toUpperCase() === 'HU';
-}
-
-/** Sample range, measured if the producer did not declare one. */
-export function sampleRange(volume: VolumeData): { min: number; max: number } {
-  if (volume.range) {
-    return volume.range;
-  }
-  const samples = volume.samples;
-  let min = Infinity;
-  let max = -Infinity;
-  // Stride over very large volumes: an exact range is not worth a full pass
-  // when this only seeds a slider's bounds.
-  const stride = samples.length > 40_000_000 ? 7 : 1;
-  for (let i = 0; i < samples.length; i += stride) {
-    const value = samples[i];
-    if (value < min) {
-      min = value;
-    }
-    if (value > max) {
-      max = value;
-    }
-  }
-  if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) {
-    return { min: 0, max: 1 };
-  }
-  return { min, max };
-}
-
-export function volumeHistogram(
-  volume: VolumeData,
-  bins = 256
-): { min: number; max: number; bins: number[] } {
-  const { min, max } = sampleRange(volume);
-  const histogram = new Array<number>(bins).fill(0);
-  const scale = (bins - 1) / (max - min);
-  const stride = volume.samples.length > 40_000_000 ? 7 : 1;
-  for (let i = 0; i < volume.samples.length; i += stride) {
-    const raw = (volume.samples[i] - min) * scale;
-    histogram[raw < 0 ? 0 : raw > bins - 1 ? bins - 1 : raw | 0]++;
-  }
-  return { min, max, bins: histogram };
 }
 
 export function otsuThreshold(volume: VolumeData, bins = 256): number {

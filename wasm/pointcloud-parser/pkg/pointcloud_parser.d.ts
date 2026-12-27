@@ -508,6 +508,19 @@ export class StreamParser {
 }
 
 /**
+ * Points, their greys and their original sample values.
+ */
+export class VolumePoints {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_colors(): Uint8Array;
+    take_intensity(): Float32Array;
+    take_positions(): Float32Array;
+    readonly point_count: number;
+}
+
+/**
  * A voxel-shell mesh, ready for a `BufferGeometry`.
  */
 export class VoxelMesh {
@@ -541,6 +554,18 @@ export class VoxelMesh {
  * passes it to `parse_at`, then releases it with `dealloc`.
  */
 export function alloc(len: number): number;
+
+/**
+ * Emit one world-space point for every voxel at or above `threshold` on the
+ * `step` grid, for the layers in `samples`.
+ *
+ * `samples` holds whole k-layers of the volume (`sizes` is the whole volume)
+ * starting at layer `k_start`; only layers on the stride (`k % step[2] == 0`)
+ * are visited, and `k` stays the volume's own index for the affine and the
+ * per-slice brightness. NaN is never retained. The brightness arguments are
+ * `build_volume_voxels`'s.
+ */
+export function build_volume_points_slab(samples: Float32Array, sizes: Uint32Array, k_start: number, ijk_to_world: Float64Array, threshold: number, step: Uint32Array, brightness_mode: string, window_center: number, window_width: number, slice_ranges: Float64Array, volume_range: Float64Array, monochrome1: boolean): VolumePoints;
 
 /**
  * Build the exposed shell of every retained voxel.
@@ -634,11 +659,25 @@ export function las_colors_to_bytes(colors16: Uint16Array, max_color: number, ab
 export function las_range_plan(data: Uint8Array, parts: number): string;
 
 /**
+ * Convert a run of whole elements of dtype `descr` to f32.
+ */
+export function npy_convert(descr: string, body: Uint8Array): Float32Array;
+
+/**
  * What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
  * `{name, shape, dtype}`. Callers use it to decide whether a file is a point
  * cloud or a depth image, and which member of an archive to ask for.
  */
 export function npy_inspect(data: Uint8Array): string;
+
+/**
+ * A plain `.npy`'s layout from its header alone, for a caller that converts
+ * the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
+ * into wasm memory next to its decoded values, and wasm memory never shrinks.
+ * `total_len` is the file's length, for the same short-data check `npy_read`
+ * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+ */
+export function npy_layout(header: Uint8Array, total_len: number): string;
 
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for

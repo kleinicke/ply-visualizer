@@ -1,4 +1,4 @@
-import { isWebExtension } from './hosts/ideEnvironment';
+import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
 import { ViewerLifetime } from './utils/viewerLifetime';
@@ -198,23 +198,60 @@ import {
   parsePlyBytes,
   parsePlyFromRanges,
   parsePlyFromResponse,
+  parseObjWasm,
+  parseOffWasm,
+  parsePcdWasm,
   parsePlyWasm,
   parsePtsWasm,
+  parseStlWasm,
   parseXyzWasm,
   readNpyWasm,
+  setMeshDecoder,
+  setParallelPcdParser,
   setParallelRowParser,
   type PlyParseResult,
 } from './parsers/pointcloudWasm';
-import { parseRowSlices } from './parsers/textRangePool';
+import {
+  decodeE57OnWorkers,
+  decodeLasOnWorkers,
+  decodeLidarOnWorkers,
+  decodeMeshOnWorker,
+  decodeNrrdOnWorker,
+  parsePcdRanges,
+  parseRowSlices,
+} from './parsers/textRangePool';
+import { parseLidarFile, setParallelLidarDecoder } from './parsers/lidarParser';
+import { parseNrrdWasm, setVolumeDecoder } from './visualization/volumeWasm';
+import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
 import { buildVolumePointsAsync } from './visualization/volumePoints';
 import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
+import { claimJetBrainsSource, displayClaimedJetBrainsSource } from './hosts/jetbrainsSource';
 
 // Large text clouds decoded in the page (website, JetBrains) parse their
 // rows on workers; the extension host splits its own.
 setParallelRowParser(parseRowSlices);
+setParallelPcdParser(parsePcdRanges);
+setMeshDecoder(decodeMeshOnWorker);
+setParallelLidarDecoder(decodeLidarOnWorkers);
+setVolumeDecoder(decodeNrrdOnWorker);
+
+// Hosts that decode in the page start the decoder's download and compile now
+// rather than after the file has been read: JetBrains and VS Code for the Web
+// always have a file on the way, the website compiles once it is idle. The
+// VS Code desktop webview receives decoded data from the extension host and
+// starts its own early compile for a binary PLY (`webviewHtml.ts`).
+if (isJetBrainsHost || isWebExtension) {
+  startPointcloudWasmEarly();
+} else if (!isVSCode && typeof window !== 'undefined') {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(startPointcloudWasmEarly, { timeout: 3000 });
+  } else {
+    setTimeout(startPointcloudWasmEarly, 1000);
+  }
+}
 
 // As early as the bundle allows: a binary PLY the extension named in the page
 // starts streaming into the parser while the viewer below initialises.
@@ -223,6 +260,8 @@ binaryDataHandlers.startPlyPrefetch(
   (window as any).__PLY_PREFETCH_SIZE__,
   (window as any).__PLY_PREFETCH_HEADER__
 );
+// The JetBrains host's file: a binary PLY decodes while it downloads.
+claimJetBrainsSource();
 depthConversionPipeline.startDepthPrefetch(
   (window as any).__DEPTH_PREFETCH__,
   (window as any).__DEPTH_PREFETCH_SIZE__
@@ -612,7 +651,10 @@ export class PointCloudVisualizer {
   }
 
   // Predefined colors for different files - use shared constants
-  readonly fileColors: [number, number, number][] = DEFAULT_COLORS.FILE_COLORS;
+  // A copy per viewer: agents append colours, which must not leak into others.
+  readonly fileColors: [number, number, number][] = DEFAULT_COLORS.FILE_COLORS.map(
+    color => [...color] as [number, number, number]
+  );
 
   readonly lifetime = new ViewerLifetime();
   private readonly loopSleep = new RenderLoopSleep(
@@ -753,6 +795,7 @@ export class PointCloudVisualizer {
         }
         await browserFileDragDrop.handleDroppedFiles(this, files);
       }
+      await displayClaimedJetBrainsSource(this);
     } catch (error) {
       releaseStartupListeners();
       pendingFiles.length = 0;
@@ -2674,7 +2717,12 @@ export class PointCloudVisualizer {
         browserFiles: async message => {
           await browserFileDragDrop.handleBrowserFiles(
             this,
-            message.files.map(file => new File([file.data as BlobPart], file.name))
+            message.files.map(({ data, name }) => {
+              const file = new File([data as BlobPart], name);
+              // The posted bytes are read instead of the File's copy of them.
+              browserFileDragDrop.holdFileBytes(file, data);
+              return file;
+            })
           );
         },
         fileData: async message => {
@@ -2927,7 +2975,7 @@ export class PointCloudVisualizer {
         material.color = new THREE.Color(1, 1, 1); // White base color
       } else if (colorMode === 'assigned') {
         // Use assigned color
-        const color = this.fileColors[fileIndex % this.fileColors.length];
+        const color = this.fileColors[colorModeUtils.assignedColorIndex(fileIndex)];
         material.color.setRGB(color[0], color[1], color[2]);
       } else {
         // Use color index
@@ -2963,7 +3011,7 @@ export class PointCloudVisualizer {
         material.color = new THREE.Color(1, 1, 1); // White base color
       } else if (colorMode === 'assigned') {
         // Use assigned color
-        const color = this.fileColors[fileIndex % this.fileColors.length];
+        const color = this.fileColors[colorModeUtils.assignedColorIndex(fileIndex)];
         material.color.setRGB(color[0], color[1], color[2]);
       } else {
         // Use color index
@@ -3141,9 +3189,9 @@ export class PointCloudVisualizer {
       const group = this.poseGroups[poseIndex];
       if (group) {
         const colorIdx =
-          value === 'assigned' ? fileIndex % this.fileColors.length : parseInt(value);
+          value === 'assigned' ? colorModeUtils.assignedColorIndex(fileIndex) : parseInt(value);
         const color = isNaN(colorIdx)
-          ? this.fileColors[fileIndex % this.fileColors.length]
+          ? this.fileColors[colorModeUtils.assignedColorIndex(fileIndex)]
           : this.fileColors[colorIdx];
         group.traverse(obj => {
           if ((obj as any).isInstancedMesh && obj instanceof THREE.InstancedMesh) {
@@ -4541,6 +4589,22 @@ export class PointCloudVisualizer {
   parseXyzWasm,
   parseRowSlices,
   use: setParallelRowParser,
+  parsePcdWasm,
+  parsePcdRanges,
+  usePcd: setParallelPcdParser,
+  parseStlWasm,
+  parseObjWasm,
+  parseOffWasm,
+  decodeMeshOnWorker,
+  useMesh: setMeshDecoder,
+  parseLidarFile,
+  decodeLasOnWorkers,
+  decodeE57OnWorkers,
+  decodeLidarOnWorkers,
+  useLidar: setParallelLidarDecoder,
+  parseNrrdWasm,
+  decodeNrrdOnWorker,
+  useVolume: setVolumeDecoder,
 };
 // Same reason: the NumPy reader's dtype and shape handling is worth testing
 // directly, not only through a depth panel that shows one pixel of the result.

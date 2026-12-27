@@ -330,6 +330,55 @@ fn json_string(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// Inflate a gzip payload a megabyte at a time straight into `samples`
+/// (channel 0 of each voxel). Inflating the whole payload first held it next to
+/// the samples, in a vector that doubled while it grew: a 64 MB float volume
+/// took a 128 MB scratch buffer, and wasm memory keeps its high-water mark.
+/// Reading stops once every sample is filled; a stream that ends early is
+/// reported as truncated with the bytes it held.
+fn inflate_samples(
+    payload: &[u8],
+    sample_type: SampleType,
+    little: bool,
+    channels: usize,
+    samples: &mut [f32],
+    truncated: &dyn Fn(usize) -> String,
+) -> Result<(), String> {
+    let stride = sample_type.bytes;
+    let sample_count = samples.len() * channels;
+    let mut decoder = GzDecoder::new(payload);
+    let mut chunk = vec![0u8; 1 << 20];
+    let mut filled = 0usize;
+    let mut total = 0usize;
+    let mut index = 0usize;
+    while index < sample_count {
+        let read = match decoder.read(&mut chunk[filled..]) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("NRRD gzip payload could not be inflated: {error}")),
+        };
+        if read == 0 {
+            break;
+        }
+        filled += read;
+        total += read;
+        let take = (filled / stride).min(sample_count - index);
+        for offset in 0..take {
+            let sample = index + offset;
+            if sample.is_multiple_of(channels) {
+                samples[sample / channels] = sample_type.read(&chunk, offset * stride, little);
+            }
+        }
+        index += take;
+        chunk.copy_within(take * stride..filled, 0);
+        filled -= take * stride;
+    }
+    if index < sample_count {
+        return Err(truncated(total));
+    }
+    Ok(())
+}
+
 /// Parse a NRRD volume. `payload` supplies a detached data file when the header
 /// names one; pass an empty slice otherwise.
 #[wasm_bindgen]
@@ -453,21 +502,10 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
 
     match encoding.as_str() {
         "raw" | "gzip" | "gz" => {
-            let decoded: Vec<u8>;
-            let bytes: &[u8] = if encoding == "raw" {
-                payload
-            } else {
-                let mut out = Vec::new();
-                GzDecoder::new(payload)
-                    .read_to_end(&mut out)
-                    .map_err(|error| format!("NRRD gzip payload could not be inflated: {error}"))?;
-                decoded = out;
-                &decoded
-            };
             let needed = sample_count * sample_type.bytes;
-            if bytes.len() < needed {
-                return Err(format!(
-                    "NRRD data is truncated: expected {needed} bytes for {}x{}x{}{}, got {}",
+            let truncated = |got: usize| {
+                format!(
+                    "NRRD data is truncated: expected {needed} bytes for {}x{}x{}{}, got {got}",
                     sizes[0],
                     sizes[1],
                     sizes[2],
@@ -475,13 +513,26 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
                         format!(" x {channels} channels")
                     } else {
                         String::new()
-                    },
-                    bytes.len()
-                ));
+                    }
+                )
+            };
+            if encoding == "raw" {
+                if payload.len() < needed {
+                    return Err(truncated(payload.len()));
+                }
+                take_channel(&mut samples, &|index| {
+                    sample_type.read(payload, index * sample_type.bytes, little)
+                });
+            } else {
+                inflate_samples(
+                    payload,
+                    sample_type,
+                    little,
+                    channels,
+                    &mut samples,
+                    &truncated,
+                )?;
             }
-            take_channel(&mut samples, &|index| {
-                sample_type.read(bytes, index * sample_type.bytes, little)
-            });
         }
         "ascii" | "text" | "txt" => {
             let text = String::from_utf8_lossy(payload);
@@ -618,6 +669,74 @@ mod tests {
         );
         let mut volume = parse_nrrd_inner(&file, &[]).unwrap();
         assert_eq!(volume.take_samples(), vec![258.0, 772.0]);
+    }
+
+    fn gzip(raw: &[u8]) -> Vec<u8> {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(raw).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn inflates_across_chunk_boundaries_and_keeps_channel_zero() {
+        // Two big-endian f64 channels over 70x70x30 voxels: 2.35 MB inflated,
+        // so samples straddle the 1 MB chunks.
+        let voxels = 70 * 70 * 30;
+        let mut raw = Vec::with_capacity(voxels * 16);
+        for voxel in 0..voxels {
+            raw.extend_from_slice(&(voxel as f64 * 0.5).to_be_bytes());
+            raw.extend_from_slice(&(-1.0f64).to_be_bytes());
+        }
+        let file = nrrd(
+            &[
+                "type: double",
+                "dimension: 4",
+                "sizes: 2 70 70 30",
+                "kinds: vector domain domain domain",
+                "endian: big",
+                "encoding: gzip",
+            ],
+            &gzip(&raw),
+        );
+        let mut volume = parse_nrrd_inner(&file, &[]).unwrap();
+        let samples = volume.take_samples();
+        assert_eq!(samples.len(), voxels);
+        assert!(samples
+            .iter()
+            .enumerate()
+            .all(|(voxel, &value)| value == (voxel as f64 * 0.5) as f32));
+    }
+
+    #[test]
+    fn a_short_gzip_payload_reports_the_bytes_it_held() {
+        let file = nrrd(
+            &[
+                "type: uint16",
+                "dimension: 3",
+                "sizes: 4 1 1",
+                "encoding: gzip",
+            ],
+            &gzip(&body_u16(&[9, 8, 7], true)),
+        );
+        let error = parse_nrrd_inner(&file, &[]).unwrap_err();
+        assert_eq!(
+            error,
+            "NRRD data is truncated: expected 8 bytes for 4x1x1, got 6"
+        );
+        let broken = nrrd(
+            &[
+                "type: uint16",
+                "dimension: 3",
+                "sizes: 4 1 1",
+                "encoding: gzip",
+            ],
+            b"not gzip at all",
+        );
+        assert!(parse_nrrd_inner(&broken, &[])
+            .unwrap_err()
+            .starts_with("NRRD gzip payload could not be inflated"));
     }
 
     #[test]

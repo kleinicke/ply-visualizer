@@ -18,7 +18,7 @@ import { NpyParser } from '../parsers/npyParser';
 import { inspectNpyWasm, isNpyPointCloudShape } from '../parsers/pointcloudWasm';
 import { NrrdParser } from '../parsers/nrrdParser';
 import { sampleRange } from '../visualization/isosurface';
-import { buildVolumePoints } from '../visualization/volumePoints';
+import { buildVolumePointsAsync } from '../visualization/volumePoints';
 import {
   defaultVolumeBrightnessMode,
   resolveVolumeWindow,
@@ -26,7 +26,22 @@ import {
 } from '../visualization/volumePresentation';
 import { initTiffWasm, projectCameraPointsWasmSync } from '../depth/readers/tiffWasm';
 import { FormatRegistry, UnifiedConverter } from './formatRegistry';
+import { boundsFromDecoder } from '../visualization/positionBounds';
+import type { WasmPointCloudResult } from '../parsers/pointcloudWasm';
 import { objSpatialData, offSpatialData, stlSpatialData } from './meshSpatialData';
+
+/**
+ * A point-cloud payload plus bounds built from the decoder's box, so the
+ * geometry builder runs only its radius pass. The browser hosts parse here;
+ * the extension host posts the bare payload and the webview takes both passes.
+ */
+function withDecoderBounds(
+  payload: Record<string, unknown>,
+  parsed: WasmPointCloudResult
+): Record<string, unknown> {
+  const positionBounds = boundsFromDecoder(parsed.positionsArray, parsed.vertexCount, parsed.bbox);
+  return positionBounds ? { ...payload, positionBounds } : payload;
+}
 
 /**
  * Registration of every format the viewer accepts.
@@ -115,7 +130,10 @@ export function registerBuiltinFormats(
         `Converted from ${variant.toUpperCase()}: ${fileName}`,
         `Format variant: ${variant}`,
       ]);
-      return { data: convertToUnifiedFormat(payload, fileName), type: 'xyzData' };
+      return {
+        data: convertToUnifiedFormat(withDecoderBounds(payload, parsed), fileName),
+        type: 'xyzData',
+      };
     },
   });
 
@@ -129,7 +147,10 @@ export function registerBuiltinFormats(
         `✅ PCD: parsed ${parsed.vertexCount.toLocaleString()} points (${parsed.header.format}, ` +
           `fields: ${parsed.header.fields.join(' ')})`
       );
-      return { data: convertToUnifiedFormat(toPcdPayload(parsed), fileName), type: 'pcdData' };
+      return {
+        data: convertToUnifiedFormat(withDecoderBounds(toPcdPayload(parsed), parsed), fileName),
+        type: 'pcdData',
+      };
     },
   });
 
@@ -143,7 +164,10 @@ export function registerBuiltinFormats(
         `✅ PTS: parsed ${parsed.vertexCount.toLocaleString()} points (${describeLayout(parsed)})`
       );
       return {
-        data: convertToUnifiedFormat(toPointCloudPayload(parsed, 'pts'), fileName),
+        data: convertToUnifiedFormat(
+          withDecoderBounds(toPointCloudPayload(parsed, 'pts'), parsed),
+          fileName
+        ),
         type: 'ptsData',
       };
     },
@@ -234,17 +258,23 @@ export function registerBuiltinFormats(
       const volume = await new NrrdParser().parse(data, fileName, timingCallback);
       const range = sampleRange(volume);
       const window = resolveVolumeWindow(volume, range);
-      const { data: pointData } = buildVolumePoints(volume, {
-        threshold: range.min,
-        step: [1, 1, 1],
-        windowCenter: window.center,
-        windowWidth: window.width,
-        brightnessMode: defaultVolumeBrightnessMode(volume),
-        volumeRange: range,
-        sliceRanges: volumeSliceRanges(volume),
-        onProgress: fraction =>
-          timingCallback?.(`🧊 Volume points: ${(fraction * 100).toFixed(0)}%`),
-      });
+      const built = await buildVolumePointsAsync(
+        volume,
+        {
+          threshold: range.min,
+          step: [1, 1, 1],
+          windowCenter: window.center,
+          windowWidth: window.width,
+          brightnessMode: defaultVolumeBrightnessMode(volume),
+          volumeRange: range,
+          sliceRanges: volumeSliceRanges(volume),
+          onProgress: fraction =>
+            timingCallback?.(`🧊 Volume points: ${(fraction * 100).toFixed(0)}%`),
+        },
+        () => false
+      );
+      // Never cancelled, so always a result.
+      const pointData = built!.data;
       return { data: { ...pointData, fileName }, type: 'spatialData' };
     },
   });

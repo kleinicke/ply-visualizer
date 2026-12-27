@@ -227,32 +227,53 @@ export function shouldUseVertexColors(data: SpatialData, colorMode: string): boo
 }
 
 export interface FileColorsHost {
-  fileColors: { length: number };
+  fileColors: readonly (readonly [number, number, number])[];
   fileEntries: FileEntryRegistry;
 }
 
-export function getColorName(fileIndex: number): string {
-  const colorNames = [
-    'White',
-    'Red',
-    'Green',
-    'Blue',
-    'Yellow',
-    'Magenta',
-    'Cyan',
-    'Orange',
-    'Purple',
-    'Dark Green',
-    'Gray',
-  ];
-  return colorNames[fileIndex % colorNames.length];
+/** Names of `DEFAULT_COLORS.FILE_COLORS`, in order; a test keeps the two in step. */
+export const FILE_COLOR_NAMES = [
+  'White',
+  'Red',
+  'Green',
+  'Blue',
+  'Yellow',
+  'Magenta',
+  'Cyan',
+  'Gray',
+] as const;
+
+/**
+ * Size of the built-in palette that "assigned" colours cycle through. Colours
+ * an agent adds are appended to `fileColors` after it, so cycling over the
+ * whole array would shift every file's assigned colour once one is added.
+ */
+export const FILE_PALETTE_SIZE = FILE_COLOR_NAMES.length;
+
+/** The palette index a file's "assigned" colour mode uses. */
+export function assignedColorIndex(fileIndex: number): number {
+  return fileIndex % FILE_PALETTE_SIZE;
+}
+
+/**
+ * Label for colour `index`: the palette name, or for an added colour beyond
+ * the palette its hex value (when `colors` holds it).
+ */
+export function getColorName(
+  index: number,
+  colors?: ArrayLike<readonly [number, number, number]>
+): string {
+  if (index >= FILE_PALETTE_SIZE && colors && colors[index]) {
+    return '#' + new THREE.Color(...colors[index]).getHexString();
+  }
+  return FILE_COLOR_NAMES[index % FILE_PALETTE_SIZE];
 }
 
 export function getColorOptions(host: FileColorsHost, fileIndex: number): string {
   let options = '';
   for (let i = 0; i < host.fileColors.length; i++) {
     const isSelected = host.fileEntries.require(fileIndex).state.colorMode === i.toString();
-    options += `<option value="${i}" ${isSelected ? 'selected' : ''}>${getColorName(i)}</option>`;
+    options += `<option value="${i}" ${isSelected ? 'selected' : ''}>${getColorName(i, host.fileColors)}</option>`;
   }
   return options;
 }

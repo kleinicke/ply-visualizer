@@ -9,14 +9,23 @@
  * standalone page and Node) and marshals results into the packed typed arrays
  * the format registry expects.
  *
- * Everything here runs on the calling thread. That is what the TypeScript
- * parsers did too, so it is not a regression, and the caveat from
- * `wasmLoader.browser.ts` applies: a webview Web Worker is not a separate
- * process, so moving the work off the UI thread means the extension host, not
- * a worker.
+ * Decoding runs on the calling thread unless a host registered a worker path:
+ * browser hosts hand large text rows (`setParallelRowParser`), binary PCD
+ * ranges (`setParallelPcdParser`) and meshes (`setMeshDecoder`) to the page's
+ * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
 import { loadRegistrationWasm } from '../registration/wasmLoader';
+import {
+  decodeMesh,
+  type DecodedMesh,
+  type MeshKind,
+  type ObjMesh,
+  type OffMesh,
+  type RawMeshResult,
+  type RawObjResult,
+  type StlMesh,
+} from './meshDecode';
 
 export interface WasmPointCloudResult {
   vertexCount: number;
@@ -68,41 +77,6 @@ interface RawPlyResult extends RawResult {
   take_scalar_at(index: number): Float32Array;
   take_face_indices(): Uint32Array;
   take_face_sizes(): Uint32Array;
-}
-
-/** `MeshResult` - STL and OFF. */
-interface RawMeshResult {
-  vertex_count: number;
-  triangle_count: number;
-  has_normals: boolean;
-  has_colors: boolean;
-  metadata_json: string;
-  take_positions(): Float32Array;
-  take_normals(): Float32Array;
-  take_colors(): Uint8Array;
-  take_indices(): Uint32Array;
-  free?(): void;
-}
-
-/** `ObjResult`. */
-interface RawObjResult {
-  vertex_count: number;
-  normal_count: number;
-  texcoord_count: number;
-  face_count: number;
-  material_names: string[];
-  material_file: string;
-  current_material: string;
-  take_positions(): Float32Array;
-  take_normals(): Float32Array;
-  take_indices(): Uint32Array;
-  take_face_sizes(): Uint32Array;
-  take_face_materials(): Uint32Array;
-  take_line_indices(): Uint32Array;
-  take_line_materials(): Uint32Array;
-  take_point_indices(): Uint32Array;
-  take_point_materials(): Uint32Array;
-  free?(): void;
 }
 
 interface RawNpyResult {
@@ -167,6 +141,8 @@ interface PointcloudWasm {
   parse_obj(data: Uint8Array): RawObjResult;
   npy_inspect(data: Uint8Array): string;
   npy_read(data: Uint8Array, name: string): RawNpyResult;
+  npy_layout?(header: Uint8Array, totalLength: number): string;
+  npy_convert?(descr: string, body: Uint8Array): Float32Array;
   /** Present only in the browser build, where the loader attaches it. */
   memory?: WebAssembly.Memory;
 }
@@ -295,6 +271,27 @@ let parallelRowParser: ParallelRowParser | null = null;
  */
 export function setParallelRowParser(parser: ParallelRowParser | null): void {
   parallelRowParser = parser;
+}
+
+/** The layout `pcd_binary_plan` reports for a `DATA binary` PCD. */
+export interface PcdBinaryPlan {
+  dataStart: number;
+  stride: number;
+  rows: number;
+}
+
+/** Decodes `rows` records in ranges elsewhere; parts in row order, or null. */
+export type ParallelPcdParser = (
+  data: Uint8Array,
+  plan: PcdBinaryPlan,
+  rows: number
+) => Promise<{ part: WasmPointCloudResult; count: number }[] | null>;
+
+let parallelPcdParser: ParallelPcdParser | null = null;
+
+/** Let the page decode large binary PCDs on workers (`textRangePool.ts`). */
+export function setParallelPcdParser(parser: ParallelPcdParser | null): void {
+  parallelPcdParser = parser;
 }
 
 /** Column code `plan_rows` uses for a column nothing reads. */
@@ -700,6 +697,60 @@ async function parsePlyFromReader(
     }
   }
   return parsePlyInWasmMemory(wasm, prefix, reader, declared);
+}
+
+/**
+ * For hosts that hand the page one file whose name is all they know about it
+ * (JetBrains): a binary point cloud is decoded while it downloads, exactly as
+ * `parsePlyFromResponse` does; anything else (ASCII, meshes, other formats)
+ * comes back as its bytes so the normal file route - with its worker-split
+ * text parsing - takes it.
+ */
+export async function streamBinaryPlyOrCollect(
+  response: Response
+): Promise<{ parsed: PlyParseResult } | { bytes: Uint8Array }> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.memory || !wasm.PlyVertexStream || !response.body) {
+    return { bytes: new Uint8Array(await response.arrayBuffer()) };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  let headerEnd = -1;
+  while (headerEnd < 0 && length <= 1 << 20) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    chunks.push(value);
+    length += value.byteLength;
+    headerEnd = findHeaderEnd(chunks, length);
+  }
+  const prefix = concatChunks(chunks, length);
+  const stream =
+    headerEnd >= 0 ? wasm.PlyVertexStream.open(prefix.subarray(0, headerEnd)) : undefined;
+  if (stream) {
+    try {
+      return { parsed: await streamPlyVertices(wasm, stream, prefix, reader) };
+    } finally {
+      stream.free?.();
+    }
+  }
+  const declared = Number(response.headers.get('content-length'));
+  const rest: Uint8Array[] = [prefix];
+  let total = prefix.byteLength;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    rest.push(value);
+    total += value.byteLength;
+  }
+  if (Number.isFinite(declared) && declared > 0 && declared !== total) {
+    throw new Error(`source truncated: ${total} of ${declared} bytes`);
+  }
+  return { bytes: concatChunks(rest, total) };
 }
 
 /**
@@ -1311,8 +1362,45 @@ export async function parsePcdWasm(
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
   }
-  const result = parsePcdBinaryInChunks(wasm, data) ?? marshalWasmPointCloud(wasm.parse_pcd(data));
+  const result =
+    (await parsePcdBinaryInParallel(wasm, data)) ??
+    parsePcdBinaryInChunks(wasm, data) ??
+    marshalWasmPointCloud(wasm.parse_pcd(data));
   return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
+}
+
+/** The `DATA binary` layout and the whole records present, or null. */
+function pcdBinaryRows(
+  wasm: PointcloudWasm,
+  data: Uint8Array
+): { plan: PcdBinaryPlan; rows: number } | null {
+  if (!wasm.pcd_binary_plan || !wasm.parse_pcd_binary_range || data.length <= ROW_CHUNK_BYTES) {
+    return null;
+  }
+  const planJson = wasm.pcd_binary_plan(data.subarray(0, Math.min(data.length, 65536)));
+  if (!planJson) {
+    return null;
+  }
+  const plan = JSON.parse(planJson) as PcdBinaryPlan;
+  // Whole records actually present, as `parse_pcd` clamps them.
+  const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
+  return rows > 0 ? { plan, rows } : null;
+}
+
+/**
+ * A large `DATA binary` PCD decoded in row ranges on the page's workers
+ * (`setParallelPcdParser`), assembled exactly as the one-thread chunks are.
+ */
+async function parsePcdBinaryInParallel(
+  wasm: PointcloudWasm,
+  data: Uint8Array
+): Promise<WasmPointCloudResult | null> {
+  const layout = parallelPcdParser && pcdBinaryRows(wasm, data);
+  if (!layout) {
+    return null;
+  }
+  const parts = await parallelPcdParser!(data, layout.plan, layout.rows);
+  return parts ? assemblePcdParts(parts, layout.rows) : null;
 }
 
 /**
@@ -1329,37 +1417,48 @@ function parsePcdBinaryInChunks(
   wasm: PointcloudWasm,
   data: Uint8Array
 ): WasmPointCloudResult | null {
-  if (!wasm.pcd_binary_plan || !wasm.parse_pcd_binary_range || data.length <= ROW_CHUNK_BYTES) {
+  const layout = pcdBinaryRows(wasm, data);
+  if (!layout) {
     return null;
   }
-  const planJson = wasm.pcd_binary_plan(data.subarray(0, Math.min(data.length, 65536)));
-  if (!planJson) {
-    return null;
-  }
-  const plan = JSON.parse(planJson) as { dataStart: number; stride: number; rows: number };
-  // Whole records actually present, as `parse_pcd` clamps them.
-  const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
-  if (!(rows > 0)) {
-    return null;
-  }
+  const { plan, rows } = layout;
   const head = data.subarray(0, plan.dataStart);
   const rowsPerChunk = Math.max(1, Math.floor(ROW_CHUNK_BYTES / plan.stride));
+  function* parts() {
+    for (let firstRow = 0; firstRow < rows; firstRow += rowsPerChunk) {
+      const count = Math.min(rowsPerChunk, rows - firstRow);
+      const bodyStart = plan.dataStart + firstRow * plan.stride;
+      yield {
+        part: marshalWasmPointCloud(
+          wasm.parse_pcd_binary_range!(
+            head,
+            data.subarray(bodyStart, bodyStart + count * plan.stride),
+            firstRow
+          )
+        ),
+        count,
+      };
+    }
+  }
+  return assemblePcdParts(parts(), rows);
+}
 
+/**
+ * Join consecutive record ranges, each `count` records decoded alone, into
+ * the one result `parse_pcd` gives for the whole file. Arrays are sized for
+ * every row, so no second full-size copy is made unless rows were dropped
+ * (non-finite positions).
+ */
+function assemblePcdParts(
+  parts: Iterable<{ part: WasmPointCloudResult; count: number }>,
+  rows: number
+): WasmPointCloudResult {
   let out: WasmPointCloudResult | null = null;
   let kept = 0;
   // Allocated only once a row is dropped; until then the map is the identity.
   let indices: Uint32Array | null = null;
   const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
-  for (let firstRow = 0; firstRow < rows; firstRow += rowsPerChunk) {
-    const count = Math.min(rowsPerChunk, rows - firstRow);
-    const bodyStart = plan.dataStart + firstRow * plan.stride;
-    const part = marshalWasmPointCloud(
-      wasm.parse_pcd_binary_range(
-        head,
-        data.subarray(bodyStart, bodyStart + count * plan.stride),
-        firstRow
-      )
-    );
+  for (const { part, count } of parts) {
     if (!out) {
       out = {
         ...part,
@@ -1453,6 +1552,8 @@ export function toPointCloudPayload(
     comments,
     format,
     useTypedArrays: true,
+    // The decoder's box over these positions, for `boundsFromDecoder`.
+    positionBox: Array.from(result.bbox),
   };
 }
 
@@ -1502,6 +1603,25 @@ export interface NpyArray extends NpyArrayInfo {
 }
 
 /**
+ * A plain `.npy` up to the end of its header, or null for anything else (an
+ * archive, whose directory is at its end, or a header that runs past the
+ * file). Inspecting and reading copied the whole file into wasm memory, which
+ * never shrinks, before looking at the header.
+ */
+function npyHeaderPrefix(data: Uint8Array): Uint8Array | null {
+  const magic = [0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59];
+  if (data.length < 12 || magic.some((byte, index) => data[index] !== byte)) {
+    return null;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const end = data[6] === 1 ? 10 + view.getUint16(8, true) : 12 + view.getUint32(8, true);
+  return end <= data.length ? data.subarray(0, end) : null;
+}
+
+/** Bytes converted per `npy_convert` call: wasm memory holds about one chunk. */
+const NPY_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
  * What a `.npy` or `.npz` holds, without decoding any of it.
  *
  * Cheap enough to call during file-type detection: it reads headers, and for an
@@ -1515,7 +1635,7 @@ export async function inspectNpyWasm(data: Uint8Array): Promise<NpyArrayInfo[]> 
     throw new Error('point-cloud wasm unavailable');
   }
   try {
-    return JSON.parse(wasm.npy_inspect(data)) as NpyArrayInfo[];
+    return JSON.parse(wasm.npy_inspect(npyHeaderPrefix(data) ?? data)) as NpyArrayInfo[];
   } catch {
     return [];
   }
@@ -1529,6 +1649,33 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
+  }
+  const header = npyHeaderPrefix(data);
+  if (header && wasm.npy_layout && wasm.npy_convert) {
+    // A plain file converts a chunk at a time into the final array, so the
+    // file never sits whole in wasm memory beside its values. Throws the
+    // messages npy_read would.
+    const layout = JSON.parse(wasm.npy_layout(header, data.length)) as {
+      shape: number[];
+      dtype: string;
+      dataStart: number;
+      itemSize: number;
+    };
+    const count = layout.shape.reduce((product, size) => product * size, 1);
+    const values = new Float32Array(count);
+    const perChunk = Math.max(1, Math.floor(NPY_CHUNK_BYTES / layout.itemSize));
+    for (let first = 0; first < count; first += perChunk) {
+      const last = Math.min(count, first + perChunk);
+      const start = layout.dataStart + first * layout.itemSize;
+      values.set(
+        wasm.npy_convert(
+          layout.dtype,
+          data.subarray(start, start + (last - first) * layout.itemSize)
+        ),
+        first
+      );
+    }
+    return { name: '', shape: layout.shape, dtype: layout.dtype, values };
   }
   const raw = wasm.npy_read(data, name);
   const array: NpyArray = {
@@ -1561,33 +1708,36 @@ export async function parseTextTableWasm(
   return marshalWasmPointCloud(wasm.parse_text_table(data, JSON.stringify(options)));
 }
 
-/** A triangle mesh as packed buffers: what STL and OFF decode to. */
-export interface WasmMesh {
-  vertexCount: number;
-  /** Triangles - polygons are already fan-triangulated. */
-  triangleCount: number;
-  positionsArray: Float32Array;
-  normalsArray: Float32Array | null;
-  colorsArray: Uint8Array | null;
-  indicesArray: Uint32Array;
-  hasNormals: boolean;
-  hasColors: boolean;
+/**
+ * Mesh decoders. The decoding itself lives in `meshDecode.ts`, which a worker
+ * can import without this loader; a page that registered a worker through
+ * `setMeshDecoder` decodes there and keeps its own wasm memory small.
+ */
+export type { ObjMesh, OffMesh, StlMesh, WasmMesh } from './meshDecode';
+
+/** Decodes a mesh off the calling thread, or resolves null to decode here. */
+export type MeshDecoder = <K extends MeshKind>(
+  kind: K,
+  data: Uint8Array
+) => Promise<DecodedMesh<K> | null>;
+
+let meshDecoder: MeshDecoder | null = null;
+
+/** Browser hosts hand meshes to a worker; the extension host already parses on one. */
+export function setMeshDecoder(decoder: MeshDecoder | null): void {
+  meshDecoder = decoder;
 }
 
-function marshalMesh(raw: RawMeshResult): WasmMesh & { metadata: Record<string, unknown> } {
-  const mesh = {
-    vertexCount: raw.vertex_count,
-    triangleCount: raw.triangle_count,
-    hasNormals: raw.has_normals,
-    hasColors: raw.has_colors,
-    metadata: JSON.parse(raw.metadata_json) as Record<string, unknown>,
-    positionsArray: raw.take_positions(),
-    normalsArray: raw.has_normals ? raw.take_normals() : null,
-    colorsArray: raw.has_colors ? raw.take_colors() : null,
-    indicesArray: raw.take_indices(),
-  };
-  raw.free?.();
-  return mesh;
+async function decodeMeshHere<K extends MeshKind>(
+  kind: K,
+  data: Uint8Array
+): Promise<DecodedMesh<K>> {
+  const onWorker = meshDecoder ? await meshDecoder(kind, data) : null;
+  if (onWorker) {
+    return onWorker;
+  }
+  const wasm = await requirePointcloudWasm();
+  return decodeMesh(wasm, kind, data);
 }
 
 async function requirePointcloudWasm(): Promise<PointcloudWasm> {
@@ -1599,100 +1749,15 @@ async function requirePointcloudWasm(): Promise<PointcloudWasm> {
 }
 
 /** An STL, binary or ASCII, with its corners welded into an indexed mesh. */
-export interface StlMesh extends WasmMesh {
-  format: 'ascii' | 'binary';
-  header: string;
-  /** Whether the file itself coloured any facet (RGB565 attribute words). */
-  sourceHasColors: boolean;
+export function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
+  return decodeMeshHere('stl', data);
 }
 
-export async function parseStlWasm(data: Uint8Array): Promise<StlMesh> {
-  const wasm = await requirePointcloudWasm();
-  const { metadata, ...mesh } = marshalMesh(wasm.parse_stl(data));
-  return {
-    ...mesh,
-    format: metadata.format as StlMesh['format'],
-    header: String(metadata.header ?? ''),
-    sourceHasColors: metadata.sourceHasColors === true,
-  };
-}
-
-export interface OffMesh extends WasmMesh {
-  offVariant: 'OFF' | 'COFF' | 'NOFF' | 'CNOFF';
-  comments: string[];
-}
-
-/** Throws with the format's own message on a malformed file. */
-export async function parseOffWasm(data: Uint8Array): Promise<OffMesh> {
-  const wasm = await requirePointcloudWasm();
-  const { metadata, ...mesh } = marshalMesh(wasm.parse_off(data));
-  return {
-    ...mesh,
-    offVariant: metadata.variant as OffMesh['offVariant'],
-    comments: (metadata.comments as string[]) ?? [],
-  };
-}
-
-/**
- * An OBJ as packed buffers. Polygons are fan-triangulated into
- * `indicesArray`; `faceSizes` (null when every polygon is a triangle) and
- * `faceMaterials` keep the polygon structure that material groups need.
- * Material id 0 means "no usemtl"; names are indexed by id.
- */
-export interface ObjMesh {
-  vertexCount: number;
-  positionsArray: Float32Array;
-  /** The file's `vn` list, in file order. */
-  normalsArray: Float32Array | null;
-  normalCount: number;
-  textureCoordCount: number;
-  hasNormals: boolean;
-  hasTextures: boolean;
-  indicesArray: Uint32Array;
-  faceCount: number;
-  faceSizes: Uint32Array | null;
-  faceMaterials: Uint32Array | null;
-  lineIndices: Uint32Array;
-  lineMaterials: Uint32Array | null;
-  lineCount: number;
-  pointIndices: Uint32Array;
-  pointMaterials: Uint32Array | null;
-  pointCount: number;
-  materialNames: string[];
-  materialFile?: string;
-  currentMaterial?: string;
+export function parseOffWasm(data: Uint8Array): Promise<OffMesh> {
+  return decodeMeshHere('off', data);
 }
 
 /** Throws when a face, line or point refers to a vertex that does not exist. */
-export async function parseObjWasm(data: Uint8Array): Promise<ObjMesh> {
-  const wasm = await requirePointcloudWasm();
-  const raw = wasm.parse_obj(data);
-  const optional = (array: Uint32Array) => (array.length > 0 ? array : null);
-  const normalsArray = raw.take_normals();
-  const lineIndices = raw.take_line_indices();
-  const pointIndices = raw.take_point_indices();
-  const obj: ObjMesh = {
-    vertexCount: raw.vertex_count,
-    positionsArray: raw.take_positions(),
-    normalsArray: normalsArray.length > 0 ? normalsArray : null,
-    normalCount: raw.normal_count,
-    textureCoordCount: raw.texcoord_count,
-    hasNormals: raw.normal_count > 0,
-    hasTextures: raw.texcoord_count > 0,
-    indicesArray: raw.take_indices(),
-    faceCount: raw.face_count,
-    faceSizes: optional(raw.take_face_sizes()),
-    faceMaterials: optional(raw.take_face_materials()),
-    lineIndices,
-    lineMaterials: optional(raw.take_line_materials()),
-    lineCount: lineIndices.length / 2,
-    pointIndices,
-    pointMaterials: optional(raw.take_point_materials()),
-    pointCount: pointIndices.length,
-    materialNames: raw.material_names,
-    materialFile: raw.material_file || undefined,
-    currentMaterial: raw.current_material || undefined,
-  };
-  raw.free?.();
-  return obj;
+export function parseObjWasm(data: Uint8Array): Promise<ObjMesh> {
+  return decodeMeshHere('obj', data);
 }

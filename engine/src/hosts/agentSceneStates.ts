@@ -1,3 +1,4 @@
+import { FILE_PALETTE_SIZE } from '../colorMode';
 import {
   agentPointSizePixels,
   agentPointSizeMode,
@@ -188,7 +189,7 @@ async function validate(host: ControlHost, value: Snapshot) {
   }
   if (
     !Array.isArray(value.palette) ||
-    !value.palette.length ||
+    value.palette.length < FILE_PALETTE_SIZE ||
     value.palette.length > 4096 ||
     !value.palette.every(color => finiteVector(color, 3) && color.every(v => v >= 0 && v <= 1))
   ) {

@@ -11,8 +11,11 @@ import {
   dicomSeriesFileName,
   scanDicomFolder,
 } from './providerHandlers/dicomFolderLoader';
+import { useVolumeDecodePool } from './providerHandlers/volumeDecodePool';
 
 export function activate(context: vscode.ExtensionContext) {
+  // NRRD volumes (open, add, drop, DICOM folders) decode on the worker pool.
+  useVolumeDecodePool();
   context.subscriptions.push(registerRemoteFileCommand(context));
   // Register the PLY editor provider
   const provider = new PointCloudEditorProvider(context);
