@@ -5,6 +5,7 @@ import initWasm, {
 import { E57EmbeddedImage, SpatialData } from '../interfaces';
 import { compactLidarScan } from '../utils/scalarFields';
 import { takeExtraFields } from './lasAssembly';
+import { loadSignal, onLoadStop } from '../utils/loadStop';
 
 let initPromise: Promise<unknown> | null = null;
 let worker: Worker | null = null;
@@ -86,18 +87,20 @@ function ensureWorker(): Worker | null {
     }
     request.resolve(event.data.scans as SpatialData[]);
   };
-  worker.onerror = event => {
-    const error = new Error(event.message || 'LiDAR decoder worker failed');
-    for (const request of pending.values()) {
-      request.reject(error);
-    }
-    pending.clear();
-    worker?.terminate();
-    worker = null;
-    largeSinceStart = false;
-  };
+  worker.onerror = event => endWorker(new Error(event.message || 'LiDAR decoder worker failed'));
   return worker;
 }
+
+function endWorker(error: Error): void {
+  for (const request of pending.values()) {
+    request.reject(error);
+  }
+  pending.clear();
+  worker?.terminate();
+  worker = null;
+  largeSinceStart = false;
+}
+onLoadStop(() => endWorker(new Error('Loading was stopped')));
 
 function ensureInitialized(): Promise<unknown> {
   if (!initPromise) {
@@ -277,7 +280,9 @@ export async function parseLidarFile(
       return scans;
     }
   }
+  loadSignal().throwIfAborted();
   const data = await readAll();
+  loadSignal().throwIfAborted();
   // Compiled once in the page and handed to each worker, so restarting one
   // after an idle release (WORKER_IDLE_MS) does not compile the crate again.
   const module = await (

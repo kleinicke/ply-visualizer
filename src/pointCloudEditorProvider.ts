@@ -5,6 +5,7 @@ import { pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
 import { sendToWebview, registerWebviewTransport } from './providerHandlers/webviewTransport';
+import { runLoad, stopLoads, throwIfLoadStopped } from './providerHandlers/loadCancellation';
 import { nativeAgentPanels } from './agent/panels';
 import { handleModelResourceRequest } from './providerHandlers/sceneModels';
 import { handleCadDecodeRequest } from './providerHandlers/cadModels';
@@ -208,8 +209,11 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     const sequenceReader = new SequenceFileReader(message => sendToWebview(webviewPanel, message));
     const readyGate = createWebviewReadyGate();
     const initialLoad = createWebviewReadyGate();
-    const loadStartedAt = Date.now();
+    let loadStartedAt = Date.now();
     let htmlAssignedAt = loadStartedAt;
+    // Attributes of a cloud on screen: its Stop button is for files loading.
+    const attributeLoads = {};
+    let loadDocument: (() => Promise<void>) | undefined;
     this.activePanels.add(webviewPanel);
     nativeAgentPanels.attach(webviewPanel, document.uri);
     this.pathToPanel.set(document.uri.fsPath, webviewPanel);
@@ -225,6 +229,8 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       void sendToWebview(webviewPanel, message);
     const defaultsSync = viewerDefaultsSync.attach(sendDefaults);
     webviewPanel.onDidDispose(() => {
+      stopLoads(webviewPanel);
+      stopLoads(attributeLoads);
       defaultsSync.dispose();
       visibility.dispose();
       sequenceReader.dispose();
@@ -340,7 +346,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         case 'scalarFieldsRequest':
           {
             const startedAt = performance.now();
-            await sendScalarFields(webviewPanel, message);
+            await runLoad(attributeLoads, () => sendScalarFields(webviewPanel, message));
             this.logPerf(
               `⏱️ PERF[laz/fields] decode+send ${(performance.now() - startedAt).toFixed(1)}ms for ${message.fields.join(', ')}`
             );
@@ -361,21 +367,28 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           // silently, leaving the old point geometry on screen.
           await reextractVolume(message.sessionId, webviewPanel, message);
           break;
+        case 'stopLoading':
+          stopLoads(webviewPanel);
+          // The page ignores what the stopped loads had sent until this arrives.
+          await sendToWebview(webviewPanel, { type: 'loadingStopped' });
+          break;
+        case 'loadAgain':
+          loadStartedAt = Date.now();
+          await loadDocument?.();
+          break;
         case 'depthFetchFailed':
           // The page could not fetch the depth image itself; send the bytes.
           {
             const documentPath = this.panelToPath.get(webviewPanel);
             if (documentPath) {
-              await sendDepthImage(
-                this.documentLoaderHost,
-                vscode.Uri.file(documentPath),
-                webviewPanel
+              await runLoad(webviewPanel, () =>
+                sendDepthImage(this.documentLoaderHost, vscode.Uri.file(documentPath), webviewPanel)
               );
             }
           }
           break;
         case 'plyFetchFailed':
-          await this.handlePlyFetchFallback(message);
+          await runLoad(webviewPanel, () => this.handlePlyFetchFallback(message));
           break;
         case 'modelResourceRequest':
           await handleModelResourceRequest(webviewPanel, message);
@@ -384,7 +397,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           await handleCadDecodeRequest(webviewPanel, this.context.extensionPath, message);
           break;
         case 'splatContainerFetchFailed':
-          await resendSplatContainerBytes(webviewPanel, message);
+          await runLoad(webviewPanel, () => resendSplatContainerBytes(webviewPanel, message));
           break;
         case 'stationPipelineCancel':
           cancelStationPipeline(webviewPanel);
@@ -398,7 +411,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           );
           break;
         case 'addFile':
-          await handleAddFile(this.addFileHost, webviewPanel, this.panelToPath.get(webviewPanel));
+          await runLoad(webviewPanel, () =>
+            handleAddFile(this.addFileHost, webviewPanel, this.panelToPath.get(webviewPanel))
+          );
           break;
         case 'removeFile':
           sendToWebview(webviewPanel, {
@@ -453,18 +468,22 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           await sequenceReader.request(message);
           break;
         case 'addFileFromPath':
-          await handleAddFileFromPath(this.addFileHost, webviewPanel, message.path as string);
+          await runLoad(webviewPanel, () =>
+            handleAddFileFromPath(this.addFileHost, webviewPanel, message.path as string)
+          );
           break;
         case 'addDroppedFiles':
-          try {
-            await handleDroppedFilesFromWebview(
-              this.addFileHost,
-              webviewPanel,
-              message.files || []
-            );
-          } finally {
-            await sendToWebview(webviewPanel, { type: 'backgroundOperationComplete' });
-          }
+          await runLoad(webviewPanel, async () => {
+            try {
+              await handleDroppedFilesFromWebview(
+                this.addFileHost,
+                webviewPanel,
+                message.files || []
+              );
+            } finally {
+              await sendToWebview(webviewPanel, { type: 'backgroundOperationComplete' });
+            }
+          });
           break;
         case 'requestDatasetTexture':
           await this.handleRequestDatasetTexture(webviewPanel, message);
@@ -520,12 +539,55 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       return;
     }
 
-    // Anchor the load's wall-clock start for the unified end-to-end timing line.
-    this.currentLoadStartedAt = Date.now();
-
-    void sendToWebview(webviewPanel, {
+    // A COLMAP sparse model is several files that only mean anything together,
+    // and none of them parses as a point cloud on its own. Opening any one of
+    // them loads the whole reconstruction from its directory instead.
+    const loadContent = isColmapModelFile(fileName)
+      ? () => this.loadColmapReconstruction(document.uri, webviewPanel)
+      : async () => {
+          try {
+            // This editor's own start: several editors opened at once load
+            // side by side, and each PERF line must count from its own open.
+            const startedAt = loadStartedAt;
+            const host = { ...this.documentLoaderHost, getCurrentLoadStartedAt: () => startedAt };
+            await loadDocumentContent(host, document.uri, webviewPanel, {
+              depthFileUri,
+              fileType,
+              isDepthFile,
+              isPfmFile,
+              isNpyFile,
+              isPngFile,
+              isExrFile,
+              isNpyPointCloud,
+              isObjFile,
+              isStlFile,
+              isPcdFile,
+              isPtsFile,
+              isStonexX3aFile,
+              isGltfFile,
+              isVolumeFile,
+              isXyzVariant,
+              isJsonFile,
+              isLidarFile,
+              isSplatContainerFile,
+            });
+          } finally {
+            await sendToWebview(webviewPanel, { type: 'backgroundOperationComplete' });
+          }
+        };
+    loadDocument = async () => {
+      // Anchor the load's wall-clock start for the unified end-to-end timing line.
+      this.currentLoadStartedAt = Date.now();
+      void sendToWebview(webviewPanel, startLoading);
+      try {
+        await runLoad(webviewPanel, loadContent);
+      } finally {
+        initialLoad.markReady();
+      }
+    };
+    const startLoading = {
       type: 'startLoading',
-      fileName: path.basename(document.uri.fsPath),
+      fileName,
       isTifFile: isTifFile,
       isPfmFile: isPfmFile,
       isNpyFile: isNpyFile,
@@ -539,59 +601,11 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       isStonexX3aFile: isStonexX3aFile,
       isGltfFile: isGltfFile,
       isXyzVariant: isXyzVariant,
-    });
-
-    // A COLMAP sparse model is several files that only mean anything together,
-    // and none of them parses as a point cloud on its own. Opening any one of
-    // them loads the whole reconstruction from its directory instead.
-    if (isColmapModelFile(path.basename(document.uri.fsPath))) {
-      setImmediate(
-        () =>
-          void this.loadColmapReconstruction(document.uri, webviewPanel).finally(() =>
-            initialLoad.markReady()
-          )
-      );
-      return;
-    }
+    };
 
     // Continue parsing immediately so normal loading retains its overlap with
     // webview startup. Result messages wait at the ready gate if necessary.
-    setImmediate(() => {
-      void (async () => {
-        try {
-          // This editor's own start: several editors opened at once load
-          // side by side, and each PERF line must count from its own open.
-          const host = { ...this.documentLoaderHost, getCurrentLoadStartedAt: () => loadStartedAt };
-          await loadDocumentContent(host, document.uri, webviewPanel, {
-            depthFileUri,
-            fileType,
-            isDepthFile,
-            isPfmFile,
-            isNpyFile,
-            isPngFile,
-            isExrFile,
-            isNpyPointCloud,
-            isObjFile,
-            isStlFile,
-            isPcdFile,
-            isPtsFile,
-            isStonexX3aFile,
-            isGltfFile,
-            isVolumeFile,
-            isXyzVariant,
-            isJsonFile,
-            isLidarFile,
-            isSplatContainerFile,
-          });
-        } finally {
-          try {
-            await sendToWebview(webviewPanel, { type: 'backgroundOperationComplete' });
-          } finally {
-            initialLoad.markReady();
-          }
-        }
-      })();
-    });
+    setImmediate(() => void loadDocument!());
   }
 
   /**
@@ -648,8 +662,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
       // Photographs follow in batches, so decoding overlaps with reading and
       // the frames fill in as they arrive rather than all at the end.
-      void this.streamColmapImages(directory, webviewPanel);
+      void runLoad(webviewPanel, () => this.streamColmapImages(directory, webviewPanel));
     } catch (error) {
+      throwIfLoadStopped();
       const message = `Failed to load COLMAP reconstruction: ${
         error instanceof Error ? error.message : String(error)
       }`;
@@ -714,6 +729,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     }
 
     const read = async (uri: vscode.Uri, name: string): Promise<void> => {
+      throwIfLoadStopped();
       const bytes = await vscode.workspace.fs.readFile(uri);
       results.push({
         name,

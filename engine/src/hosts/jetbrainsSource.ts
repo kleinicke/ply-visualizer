@@ -9,6 +9,7 @@
  * `window.jetbrainsSource` is the hand-off: the bridge takes `{ name, bytes }`
  * from it for every other file, and only marks `{ name, handled }` delivered.
  */
+import { loadSignal, readUntilStopped, trackLoad } from '../utils/loadStop';
 import { isJetBrainsHost } from './ideEnvironment';
 import {
   holdPredecodedMesh,
@@ -38,7 +39,7 @@ const FILE_DECODED_MIN_BYTES = 16 * 1024 * 1024;
 
 /** A response body as a File, gathered in pieces of a few MiB. */
 async function responseAsFile(response: Response, name: string): Promise<File> {
-  const reader = response.body!.getReader();
+  const reader = readUntilStopped(response.body!);
   const parts: Blob[] = [];
   let pending: Uint8Array<ArrayBuffer>[] = [];
   let pendingBytes = 0;
@@ -72,7 +73,7 @@ async function collectDecodingMesh(
 ): Promise<ArrayBuffer> {
   const whole = new Uint8Array(size);
   const download = decodeMeshWhileDownloading(kind, whole);
-  const reader = response.body!.getReader();
+  const reader = readUntilStopped(response.body!);
   let received = 0;
   try {
     for (;;) {
@@ -110,6 +111,7 @@ let claimed: Promise<{
   bytes?: ArrayBuffer;
   file?: File;
 }> | null = null;
+let claimedName: Promise<string> = Promise.resolve('');
 
 export function claimJetBrainsSource(): void {
   if (!isJetBrainsHost || claimed) {
@@ -119,8 +121,12 @@ export function claimJetBrainsSource(): void {
   // (jetbrains/scripts/early-source.js); fetched here otherwise.
   const early = (window as Window & { jetbrainsEarlySource?: Promise<Response>[] })
     .jetbrainsEarlySource;
-  const work = Promise.all(early ?? [fetch('../source'), fetch('../filename')]).then(
-    async ([source, filename]) => {
+  const stop = loadSignal();
+  const requests = Promise.all(early ?? [fetch('../source'), fetch('../filename')]);
+  claimedName = requests.then(([, filename]) => filename.clone().text());
+  claimedName.catch(() => undefined);
+  const work = requests
+    .then(async ([source, filename]) => {
       if (!source.ok || !filename.ok) {
         throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
       }
@@ -162,15 +168,26 @@ export function claimJetBrainsSource(): void {
           ? (bytes.buffer as ArrayBuffer)
           : (bytes.slice().buffer as ArrayBuffer);
       return { name, size, bytes: whole };
+    })
+    .then(result => {
+      stop.throwIfAborted();
+      return result;
+    });
+  claimed = trackLoad(work);
+  const forBridge: Promise<SourceResult> = work.then(
+    result =>
+      result.parsed
+        ? { name: result.name, handled: true }
+        : result.file
+          ? { name: result.name, file: result.file }
+          : { name: result.name, bytes: result.bytes! },
+    error => {
+      if (stop.aborted) {
+        // Nothing to deliver, and not a failure to report.
+        return { name: '', handled: true };
+      }
+      throw error;
     }
-  );
-  claimed = work;
-  const forBridge: Promise<SourceResult> = work.then(result =>
-    result.parsed
-      ? { name: result.name, handled: true }
-      : result.file
-        ? { name: result.name, file: result.file }
-        : { name: result.name, bytes: result.bytes! }
   );
   forBridge.catch(() => undefined);
   (window as Window & { jetbrainsSource?: Promise<SourceResult> }).jetbrainsSource = forBridge;
@@ -179,8 +196,23 @@ export function claimJetBrainsSource(): void {
 /** Display the decoded cloud, once the viewer is ready; no-op for other files. */
 export async function displayClaimedJetBrainsSource(host: {
   handleUltimateRawBinaryData(message: unknown, preparsed: PlyParseResult): Promise<void>;
+  showImmediateLoading(message: { fileName: string }): void;
+  endImmediateLoading(): void;
 }): Promise<void> {
-  const result = await claimed?.catch(() => null);
+  if (!claimed) {
+    return;
+  }
+  const stop = loadSignal();
+  void claimedName.then(
+    fileName => stop.aborted || arrived || host.showImmediateLoading({ fileName }),
+    () => undefined
+  );
+  let arrived = false;
+  const result = await claimed.catch(() => null);
+  arrived = true;
+  if (!result) {
+    host.endImmediateLoading();
+  }
   if (!result?.parsed) {
     return; // the bridge reports failures and delivers everything else
   }

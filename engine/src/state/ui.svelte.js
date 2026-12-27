@@ -29,4 +29,10 @@ export const uiState = $state({
   backgroundChanges: 0,
   loadingTitle: 'Loading PLY file...',
   loadingDetail: /** @type {string | null} */ (null),
+  // What is being loaded, as shown to the user.
+  loadingFileName: '',
+  // For a very large file, how much memory it takes (utils/expectedMemory.ts).
+  loadingMemory: /** @type {string | null} */ (null),
+  // Set when the user stopped the file this tab was opened for.
+  stoppedFileName: /** @type {string | null} */ (null),
 });

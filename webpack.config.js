@@ -139,7 +139,11 @@ module.exports = [
       libraryTarget: 'commonjs2',
     },
     externals: { vscode: 'commonjs vscode' },
-    resolve: { extensions: ['.ts', '.js'], mainFields: ['browser', 'module', 'main'] },
+    resolve: {
+      extensions: ['.ts', '.js'],
+      mainFields: ['browser', 'module', 'main'],
+      alias: { async_hooks: path.resolve(__dirname, 'src/web/noAsyncContext.ts') },
+    },
     module: { rules: [{ test: /\.ts$/, exclude: /node_modules/, use: 'ts-loader' }] },
   },
   // Webview bundle

@@ -29,6 +29,8 @@ const hostSchemas = {
   stationPipelineCancel: {},
   depthFetchFailed: { fileName: optional(string) },
   addFile: {},
+  stopLoading: {},
+  loadAgain: {},
   removeFile: { fileIndex: index, entryId: optional(index) },
   requestCameraParams: { requestId: optional(string) },
   requestCameraParamsWithScale: { requestId: optional(string) },

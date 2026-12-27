@@ -10,6 +10,7 @@ import {
 } from '../../engine/src/parsers/pointcloudWasm';
 import { reportFallback } from './decodeFallback';
 import { lookupDecoded } from './decodedCache';
+import { LoadStoppedError, throwIfLoadStopped } from './loadCancellation';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type {
   DecodeFormat,
@@ -504,11 +505,16 @@ export async function decodeLidar(
     try {
       const scans: WasmLidarCloud[] = [];
       for (let at = 0; at < entry.partCount; at++) {
+        throwIfLoadStopped();
         scans.push(await entry.part<WasmLidarCloud>(at));
       }
       await entry.close();
       return scans;
     } catch (error) {
+      if (error instanceof LoadStoppedError) {
+        await entry.close();
+        throw error;
+      }
       await entry.discard(error);
     }
   }

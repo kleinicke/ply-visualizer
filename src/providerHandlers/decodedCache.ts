@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { crc32 } from 'node:zlib';
 import type { DecodeSource, LocalFile } from './fileRanges';
+import { throwIfLoadStopped } from './loadCancellation';
 
 /**
  * Decoded LAZ and E57 files on disk, so that opening one again skips the
@@ -169,6 +170,7 @@ async function hashFile(source: LocalFile): Promise<string> {
       Array.from({ length: Math.min(HASH_LANES, digests.length) }, async () => {
         const block = new Uint8Array(HASH_BLOCK);
         while (next < digests.length) {
+          throwIfLoadStopped();
           const index = next++;
           const start = index * HASH_BLOCK;
           const bytes = block.subarray(0, Math.min(HASH_BLOCK, source.size - start));

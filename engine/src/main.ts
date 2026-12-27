@@ -175,6 +175,9 @@ import { setupContextRecovery, type ContextResidency } from './visualization/con
 import { RenderLoopSleep } from './rendering/renderLoopSleep';
 import { describeStartupFailure } from './utils/startupFailure';
 import { mountLoadingOverlay } from './loadingOverlayMount';
+import { handleLoadingStopped, loadAgain, stopLoading } from './stopLoadingFeature';
+import { loadsStopping } from './utils/loadStop';
+import { setExpectedMemoryDisplay } from './utils/expectedMemory';
 import { mountTabNav } from './tabNavMount';
 import { mountWelcomeMessage } from './welcomeMessageMount';
 import { installBrowserAgent } from './hosts/browserAgent';
@@ -466,7 +469,7 @@ export class PointCloudVisualizer {
   // Welcome message state
   isFileLoading: boolean = false;
   /** Host-side loads can overlap; the activity dot stays up until all finish. */
-  private pendingFileLoads = 0;
+  pendingFileLoads = 0;
   // When loading additional file(s) into a non-empty scene, we show progress as a
   // row in the Files list instead of a blocking overlay (the current cloud stays
   // interactive). Holds the label/detail of the in-progress add, or null.
@@ -826,7 +829,11 @@ export class PointCloudVisualizer {
       this.applyEnvironmentSpecificUI();
       this.setupEventListeners();
       mountSvelteSmokeTest(this.lifetime);
-      mountLoadingOverlay(this.lifetime);
+      setExpectedMemoryDisplay(text => (uiState.loadingMemory = text));
+      mountLoadingOverlay(this.lifetime, {
+        onStop: () => this.stopLoading(),
+        onLoadAgain: () => loadAgain(this),
+      });
       mountFileActivityIndicator(this.lifetime);
       mountPerformanceStats(this.lifetime);
       mountTabNav(this.lifetime, this);
@@ -1407,6 +1414,7 @@ export class PointCloudVisualizer {
       }
     } else {
       uiState.loadingVisible = false;
+      uiState.loadingMemory = null;
       // Clear any in-progress Files-list loading row.
       if (this.pendingLoadLabel !== null) {
         this.pendingLoadLabel = null;
@@ -2819,6 +2827,7 @@ export class PointCloudVisualizer {
         startLoading: async message => {
           this.showImmediateLoading(message);
         },
+        loadingStopped: async message => handleLoadingStopped(),
         backgroundOperationComplete: async message => {
           this.completeBackgroundOperation();
         },
@@ -3226,7 +3235,7 @@ export class PointCloudVisualizer {
   // # VSCode changes: the functions above are used in the browser and were not used for the extension
 
   async displayFiles(dataArray: SpatialData[]): Promise<void> {
-    if (this.lifetime.disposed) {
+    if (this.lifetime.disposed || loadsStopping()) {
       dataArray.forEach(data => data.sceneModel?.dispose());
       return;
     }
@@ -3706,6 +3715,9 @@ export class PointCloudVisualizer {
     const uiStartTime = performance.now();
     console.log(`Load: UI start ${fileName} at ${uiStartTime.toFixed(1)}ms`);
 
+    uiState.loadingFileName = fileName;
+    uiState.stoppedFileName = null;
+    uiState.loadingMemory = null;
     this.isFileLoading = true;
     if (this.runningInVSCode) {
       this.pendingFileLoads++;
@@ -3755,7 +3767,11 @@ export class PointCloudVisualizer {
    * Update the live phase line during a load — the centered spinner's detail for
    * a first load, or the in-progress Files-list row for an additional load.
    */
-  private setLoadingDetail(text: string): void {
+  hideLoading(): void {
+    uiState.loadingVisible = false;
+  }
+
+  setLoadingDetail(text: string): void {
     if (!this.isFileLoading) {
       return;
     }
@@ -3775,7 +3791,7 @@ export class PointCloudVisualizer {
   }
 
   showError(message: string, kind: 'error' | 'notice' = 'error'): void {
-    if (this.lifetime.disposed) {
+    if (this.lifetime.disposed || loadsStopping()) {
       return;
     }
     uiStatus.showError(message, kind);
@@ -3815,7 +3831,7 @@ export class PointCloudVisualizer {
   }
 
   addNewFiles(newFiles: SpatialData[]): void {
-    if (this.lifetime.disposed) {
+    if (this.lifetime.disposed || loadsStopping()) {
       newFiles.forEach(data => data.sceneModel?.dispose());
       return;
     }
@@ -4988,6 +5004,11 @@ export class PointCloudVisualizer {
 
   private handleMtlData(message: any): void {
     formatDataHandlers.handleMtlData(this, message);
+  }
+
+  stopLoading(): void {
+    void stopLoading(this);
+    this.depthWorkerClient.stop();
   }
 
   endImmediateLoading(): void {

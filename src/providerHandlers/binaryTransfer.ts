@@ -1,4 +1,5 @@
 import { sendToWebview } from './webviewTransport';
+import { throwIfLoadStopped } from './loadCancellation';
 import { constantScalarBits, scalarArrayTypes } from '../../engine/src/utils/scalarFields';
 import { compactPointNormals } from '../../engine/src/utils/normals';
 import type { ScalarArray } from '../../engine/src/interfaces';
@@ -54,6 +55,7 @@ export async function readFileFast(uri: vscode.Uri): Promise<Uint8Array> {
         await handle.close();
       }
     } catch {
+      throwIfLoadStopped();
       /* fall back to the workspace filesystem */
     }
   }
@@ -86,6 +88,7 @@ export async function readFileShared(uri: vscode.Uri): Promise<Uint8Array> {
     try {
       return await readPathShared(uri.fsPath);
     } catch {
+      throwIfLoadStopped();
       /* fall back to the workspace filesystem */
     }
   }
@@ -104,6 +107,7 @@ export async function decodeSource(uri: vscode.Uri): Promise<DecodeSource> {
     try {
       return await localFile(uri.fsPath);
     } catch {
+      throwIfLoadStopped();
       /* fall back to the workspace filesystem */
     }
   }

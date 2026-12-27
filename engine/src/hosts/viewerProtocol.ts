@@ -86,6 +86,7 @@ const schemas = {
   viewVisibility: { visible: boolean },
   timing: { phase: string, kind: string, ms: optional(number) },
   startLoading: { fileName: optional(string) },
+  loadingStopped: {},
   backgroundOperationComplete: {},
   timingUpdate: { message: string },
   loadingError: { error: string },
