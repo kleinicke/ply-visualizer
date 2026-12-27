@@ -1455,6 +1455,8 @@ button:focus-visible {
     max-width: none;
     padding: 0;
     transform: translateY(-50%);
+    max-height: calc(100dvh - 20px);
+    overflow: auto;
   }
   .welcome-content {
     padding: 20px;
@@ -1463,11 +1465,32 @@ button:focus-visible {
 @media (max-width: 640px) {
   .welcome-message {
     top: auto;
-    bottom: 10px;
+    /* The strip below the card belongs to the legal links (.bottom-right-nav). */
+    --legal-strip: calc(46px + env(safe-area-inset-bottom, 0px));
+    bottom: var(--legal-strip);
     right: 10px;
     transform: none;
-    max-height: calc(100vh - 20px - min(45vh, 360px));
-    overflow: auto;
+    max-height: calc(100dvh - 20px - var(--legal-strip) - min(45vh, 360px));
+  }
+  /* The empty Files tab is only 200 px tall, which leaves the card more room. */
+  body:has(#files-tab.active) .welcome-message {
+    max-height: calc(100dvh - 220px - var(--legal-strip));
+  }
+  .welcome-content {
+    padding: 14px 16px;
+  }
+  .welcome-content h2 {
+    font-size: 18px;
+    margin-bottom: 8px;
+  }
+  .welcome-content p {
+    margin: 0 0 8px;
+  }
+  .welcome-content .highlight {
+    margin-top: 0;
+  }
+  .welcome-content .example-prompt {
+    margin: 0;
   }
   .main-ui-panel {
     max-height: min(45vh, 360px);

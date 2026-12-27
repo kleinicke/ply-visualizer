@@ -108,6 +108,40 @@ for (const [name, width, height] of [
   });
 }
 
+for (const [width, height] of [
+  [390, 800],
+  [430, 932],
+  [390, 664],
+  [360, 640],
+  [620, 560],
+  [320, 568],
+  [844, 390],
+] as const) {
+  test(`the start page keeps the legal links and the example buttons apart (${width}x${height})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    await expect(page.locator('#welcome-message')).toBeVisible();
+    const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+    const card = await box('#welcome-message');
+    const links = await box('.bottom-right-nav');
+    expect(card.y + card.height <= links.y || card.x + card.width <= links.x).toBe(true);
+    // The smallest phone may scroll the card; everywhere else both buttons show at once.
+    const example = page.locator('#welcome-load-basic-example');
+    if (width === 320) {
+      await example.scrollIntoViewIfNeeded();
+    }
+    await expect(example).toBeInViewport({ ratio: 1 });
+    expect(
+      await example.evaluate(button => {
+        const at = button.getBoundingClientRect();
+        return document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === button;
+      })
+    ).toBe(true);
+  });
+}
+
 test('mobile long press cannot select the standalone website', async ({ page }) => {
   await page.goto('/');
 
