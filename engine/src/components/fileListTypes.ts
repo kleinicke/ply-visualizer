@@ -42,6 +42,7 @@ export interface FileItemHost {
   toggleFileVisibility(index: number): void;
   toggleUniversalRenderMode(index: number, mode: string): void;
   updatePointSize(index: number, size: number): void;
+  usePointSizeAsDefault(size: number): void;
   updatePoseAppearance(index: number): void;
   updatePoseLabels(index: number): void;
   updatePoseScaling(index: number): void;

@@ -13,6 +13,8 @@ export interface EntryPresentation {
   depthForm: import('../depth/panelState').DepthForm | null;
   visible: boolean;
   pointSize: number;
+  /** The size it opened with, which a slider reset returns to. */
+  openingPointSize: number;
   colorMode: string;
   collapsed: boolean;
   liveDepth: boolean;
@@ -31,6 +33,7 @@ export function defaultEntryPresentation(): EntryPresentation {
     depthForm: null,
     visible: true,
     pointSize: 1,
+    openingPointSize: 1,
     colorMode: 'assigned',
     collapsed: false,
     liveDepth: false,

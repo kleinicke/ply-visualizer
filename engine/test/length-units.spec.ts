@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 
 /**
@@ -46,11 +48,11 @@ function gltf(): string {
   });
 }
 
-async function open(page: Page, name: string, text: string, count: number) {
+async function open(page: Page, name: string, text: string | Buffer, count: number) {
   await page.locator('#hiddenFileInput').setInputFiles({
     name,
     mimeType: 'application/octet-stream',
-    buffer: Buffer.from(text),
+    buffer: Buffer.from(text as string),
   });
   await page.waitForFunction(
     count => (window as any).visualizer?.spatialFiles.length === count,
@@ -103,5 +105,56 @@ test('existing labels follow the unit when files of another unit join', async ({
   expect(await measure(page)).toEqual(['50.000 m', '50.000 m']);
   await page.click('[data-tab="files"]');
   await open(page, 'part.stl', stl(), 2);
+  expect(await labels(page)).toEqual(['50', '50']);
+});
+
+/** The committed LAS cloud with a coordinate system record naming `unit`. */
+function lasIn(unit: string): Buffer {
+  const las = readFileSync(join(__dirname, 'fixtures', 'lidar', 'attributes.las'));
+  const wkt = Buffer.from(
+    `PROJCS["Fixture",GEOGCS["NAD83",UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],${unit}]\0`
+  );
+  const record = Buffer.alloc(54);
+  record.write('LASF_Projection', 2);
+  record.writeUInt16LE(2112, 18);
+  record.writeUInt16LE(wkt.length, 20);
+  const start = las.readUInt16LE(94);
+  const header = Buffer.from(las.subarray(0, start));
+  header.writeUInt32LE(las.readUInt32LE(96) + record.length + wkt.length, 96);
+  header.writeUInt32LE(las.readUInt32LE(100) + 1, 100);
+  header.writeUInt16LE(header.readUInt16LE(6) | 16, 6);
+  return Buffer.concat([header, record, wkt, las.subarray(start)]);
+}
+
+test('a LAS file in US survey feet reads in feet and keeps that unit', async ({ page }) => {
+  await open(page, 'survey.las', lasIn('UNIT["US survey foot",0.3048006096012192]'), 1);
+  expect(await measure(page)).toEqual(['50 US ft', '50 US ft']);
+  await expect(page.locator('#length-unit-of-file')).toHaveText('US ft (named by the file)');
+  await expect(page.locator('#length-unit')).toHaveCount(0);
+  // The default is for files that name no unit.
+  await page.click('[data-tab="info"]');
+  await page.locator('#default-length-unit').selectOption('mm');
+  await expect(page.locator('#model-dimensions')).toContainText('US ft');
+});
+
+test('the unit of a file that names none can be switched and made the default', async ({
+  page,
+}) => {
+  await open(page, 'part.stl', stl(), 1);
+  expect(await measure(page)).toEqual(['50', '50']);
+  await page.locator('#length-unit').selectOption('mm');
+  expect(await labels(page)).toEqual(['50 mm', '50 mm']);
+  await page.click('[data-tab="info"]');
+  await expect(page.locator('#model-dimensions')).toHaveText('Dimensions: 50 × 30 × 20 mm');
+  // The switch is for this view; the default is chosen here.
+  await expect(page.locator('#default-length-unit')).toHaveValue('automatic');
+  await page.locator('#default-length-unit').selectOption('ft');
+  expect(await labels(page)).toEqual(['50 ft', '50 ft']);
+
+  await page.reload();
+  await page.waitForFunction(() => (window as any).visualizer);
+  await open(page, 'scan.xyz', '0 0 0\n50 0 0\n0 30 0\n', 1);
+  expect(await measure(page)).toEqual(['50 ft', '50 ft']);
+  await page.locator('#length-unit').selectOption('none');
   expect(await labels(page)).toEqual(['50', '50']);
 });

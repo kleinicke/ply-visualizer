@@ -84,6 +84,115 @@
           "type": "boolean",
           "default": false,
           "description": "Render with WebGPU instead of WebGL. Experimental and slower on large point clouds; points are drawn at 1 pixel, and Eye Dome Lighting and gaussian splat rendering are unavailable. Falls back to WebGL when WebGPU cannot start. Reopen the viewer to apply."
+        },
+        "plyViewer.defaults.pointSizeMode": {
+          "type": "string",
+          "order": 1,
+          "enum": [
+            "automatic",
+            "pixels",
+            "scene"
+          ],
+          "enumDescriptions": [
+            "The smallest visible size, or the size the file format recommends.",
+            "`#plyViewer.defaults.pointSize#` in pixels on screen, with the whole point cloud in view.",
+            "`#plyViewer.defaults.pointSize#` in the units of the file's coordinates, as in the viewer's Point Size slider."
+          ],
+          "default": "automatic",
+          "description": "How large the points of a newly opened point cloud are. Also under Info > Defaults for new files in the viewer."
+        },
+        "plyViewer.defaults.pointSize": {
+          "type": "number",
+          "order": 2,
+          "exclusiveMinimum": 0,
+          "default": 3,
+          "markdownDescription": "Point size for newly opened point clouds, in the unit chosen in `#plyViewer.defaults.pointSizeMode#`. Not used while that is `automatic`."
+        },
+        "plyViewer.defaults.orientation": {
+          "type": "string",
+          "order": 3,
+          "enum": [
+            "last-used",
+            "y-up",
+            "y-down",
+            "z-up"
+          ],
+          "enumDescriptions": [
+            "The convention last chosen with V or B in the viewer.",
+            "Y up (OpenGL).",
+            "Y down (OpenCV).",
+            "Z up."
+          ],
+          "default": "last-used",
+          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up."
+        },
+        "plyViewer.defaults.controls": {
+          "type": "string",
+          "order": 4,
+          "enum": [
+            "legacy-trackball",
+            "trackball",
+            "orbit",
+            "arcball"
+          ],
+          "default": "legacy-trackball",
+          "description": "Mouse controls for newly opened files."
+        },
+        "plyViewer.defaults.eyeDomeLighting": {
+          "type": "string",
+          "order": 5,
+          "enum": [
+            "auto",
+            "all",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Shade point clouds drawn in one color.",
+            "Shade everything.",
+            "No Eye Dome Lighting."
+          ],
+          "default": "auto",
+          "description": "Eye Dome Lighting for newly opened files."
+        },
+        "plyViewer.defaults.background": {
+          "type": "number",
+          "order": 6,
+          "minimum": 0,
+          "maximum": 100,
+          "default": 13,
+          "description": "Background brightness for newly opened files, from 0 (black) to 100 (white)."
+        },
+        "plyViewer.defaults.gammaCorrection": {
+          "type": "boolean",
+          "order": 7,
+          "default": false,
+          "description": "Open files with gamma correction on, which makes point cloud colors brighter."
+        },
+        "plyViewer.defaults.lengthUnit": {
+          "type": "string",
+          "order": 8,
+          "enum": [
+            "automatic",
+            "m",
+            "cm",
+            "mm",
+            "ft",
+            "us-ft",
+            "in",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Metres for scans, plain numbers for mesh formats.",
+            "Metres.",
+            "Centimetres.",
+            "Millimetres.",
+            "Feet (international).",
+            "US survey feet.",
+            "Inches.",
+            "Plain numbers without a unit."
+          ],
+          "default": "automatic",
+          "description": "Unit shown for distances in files that do not name one. It only labels the numbers and converts nothing."
         }
       }
     },

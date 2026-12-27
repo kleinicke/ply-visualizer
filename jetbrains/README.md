@@ -74,9 +74,9 @@ Registration is not a claim that every format is release-validated.
   prefer self-contained fixtures for those.
 - Generic BIN and detached NHDR associations are deferred. Image/depth and JSON
   interpretation are not automatically registered in this plugin.
-- Viewer preferences (theme, default depth settings, camera convention) carry
-  across editors for the IDE session; camera and scene state are not restored
-  when an editor is closed and reopened.
+- Viewer preferences (defaults for new files, theme, default depth settings,
+  camera convention) carry across editors and IDE restarts; camera and scene
+  state are not restored when an editor is closed and reopened.
 - File picking, multi-object workflows, save/export/cancel/overwrite, large
   files and all claimed format families need explicit release-candidate
   validation.

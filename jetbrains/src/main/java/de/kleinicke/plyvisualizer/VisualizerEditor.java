@@ -27,6 +27,10 @@ public final class VisualizerEditor extends UserDataHolderBase implements FileEd
         try {
             // Automatic editor selection is restricted by VisualizerEditorProvider.
             // Explicit conversion actions may also supply a depth image here.
+            // The defaults for new files and other viewer preferences outlive the IDE session.
+            var settings = com.intellij.ide.util.PropertiesComponent.getInstance();
+            String key = "de.kleinicke.plyvisualizer.viewerStorage";
+            ViewerSessionStorage.persistWith(() -> settings.getValue(key), json -> settings.setValue(key, json));
             server = new ViewerServer(Path.of(file.getPath()), "ply");
             // Set before browser creation: changing the live OSR cap did not update
             // animation cadence in the tested runtime (30 fps versus 60 fps).

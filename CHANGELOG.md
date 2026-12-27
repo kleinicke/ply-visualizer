@@ -54,6 +54,14 @@
   for TIFF, PFM, NPY/NPZ, PNG and EXR. Shortcuts set for those keep working.
 - Say in plain words what is wrong with a cut off or damaged GLB or glTF file,
   and report a damaged depth image before asking for camera parameters.
+- **Defaults for new files** in the Info tab: choose the point size, camera
+  orientation, mouse controls, Eye Dome Lighting, background and gamma
+  correction every file opens with. The star beside a point size or the
+  background makes the current value the default.
+- Choose the unit of distances for files that name none, for one view or as a
+  default: metres, centimetres, millimetres, feet, US survey feet or inches.
+- LAS and LAZ files whose coordinate system is in feet read in feet. Their
+  distances used to be labelled as metres.
 
 ## [1.9.0] - 2026-10-21
 

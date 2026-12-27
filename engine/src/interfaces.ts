@@ -76,7 +76,7 @@ export interface SpatialData {
   hasNormals: boolean;
   hasIntensity?: boolean;
   /** Unit of the coordinates; 'unspecified' for mesh formats that store none. See utils/lengthUnit.ts. */
-  lengthUnit?: 'm' | 'cm' | 'mm' | 'unspecified';
+  lengthUnit?: import('./utils/lengthUnit').LengthUnit | 'unspecified';
   /** 3D Gaussian Splatting PLY layout: colors synthesized from f_dc_0..2. */
   isGaussianSplat?: boolean;
   /**
