@@ -4,6 +4,7 @@ import {
 } from '../visualization/replaceSpatialGeometry';
 import type { FileEntryRegistry } from '../state/fileEntries';
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
+import { depthFormatLabel } from './commentSettings';
 import { applyDepthResultTypedArrays } from './depthResultArrays';
 import { runWithFileActivity } from '../fileActivity';
 import { PerfTimer } from '../utils/perfLog';
@@ -181,10 +182,7 @@ async function applyDepthSettingsInner(
       throw new Error('No cached depth data found for this file. Please reload the depth file.');
     }
 
-    const isPfm = /\.pfm$/i.test(depthData.fileName);
-    const isNpy = /\.(npy|npz)$/i.test(depthData.fileName);
-    const isPng = /\.png$/i.test(depthData.fileName);
-    const fileType = isPfm ? 'PFM' : isNpy ? 'NPY' : isPng ? 'PNG' : 'TIF';
+    const fileType = depthFormatLabel(depthData.fileName);
     host.showStatus(`Reprocessing ${fileType} with new settings...`);
 
     // Process the depth data with new parameters using the new system

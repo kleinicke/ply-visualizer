@@ -127,7 +127,7 @@ def show_depth(depth, *, calibration, rgb=None, confidence=None, mask=None,
 
     RGB must be aligned HxWx3 integer samples in 0..255. Mask is HxW nonzero
     valid; confidence is HxW, filtered by calibration.min_confidence.
-    File inputs: NPY/NPZ, TIFF, PNG8/16, EXR, PFM, COLMAP dense .bin.
+    File inputs: NPY/NPZ, TIFF, PNG8/16, EXR, PFM, DPT, COLMAP dense .bin.
     Calibration dimensions must match; resize/crop calibration explicitly first.
     """
     calibration = (DepthCalibration(**calibration) if isinstance(calibration, dict) else calibration).validate()

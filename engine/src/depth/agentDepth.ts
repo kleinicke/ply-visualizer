@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/naming-convention -- Explicit Python/MCP wire schema. */
 /** Thin depth-job adapter. Decoding/projection use the shared Rust kernels. */
 import * as THREE from 'three';
+import { readDpt } from './readers/dpt';
 import type { CameraParams, DepthConversionResult, SpatialData } from '../interfaces';
 import type { PerfTimer } from '../utils/perfLog';
 import { DepthConverter, type DecodedDepthImage } from './DepthConverter';
@@ -77,6 +78,9 @@ export type DecodedDepthProjector = (
 
 export async function readAgentRaster(file: AgentAsset, arrayKey?: string): Promise<Raster> {
   const bytes = await file.arrayBuffer();
+  if (/\.dpt$/i.test(file.name)) {
+    return { ...readDpt(bytes), channels: 1 };
+  }
   if (/\.np[yz]$/i.test(file.name)) {
     const arrays = await inspectNpyWasm(new Uint8Array(bytes));
     if ((arrayKey === undefined || arrayKey === null) && arrays.length !== 1) {
@@ -119,7 +123,7 @@ export async function readAgentRaster(file: AgentAsset, arrayKey?: string): Prom
         : null;
   if (!decoded) {
     throw new Error(
-      `Unsupported depth raster: ${file.name}; use NPY, NPZ, TIFF, PNG8/16, EXR, PFM or COLMAP dense .bin`
+      `Unsupported depth raster: ${file.name}; use NPY, NPZ, TIFF, PNG8/16, EXR, PFM, DPT or COLMAP dense .bin`
     );
   }
   return decoded;

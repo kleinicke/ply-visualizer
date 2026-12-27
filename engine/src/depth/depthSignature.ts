@@ -6,6 +6,8 @@
  * recognise as certainly wrong is left to the format's reader.
  */
 
+import { dptLayout } from './readers/dpt';
+
 const ascii = (bytes: Uint8Array, start: number, text: string): boolean => {
   if (bytes.length < start + text.length) {
     return false;
@@ -124,6 +126,13 @@ export function depthImageProblem(fileName: string, bytes: Uint8Array): string |
       return pngProblem(fileName, bytes);
     case 'pfm':
       return pfmProblem(fileName, bytes);
+    case 'dpt':
+      try {
+        dptLayout(bytes);
+        return null;
+      } catch (error) {
+        return `${fileName} is not a valid DPT file. ${error instanceof Error ? error.message : String(error)}`;
+      }
     case 'npy':
       return npyProblem(fileName, bytes);
     case 'npz':

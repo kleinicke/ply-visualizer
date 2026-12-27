@@ -6,6 +6,7 @@
 import type { DepthConversionResult } from './interfaces';
 import { loadSignal } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
+import { depthFormatLabel } from './depth/commentSettings';
 import { describePngScale } from './depth/pngScale';
 import { exportWithStatus } from './hosts/exportFile';
 import { formats } from './formats/formatRegistry';
@@ -674,10 +675,7 @@ export async function convertDepthToUnified(
     result = await projectDepthHere(fileName, data, cameraParams, perf);
   }
 
-  const isPfm = /\.pfm$/i.test(fileName);
-  const isNpy = /\.(npy|npz)$/i.test(fileName);
-  const isPng = /\.png$/i.test(fileName);
-  const fileType = isPfm ? 'PFM' : isNpy ? 'NPY' : isPng ? 'PNG' : 'TIF';
+  const fileType = depthFormatLabel(fileName);
 
   // Typed arrays, like the extension's depth path: one JavaScript object per
   // point cost ~76 bytes of heap each (285 MB for a 3.7M-point TIFF).
@@ -731,8 +729,7 @@ async function projectDepthHere(
   cameraParams: CameraParams & { depthScale?: number; depthBias?: number },
   perf: PerfTimer
 ): Promise<DepthConversionResult> {
-  const { registerDefaultReaders, registerReader, readDepth } =
-    await import('./depth/DepthRegistry');
+  const { registerDefaultReaders, readDepth } = await import('./depth/DepthRegistry');
   const { normalizeDepth, projectToPointCloud } = await import('./depth/DepthProjector');
   const { PngReader } = await import('./depth/readers/PngReader');
   const { initTiffWasm } = await import('./depth/readers/tiffWasm');
@@ -744,14 +741,15 @@ async function projectDepthHere(
   }
 
   registerDefaultReaders();
+  let configured;
 
   if (/\.png$/i.test(fileName) && cameraParams.pngScaleFactor) {
     const pngReader = new PngReader();
     pngReader.setConfig({ pngScaleFactor: cameraParams.pngScaleFactor, invalidValue: 0 });
-    registerReader(pngReader);
+    configured = pngReader;
   }
 
-  const { image, meta: baseMeta } = await readDepth(fileName, data);
+  const { image, meta: baseMeta } = await readDepth(fileName, data, configured);
   perf.mark('decode');
   if ((baseMeta as any).decodeInfo) {
     perf.note('layout', (baseMeta as any).decodeInfo);

@@ -70,6 +70,7 @@ const LOADERS: Record<string, Loader> = {
   tif: loadDepthImage,
   tiff: loadDepthImage,
   pfm: loadDepthImage,
+  dpt: loadDepthImage,
   npz: loadDepthImage,
   png: loadDepthImage,
   exr: loadDepthImage,
@@ -414,7 +415,8 @@ async function loadDepthImage(context: LoadContext): Promise<void> {
   // An opened file is in a folder the page may read, so its URI rides along: a
   // later settings change reads the file again instead of the page holding the
   // bytes (depthBytes.ts).
-  const rereadable = !adding && source.localPath && /^(tiff?|pfm|exr|png)$/.test(source.extension);
+  const rereadable =
+    !adding && source.localPath && /^(tiff?|pfm|dpt|exr|png)$/.test(source.extension);
   await context.sendBytes('depthData', bytes, {
     ...(rereadable ? { fileUri: panel.webview.asWebviewUri(source.uri!).toString() } : {}),
     sceneMetadata:

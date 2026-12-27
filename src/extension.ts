@@ -248,7 +248,7 @@ export function activate(context: vscode.ExtensionContext) {
   provider.logActivation(activateStartedAt);
 }
 
-const DEPTH_IMAGE_EXTENSIONS = ['tif', 'tiff', 'pfm', 'npy', 'npz', 'png', 'exr'];
+const DEPTH_IMAGE_EXTENSIONS = ['tif', 'tiff', 'pfm', 'dpt', 'npy', 'npz', 'png', 'exr'];
 
 const isDepthImage = (uri: vscode.Uri) =>
   DEPTH_IMAGE_EXTENSIONS.includes(uri.path.split('.').pop()!.toLowerCase());

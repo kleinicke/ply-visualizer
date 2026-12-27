@@ -97,6 +97,7 @@ const FILES: Record<string, Buffer> = {
   'huge-depth-deflate.tif': tiff(60000, 60000, 8, zlib.deflateSync(Buffer.alloc(1 << 20))),
   'huge-depth.pfm': Buffer.concat([Buffer.from('Pf\n100000 100000\n-1.0\n'), body(64)]),
   'huge-depth.npy': npy('(70000, 70000)'),
+  'huge-depth.dpt': Buffer.concat([Buffer.from('PIEH'), Buffer.alloc(8, 0x7f), body(64)]),
   'huge-depth.png': Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk('IHDR', Buffer.from([0, 0, 0xc3, 0x50, 0, 0, 0xc3, 0x50, 16, 0, 0, 0, 0])),

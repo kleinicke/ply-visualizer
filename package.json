@@ -44,6 +44,7 @@
     "tif",
     "tiff",
     "pfm",
+    "dpt",
     "npy",
     "npz",
     "png",
@@ -474,7 +475,7 @@
       "editor/title/context": [
         {
           "submenu": "visualizer.submenu",
-          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
+          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .dpt || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
           "group": "navigation"
         }
       ],
@@ -491,7 +492,7 @@
         },
         {
           "command": "plyViewer.convertDepthImageToPointCloud",
-          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
+          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .dpt || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
           "group": "2_3d@3"
         }
       ],
@@ -565,8 +566,8 @@
         "displayName": "3D Visualizer: open depth image",
         "canBeReferencedInPrompt": true,
         "when": "isWorkspaceTrusted",
-        "modelDescription": "Project a depth/disparity raster in the VS Code viewer using explicit calibration from surrounding files/context. Read docs/depth-agent-workflows.md in the 3D Visualizer repository for coefficient ordering and encoding. Calibration dimensions must match the raster; no parameter guessing. Supports NPY/NPZ, TIFF, PNG8/16, EXR, PFM and COLMAP dense .bin. Optional aligned RGB (HxWx3, 0..255), confidence and mask files. Pass scene_id to append without moving the camera. For a COLMAP dense workspace, set path=workspace and colmap_image=exact image name; calibration comes from its undistorted sparse model. Inspect after loading for pixel counts, provenance and projection diagnostics; picks/exports retain original pixel coordinates and raw values. Uses the native VS Code viewer.",
-        "userDescription": "Project a depth/disparity raster in the VS Code viewer using explicit calibration from surrounding files/context. Read docs/depth-agent-workflows.md in the 3D Visualizer repository for coefficient ordering and encoding. Calibration dimensions must match the raster; no parameter guessing. Supports NPY/NPZ, TIFF, PNG8/16, EXR, PFM and COLMAP dense .bin. Optional aligned RGB (HxWx3, 0..255), confidence and mask files. Pass scene_id to append without moving the camera. For a COLMAP dense workspace, set path=workspace and colmap_image=exact image name; calibration comes from its undistorted sparse model. Inspect after loading for pixel counts, provenance and projection diagnostics; picks/exports retain original pixel coordinates and raw values. Uses the native VS Code viewer.",
+        "modelDescription": "Project a depth/disparity raster in the VS Code viewer using explicit calibration from surrounding files/context. Read docs/depth-agent-workflows.md in the 3D Visualizer repository for coefficient ordering and encoding. Calibration dimensions must match the raster; no parameter guessing. Supports NPY/NPZ, TIFF, PNG8/16, EXR, PFM, DPT and COLMAP dense .bin. Optional aligned RGB (HxWx3, 0..255), confidence and mask files. Pass scene_id to append without moving the camera. For a COLMAP dense workspace, set path=workspace and colmap_image=exact image name; calibration comes from its undistorted sparse model. Inspect after loading for pixel counts, provenance and projection diagnostics; picks/exports retain original pixel coordinates and raw values. Uses the native VS Code viewer.",
+        "userDescription": "Project a depth/disparity raster in the VS Code viewer using explicit calibration from surrounding files/context. Read docs/depth-agent-workflows.md in the 3D Visualizer repository for coefficient ordering and encoding. Calibration dimensions must match the raster; no parameter guessing. Supports NPY/NPZ, TIFF, PNG8/16, EXR, PFM, DPT and COLMAP dense .bin. Optional aligned RGB (HxWx3, 0..255), confidence and mask files. Pass scene_id to append without moving the camera. For a COLMAP dense workspace, set path=workspace and colmap_image=exact image name; calibration comes from its undistorted sparse model. Inspect after loading for pixel counts, provenance and projection diagnostics; picks/exports retain original pixel coordinates and raw values. Uses the native VS Code viewer.",
         "inputSchema": {
           "type": "object",
           "$defs": {

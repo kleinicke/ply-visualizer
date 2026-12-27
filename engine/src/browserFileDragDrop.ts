@@ -50,7 +50,7 @@ const SCIENTIFIC_IMAGE_ORIGINS = new Set([
   'http://localhost:4173',
   'http://127.0.0.1:4173',
 ]);
-const SCIENTIFIC_IMAGE_DEPTH_FILE = /\.(?:tiff?|pfm|np[yz]|png)$/i;
+const SCIENTIFIC_IMAGE_DEPTH_FILE = /\.(?:tiff?|pfm|dpt|np[yz]|png|exr)$/i;
 const receivedScientificImageHandoffs = new Set<string>();
 
 function trackWebsiteEvent(name: string): void {

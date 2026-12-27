@@ -250,7 +250,7 @@ end_header
         ['plyViewer.convertDepthImageToPointCloud'],
         'One convert entry should cover every depth format'
       );
-      for (const extension of ['tif', 'tiff', 'pfm', 'npy', 'npz', 'png', 'exr']) {
+      for (const extension of ['tif', 'tiff', 'pfm', 'dpt', 'npy', 'npz', 'png', 'exr']) {
         assert.ok(
           convertItems[0].when.split(' || ').includes(`resourceExtname == .${extension}`),
           extension

@@ -209,7 +209,7 @@ def create_server(roots, *, extensions=None, transport="stdio", task_store=None,
                          rgb: str | None = None, confidence: str | None = None, mask: str | None = None,
                          scene_id: str | None = None, colmap_image: str | None = None,
                          colmap_variant: Literal["geometric", "photometric"] = "geometric") -> dict[str, Any]:
-        """Project a depth/disparity raster inline using explicit calibration from surrounding files/context. Read viewer://depth-calibration for coefficient ordering and encoding. Calibration dimensions must match the raster; no parameter guessing. Supports NPY/NPZ, TIFF, PNG8/16, EXR, PFM and COLMAP dense .bin. Optional aligned RGB (HxWx3, 0..255), confidence and mask files. Pass scene_id to append without moving the camera. For a COLMAP dense workspace, set path=workspace and colmap_image=exact image name; calibration comes from its undistorted sparse model. Inspect after loading for pixel counts, provenance and projection diagnostics; picks/exports retain original pixel coordinates and raw values."""
+        """Project a depth/disparity raster inline using explicit calibration from surrounding files/context. Read viewer://depth-calibration for coefficient ordering and encoding. Calibration dimensions must match the raster; no parameter guessing. Supports NPY/NPZ, TIFF, PNG8/16, EXR, PFM, DPT and COLMAP dense .bin. Optional aligned RGB (HxWx3, 0..255), confidence and mask files. Pass scene_id to append without moving the camera. For a COLMAP dense workspace, set path=workspace and colmap_image=exact image name; calibration comes from its undistorted sparse model. Inspect after loading for pixel counts, provenance and projection diagnostics; picks/exports retain original pixel coordinates and raw values."""
         existing = manager.get(scene_id) if scene_id else None
         if colmap_image is not None:
             if calibration is not None or any(v is not None for v in (rgb, confidence, mask)):
@@ -626,7 +626,7 @@ def create_server(roots, *, extensions=None, transport="stdio", task_store=None,
                 "workflow": ["pair_3d_website", "inspect_3d_scene", "navigate_3d_view", "capture_3d_view"]})
         return json.dumps({"build": build_info(), "formats": sorted(FORMATS), "roots": [str(root) for root in manager.roots],
                            "transport": transport, "tool_profile": tools, "renderer_mode": renderer, "headless_available": True, "tasks_extension": task_store is not None, "http_api": "/api/v1" if transport == "streamable-http" else None, "workflows": "viewer://workflows", "inline_mcp_app": True, "inline_requires": "MCP Apps host with app-to-server tools and WebGL",
-                           "depth": {"tool": "open_depth_image", "calibration": "viewer://depth-calibration", "formats": ["npy", "npz", "tif", "tiff", "png8/16", "exr", "pfm", "COLMAP dense bin"], "discovery": "agent reads accompanying context and supplies explicit calibration"},
+                           "depth": {"tool": "open_depth_image", "calibration": "viewer://depth-calibration", "formats": ["npy", "npz", "tif", "tiff", "png8/16", "exr", "pfm", "dpt", "COLMAP dense bin"], "discovery": "agent reads accompanying context and supplies explicit calibration"},
                            "workflow": ["open_3d_files, visualize_points or open_depth_image", "inspect_3d_scene", "set_3d_camera", "capture_3d_view", "close_3d_scene"]})
 
     if task_extension is not None:

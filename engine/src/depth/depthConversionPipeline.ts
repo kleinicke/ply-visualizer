@@ -1,5 +1,6 @@
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
+import { depthFormatLabel } from './commentSettings';
 import { depthImageProblem } from './depthSignature';
 import { depthFailureText } from './depthDecodeError';
 import { emptyFileMessage } from '../utils/loadMessages';
@@ -272,13 +273,7 @@ export async function processDepthWithDefaults(
     pngScaleFactor: isPng ? host.defaultDepthSettings.pngScaleFactor || 1000 : undefined,
   };
 
-  const fileTypeLabel = isPng
-    ? 'PNG'
-    : fileName.toLowerCase().endsWith('.pfm')
-      ? 'PFM'
-      : fileName.toLowerCase().match(/\.np[yz]$/)
-        ? 'NPY'
-        : 'TIF';
+  const fileTypeLabel = depthFormatLabel(fileName);
   const scaleInfo = isPng ? `, ${defaultSettings.pngScaleFactor} stored steps per metre` : '';
   const fyInfo = defaultSettings.fy ? ` / fy=${defaultSettings.fy}` : '';
   host.showStatus(
@@ -363,10 +358,7 @@ export async function processDepthWithParams(
     perf.add('convert', convertMs);
   }
 
-  const isPfm = /\.pfm$/i.test(depthFileData.fileName);
-  const isNpy = /\.(npy|npz)$/i.test(depthFileData.fileName);
-  const isPng = /\.png$/i.test(depthFileData.fileName);
-  const fileType = isPfm ? 'PFM' : isNpy ? 'NPY' : isPng ? 'PNG' : 'TIF';
+  const fileType = depthFormatLabel(depthFileData.fileName);
 
   // Store dimensions FIRST before creating spatial data
   const dimensions = {
