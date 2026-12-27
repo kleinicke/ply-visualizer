@@ -5,6 +5,7 @@ import {
   lasRangeTransferables,
   type PackedLasRange,
 } from '../../engine/src/parsers/lasAssembly';
+import { sendLargeCopc } from './copcSource';
 import { reportFallback } from './decodeFallback';
 import { isClassFieldName } from '../../engine/src/utils/classColors';
 import { sourceSize, type DecodeSource } from './fileRanges';
@@ -148,6 +149,8 @@ export async function sendScalarFields(
  * Its other attributes are only named; the webview asks for them when one is
  * used (`sendScalarFields`).
  *
+ * A COPC scan too large for that is opened as a stream instead (copcSource.ts).
+ *
  * Returns the point count, or null - having told the webview to drop what it
  * received - when the file should be decoded whole instead. Throws when the
  * webview no longer takes messages.
@@ -159,6 +162,10 @@ export async function sendStreamedLas(
   options: ParallelLidarOptions = {}
 ): Promise<number | null> {
   const { fileName, shortPath, container } = file;
+  const copcPoints = await sendLargeCopc(panel, source, file);
+  if (copcPoints !== null) {
+    return copcPoints;
+  }
   const transferId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let started = false;
   let undelivered: Error | null = null;

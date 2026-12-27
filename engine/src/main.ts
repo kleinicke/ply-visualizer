@@ -275,7 +275,14 @@ import {
   parseRowSlices,
   textRowPoolRunning,
 } from './parsers/textRangePool';
-import { parseLidarFile, setParallelLidarDecoder } from './parsers/lidarParser';
+import {
+  parseLidarFile,
+  setParallelLidarDecoder,
+  setStreamedLidarOpener,
+} from './parsers/lidarParser';
+import { openCopc, openLargeCopc, openCopcFromHost, receiveCopcBytes } from './copc/openCopc';
+import { blobSource } from './copc/copcScan';
+import { CopcStreaming } from './copc/copcStreaming';
 import { parseNrrdWasm, setVolumeDecoder } from './visualization/volumeWasm';
 import { startPointcloudWasmEarly } from './registration/wasmLoader.browser';
 import { prefersReducedData } from './utils/reducedData';
@@ -302,6 +309,7 @@ setPlyFileDecoder(decodePlyFileOnWorkers);
 setTextTableDecoder(decodeTextTableOnWorker);
 setMeshDecoder(decodeMeshOnWorker);
 setParallelLidarDecoder(decodeLidarOnWorkers);
+setStreamedLidarOpener(openLargeCopc);
 setVolumeDecoder(decodeNrrdOnWorker);
 setStonexWorkers({
   colourScans: colourStonexScansOnWorkers,
@@ -383,6 +391,7 @@ export class PointCloudVisualizer {
    */
   webglRenderer: THREE.WebGLRenderer | null = null;
   sectionPlanes = new SectionPlaneManager();
+  readonly copcStreaming = new CopcStreaming(this);
   /** Original voxel arrays retained for local threshold/mode changes. */
   private volumeSources = new Map<
     string,
@@ -2869,6 +2878,12 @@ export class PointCloudVisualizer {
             );
           }
         },
+        copcOpen: async message => {
+          await this.loadWithPerf('copc', message, async () =>
+            this.displayFiles([await openCopcFromHost(this.vscode, message)])
+          );
+        },
+        copcBytes: async message => receiveCopcBytes(message),
         sceneModelData: async message => {
           await this.loadWithPerf('model', message, () => handleSceneModelMessage(this, message));
         },
@@ -3899,6 +3914,7 @@ export class PointCloudVisualizer {
       viewerDefaults.applyOpeningPointSize(this, entry);
       this.scene.add(object);
       this.fileEntries.commit(entry);
+      this.copcStreaming.track(entry);
       this.updateWelcomeMessageVisibility();
       this.requestRender();
       // If sequence mode is active, only the current frame stays visible to avoid overloading the scene
@@ -5095,6 +5111,7 @@ export class PointCloudVisualizer {
 // Same reason again: the depth kernels are reached through a camera-parameters
 // dialog and a worker, neither of which a spec can use to check the arithmetic
 // of a single pixel.
+(window as any).__plyCopc = { openCopc, blobSource, openLargeCopc };
 (window as any).__plyDepth = {
   initTiffWasm,
   normalizeDepth,

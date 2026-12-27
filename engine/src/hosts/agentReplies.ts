@@ -30,6 +30,7 @@ export function compactAgentReply(
         object_index: o.object_index,
         name: o.name,
         vertices: o.vertices,
+        streamed_from_points: o.streamed_from_points,
         visible: o.visible,
         color_mode: o.color_mode,
         scalar_fields: o.scalar_fields,

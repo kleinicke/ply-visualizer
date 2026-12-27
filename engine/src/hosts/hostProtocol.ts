@@ -21,6 +21,8 @@ const hostSchemas = {
   registrationCancel: { id: string },
   scalarFieldsRequest: { requestId: string, sourceId: string, fields: strings },
   'volume:reextract': { sessionId: string, requestId: number },
+  copcRead: { sourceId: string, requestId: string, start: index, end: index },
+  copcClose: { sourceId: string },
   plyFetchFailed: { docUri: string },
   modelResourceRequest: { sourceId: string, relative: string, requestId: string },
   cadDecodeRequest: { requestId: string, bytes: binary, format: string },

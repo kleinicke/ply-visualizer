@@ -10,6 +10,7 @@ const BACKGROUND_CHANGE_MESSAGES = new Set([
   'stonexColorReady',
   'spatialData',
   'multiSpatialData',
+  'copcOpen',
   'sceneModelData',
   'splatContainerUri',
   'ultimateRawBinaryData',

@@ -62,6 +62,9 @@
   default: metres, centimetres, millimetres, feet, US survey feet or inches.
 - LAS and LAZ files whose coordinate system is in feet read in feet. Their
   distances used to be labelled as metres.
+- Open COPC scans (`.copc.laz`) with more points than fit into memory: the viewer
+  loads the points the current view shows, says how many that are, and loads more
+  as you zoom in. A new default does the same for scans from 20 million points.
 - The axes and camera buttons say **Show** or **Hide**, whichever they do next,
   instead of Toggle or always Show.
 - Lighting labels and loading errors say mesh or 3D data instead of PLY, because

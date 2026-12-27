@@ -1,6 +1,7 @@
 import { setFallbackLog } from './providerHandlers/decodeFallback';
 import { renderWebviewHtml } from './webviewHtml';
-import { viewerDefaultsSync } from './viewerDefaults';
+import { readViewerDefaults, viewerDefaultsSync } from './viewerDefaults';
+import { closeCopc, readCopc, setCopcStreamingChoice } from './providerHandlers/copcSource';
 import { pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
@@ -224,6 +225,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     const sendDefaults = (message: { type: 'viewerDefaults'; defaults: object }) =>
       void sendToWebview(webviewPanel, message);
     const defaultsSync = viewerDefaultsSync.attach(sendDefaults);
+    setCopcStreamingChoice(() => readViewerDefaults().streamCopc);
     webviewPanel.onDidDispose(() => {
       defaultsSync.dispose();
       visibility.dispose();
@@ -448,6 +450,12 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           break;
         case 'sequence:cancelFile':
           sequenceReader.cancel(message.requestId);
+          break;
+        case 'copcRead':
+          await readCopc(webviewPanel, message);
+          break;
+        case 'copcClose':
+          closeCopc(webviewPanel, message.sourceId);
           break;
         case 'sequence:requestFile':
           await sequenceReader.request(message);
