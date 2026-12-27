@@ -39,6 +39,7 @@ import {
   type PcdBinaryPlan,
   type RowPlan,
 } from './textRanges';
+import { collectBytes } from '../utils/collectBytes';
 import { loadSignal, readUntilStopped } from '../utils/loadStop';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
@@ -902,20 +903,7 @@ export async function streamBinaryPlyOrCollect(
       stream.free?.();
     }
   }
-  const rest: Uint8Array[] = [prefix];
-  let total = prefix.byteLength;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    rest.push(value);
-    total += value.byteLength;
-  }
-  if (Number.isFinite(declared) && declared > 0 && declared !== total) {
-    throw new Error(`source truncated: ${total} of ${declared} bytes`);
-  }
-  return { bytes: concatChunks(rest, total) };
+  return { bytes: await collectBytes(reader, declared, prefix) };
 }
 
 /**
@@ -1237,7 +1225,10 @@ export async function parsePlyFromRanges(
 ): Promise<PlyParseResult> {
   // One failed range stops the others: the caller fetches the whole file.
   const stop = new AbortController();
-  loadSignal().addEventListener('abort', () => stop.abort(), { once: true });
+  const signal = loadSignal();
+  signal.throwIfAborted();
+  const cancel = () => stop.abort();
+  signal.addEventListener('abort', cancel, { once: true });
   const ranged = async (start: number, end: number) => {
     const response = await fetch(uri, {
       headers: { Range: `bytes=${start}-${end}` },
@@ -1246,6 +1237,15 @@ export async function parsePlyFromRanges(
     if (response.status !== 206 || !response.body) {
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`range request was not honoured (${response.status})`);
+    }
+    const range = response.headers.get('Content-Range');
+    if (
+      range &&
+      range.toLowerCase() !== `bytes ${start}-${end}/${size}` &&
+      range.toLowerCase() !== `bytes ${start}-${end}/*`
+    ) {
+      void response.body.cancel().catch(() => undefined);
+      throw new Error('PLY range does not match the requested records');
     }
     return response;
   };
@@ -1262,7 +1262,8 @@ export async function parsePlyFromRanges(
       : null;
   // The served header, fetched while wasm loads: every decoded byte comes
   // from this one source, whatever the host read earlier.
-  const served = ranged(0, Math.min(size, 65536) - 1).then(response => response.arrayBuffer());
+  const probeBytes = early ? layout!.dataStart : Math.min(size, 65536);
+  const served = ranged(0, probeBytes - 1).then(response => response.arrayBuffer());
   // Settled below, or aborted; never an unhandled rejection meanwhile.
   [served, ...(early ?? [])].forEach(pending => pending.catch(() => undefined));
   try {
@@ -1270,6 +1271,8 @@ export async function parsePlyFromRanges(
   } catch (error) {
     stop.abort();
     throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
   }
 
   async function decodeRanges(): Promise<PlyParseResult> {
