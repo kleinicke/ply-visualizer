@@ -76,6 +76,8 @@ export interface RangePlan {
   layered: boolean;
   /** Whether one of a layered file's first points has a colour or an intensity. */
   startsMeasured: boolean;
+  /** Whether one of them has a colour. */
+  startsColored: boolean;
   hasGpsTime: boolean;
   /** The Extra Bytes dimensions the file names, in order. */
   extraFields: string[];

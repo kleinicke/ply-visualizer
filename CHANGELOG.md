@@ -33,7 +33,8 @@
 - Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
   time, classification and the other attributes load when you first use them.
 - Color LAS classes and segmentation labels with one distinct color per value:
-  choose **(Classes)** in the Color selector.
+  choose **(Classes)** in the Color selector. LAS and LAZ scans without color
+  open that way when they have several classes, instead of in their intensity.
 - The legend shows a color ramp with the smallest and largest value, or the
   classes in the file with their names for LAS and LAZ.
 - Measurements list each segment's length along X, Y and Z.

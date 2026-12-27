@@ -86,12 +86,16 @@ export function classColorLinear(value: number): [number, number, number] {
   ];
 }
 
+export function isLasCloud(data: SpatialData): boolean {
+  return (
+    /^(las|laz)$/i.test(String(data.metadata?.format ?? '')) ||
+    /\.(las|laz)$/i.test(data.fileName ?? '')
+  );
+}
+
 /** The standard name of a LAS class, or null for other files and custom classes. */
 export function className(data: SpatialData, field: string, value: number): string | null {
-  const isLas =
-    /^(las|laz)$/i.test(String(data.metadata?.format ?? '')) ||
-    /\.(las|laz)$/i.test(data.fileName ?? '');
-  return isLas && field.toLowerCase() === 'classification'
+  return isLasCloud(data) && field.toLowerCase() === 'classification'
     ? (LAS_CLASS_NAMES[value] ?? null)
     : null;
 }

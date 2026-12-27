@@ -1,4 +1,4 @@
-import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
+import { hasStoredColors, openingColorMode } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -134,6 +134,7 @@ import {
   configureDeferredFields,
   handleScalarFieldRange,
   handleScalarFieldsDone,
+  loadScalarFields,
   loadForColorMode,
 } from './deferredFields';
 import * as plyExport from './plyExport';
@@ -3893,10 +3894,15 @@ export class PointCloudVisualizer {
           ? 'original'
           : this.useOriginalColors && hasStoredColors(data)
             ? 'original'
-            : hasMeasuredIntensity(data)
-              ? 'intensity'
-              : (defaultClassColorMode(data) ?? 'assigned');
+            : (openingColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;
+      if (initialColorMode.endsWith(':classes')) {
+        // Classes invite a look at the other attributes: they follow as soon as
+        // the cloud is on screen (`deferredFields.ts`).
+        setTimeout(() => {
+          loadScalarFields(data).catch(error => console.warn(error));
+        }, 0);
+      }
 
       console.log(
         `🎨 addNewFiles - fileIndex: ${data.fileIndex}, hasColors: ${data.hasColors}, colorMode: ${initialColorMode}, useOriginalColors: ${this.useOriginalColors}`
