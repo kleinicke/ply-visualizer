@@ -1312,13 +1312,23 @@ button:focus-visible {
   color: var(--vscode-foreground);
 }
 
-/* Bottom right navigation buttons */
+/* Website only: help and about, first in the Info tab */
+.site-links {
+  display: flex;
+  gap: 16px;
+}
+
+.site-links a {
+  color: color-mix(in srgb, var(--vscode-textLink-foreground) 70%, var(--vscode-foreground));
+}
+
+/* Legal links, bottom right */
 .bottom-right-nav {
   position: absolute;
-  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
-  right: calc(20px + env(safe-area-inset-right, 0px));
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  right: calc(14px + env(safe-area-inset-right, 0px));
   display: flex;
-  gap: 8px;
+  gap: 4px;
   z-index: 100;
 }
 
@@ -1339,10 +1349,10 @@ button:focus-visible {
      theme's; sceneBrightness.ts publishes a colour that reads on it. */
   color: var(--viewer-backdrop-text, var(--vscode-descriptionForeground));
   border: none;
-  padding: 2px 4px;
+  padding: 5px 8px;
   border-radius: 2px;
   text-decoration: none;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
   transition: all 0.2s ease;
   cursor: pointer;

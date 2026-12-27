@@ -143,6 +143,7 @@ export function renderWebviewHtml(
   // The standalone page's analytics: the webview's CSP refuses it anyway.
   html = html.replace(/<script async src="https:\/\/analytics\.[^"]*"><\/script>\s*/, '');
   html = html.replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '');
+  html = html.replace(/<nav class="panel-section site-links"[\s\S]*?<\/nav>/, '');
   html = html.replace(/<div id="welcome-message-mount"><\/div>/, '');
 
   return html;
