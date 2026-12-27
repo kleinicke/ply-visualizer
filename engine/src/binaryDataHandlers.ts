@@ -18,7 +18,6 @@ export interface BinaryDataHandlersHost {
   vscode: { postMessage(message: any): void };
   lastAbsoluteMs: number;
   showError(message: string): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
   handleUltimateRawBinaryData(message: any, preparsed?: PlyParseResult): Promise<void>;
 }
@@ -356,11 +355,7 @@ export async function handleUltimateRawBinaryData(
 
   // Process as normal
   const displayStartTime = performance.now();
-  if (message.messageType === 'multiSpatialData') {
-    await host.displayFiles([spatialData]);
-  } else if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
   perf.mark('build');
 
   // Normals visualizer will be created on-demand when user clicks normals button
@@ -443,11 +438,7 @@ export async function handleDirectTypedArrayData(
   console.log(`Load: typedarray ${(performance.now() - startTime).toFixed(1)}ms`);
 
   // Process as normal - but now with TypedArrays!
-  if (message.messageType === 'multiSpatialData') {
-    await host.displayFiles([spatialData]);
-  } else if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
 
   // Normals visualizer will be created on-demand when user clicks normals button
 }
@@ -534,12 +525,7 @@ export async function handleBinarySpatialData(
   const conversionTime = performance.now() - startTime;
   console.log(`Load: convert ${conversionTime.toFixed(1)}ms`);
 
-  // Handle based on message type
-  if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  } else {
-    await host.displayFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
 
   // Normals visualizer will be created on-demand when user clicks normals button
 

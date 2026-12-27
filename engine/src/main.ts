@@ -631,7 +631,6 @@ export class PointCloudVisualizer {
       data: ArrayBuffer;
       fileName: string;
       shortPath?: string;
-      isAddFile: boolean;
       requestId: string;
       sceneMetadata?: any;
     }
@@ -2919,7 +2918,7 @@ export class PointCloudVisualizer {
         },
         addFiles: async message => {
           try {
-            this.addNewFiles(message.data);
+            await this.displayFiles(message.data);
           } catch (error) {
             console.error('Error adding new files:', error);
             this.showError(
@@ -2974,32 +2973,29 @@ export class PointCloudVisualizer {
           this.handleDepthData(message);
         },
         objData: async message => {
-          await this.loadWithPerf('obj', message, () => this.handleObjData(message));
+          await this.loadWithPerf('obj', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         stlData: async message => {
-          await this.loadWithPerf('stl', message, () => this.handleStlData(message));
-        },
-        xyzData: async message => {
-          await this.loadWithPerf('xyz', message, () => this.handleXyzData(message));
+          await this.loadWithPerf('stl', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         pcdData: async message => {
-          await this.loadWithPerf('pcd', message, () => this.handlePcdData(message));
+          await this.loadWithPerf('pcd', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         ptsData: async message => {
           await this.loadWithPerf('pts', message, () =>
-            formatDataHandlers.handlePointData(this, message)
-          );
-        },
-        kittiBinData: async message => {
-          await this.loadWithPerf('kitti-bin', message, () =>
-            formatDataHandlers.handlePointData(this, message)
+            formatDataHandlers.handleDecodedFile(this, message)
           );
         },
         offData: async message => {
-          await this.loadWithPerf('off', message, () => this.handleOffData(message));
-        },
-        gltfData: async message => {
-          await this.loadWithPerf('gltf', message, () => this.handleGltfData(message));
+          await this.loadWithPerf('off', message, () =>
+            formatDataHandlers.handleDecodedFile(this, message)
+          );
         },
         volumeData: async message => {
           if (!acceptVolumeResponse(message.data?.metadata?.volumeSessionId, message.requestId)) {
@@ -3022,7 +3018,7 @@ export class PointCloudVisualizer {
         },
         npyData: async message => {
           await this.loadWithPerf('npy', message, () =>
-            formatDataHandlers.handlePointData(this, message)
+            formatDataHandlers.handleDecodedFile(this, message)
           );
         },
         browserFiles: async message => {
@@ -3043,7 +3039,7 @@ export class PointCloudVisualizer {
         },
         xyzVariantData: async message => {
           await this.loadWithPerf('xyz', message, () =>
-            formatDataHandlers.handlePointData(this, message)
+            formatDataHandlers.handleDecodedFile(this, message)
           );
         },
         pointStreamPart: async message => {
@@ -3072,7 +3068,7 @@ export class PointCloudVisualizer {
           // The PERF tag names the format; PTS streams through the same route.
           const kind = (closing as { variant?: string }).variant === 'pts' ? 'pts' : 'xyz';
           await this.loadWithPerf(kind, whole, () =>
-            formatDataHandlers.handlePointData(this, whole)
+            formatDataHandlers.handleDecodedFile(this, whole)
           );
         },
         cameraParams: async message => {
@@ -3899,6 +3895,12 @@ export class PointCloudVisualizer {
       viewerDefaults.applyOpeningPointSize(this, entry);
       this.scene.add(object);
       this.fileEntries.commit(entry);
+      if (data.initialTransform) {
+        this.setTransformationMatrix(
+          data.fileIndex,
+          new THREE.Matrix4().fromArray(data.initialTransform)
+        );
+      }
       this.updateWelcomeMessageVisibility();
       this.requestRender();
       // If sequence mode is active, only the current frame stays visible to avoid overloading the scene
@@ -4326,18 +4328,6 @@ export class PointCloudVisualizer {
     );
   }
 
-  async handleObjData(message: any): Promise<void> {
-    await formatDataHandlers.handleObjData(this, message);
-  }
-
-  async handleStlData(message: any): Promise<void> {
-    await formatDataHandlers.handleStlData(this, message);
-  }
-
-  async handleXyzData(message: any): Promise<void> {
-    await formatDataHandlers.handleXyzData(this, message);
-  }
-
   async handleCameraParams(message: any): Promise<void> {
     await depthCameraParamsPrompt.handleCameraParams(this, message);
   }
@@ -4366,10 +4356,6 @@ export class PointCloudVisualizer {
         console.error('PLY save error:', message.error);
       }
     }
-  }
-
-  private async handlePcdData(message: any): Promise<void> {
-    await formatDataHandlers.handlePcdData(this, message);
   }
 
   /**
@@ -4470,14 +4456,6 @@ export class PointCloudVisualizer {
       profile.userData.imageProgress = null;
       filesState.entries = [...this.fileEntries.all];
     }
-  }
-
-  private async handleOffData(message: any): Promise<void> {
-    await formatDataHandlers.handleOffData(this, message);
-  }
-
-  private async handleGltfData(message: any): Promise<void> {
-    await formatDataHandlers.handleGltfData(this, message);
   }
 
   private async handleVolumeData(message: any): Promise<void> {

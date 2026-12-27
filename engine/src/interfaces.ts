@@ -96,6 +96,8 @@ export interface SpatialData {
    * notice, when the file is displayed.
    */
   loadNotice?: string;
+  /** Transform the file itself asks for (a PCD's VIEWPOINT), column-major. */
+  initialTransform?: readonly number[];
   positionsArray?: Float32Array;
   colorsArray?: Uint8Array | null;
   /**

@@ -1,7 +1,7 @@
 import { markConsumable } from './utils/consumableBytes';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
-import { MtlParser, mtlPayload } from './parsers/mtlParser';
+import { companionMaterialNames, MtlParser, mtlPayload } from './parsers/mtlParser';
 import {
   saveBrowserCameraConvention,
   saveBrowserViewerDefaults,
@@ -19,13 +19,12 @@ import {
   FileError,
   processFiles,
   convertDepthToUnified,
-  convertToUnifiedFormat,
   SUPPORTED_EXTENSIONS,
 } from './fileHandler';
 import { parseLidarFile } from './parsers/lidarParser';
 import { PlyParser } from './parsers/plyParser';
 import { parsePcdFromBlob, parseTextRowsFromBlob } from './parsers/pointcloudWasm';
-import { pcdSpatialData, textCloudSpatialData } from './formats/builtinFormats';
+import { decodedPcd, decodedTextCloud } from './formats/builtinFormats';
 import {
   buildSparseCloud,
   collectColmapModelFiles,
@@ -33,7 +32,7 @@ import {
   parseColmapModel,
 } from './formats/colmap/colmapFiles';
 import { SPLAT_CONTAINER_REGEX } from './visualization/splatMode';
-import { isCameraProfileData } from './cameraProfile';
+import { parsePoseJson } from './formats/poseJson';
 import { filmState } from './state/film.svelte';
 import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
@@ -89,7 +88,6 @@ export interface BrowserFileDragDropHost {
     fileName: string,
     cameraParams: CameraParams
   ): Promise<DepthConversionResult>;
-  handleCameraProfile(data: any, fileName: string): void;
   handlePoseData(message: any): Promise<void>;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
   onFileColorModeChange(fileIndex: number, value: string): void;
@@ -802,16 +800,12 @@ async function decodeCloudFile(file: File): Promise<SpatialData | null> {
   }
   if (/\.pcd$/i.test(file.name)) {
     const parsed = await parsePcdFromBlob(file);
-    return parsed
-      ? (pcdSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
-      : null;
+    return parsed ? decodedPcd(parsed, file.name, log) : null;
   }
   const variant = file.name.split('.').pop()!.toLowerCase();
   log(`🔍 ${variant === 'pts' ? 'PTS' : 'XYZ'}: parsing ${variant} in Rust, read from the file...`);
   const parsed = await parseTextRowsFromBlob(file, variant);
-  return parsed
-    ? (textCloudSpatialData(parsed, file.name, convertToUnifiedFormat, log) as SpatialData)
-    : null;
+  return parsed ? decodedTextCloud(parsed, file.name, log) : null;
 }
 
 function unpairedMtlMessage(files: readonly File[]): string {
@@ -845,8 +839,7 @@ async function applyBatchMaterials(
     }
     const referenced: string | undefined =
       (data as any).objData?.materialFile ?? (data as any).materialFile;
-    const ownName = data.fileName ? `${data.fileName.replace(/\.[^.]*$/, '')}.mtl` : undefined;
-    const wanted = [referenced, ownName].filter((name): name is string => !!name);
+    const wanted = companionMaterialNames(data.fileName ?? '', referenced);
     const picked =
       wanted
         .map(name => mtlFiles.find(file => baseName(file.name) === baseName(name)))
@@ -856,7 +849,7 @@ async function applyBatchMaterials(
       unused.delete(picked);
       source = { name: picked.name, bytes: new Uint8Array(await picked.arrayBuffer()) };
     } else if (readResource && !mtlFiles.length) {
-      for (const name of new Set(wanted)) {
+      for (const name of wanted) {
         try {
           source = { name, bytes: (await readResource(name)).bytes };
           break;
@@ -1234,7 +1227,7 @@ export async function handleBrowserFiles(
       }
     }
 
-    // Handle JSON files - check if they're camera profiles or pose data
+    // Poses and camera profiles.
     const jsonFiles: typeof fileData = [];
     for (const file of fileData) {
       const fileType = await detectFileTypeWithContent(file.name, file.data);
@@ -1246,19 +1239,9 @@ export async function handleBrowserFiles(
     for (const file of jsonFiles) {
       console.log(`📍 JSON file detected: ${file.name}`);
       try {
-        // Parse JSON to determine if it's a camera profile or pose data
         const jsonText = new TextDecoder().decode(file.data);
-        const jsonData = JSON.parse(jsonText);
-
-        // Check if this is a camera profile JSON
-        if (isCameraProfileData(jsonData)) {
-          console.log(`📷 Camera profile detected: ${file.name}`);
-          host.handleCameraProfile(jsonData, file.name);
-        } else {
-          console.log(`📍 Pose data detected: ${file.name}`);
-          // Handle pose data using the existing method
-          await host.handlePoseData({ data: jsonData, fileName: file.name });
-        }
+        // Camera profiles share the extension; the pose loader tells them apart.
+        await host.handlePoseData({ data: parsePoseJson(jsonText), fileName: file.name });
       } catch (error) {
         console.error(`❌ Error parsing JSON file ${file.name}:`, error);
         host.showError(`Failed to parse JSON file ${file.name}: ${errorText(error)}`);

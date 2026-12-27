@@ -15,6 +15,7 @@
  * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
+import type { DecodedPcd, DecodedPoints } from '../formats/pointSpatialData';
 import { takeConsumable } from '../utils/consumableBytes';
 import { RobustSampler, type RobustExtents } from '../visualization/robustSample';
 import {
@@ -2053,7 +2054,7 @@ export function toPointCloudPayload(
   result: WasmPointCloudResult,
   format: string,
   comments: string[] = []
-): Record<string, unknown> {
+): DecodedPoints {
   return {
     sourcePointCount: result.sourcePointCount,
     sourcePointIndices: result.sourcePointIndices,
@@ -2084,9 +2085,7 @@ export function toPointCloudPayload(
  * viewer applies VIEWPOINT as the file's initial transform, and the file list
  * shows the field names.
  */
-export function toPcdPayload(
-  result: WasmPointCloudResult & { header: PcdHeaderInfo }
-): Record<string, unknown> {
+export function toPcdPayload(result: WasmPointCloudResult & { header: PcdHeaderInfo }): DecodedPcd {
   const { header } = result;
   return {
     ...toPointCloudPayload(result, header.format, header.comments),

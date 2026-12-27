@@ -97,6 +97,3 @@ export class FormatRegistry {
 }
 
 export const formats = new FormatRegistry();
-
-/** Shared by the parsers that return a parser-specific shape. */
-export type UnifiedConverter = (data: unknown, fileName: string) => UnifiedFileData;
