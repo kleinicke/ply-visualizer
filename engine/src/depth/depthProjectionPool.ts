@@ -275,6 +275,24 @@ function runBand(worker: Worker, request: DepthBandRequest): Promise<DepthBandRe
   });
 }
 
+/** Join a validated run in directory order and preserve every sample bit. */
+function gatherBlocks(
+  bytes: Uint8Array,
+  offsets: Float64Array | Uint32Array,
+  counts: Float64Array | Uint32Array,
+  first: number,
+  end: number,
+  length: number
+): Uint8Array<ArrayBuffer> {
+  const blob = new Uint8Array(length);
+  let at = 0;
+  for (let i = first; i < end; i++) {
+    blob.set(bytes.subarray(offsets[i], offsets[i] + counts[i]), at);
+    at += counts[i];
+  }
+  return blob;
+}
+
 /** Below this a TIFF decodes faster on one thread than it splits. */
 const MIN_PIXELS_TO_DECODE_IN_STRIPS = 4_000_000;
 
@@ -327,7 +345,8 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   // float needs one byte copy. Also copy when a view would pin other pages
   // in the decoded depth cache. Never shift data over the source header.
   const start = plan.rawF32Offset;
-  if (start !== undefined && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1) {
+  const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+  if (start !== undefined && littleEndian) {
     const end = start + samples * 4;
     if (end > bytes.length) {
       return null;
@@ -341,9 +360,6 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     return { ...layout, data };
   }
 
-  if (bands < 8) {
-    return null;
-  }
   // Validate all ranges before allocating any jobs or transferring bytes.
   // Duplicated blocks whose packed size exceeds the file stay on the
   // ordinary path. The directory can refer to data beyond its own prefix.
@@ -354,6 +370,15 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     if (count > 0xffffffff || plan.offsets[i] + count > bytes.length || packed > bytes.length) {
       return null;
     }
+  }
+  // Gaps between native strips prevent a single view. Copy them once
+  // into their final positions, without sending the samples through WASM.
+  if (plan.rawF32Strips && littleEndian && packed === samples * 4) {
+    const blob = gatherBlocks(bytes, plan.offsets, plan.counts, 0, bands, packed);
+    return { ...layout, data: new Float32Array(blob.buffer) };
+  }
+  if (bands < 8) {
+    return null;
   }
   return withPool('decode', async (pool, tiffWasm) => {
     const perRun = Math.ceil(bands / pool.length);
@@ -368,14 +393,7 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
         counts[strip - first] = plan.counts[strip];
         length += plan.counts[strip];
       }
-      const blob = new Uint8Array(length);
-      let at = 0;
-      for (let strip = first; strip < end; strip++) {
-        const offset = plan.offsets[strip];
-        const count = plan.counts[strip];
-        blob.set(bytes.subarray(offset, offset + count), at);
-        at += count;
-      }
+      const blob = gatherBlocks(bytes, plan.offsets, plan.counts, first, end, length);
       jobs.push(
         runBand(pool[index % pool.length], {
           ...decodeRequest(tiffWasm),
@@ -826,19 +844,10 @@ export async function decodeExrInBlocks(bytes: Uint8Array): Promise<{
       }
       // Give each worker its own transferable run directly from the file.
       // Avoid joining the entire compressed image and then slicing it again.
-      const blob = new Uint8Array(length);
-      if (plan.offsets) {
-        let written = 0;
-        for (let block = first; block < last; block++) {
-          const start = plan.offsets[block];
-          const count = plan.counts[block];
-          blob.set(plan.source.subarray(start, start + count), written);
-          written += count;
-        }
-      } else {
-        blob.set(plan.source.subarray(offset, offset + length));
-        offset += length;
-      }
+      const blob = plan.offsets
+        ? gatherBlocks(plan.source, plan.offsets, plan.counts, first, last, length)
+        : new Uint8Array(plan.source.subarray(offset, offset + length));
+      offset += length;
       jobs.push(
         runBand(pool[index % pool.length], {
           ...decodeRequest(tiffWasm),

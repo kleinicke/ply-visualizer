@@ -465,11 +465,10 @@ impl TiffStripPlan {
         u32::try_from(blocks).unwrap_or(0)
     }
 
-    /// Byte offset of an ordinary native depth raster. The plan can come
-    /// from a compact copy of the directories, so the caller checks the
-    /// final extent against the original file before constructing a view.
+    /// Native little-endian float strips in directory order. The bytes
+    /// of each strip can be copied unchanged, even if stored out of order.
     #[wasm_bindgen(getter)]
-    pub fn raw_f32_offset(&self) -> Option<u32> {
+    pub fn raw_f32_strips(&self) -> bool {
         let p = &self.inner;
         if !self.stackable()
             || !p.little_endian
@@ -481,19 +480,35 @@ impl TiffStripPlan {
             || p.photometric_interpretation != 1
             || self.blocks_per_band() != 1
         {
-            return None;
+            return false;
         }
-        let start = *p.offsets.first()?;
-        let mut next = start;
         let mut remaining = p.height;
         for (&offset, &count) in p.offsets.iter().zip(&p.counts) {
             let rows = remaining.min(p.rows_per_strip);
-            let bytes = u64::from(rows).checked_mul(u64::from(p.width) * 4)?;
-            if offset != next || count != bytes || offset == 0 {
+            if offset == 0 || u64::from(rows).checked_mul(u64::from(p.width) * 4) != Some(count) {
+                return false;
+            }
+            remaining -= rows;
+        }
+        remaining == 0
+    }
+
+    /// Byte offset of an ordinary native depth raster. The plan can come
+    /// from a compact copy of the directories, so the caller checks the
+    /// final extent against the original file before constructing a view.
+    #[wasm_bindgen(getter)]
+    pub fn raw_f32_offset(&self) -> Option<u32> {
+        if !self.raw_f32_strips() {
+            return None;
+        }
+        let p = &self.inner;
+        let start = *p.offsets.first()?;
+        let mut next = start;
+        for (&offset, &count) in p.offsets.iter().zip(&p.counts) {
+            if offset != next {
                 return None;
             }
-            next = next.checked_add(bytes)?;
-            remaining -= rows;
+            next = next.checked_add(count)?;
         }
         u32::try_from(start).ok()
     }
@@ -642,14 +657,30 @@ impl ExrZipPlanJs {
     }
 }
 
+struct JsImageBytes<'a>(&'a js_sys::Uint8Array);
+
+impl core::ImageBytes for JsImageBytes<'_> {
+    fn len(&self) -> usize {
+        self.0.length() as usize
+    }
+    #[allow(clippy::cast_possible_truncation)] // within `len()`, which is a u32
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Owned(
+            self.0
+                .subarray(offset as u32, (offset + length) as u32)
+                .to_vec(),
+        )
+    }
+}
+
 /// # Errors
 ///
 /// A malformed EXR header.
 #[wasm_bindgen]
-pub fn exr_zip_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
+pub fn exr_zip_plan(data: &js_sys::Uint8Array) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
     // The same depth-first channel selection as `decode_exr_fast`.
-    core::exr_zip_f32_depth_plan(data)
+    core::exr_zip_f32_depth_plan_from(&JsImageBytes(data))
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }

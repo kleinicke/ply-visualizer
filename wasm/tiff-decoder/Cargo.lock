@@ -506,6 +506,7 @@ version = "0.1.0"
 dependencies = [
  "camera-models",
  "console_error_panic_hook",
+ "js-sys",
  "png",
  "scientific-image-decoders",
  "wasm-bindgen",

@@ -14,12 +14,18 @@ test('native depth and complete tile rows preserve sample bits and the original 
       height = 1999,
       tile = 256;
     const cases = [];
-    for (const kind of ['aligned', 'unaligned', 'tiles']) {
+    for (const kind of ['aligned', 'unaligned', 'gaps', 'reverse', 'tiles']) {
       const tiled = kind === 'tiles';
-      const count = tiled ? Math.ceil(width / tile) * Math.ceil(height / tile) : 1;
+      // Fewer than eight strips to exercise the native path alone.
+      const separate = kind === 'gaps' || kind === 'reverse';
+      const rows = separate ? 400 : height;
+      const count = tiled
+        ? Math.ceil(width / tile) * Math.ceil(height / tile)
+        : Math.ceil(height / rows);
       const size = tiled ? tile * tile * 4 : width * height * 4;
       const offset = kind === 'unaligned' ? 1026 : 1024;
-      const file = new Uint8Array(offset + count * size);
+      const gap = 12;
+      const file = new Uint8Array(offset + (separate ? size + (count - 1) * gap : count * size));
       const view = new DataView(file.buffer);
       const u16 = (p: number, x: number) => view.setUint16(p, x, true);
       const u32 = (p: number, x: number) => view.setUint32(p, x, true);
@@ -42,9 +48,9 @@ test('native depth and complete tile rows preserve sample bits and the original 
               [325, 4, count, 624],
             ]
           : [
-              [273, 4, 1, offset],
-              [278, 4, 1, height],
-              [279, 4, 1, size],
+              [273, 4, count, separate ? 256 : offset],
+              [278, 4, 1, rows],
+              [279, 4, count, separate ? 624 : size],
             ]),
       ].sort((a, b) => a[0] - b[0]);
       u16(8, tags.length);
@@ -61,12 +67,29 @@ test('native depth and complete tile rows preserve sample bits and the original 
           u32(624 + i * 4, size);
         }
       }
+      if (separate) {
+        let start = offset;
+        for (let j = 0; j < count; ++j) {
+          const i = kind === 'reverse' ? count - 1 - j : j;
+          const bytes = Math.min(rows, height - i * rows) * width * 4;
+          u32(256 + i * 4, start);
+          u32(624 + i * 4, bytes);
+          start += bytes + gap;
+        }
+      }
       for (let at = offset; at < file.length; at += 4) {
         u32(at, 0x3f800000 + (at >>> 2));
       }
       [0x80000000, 0x7f800000, 0xff800000, 0x7fc01234].forEach((bits, i) =>
         u32(offset + 4 * i, bits)
       );
+      if (separate) {
+        u32(624, rows * width * 4 - 1);
+        if (await decodeTiffInStrips(file)) {
+          throw new Error('Accepted an incomplete native strip');
+        }
+        u32(624, rows * width * 4);
+      }
       const original = file.slice();
       const whole = await decodeTiffWasm(file.slice().buffer);
       const decoded = await decodeTiffInStrips(file);
@@ -90,7 +113,7 @@ test('native depth and complete tile rows preserve sample bits and the original 
     return cases;
   });
   expect(outcomes).toEqual(
-    ['aligned', 'unaligned', 'tiles'].map(kind => ({
+    ['aligned', 'unaligned', 'gaps', 'reverse', 'tiles'].map(kind => ({
       kind,
       view: kind === 'aligned',
       same: true,

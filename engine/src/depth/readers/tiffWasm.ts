@@ -310,6 +310,7 @@ export interface TiffStripPlanInfo {
   predictor: number;
   blocksPerBand: number;
   rawF32Offset?: number;
+  rawF32Strips?: boolean;
   offsets: Float64Array;
   counts: Float64Array;
   fields: Float64Array;
@@ -350,6 +351,7 @@ export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
       // An older cached module only supports ordinary strips.
       blocksPerBand: plan.blocks_per_band ?? (plan.stackable ? 1 : 0),
       rawF32Offset: plan.raw_f32_offset,
+      rawF32Strips: plan.raw_f32_strips,
       offsets: new Float64Array(plan.offsets()),
       counts: new Float64Array(plan.counts()),
       fields: new Float64Array(plan.fields()),

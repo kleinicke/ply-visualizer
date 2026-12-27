@@ -34,6 +34,17 @@ Local patches to preserve when updating:
   source offsets, avoiding a second copy of every compressed block. Preserve the
   joined-buffer fallback for irregular layouts and older adapters.
 
+- Share the `ImageBytes` interface introduced in `df1380fa`. The 3D reader uses
+  the EXR crate's validated header and checks the table entries, block sizes and
+  row order before returning source offsets. A long header or a nonstandard
+  block layout still uses the complete-file reader. Use a single reader type
+  across EXR paths to avoid emitting the same header parser twice in the
+  WebAssembly build.
+- The raw float strip check in `decoder_bindings.rs` validates the layout and
+  every count, including the last partial strip. Only consecutive bytes permit a
+  direct view. Gaps or reversed file order require copying the strips into one
+  raster, after checking every extent against the file.
+
 - The TIFF-only feature combination enables the JSON metadata module needed by
   GeoTIFF metadata (`feature = "tiff"` in the `json_value` gate of
   `formats/mod.rs`). The upstream all-format build hides this dependency.

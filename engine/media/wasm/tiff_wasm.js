@@ -1415,6 +1415,15 @@ let wasm_bindgen = (function(exports) {
             return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
         }
         /**
+         * Native little-endian float strips in directory order. The bytes
+         * of each strip can be copied unchanged, even if stored out of order.
+         * @returns {boolean}
+         */
+        get raw_f32_strips() {
+            const ret = wasm.tiffstripplan_raw_f32_strips(this.__wbg_ptr);
+            return ret !== 0;
+        }
+        /**
          * @returns {number}
          */
         get rows_per_strip() {
@@ -2022,13 +2031,11 @@ let wasm_bindgen = (function(exports) {
      * # Errors
      *
      * A malformed EXR header.
-     * @param {Uint8Array | number[]} data
+     * @param {Uint8Array} data
      * @returns {ExrZipPlanJs | undefined}
      */
     function exr_zip_plan(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exr_zip_plan(ptr0, len0);
+        const ret = wasm.exr_zip_plan(data);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -2427,6 +2434,10 @@ let wasm_bindgen = (function(exports) {
                     wasm.__wbindgen_free(deferred0_0, deferred0_1, 1);
                 }
             },
+            __wbg_length_186163212ffe79c3: function(arg0) {
+                const ret = arg0.length;
+                return ret;
+            },
             __wbg_new_bb74001155cb8ca8: function() {
                 const ret = new Error();
                 return ret;
@@ -2435,12 +2446,19 @@ let wasm_bindgen = (function(exports) {
                 const ret = Date.now();
                 return ret;
             },
+            __wbg_prototypesetcall_13162965d1fe7aa3: function(arg0, arg1, arg2) {
+                Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
+            },
             __wbg_stack_575c4e0918581b9c: function(arg0, arg1) {
                 const ret = arg1.stack;
                 const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
                 const len1 = WASM_VECTOR_LEN;
                 getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
                 getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+            },
+            __wbg_subarray_58f388a9247ac0bb: function(arg0, arg1, arg2) {
+                const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
+                return ret;
             },
             __wbindgen_generic_0000000000000001: function(arg0, arg1) {
                 // Cast intrinsic for `Ref(String) -> Externref`.
