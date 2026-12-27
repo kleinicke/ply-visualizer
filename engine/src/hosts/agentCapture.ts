@@ -9,6 +9,7 @@ import { pose, restore } from './agentInspection';
 import { fitAgentView } from './agentControls';
 import { comparisonState } from './agentComparison';
 import { assignedColorIndex } from '../colorMode';
+import { colorScale, formatScaleValue } from '../visualization/colorScale';
 
 export function captureAgentCanvas(host: ControlHost, maxSize = 1024): HTMLCanvasElement {
   const source = host.renderer.domElement;
@@ -69,7 +70,12 @@ export function captureAgentCanvas(host: ControlHost, maxSize = 1024): HTMLCanva
         : (getPointCloudColorOptions(host as unknown as PointCloudColorOptionsHost, file, i).find(
             o => o.value === mode
           )?.label ?? mode);
-      return [`${file.fileName ?? `Object ${i}`} · ${label}`];
+      const scale = palette ? null : colorScale(file, mode);
+      const range =
+        scale?.kind === 'range'
+          ? ` · ${formatScaleValue(scale.min)} to ${formatScaleValue(scale.max)}`
+          : '';
+      return [`${file.fileName ?? `Object ${i}`} · ${label}${range}`];
     });
     for (const label of agentPresentation.labels) {
       lines.push(label.label);

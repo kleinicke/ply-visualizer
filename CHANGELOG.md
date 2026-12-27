@@ -9,6 +9,10 @@
 - Open files in VS Code's Restricted Mode: a dataset folder no longer has to be trusted before its 3D files can be viewed. The tools for AI agents still need a trusted folder.
 - Stop labelling every measured distance in metres. STL, OBJ, OFF and other models that store no unit, and gaussian splats, show plain numbers: a 50 mm STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and FBX and NRRD in the unit the file names.
 - Show a model's dimensions along X, Y and Z in the Info tab, in the file's unit where it is known.
+- Double-clicking a point lists its coordinates, color, intensity and other stored values in the Info tab, with a button to copy the coordinates. Georeferenced clouds show the real coordinates.
+- Color LAS classes and segmentation labels with one distinct color per value: choose **(Classes)** in the Color selector.
+- The legend shows a color ramp with the smallest and largest value, or the classes in the file with their names for LAS and LAZ.
+- Measurements list each segment's length along X, Y and Z.
 
 ## [1.9.0] - 2026-10-21
 

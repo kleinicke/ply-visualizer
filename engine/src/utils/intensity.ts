@@ -1,4 +1,9 @@
 import { SpatialData, type ScalarArray } from '../interfaces';
+import { classColorLinear } from './classColors';
+
+/** `classes` gives every whole number its own colour; the others are ramps over the range. */
+export type ScalarMapName = 'grayscale' | 'viridis' | 'colors' | 'classes';
+export type RampName = Exclude<ScalarMapName, 'classes'>;
 
 export function getIntensityArray(data: SpatialData): ScalarArray | null {
   const direct = (data as any).intensityArray as ScalarArray | null | undefined;
@@ -56,10 +61,7 @@ const VIRIDIS_STOPS = new Float64Array([
 
 const COLORS_STOPS = new Float64Array([0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0]);
 
-export function mapIntensityValue(
-  value: number,
-  mapName: 'grayscale' | 'viridis' | 'colors'
-): [number, number, number] {
+export function mapIntensityValue(value: number, mapName: RampName): [number, number, number] {
   if (mapName === 'grayscale') {
     return [value, value, value];
   }
@@ -93,7 +95,7 @@ export function buildIntensityColorArrayForMode(
 export function buildScalarColorArray(
   values: ScalarArray,
   pointCount: number,
-  mapName: 'grayscale' | 'viridis' | 'colors'
+  mapName: ScalarMapName
 ): Float32Array {
   const colors = new Float32Array(pointCount * 3);
   writeScalarColors(values, pointCount, mapName, colors, 1, 0);
@@ -111,7 +113,7 @@ export function buildScalarColorArray(
 export function buildScalarColorArray16(
   values: ScalarArray,
   pointCount: number,
-  mapName: 'grayscale' | 'viridis' | 'colors'
+  mapName: ScalarMapName
 ): Uint16Array {
   const colors = new Uint16Array(pointCount * 3);
   writeScalarColors(values, pointCount, mapName, colors, 65535, 0.5);
@@ -126,7 +128,7 @@ export function buildIntensityColorArray16ForMode(
   return buildScalarColorArray16(values, pointCount, intensityMapName(colorMode));
 }
 
-export function intensityMapName(colorMode: string): 'grayscale' | 'viridis' | 'colors' {
+export function intensityMapName(colorMode: string): RampName {
   return colorMode === 'intensity-viridis'
     ? 'viridis'
     : colorMode === 'intensity-colors'
@@ -138,11 +140,15 @@ export function intensityMapName(colorMode: string): 'grayscale' | 'viridis' | '
 function writeScalarColors(
   values: ScalarArray,
   pointCount: number,
-  mapName: 'grayscale' | 'viridis' | 'colors',
+  mapName: ScalarMapName,
   colors: Float32Array | Uint16Array,
   scale: number,
   round: number
 ): void {
+  if (mapName === 'classes') {
+    writeClassColors(values, pointCount, colors, scale, round);
+    return;
+  }
   let min = Infinity;
   let max = -Infinity;
 
@@ -197,5 +203,27 @@ function writeScalarColors(
     colors[i3] = (stops[a] + (stops[b] - stops[a]) * t) * scale + round;
     colors[i3 + 1] = (stops[a + 1] + (stops[b + 1] - stops[a + 1]) * t) * scale + round;
     colors[i3 + 2] = (stops[a + 2] + (stops[b + 2] - stops[a + 2]) * t) * scale + round;
+  }
+}
+
+/** Class colours repeat over a cloud, so each class is worked out once. */
+function writeClassColors(
+  values: ScalarArray,
+  pointCount: number,
+  colors: Float32Array | Uint16Array,
+  scale: number,
+  round: number
+): void {
+  const known = new Map<number, [number, number, number]>();
+  for (let i = 0, i3 = 0; i < pointCount; i++, i3 += 3) {
+    const value = i < values.length ? values[i] : NaN;
+    let color = known.get(value);
+    if (!color) {
+      color = classColorLinear(value);
+      known.set(value, color);
+    }
+    colors[i3] = color[0] * scale + round;
+    colors[i3 + 1] = color[1] * scale + round;
+    colors[i3 + 2] = color[2] * scale + round;
   }
 }

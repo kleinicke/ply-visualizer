@@ -1667,7 +1667,7 @@
             "color_mode": {
               "anyOf": [
                 {
-                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors))$",
+                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors|classes))$",
                   "type": "string"
                 },
                 {

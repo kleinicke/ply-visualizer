@@ -1,0 +1,166 @@
+import { expect, test, type Page } from '@playwright/test';
+import { classColor, isClassField } from '../src/utils/classColors';
+import { formatPosition } from '../src/utils/pickedPoint';
+
+/** What a colour or a double-clicked point stands for is readable in the viewer. */
+
+const CLASSES = [2, 5, 6, 9];
+const SIDE = 40;
+
+/** Four squares, one class each, with intensity 10 to 1609. */
+function classCloud(): Buffer {
+  const count = SIDE * SIDE;
+  const header = Buffer.from(
+    `ply\nformat binary_little_endian 1.0\nelement vertex ${count}\n` +
+      'property float x\nproperty float y\nproperty float z\n' +
+      'property uchar classification\nproperty float intensity\nend_header\n'
+  );
+  const body = Buffer.alloc(count * 17);
+  for (let i = 0; i < count; i++) {
+    const x = i % SIDE;
+    const y = Math.floor(i / SIDE);
+    body.writeFloatLE(x, i * 17);
+    body.writeFloatLE(y, i * 17 + 4);
+    body.writeFloatLE(0, i * 17 + 8);
+    body.writeUInt8(CLASSES[(x < SIDE / 2 ? 0 : 1) + (y < SIDE / 2 ? 0 : 2)], i * 17 + 12);
+    body.writeFloatLE(10 + i, i * 17 + 13);
+  }
+  return Buffer.concat([header, body]);
+}
+
+async function openCloud(page: Page) {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'classes.ply',
+    mimeType: 'application/octet-stream',
+    buffer: classCloud(),
+  });
+  await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
+}
+
+/** Looks straight down on the cloud and returns where a point is on screen. */
+function faceCloud(page: Page, x: number, y: number) {
+  return page.evaluate(
+    ([x, y]) => {
+      const v = (window as any).visualizer;
+      v.camera.up.set(0, 1, 0);
+      v.camera.position.set(20, 20, 60);
+      v.controls.target.set(20, 20, 0);
+      v.camera.lookAt(20, 20, 0);
+      v.camera.updateMatrixWorld();
+      v.updatePointSize(0, 1.4);
+      const p = v.camera.position.clone().set(x, y, 0).project(v.camera);
+      const rect = v.renderer.domElement.getBoundingClientRect();
+      return {
+        x: rect.left + ((p.x + 1) / 2) * rect.width,
+        y: rect.top + ((1 - p.y) / 2) * rect.height,
+      };
+    },
+    [x, y]
+  );
+}
+
+test('classes are drawn in the colours the legend names', async ({ page }) => {
+  await openCloud(page);
+  await page.locator('#color-0').selectOption({ label: 'classification (Classes)' });
+  await page.locator('[data-tab="controls"]').click();
+  await page.locator('#toggle-legend').click();
+  const entries = page.locator('.scene-legend .class-entry');
+  await expect(entries).toHaveText(CLASSES.map(String));
+  // A PLY's numbers may mean anything, so only LAS classes get names.
+  const at = await faceCloud(page, 30, 10);
+  for (const gpu of [true, false]) {
+    const pixel = await page.evaluate(
+      ({ at, gpu }) => {
+        const v = (window as any).visualizer;
+        v.gpuColormaps = gpu;
+        v.onFileColorModeChange(0, 'intensity');
+        v.onFileColorModeChange(0, 'scalar:classification:classes');
+        v.performRender();
+        const gl = v.renderer.getContext();
+        const rect = v.renderer.domElement.getBoundingClientRect();
+        const ratio = gl.drawingBufferWidth / rect.width;
+        const out = new Uint8Array(4);
+        gl.readPixels(
+          Math.round((at.x - rect.left) * ratio),
+          Math.round((rect.bottom - at.y) * ratio),
+          1,
+          1,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          out
+        );
+        return Array.from(out.slice(0, 3));
+      },
+      { at, gpu }
+    );
+    const color = classColor(5);
+    [(color >> 16) & 255, (color >> 8) & 255, color & 255].forEach((level, i) =>
+      expect(Math.abs(pixel[i] - level), `gpu ${gpu} channel ${i}`).toBeLessThanOrEqual(1)
+    );
+  }
+});
+
+test('the legend shows the range of a colour ramp', async ({ page }) => {
+  await openCloud(page);
+  await page.locator('#color-0').selectOption('intensity-viridis');
+  await page.locator('[data-tab="controls"]').click();
+  await page.locator('#toggle-legend').click();
+  await expect(page.locator('.scene-legend .ramp-ends span')).toHaveText(['10', '1609']);
+  await expect(page.locator('.scene-legend .ramp')).toHaveCSS('background-image', /gradient/);
+  await page.locator('[data-tab="files"]').click();
+  await page.locator('#color-0').selectOption('1');
+  await expect(page.locator('.scene-legend .ramp')).toHaveCount(0);
+});
+
+test('double-clicking a point lists what the file stores for it', async ({ page }) => {
+  await openCloud(page);
+  // A georeferenced cloud is drawn near the origin and named where it really is.
+  await page.evaluate(() => {
+    (window as any).visualizer.spatialFiles[0].sourceOrigin = [500000, 4000000, 100];
+  });
+  const at = await faceCloud(page, 8, 12);
+  await page.mouse.dblclick(at.x, at.y);
+  await page.locator('[data-tab="info"]').click();
+  const picked = page.locator('#picked-point');
+  await expect(picked).toContainText(`Point ${(12 * SIDE + 8).toLocaleString('en-US')}`);
+  await expect(picked).toContainText('X: 500008');
+  await expect(picked).toContainText('Y: 4000012');
+  await expect(picked).toContainText('Z: 100');
+  await expect(picked).toContainText(`Intensity: ${10 + 12 * SIDE + 8}`);
+  await expect(picked).toContainText('classification: 2');
+  await page.locator('[data-tab="files"]').click();
+  await page.locator('.remove-file').first().click();
+  await expect(picked).toHaveCount(0);
+});
+
+test('measured segments show their length along each axis', async ({ page }) => {
+  await openCloud(page);
+  await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    const point = v.camera.position.clone();
+    v.measurementManager.addPathPoint(point.clone().set(1, 2, 3));
+    v.measurementManager.addPathPoint(point.clone().set(4, -2, 3));
+  });
+  await page.locator('[data-tab="controls"]').click();
+  await expect(page.locator('#measurement-path-info')).toContainText(/X 3,\s+Y -4,\s+Z 0/);
+});
+
+test('positions keep the digits the file has and no more', () => {
+  expect(formatPosition([0.1, 0, -2.5].map(Math.fround), null)).toEqual(['0.1', '0', '-2.5']);
+  expect(formatPosition([12.345, 1, 2].map(Math.fround), [500000, 0, 0])).toEqual([
+    '500012.345',
+    '1',
+    '2',
+  ]);
+  expect(formatPosition([1e-5, 2e-5, 0].map(Math.fround), null)[0]).toBe('0.00001');
+});
+
+test('only whole-number fields named like a class are offered as classes', () => {
+  expect(isClassField('classification', new Uint8Array(1))).toBe(true);
+  expect(isClassField('semantic_label', new Uint16Array(1))).toBe(true);
+  expect(isClassField('label_confidence', new Float32Array(1))).toBe(false);
+  expect(isClassField('scan_angle', new Int16Array(1))).toBe(false);
+  expect(new Set(Array.from({ length: 200 }, (_, i) => classColor(i))).size).toBe(200);
+});

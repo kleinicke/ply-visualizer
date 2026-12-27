@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { ScalarArray, SpatialData } from '../interfaces';
-import { buildScalarColorArray16, getIntensityArray, intensityMapName } from '../utils/intensity';
+import {
+  buildScalarColorArray16,
+  getIntensityArray,
+  intensityMapName,
+  type ScalarMapName,
+} from '../utils/intensity';
 import { parseScalarColorMode } from '../utils/scalarFields';
 
 /**
@@ -37,8 +42,6 @@ const LUT_WIDTH = 2048;
 const MAX_LUT_ENTRIES = 1 << 17;
 /** Integers float32 holds exactly, so `value - min` is exact on the GPU too. */
 const EXACT_INTEGER_LIMIT = 1 << 24;
-
-export type ScalarMapName = 'grayscale' | 'viridis' | 'colors';
 
 export interface GpuColormapHost {
   /** False forces the CPU route (tests, A/B measurements). */

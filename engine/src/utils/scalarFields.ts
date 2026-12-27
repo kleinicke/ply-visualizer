@@ -1,4 +1,5 @@
 import { ScalarArray, SpatialData } from '../interfaces';
+import type { ScalarMapName } from './intensity';
 
 // Properties consumed by geometry/color/normal handling — everything else
 // numeric is an "extra" scalar field the user can color by.
@@ -84,14 +85,17 @@ export function getExtraScalarFieldNames(data: SpatialData): string[] {
  */
 export function parseScalarColorMode(
   colorMode: string
-): { field: string; map: 'grayscale' | 'viridis' | 'colors' } | null {
+): { field: string; map: ScalarMapName } | null {
   if (!colorMode.startsWith('scalar:')) {
     return null;
   }
   const sep = colorMode.lastIndexOf(':');
   const field = colorMode.slice('scalar:'.length, sep);
   const map = colorMode.slice(sep + 1);
-  if (!field || (map !== 'grayscale' && map !== 'viridis' && map !== 'colors')) {
+  if (
+    !field ||
+    (map !== 'grayscale' && map !== 'viridis' && map !== 'colors' && map !== 'classes')
+  ) {
     return null;
   }
   return { field, map };

@@ -6,6 +6,7 @@
   import { filesState } from '../state/files.svelte';
   import { getPointCloudColorOptions } from '../colorOptions';
   import { assignedColorIndex } from '../colorMode';
+  import { colorScale, formatScaleValue } from '../visualization/colorScale';
   import {
     projectCoordinateGrid,
     registerSceneGuides,
@@ -44,7 +45,9 @@
           ?.label ??
         hex ??
         mode;
-      return [{ name: data.fileName ?? `Object ${index + 1}`, label, color: hex }];
+      // An agent's own labels already explain the colours.
+      const scale = flat || agentPresentation.labels.length ? null : colorScale(data, mode);
+      return [{ name: data.fileName ?? `Object ${index + 1}`, label, color: hex, scale }];
     });
   });
 </script>
@@ -67,7 +70,22 @@
     {#each entries as entry}
       <div class="legend-entry">
         {#if entry.color}<span class="swatch" style:background={entry.color}></span>{/if}
-        <div><div class="name" title={entry.name}>{entry.name}</div><small>{entry.label}</small></div>
+        <div>
+          <div class="name" title={entry.name}>{entry.name}</div>
+          <small>{entry.label}</small>
+          {#if entry.scale?.kind === 'range'}
+            <div class="ramp" style:background={entry.scale.gradient}></div>
+            <div class="ramp-ends">
+              <span>{formatScaleValue(entry.scale.min)}</span>
+              <span>{formatScaleValue(entry.scale.max)}</span>
+            </div>
+          {:else if entry.scale?.kind === 'classes'}
+            {#each entry.scale.classes as item (item.value)}
+              <div class="class-entry"><span class="swatch" style:background={item.color}></span>{item.label}</div>
+            {/each}
+            {#if entry.scale.more}<small>and {entry.scale.more} more</small>{/if}
+          {/if}
+        </div>
       </div>
     {/each}
   </aside>
@@ -149,6 +167,29 @@
   }
   .legend-entry > div {
     min-width: 0;
+  }
+  .ramp {
+    width: 160px;
+    max-width: 100%;
+    height: 10px;
+    margin-top: 4px;
+    border: 1px solid #888;
+    border-radius: 2px;
+  }
+  .ramp-ends {
+    display: flex;
+    justify-content: space-between;
+    width: 160px;
+    max-width: 100%;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .class-entry {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin-top: 3px;
+    font-size: 11px;
   }
   .swatch {
     width: 12px;

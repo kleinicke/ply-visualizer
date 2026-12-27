@@ -31,8 +31,13 @@ with no faces cannot become a surface merely by choosing a mesh mode.
 
 The Color selector lists what is present in the loaded data: original RGB,
 assigned colors, intensity, or numeric scalar fields. Select an attribute and a
-color mapping to inspect its distribution. Numeric segmentation labels identify
-stored categories; the viewer does not infer their semantic names.
+color mapping to inspect its distribution. Whole-number fields named like a
+class or label also offer **(Classes)**, which gives every value its own color.
+LAS and LAZ classes show their standard names; for other files the viewer does
+not infer what a label means.
+
+**Controls → Legend** shows the color ramp with its smallest and largest value,
+or the classes present in the file.
 
 Adjust point size to fill gaps or expose individual samples. Slider controls
 reset on double-click; their tooltips describe the reset value. Eye-Dome
@@ -59,14 +64,17 @@ describes transform composition and replacement.
 
 Use the selected control scheme to rotate, pan, and zoom; the **Controls** tab
 shows its bindings. Double-click geometry to put the rotation center on a
-specific feature, making close inspection easier. Use the camera controls for
-explicit camera position and rotation-center coordinates.
+specific feature, making close inspection easier. The **Info** tab then lists
+the point's coordinates in the file, its color, intensity and other fields, with
+a button to copy the coordinates. Use the camera controls for explicit camera
+position and rotation-center coordinates.
 
 Shift-double-click visible points to build measurement paths; the first point
 measures from the rotation center. **Tools → Measure points** turns picking on
 so that a plain double-click adds points instead. Use the measurement controls
-to undo points, close a path, or clear measurements. Distances are in scene
-units. Do not interpret a distance as meters unless the source scale is known.
+to undo points, close a path, or clear measurements. Each segment also shows its
+length along X, Y and Z. Distances are in scene units. Do not interpret a
+distance as meters unless the source scale is known.
 
 ## Keyboard
 

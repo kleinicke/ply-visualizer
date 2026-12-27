@@ -28,7 +28,7 @@ suite('GPU colormap table', () => {
   const intensity = Float32Array.from({ length: count }, (_, i) => (i * 37) % 4096);
 
   for (const name of Object.keys(fields)) {
-    for (const map of ['grayscale', 'viridis', 'colors'] as const) {
+    for (const map of ['grayscale', 'viridis', 'colors', 'classes'] as const) {
       test(`${name} ${map}: every point's table entry is its CPU colour`, () => {
         const data = cloud(fields);
         const colormap = gpuColormapFor({}, data, `scalar:${name}:${map}`);

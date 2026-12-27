@@ -42,6 +42,8 @@ import { RotationCenterManager, RotationCenterMode } from './RotationCenterManag
 import { MeasurementManager } from './MeasurementManager';
 import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
 import { computePositionBounds } from './visualization/fastBounds';
+import { pickedPointState } from './state/pickedPoint.svelte';
+import { describeCloudPoint, describePosition } from './utils/pickedPoint';
 import { measurementState } from './state/measurement.svelte';
 import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
@@ -55,6 +57,7 @@ import {
   SelectionManager,
   SelectionContext,
   type PointPickingImplementation,
+  type SelectionResult,
 } from './SelectionManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -2175,6 +2178,7 @@ export class PointCloudVisualizer {
       } else {
         console.log(`⚫ Selected point cloud: ${info}`);
       }
+      this.showPickedPoint(result);
 
       // Correspondence picking is on Cmd/Ctrl + double-click, not on the plain
       // one. Claiming the plain gesture meant that while picking was armed the
@@ -2228,6 +2232,20 @@ export class PointCloudVisualizer {
     );
   }
 
+  /** The Info tab's description of a double-clicked point. */
+  private showPickedPoint({ point, objectIndex, pointIndex }: SelectionResult): void {
+    const data = objectIndex === undefined ? null : this.spatialFiles[objectIndex];
+    const positions = this.meshes[objectIndex ?? -1]?.geometry.getAttribute('position');
+    pickedPointState.current =
+      data && positions && pointIndex !== undefined
+        ? describeCloudPoint(
+            data,
+            pointIndex,
+            new THREE.Vector3().fromBufferAttribute(positions, pointIndex).toArray()
+          )
+        : describePosition(point.toArray(), this.measurementSceneOrigin());
+  }
+
   private setRotationCenter(point: THREE.Vector3): void {
     rotationCenterFeature.setRotationCenter(this, point);
   }
@@ -2252,10 +2270,7 @@ export class PointCloudVisualizer {
     return intensity.buildIntensityColorArrayForMode(values, pointCount, colorMode);
   }
 
-  private mapIntensityValue(
-    value: number,
-    mapName: 'grayscale' | 'viridis' | 'colors'
-  ): [number, number, number] {
+  private mapIntensityValue(value: number, mapName: intensity.RampName): [number, number, number] {
     return intensity.mapIntensityValue(value, mapName);
   }
 

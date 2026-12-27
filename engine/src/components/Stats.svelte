@@ -2,6 +2,7 @@
   import { filesState } from '../state/files.svelte';
   import { formatFileSize } from '../utils/format';
   import { formatDimensions, knownLengthUnit } from '../utils/lengthUnit';
+  import PickedPoint from './PickedPoint.svelte';
   import { objectSummary } from '../visualization/objectSummary';
 
   let { host }: { host: any } = $props();
@@ -71,3 +72,5 @@
     {/key}
   {/if}
 </div>
+
+<PickedPoint {host} />

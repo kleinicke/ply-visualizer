@@ -5,6 +5,7 @@ import {
   getRecoloredColors,
   isConvertedDepthCloud,
 } from './colorMode';
+import { isClassField } from './utils/classColors';
 import { getExtraScalarFieldNames } from './utils/scalarFields';
 
 export interface PointCloudColorOption {
@@ -53,6 +54,9 @@ export function getPointCloudColorOptions(
     );
   }
   for (const fieldName of getExtraScalarFieldNames(data)) {
+    if (isClassField(fieldName, data.scalarFields?.[fieldName])) {
+      options.push({ value: `scalar:${fieldName}:classes`, label: `${fieldName} (Classes)` });
+    }
     options.push(
       { value: `scalar:${fieldName}:viridis`, label: `${fieldName} (Viridis)` },
       { value: `scalar:${fieldName}:grayscale`, label: `${fieldName} (Gray)` }
