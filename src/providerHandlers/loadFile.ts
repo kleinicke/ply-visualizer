@@ -235,7 +235,7 @@ async function loadLidar(context: LoadContext): Promise<void> {
       return;
     }
   }
-  const scans = (await decodeLidar(ranges, extension, name)).map((cloud, fileIndex) => ({
+  const scans = (await decodeLidar(ranges, extension, name)).map((cloud, fileIndex, clouds) => ({
     vertices: [],
     faces: [],
     format: 'binary_little_endian' as const,
@@ -250,7 +250,8 @@ async function loadLidar(context: LoadContext): Promise<void> {
     fileName: extension === 'e57' ? cloud.name : name,
     shortPath,
     fileIndex,
-    fileSizeInBytes: sourceSize(ranges),
+    // Several scans share one file, whose size must not be totalled twice.
+    fileSizeInBytes: clouds.length === 1 ? sourceSize(ranges) : undefined,
     positionsArray: cloud.positionsArray,
     colorsArray: cloud.colorsArray,
     normalsArray: null,
