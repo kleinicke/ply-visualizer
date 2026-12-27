@@ -156,10 +156,9 @@ suite('One loader for every way a file arrives', () => {
         `end_header\n${row}${row}`
     );
     for (const { way, message } of await everyWay(file)) {
-      const [cloud] = message.data;
-      assert.strictEqual(cloud.isGaussianSplat, true, way);
-      assert.strictEqual(cloud.hasColors, true, way);
-      assert.ok(cloud.splatSource, way);
+      assert.strictEqual(message.isGaussianSplat, true, way);
+      assert.strictEqual(message.hasColors, true, way);
+      assert.ok(message.splatSource, way);
     }
   });
 
