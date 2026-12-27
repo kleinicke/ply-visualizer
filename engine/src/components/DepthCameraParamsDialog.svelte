@@ -209,3 +209,10 @@
     </div>
   </div>
 </div>
+
+<style>
+  /* width: 100% plus padding overflowed each column and the dialog edge. */
+  input {
+    box-sizing: border-box;
+  }
+</style>

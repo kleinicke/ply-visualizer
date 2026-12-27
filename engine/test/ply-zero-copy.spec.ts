@@ -283,7 +283,7 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
     await page.waitForFunction(() => (window as any).__plyParsePly !== undefined);
 
     const outcome = await page.evaluate(
-      async ({ size }) => {
+      async ({ size, headerText }) => {
         const { parsePlyFromRanges, parsePlyWasm } = (window as any).__plyParsePly;
         const digest = (array: ArrayBufferView | null) => {
           if (!array) {
@@ -310,6 +310,8 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
           await parsePlyWasm(new Uint8Array(await (await fetch('/ranged-good.ply')).arrayBuffer()))
         );
         const ranged = shape(await parsePlyFromRanges('/ranged-good.ply', size, 4));
+        // The host's copy of the header starts the ranges before wasm loads.
+        const early = shape(await parsePlyFromRanges('/ranged-good.ply', size, 4, headerText));
         const failure = async (run: () => Promise<unknown>) => {
           try {
             await run();
@@ -321,15 +323,27 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
         return {
           whole,
           ranged,
+          early,
           bad: await failure(() => parsePlyFromRanges('/ranged-bad.ply', size, 4)),
           // The test server ignores the Range header and answers 200.
           ignored: await failure(() => parsePlyFromRanges('/ply-zero-copy.ply', size, 4)),
+          // A header that disagrees with the served file is refused.
+          lying: await failure(() =>
+            parsePlyFromRanges(
+              '/ranged-good.ply',
+              size,
+              4,
+              headerText.replace('property float quality\n', '')
+            )
+          ),
         };
       },
-      { size: good.length }
+      { size: good.length, headerText: header.toString('latin1') }
     );
 
     expect(outcome.ranged).toEqual(outcome.whole);
+    expect(outcome.early).toEqual(outcome.whole);
+    expect(outcome.lying).toContain('header changed');
     expect(outcome.ranged.vertexCount).toBe(vertices);
     expect(outcome.bad).toContain(`non-finite x/y/z coordinate at vertex ${badVertex + 1}`);
     expect(outcome.ignored).toContain('not honoured');

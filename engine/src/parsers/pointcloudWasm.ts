@@ -127,6 +127,8 @@ interface RawPlyStream {
   readonly scalar_field_names: string[];
   readonly decoded: number;
   readonly first_non_finite: number;
+  /** [minX, minY, minZ, maxX, maxY, maxZ] over the records decoded so far. */
+  bbox(): Float32Array;
   input_ptr(): number;
   decode(records: number): number;
   positions_ptr(): number;
@@ -262,6 +264,210 @@ export function detectXyzColorMode(data: Uint8Array, variant: string): string {
   return 'byte';
 }
 
+/** How a text point cloud's rows are read; see `plan_rows` in the crate. */
+export interface RowPlan {
+  layout: number[];
+  color: number;
+  /** Byte offset of the first data row. */
+  start: number;
+  /** Declared point count (PLY, PCD); 0 when the format has none. */
+  expected: number;
+}
+
+/** Rows parsed in slices and joined in file order, cut to `plan.expected`. */
+export interface RowsOutput {
+  /** Rows parsed before the cut to the declared count. */
+  parsedRows: number;
+  positions: Float32Array;
+  colors: Uint8Array | null;
+  normals: Float32Array | null;
+  intensity: Float32Array | null;
+  bbox: Float32Array;
+}
+
+export type ParallelRowParser = (data: Uint8Array, plan: RowPlan) => Promise<RowsOutput | null>;
+
+let parallelRowParser: ParallelRowParser | null = null;
+
+/**
+ * Let the page parse large text clouds on workers (`textRangePool.ts`). Set
+ * only by the browser bundle; the extension host splits files itself.
+ */
+export function setParallelRowParser(parser: ParallelRowParser | null): void {
+  parallelRowParser = parser;
+}
+
+/** Column code `plan_rows` uses for a column nothing reads. */
+const SKIP_COLUMN = 11;
+
+function planRows(
+  wasm: PointcloudWasm,
+  data: Uint8Array,
+  format: string,
+  colorMode: string
+): RowPlan | null {
+  const json = wasm.plan_rows?.(data.subarray(0, 64 * 1024), format, colorMode);
+  return json ? (JSON.parse(json) as RowPlan) : null;
+}
+
+/** The parallel parse of a header-less text cloud, or null to parse alone. */
+async function parseRowsInParallel(
+  wasm: PointcloudWasm,
+  data: Uint8Array,
+  format: string,
+  colorMode: string
+): Promise<WasmPointCloudResult | null> {
+  if (!parallelRowParser || !wasm.row_stream) {
+    return null;
+  }
+  const plan = planRows(wasm, data, format, colorMode);
+  if (!plan || plan.start !== 0 || plan.expected !== 0) {
+    return null;
+  }
+  const rows = await parallelRowParser(data, plan);
+  if (!rows) {
+    return null;
+  }
+  return {
+    vertexCount: rows.positions.length / 3,
+    positionsArray: rows.positions,
+    colorsArray: rows.colors,
+    normalsArray: rows.normals,
+    intensityArray: rows.intensity,
+    hasColors: rows.colors !== null,
+    hasNormals: rows.normals !== null,
+    hasIntensity: rows.intensity !== null,
+    bbox: rows.bbox,
+    metadataJson: '',
+    scalarFields: {},
+  };
+}
+
+const PLY_TYPES = new Set([
+  'char',
+  'int8',
+  'uchar',
+  'uint8',
+  'short',
+  'int16',
+  'ushort',
+  'uint16',
+  'int',
+  'int32',
+  'uint',
+  'uint32',
+  'float',
+  'float32',
+  'double',
+  'float64',
+]);
+/** Colour types both readers scale the same way (bytes as-is, floats x255). */
+const PLY_COLOR_TYPES = new Set([
+  'char',
+  'int8',
+  'uchar',
+  'uint8',
+  'float',
+  'float32',
+  'double',
+  'float64',
+]);
+
+/**
+ * An ASCII PLY point cloud parsed on the page's row workers, or null when the
+ * file is not one whose rows say everything `parse_ply` would report.
+ *
+ * `parse_ply` reads the header itself, so the parallel path only takes files
+ * where the row parser's layout carries all of it: a single vertex element
+ * (faces or other elements go to `parse_ply`), lower-case standard property
+ * names (others would become scalar fields there and are dropped here), plain
+ * scalar types, and byte or float colours. The parsed row count must equal
+ * the declared one, which `parse_ply` also insists on.
+ */
+async function parseAsciiPlyInParallel(
+  wasm: PointcloudWasm,
+  bytes: Uint8Array
+): Promise<PlyParseResult | null> {
+  if (!parallelRowParser || !wasm.row_stream) {
+    return null;
+  }
+  const plan = planRows(wasm, bytes, 'ply', '');
+  if (!plan || plan.expected <= 0) {
+    return null;
+  }
+  const head = new TextDecoder('latin1').decode(
+    bytes.subarray(0, Math.min(bytes.length, 64 * 1024))
+  );
+  const end = head.indexOf('end_header');
+  if (end < 0) {
+    return null;
+  }
+  let version = '1.0';
+  const comments: string[] = [];
+  const elements: string[] = [];
+  const names: string[] = [];
+  for (const line of head.slice(0, end).split('\n')) {
+    const tokens = line.trim().split(/\s+/).filter(Boolean);
+    switch (tokens[0]) {
+      case 'format':
+        if (tokens[1] !== 'ascii') {
+          return null;
+        }
+        version = tokens[2] ?? '1.0';
+        break;
+      case 'comment':
+        comments.push(tokens.slice(1).join(' '));
+        break;
+      case 'element':
+        elements.push(tokens[1] ?? '');
+        if (elements.length > 1) {
+          return null;
+        }
+        break;
+      case 'property': {
+        const [type, name] = [tokens[1], tokens[tokens.length - 1]];
+        if (elements.length !== 1 || tokens.length !== 3 || !PLY_TYPES.has(type)) {
+          return null;
+        }
+        if (['red', 'green', 'blue', 'r', 'g', 'b'].includes(name) && !PLY_COLOR_TYPES.has(type)) {
+          return null;
+        }
+        names.push(name);
+        break;
+      }
+    }
+  }
+  if (
+    elements[0] !== 'vertex' ||
+    names.length !== plan.layout.length ||
+    plan.layout.some((code, i) => code === SKIP_COLUMN && names[i] !== 'alpha')
+  ) {
+    return null;
+  }
+  const rows = await parallelRowParser(bytes, plan);
+  if (!rows || rows.parsedRows !== plan.expected) {
+    return null;
+  }
+  return {
+    vertexCount: plan.expected,
+    faceCount: 0,
+    positionsArray: rows.positions,
+    colorsArray: rows.colors,
+    normalsArray: rows.normals,
+    intensityArray: rows.intensity,
+    scalarFields: rows.intensity ? { intensity: rows.intensity } : {},
+    indicesArray: null,
+    hasColors: rows.colors !== null,
+    hasNormals: rows.normals !== null,
+    hasIntensity: rows.intensity !== null,
+    isGaussianSplat: false,
+    format: 'ascii',
+    version,
+    comments,
+    positionBox: rows.bbox,
+  };
+}
+
 /** Bytes handed to the row parser per call (see `parseRowsInChunks`). */
 const ROW_CHUNK_BYTES = 4 * 1024 * 1024;
 
@@ -338,6 +544,7 @@ export async function parseXyzWasm(
   }
   const colorMode = detectXyzColorMode(data, variant);
   return (
+    (await parseRowsInParallel(wasm, data, variant, colorMode)) ??
     parseRowsInChunks(wasm, data, variant, colorMode) ??
     marshalWasmPointCloud(wasm.parse_xyz(data, variant, colorMode))
   );
@@ -349,7 +556,11 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
   }
-  return parseRowsInChunks(wasm, data, 'pts', '') ?? marshalWasmPointCloud(wasm.parse_pts(data));
+  return (
+    (await parseRowsInParallel(wasm, data, 'pts', '')) ??
+    parseRowsInChunks(wasm, data, 'pts', '') ??
+    marshalWasmPointCloud(wasm.parse_pts(data))
+  );
 }
 
 /** A PLY as the viewer consumes it: typed arrays plus the header's own facts. */
@@ -370,6 +581,11 @@ export interface PlyParseResult {
   format: 'ascii' | 'binary_little_endian' | 'binary_big_endian';
   version: string;
   comments: string[];
+  /**
+   * [minX, minY, minZ, maxX, maxY, maxZ] of the positions, where the decoder
+   * tracked it; see `decoderBox` before trusting it as `Math.min`'s result.
+   */
+  positionBox?: Float32Array;
 }
 
 /**
@@ -496,6 +712,10 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
+  }
+  const parallel = await parseAsciiPlyInParallel(wasm, bytes);
+  if (parallel) {
+    return parallel;
   }
   if (wasm.memory && wasm.PlyVertexStream) {
     const headerEnd = findHeaderEnd([bytes], bytes.byteLength);
@@ -672,7 +892,12 @@ async function decodeRecordsInto(
   return decoded;
 }
 
-function plyStreamResult(stream: RawPlyStream, out: PlyOutputs, count: number): PlyParseResult {
+function plyStreamResult(
+  stream: RawPlyStream,
+  out: PlyOutputs,
+  count: number,
+  positionBox: Float32Array
+): PlyParseResult {
   const header = JSON.parse(stream.metadata_json) as {
     format: PlyParseResult['format'];
     version: string;
@@ -701,13 +926,108 @@ function plyStreamResult(stream: RawPlyStream, out: PlyOutputs, count: number): 
     format: header.format,
     version: header.version,
     comments: header.comments,
+    positionBox,
   };
+}
+
+/** One box around every stream's: each covers its own range of records. */
+function mergedBox(streams: RawPlyStream[]): Float32Array {
+  const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  for (const stream of streams) {
+    const part = stream.bbox();
+    for (let axis = 0; axis < 3; axis++) {
+      box[axis] = Math.min(box[axis], part[axis]);
+      box[axis + 3] = Math.max(box[axis + 3], part[axis + 3]);
+    }
+  }
+  return box;
 }
 
 function truncatedError(count: number, decoded: number): Error {
   return new Error(
     `PLY vertex data is truncated: header declares ${count} vertices, but only ${decoded} complete records are present`
   );
+}
+
+const PLY_TYPE_BYTES: Record<string, number> = {
+  char: 1,
+  int8: 1,
+  uchar: 1,
+  uint8: 1,
+  short: 2,
+  int16: 2,
+  ushort: 2,
+  uint16: 2,
+  int: 4,
+  int32: 4,
+  uint: 4,
+  uint32: 4,
+  float: 4,
+  float32: 4,
+  double: 8,
+  float64: 8,
+};
+
+/**
+ * Where a binary PLY's vertex records are, read from its header text alone -
+ * no wasm - so the ranged fetch can start before the decoder has loaded.
+ * Null for anything but a leading fixed-stride vertex element. Only a guess
+ * to start the requests: the decoder's own reading of the header must agree
+ * before a byte is decoded.
+ */
+export function plyVertexLayout(
+  header: string
+): { dataStart: number; count: number; stride: number } | null {
+  const end = header.indexOf('end_header');
+  const newline = end < 0 ? -1 : header.indexOf('\n', end);
+  if (!header.startsWith('ply') || newline < 0) {
+    return null;
+  }
+  let binary = false;
+  let elements = 0;
+  let count = -1;
+  let stride = 0;
+  for (const line of header.slice(0, end).split('\n')) {
+    const [word, ...rest] = line.trim().split(/\s+/);
+    if (word === 'format') {
+      binary = rest[0] === 'binary_little_endian' || rest[0] === 'binary_big_endian';
+    } else if (word === 'element') {
+      if (++elements > 1) {
+        break;
+      }
+      if (rest[0] !== 'vertex' || !/^\d+$/.test(rest[1] ?? '')) {
+        return null;
+      }
+      count = Number(rest[1]);
+    } else if (word === 'property' && elements === 1) {
+      const bytes = PLY_TYPE_BYTES[rest[0]];
+      if (!bytes) {
+        return null; // a list, or a type we do not know
+      }
+      stride += bytes;
+    }
+  }
+  return binary && count > 0 && stride > 0 ? { dataStart: newline + 1, count, stride } : null;
+}
+
+function sameHeader(head: Uint8Array, header: string, length: number): boolean {
+  if (head.byteLength < length) {
+    return false;
+  }
+  for (let i = 0; i < length; i++) {
+    if (head[i] !== header.charCodeAt(i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function recordRanges(count: number, parts: number) {
+  const perPart = Math.ceil(count / parts);
+  return Array.from({ length: parts }, (_, index) => {
+    const firstRecord = index * perPart;
+    return { firstRecord, records: Math.max(0, Math.min(perPart, count - firstRecord)) };
+  }).filter(range => range.records > 0);
 }
 
 /**
@@ -729,12 +1049,10 @@ function truncatedError(count: number, decoded: number): Error {
 export async function parsePlyFromRanges(
   uri: string,
   size: number,
-  parts: number
+  parts: number,
+  /** The header as text, when the host already read it: the ranges start at once. */
+  header?: string
 ): Promise<PlyParseResult> {
-  const wasm = await loadPointcloudWasm();
-  if (!wasm?.memory || !wasm.PlyVertexStream) {
-    throw new Error('point-cloud wasm unavailable');
-  }
   // One failed range stops the others: the caller fetches the whole file.
   const stop = new AbortController();
   const ranged = async (start: number, end: number) => {
@@ -748,86 +1066,120 @@ export async function parsePlyFromRanges(
     }
     return response;
   };
-
-  const head = new Uint8Array(await (await ranged(0, Math.min(size, 65536) - 1)).arrayBuffer());
-  const headerEnd = findHeaderEnd([head], head.byteLength);
-  const opened: RawPlyStream[] = [];
-  const open = () => {
-    const stream =
-      headerEnd >= 0 ? wasm.PlyVertexStream!.open(head.subarray(0, headerEnd)) : undefined;
-    if (stream) {
-      opened.push(stream);
-    }
-    return stream;
-  };
-  try {
-    const first = open();
-    if (!first) {
-      throw new Error('not a streamable binary point cloud');
-    }
-    const count = first.vertex_count;
-    const stride = first.stride;
-    const dataStart = first.data_start;
-    if (dataStart + count * stride > size) {
-      throw new Error('PLY vertex data is truncated');
-    }
-    const out = allocatePlyOutputs(first, count);
-    const perPart = Math.ceil(count / parts);
-    const ranges = Array.from({ length: parts }, (_, index) => {
-      const firstRecord = index * perPart;
-      return { firstRecord, records: Math.max(0, Math.min(perPart, count - firstRecord)) };
-    }).filter(range => range.records > 0);
-    const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
-
-    // Settled, not raced: no range may still be writing into a stream after
-    // this function frees it.
-    const settled = await Promise.allSettled(
-      ranges.map(async ({ firstRecord, records }, index) => {
-        const start = dataStart + firstRecord * stride;
-        let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-        try {
-          const response = await ranged(start, start + records * stride - 1);
-          reader = response.body!.getReader();
-          return await decodeRecordsInto(
-            wasm,
-            streams[index],
-            out,
-            firstRecord,
-            records,
-            new Uint8Array(0),
-            reader
-          );
-        } catch (error) {
-          stop.abort();
-          throw error;
-        } finally {
-          void reader?.cancel().catch(() => undefined);
-        }
-      })
-    );
-    const failed = settled.find(result => result.status === 'rejected');
-    if (failed) {
-      throw (failed as PromiseRejectedResult).reason;
-    }
-    const decodedCounts = settled.map(result => (result as PromiseFulfilledResult<number>).value);
-    ranges.forEach((range, index) => {
-      if (decodedCounts[index] !== range.records) {
-        throw truncatedError(count, range.firstRecord + decodedCounts[index]);
-      }
+  const fetchRecords = (dataStart: number, stride: number, count: number) =>
+    recordRanges(count, parts).map(({ firstRecord, records }) => {
+      const start = dataStart + firstRecord * stride;
+      return ranged(start, start + records * stride - 1);
     });
-    // The first bad vertex in the file, wherever its range was.
-    for (let index = 0; index < ranges.length; index++) {
-      const local = streams[index].first_non_finite;
-      if (local > 0) {
-        throw new Error(
-          `PLY contains a non-finite x/y/z coordinate at vertex ${ranges[index].firstRecord + local}`
-        );
-      }
+
+  const layout = header ? plyVertexLayout(header) : null;
+  const early =
+    layout && layout.dataStart + layout.count * layout.stride <= size
+      ? fetchRecords(layout.dataStart, layout.stride, layout.count)
+      : null;
+  // The served header, fetched while wasm loads: every decoded byte comes
+  // from this one source, whatever the host read earlier.
+  const served = ranged(0, Math.min(size, 65536) - 1).then(response => response.arrayBuffer());
+  // Settled below, or aborted; never an unhandled rejection meanwhile.
+  [served, ...(early ?? [])].forEach(pending => pending.catch(() => undefined));
+  try {
+    return await decodeRanges();
+  } catch (error) {
+    stop.abort();
+    throw error;
+  }
+
+  async function decodeRanges(): Promise<PlyParseResult> {
+    const wasm = await loadPointcloudWasm();
+    if (!wasm?.memory || !wasm.PlyVertexStream) {
+      throw new Error('point-cloud wasm unavailable');
     }
-    return plyStreamResult(first, out, count);
-  } finally {
-    for (const stream of opened) {
-      stream.free?.();
+
+    const head = new Uint8Array(await served);
+    if (early && !sameHeader(head, header!, layout!.dataStart)) {
+      throw new Error('PLY header changed since the host read it');
+    }
+    const headerEnd = findHeaderEnd([head], head.byteLength);
+    const opened: RawPlyStream[] = [];
+    const open = () => {
+      const stream =
+        headerEnd >= 0 ? wasm.PlyVertexStream!.open(head.subarray(0, headerEnd)) : undefined;
+      if (stream) {
+        opened.push(stream);
+      }
+      return stream;
+    };
+    try {
+      const first = open();
+      if (!first) {
+        throw new Error('not a streamable binary point cloud');
+      }
+      const count = first.vertex_count;
+      const stride = first.stride;
+      const dataStart = first.data_start;
+      if (dataStart + count * stride > size) {
+        throw new Error('PLY vertex data is truncated');
+      }
+      if (
+        early &&
+        (layout!.count !== count || layout!.stride !== stride || layout!.dataStart !== dataStart)
+      ) {
+        throw new Error('PLY header read differently by the decoder');
+      }
+      const out = allocatePlyOutputs(first, count);
+      const ranges = recordRanges(count, parts);
+      const responses = early ?? fetchRecords(dataStart, stride, count);
+      const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
+
+      // Settled, not raced: no range may still be writing into a stream after
+      // this function frees it.
+      const settled = await Promise.allSettled(
+        ranges.map(async ({ firstRecord, records }, index) => {
+          let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+          try {
+            const response = await responses[index];
+            reader = response.body!.getReader();
+            return await decodeRecordsInto(
+              wasm,
+              streams[index],
+              out,
+              firstRecord,
+              records,
+              new Uint8Array(0),
+              reader
+            );
+          } catch (error) {
+            stop.abort();
+            throw error;
+          } finally {
+            void reader?.cancel().catch(() => undefined);
+          }
+        })
+      );
+      const failed = settled.find(result => result.status === 'rejected');
+      if (failed) {
+        throw (failed as PromiseRejectedResult).reason;
+      }
+      const decodedCounts = settled.map(result => (result as PromiseFulfilledResult<number>).value);
+      ranges.forEach((range, index) => {
+        if (decodedCounts[index] !== range.records) {
+          throw truncatedError(count, range.firstRecord + decodedCounts[index]);
+        }
+      });
+      // The first bad vertex in the file, wherever its range was.
+      for (let index = 0; index < ranges.length; index++) {
+        const local = streams[index].first_non_finite;
+        if (local > 0) {
+          throw new Error(
+            `PLY contains a non-finite x/y/z coordinate at vertex ${ranges[index].firstRecord + local}`
+          );
+        }
+      }
+      return plyStreamResult(first, out, count, mergedBox(streams));
+    } finally {
+      for (const stream of opened) {
+        stream.free?.();
+      }
     }
   }
 }
@@ -865,7 +1217,7 @@ async function streamPlyVertices(
       `PLY contains a non-finite x/y/z coordinate at vertex ${stream.first_non_finite}`
     );
   }
-  return plyStreamResult(stream, out, count);
+  return plyStreamResult(stream, out, count, stream.bbox());
 }
 
 /**

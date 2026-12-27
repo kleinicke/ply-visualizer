@@ -4,7 +4,7 @@ export function renderWebviewHtml(
   html: string,
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
-  plyPrefetchUri?: { uri: string; size: number },
+  plyPrefetchUri?: { uri: string; size: number; header?: string },
   depthPrefetchUri?: string,
   depthPrefetchSize?: number,
   webHost = false
@@ -53,7 +53,28 @@ export function renderWebviewHtml(
   //    connect-src data: is for Spark (gaussian splats), which fetches its
   //    inlined WASM sorter from a data:application/wasm URL.
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; connect-src ${webview.cspSource} https: data: blob:; worker-src ${webview.cspSource} blob:; script-src 'nonce-${nonce}' ${webview.cspSource} 'wasm-unsafe-eval'; img-src ${webview.cspSource} https: blob: data:; font-src ${webview.cspSource};">`;
-  html = html.replace('<meta name="viewport"', `${cspMeta}\n    <meta name="viewport"`);
+  // A binary PLY open needs the point-cloud decoder: its download and compile
+  // start here, at the top of the page, instead of after the bundle has
+  // downloaded and run.
+  const decoderScript = plyPrefetchUri
+    ? `\n    <script nonce="${nonce}">window.__PLY_POINTCLOUD_WASM__ = ${compileWasmScript(
+        webview
+          .asWebviewUri(
+            vscode.Uri.joinPath(
+              extensionUri,
+              'out',
+              'wasm',
+              'pointcloud-parser',
+              'pointcloud_parser_bg.wasm'
+            )
+          )
+          .toString()
+      )};</script>`
+    : '';
+  html = html.replace(
+    '<meta name="viewport"',
+    `${cspMeta}${decoderScript}\n    <meta name="viewport"`
+  );
 
   // 2. Replace resource URLs with webview URIs
   html = html.replace(/href="media\/style\.css"/, `href="${styleUri}"`);
@@ -87,7 +108,10 @@ export function renderWebviewHtml(
   const prefetch =
     (plyPrefetchUri
       ? `window.__PLY_PREFETCH__ = ${JSON.stringify(plyPrefetchUri.uri)};\n      ` +
-        `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      `
+        `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      ` +
+        (plyPrefetchUri.header !== undefined
+          ? `window.__PLY_PREFETCH_HEADER__ = ${scriptString(plyPrefetchUri.header)};\n      `
+          : '')
       : '') +
     (depthPrefetchUri
       ? `window.__DEPTH_PREFETCH__ = ${JSON.stringify(depthPrefetchUri)};\n      ` +
@@ -107,8 +131,33 @@ export function renderWebviewHtml(
     /<input[^>]*id="hiddenFileInput"[^>]*>/,
     '<!-- File input removed in VSCode -->'
   );
+  // The standalone page's analytics: the webview's CSP refuses it anyway.
+  html = html.replace(/<script async src="https:\/\/analytics\.[^"]*"><\/script>\s*/, '');
   html = html.replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '');
   html = html.replace(/<div id="welcome-message-mount"><\/div>/, '');
 
   return html;
+}
+
+/**
+ * An inline-script expression compiling a wasm module as soon as the page
+ * parses: a promise of the module, or of null when it cannot be had - the
+ * page then loads the decoder the usual way.
+ */
+function compileWasmScript(uri: string): string {
+  return (
+    `fetch(${scriptString(uri)}).then(function (r) { return r.ok ? ` +
+    `(/^application\\/wasm/.test(r.headers.get('content-type') || '') ` +
+    `? WebAssembly.compileStreaming(r) ` +
+    `: r.arrayBuffer().then(function (b) { return WebAssembly.compile(b); })) : null; })` +
+    `.catch(function () { return null; })`
+  );
+}
+
+/** A string literal safe inside an inline <script>: no `</script>`, no U+2028. */
+function scriptString(value: string): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }

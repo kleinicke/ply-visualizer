@@ -24,6 +24,7 @@ include every feature, especially the MCP development tools.
 The shared viewer is used by several hosts. File access, installation, and
 available inputs differ; MCP tools are provided by the Python MCP server.
 
+- [Where each feature works](hosts.md)
 - [VS Code and website quick start](getting-started.md)
 - [Python, CLI, and local notebooks](../packages/python/README.md)
 - [JetBrains preview](../jetbrains/README.md)

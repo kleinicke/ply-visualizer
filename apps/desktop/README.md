@@ -29,7 +29,8 @@ choose **Keep open** to pin the document. Select file checkboxes to use
 - Text uses an escaped, read-only preview, limited to 2 MiB. Binary content
   produces an explanation. JSON is text by default.
 - Files open through native picking, drag/drop, macOS open events or executable
-  arguments. Export uses a native save dialog for rendered PNGs.
+  arguments. A dropped folder opens as the workspace, like Open folder…. Export
+  uses a native save dialog for rendered PNGs.
 
 ## Build and validate
 
@@ -106,7 +107,7 @@ the feature-rich image extension. See [DESIGN.md](DESIGN.md) for the target.
 | ----------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | Scientific images | Original engine decoding/rendering; range, colour, channels, histogram; TIFF page/axis and supported plane controls | Broader format matrix and specialized interpretation controls                                  |
 | Layers            | Combine sources, visibility, opacity, blend, undo/redo; expose decoded layered-file pixels                          | Reorder, masks, filters, registration and complete layered-file editing                        |
-| Datasets          | Single-file decoder and plane/frame navigation                                                                      | Multi-file DICOM/OME discovery, grouping and companion-file resolution                         |
+| Datasets          | Single-file decoder and plane/frame navigation                                                                      | Multi-file DICOM/OME discovery and grouping                                                    |
 | Collections       | Natural source order, wildcard selection, filmstrip navigation, comparison                                          | Thumbnails, linked views, recursive search and richer collection layout                        |
 | Time              | Image/PLY file sequences, GIF, system video                                                                         | Embedded 3D animation/FBX decoder, timestamps and realtime playback policy                     |
 | State             | Session document tabs, saved image display settings, basic pinned object/layer appearance and scene camera          | Disk session restore; complete measurements, transforms, image zoom and edit-history retention |
@@ -116,7 +117,8 @@ Folder filtering applies to the loaded tree, not a background recursive disk
 index. Source caching is bounded but full decoder/GPU allocations are not yet a
 strict application-wide memory budget. Name-based restoration of object/layer
 appearance is provisional when a document contains duplicate names. No desktop
-updater is provided. External glTF/OBJ companion assets need a resolver.
+updater is provided. A model's glTF buffers, textures and OBJ materials are read
+from its own folder (`read_companion`, suffix-limited, no `..` or links out).
 
 macOS WKWebView still schedules animation around 60 FPS on this machine; the
 engine follows requestAnimationFrame. This build does not use private WebKit

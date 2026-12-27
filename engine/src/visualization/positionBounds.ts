@@ -37,6 +37,22 @@ export function positionBounds(values: Float32Array, count: number): PositionBou
     maxY = Math.max(maxY, y);
     maxZ = Math.max(maxZ, z);
   }
+  return boundsAroundBox(values, count, [minX, minY, minZ], [maxX, maxY, maxZ]);
+}
+
+/**
+ * `positionBounds` for points whose box is already known, so only the radius
+ * pass runs. `min`/`max` must be exactly what the box pass would produce -
+ * `Math.min`/`Math.max` over the same values - or the result is not
+ * bit-identical; `decoderBox` is the guard for boxes from another source.
+ */
+export function boundsAroundBox(
+  values: Float32Array,
+  count: number,
+  [minX, minY, minZ]: readonly [number, number, number],
+  [maxX, maxY, maxZ]: readonly [number, number, number]
+): PositionBounds {
+  const end = count * 3;
   // As Box3.getCenter: the origin for an empty box, else (min + max) * 0.5.
   const empty = maxX < minX || maxY < minY || maxZ < minZ;
   const cx = empty ? 0 : (minX + maxX) * 0.5;
@@ -56,4 +72,27 @@ export function positionBounds(values: Float32Array, count: number): PositionBou
     radius: Math.sqrt(maxRadiusSq),
     count,
   };
+}
+
+/**
+ * A decoder's box `[minX, minY, minZ, maxX, maxY, maxZ]` over `count` finite
+ * points, as `boundsAroundBox` needs it, or null where it might differ from
+ * the `Math.min`/`Math.max` pass. A decoder comparing with `<`/`>` keeps
+ * whichever of -0 and +0 it met first where `Math.min` prefers -0, so any
+ * zero extreme falls back to the full pass; with NaN and infinities already
+ * rejected, every other extreme is the same value either way.
+ */
+export function decoderBox(
+  box: ArrayLike<number> | null | undefined,
+  count: number
+): { min: [number, number, number]; max: [number, number, number] } | null {
+  if (!box || box.length !== 6 || count === 0) {
+    return null;
+  }
+  for (let i = 0; i < 6; i++) {
+    if (box[i] === 0 || !Number.isFinite(box[i])) {
+      return null;
+    }
+  }
+  return { min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]] };
 }

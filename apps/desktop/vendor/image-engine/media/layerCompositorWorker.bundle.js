@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  var re = [
+  var he = [
       { id: 'normal', label: 'Normal', arithmetic: !1 },
       { id: 'multiply', label: 'Multiply', arithmetic: !1 },
       { id: 'screen', label: 'Screen', arithmetic: !1 },
@@ -19,9 +19,9 @@
       { id: 'average', label: 'Average', arithmetic: !0 },
       { id: 'mask', label: 'Brightness Mask', arithmetic: !1, mask: !0 },
     ],
-    We = new Set(re.map(r => r.id)),
-    $t = new Set(re.filter(r => r.arithmetic).map(r => r.id)),
-    Ke = new Set([
+    br = new Set(he.map(r => r.id)),
+    Zt = new Set(he.filter(r => r.arithmetic).map(r => r.id)),
+    hr = new Set([
       'normal',
       'multiply',
       'screen',
@@ -31,7 +31,7 @@
       'difference',
       'exclusion',
     ]);
-  function Je(r, t) {
+  function wr(r, t) {
     if (!t) return !0;
     let e = t.threshold ?? 0;
     switch (t.op) {
@@ -53,7 +53,7 @@
         return !0;
     }
   }
-  function Qe(r, t, e) {
+  function mr(r, t, e) {
     switch (e) {
       case 'add':
         return r + t;
@@ -77,15 +77,15 @@
         return t;
     }
   }
-  function Ze(r, t, e, n = 1) {
-    let s = Number.isFinite(n) && n > 0 ? n : 1;
+  function yr(r, t, e, n = 1) {
+    let o = Number.isFinite(n) && n > 0 ? n : 1;
     switch (e) {
       case 'multiply':
-        return (r * t) / s;
+        return (r * t) / o;
       case 'screen':
-        return s - ((s - r) * (s - t)) / s;
+        return o - ((o - r) * (o - t)) / o;
       case 'overlay':
-        return r <= s * 0.5 ? (2 * r * t) / s : s - (2 * (s - r) * (s - t)) / s;
+        return r <= o * 0.5 ? (2 * r * t) / o : o - (2 * (o - r) * (o - t)) / o;
       case 'darken':
         return Math.min(r, t);
       case 'lighten':
@@ -93,13 +93,13 @@
       case 'difference':
         return Math.abs(r - t);
       case 'exclusion':
-        return r + t - (2 * r * t) / s;
+        return r + t - (2 * r * t) / o;
       case 'normal':
       default:
         return t;
     }
   }
-  function D(r, t, e) {
+  function Y(r, t, e) {
     return e <= 0
       ? r
       : e >= 1
@@ -108,28 +108,28 @@
           ? r + (t - r) * e
           : NaN;
   }
-  function P(r, t, e, n, s) {
+  function H(r, t, e, n, o) {
     return n <= 0 || e >= 1
       ? t
       : !Number.isFinite(r) || !Number.isFinite(t)
         ? NaN
-        : (t * e + r * n * (1 - e)) / s;
+        : (t * e + r * n * (1 - e)) / o;
   }
-  function ne(r, t, e, n, s, i, _) {
-    if (s <= 0) return t;
-    if (e === 'normal') return P(r, t, n, s, i);
+  function we(r, t, e, n, o, _, a) {
+    if (o <= 0) return t;
+    if (e === 'normal') return H(r, t, n, o, _);
     if (!Number.isFinite(r) || !Number.isFinite(t)) return NaN;
-    let a = Ze(r, t, e, _);
-    return ((1 - n) * s * r + (1 - s) * n * t + s * n * a) / i;
+    let i = yr(r, t, e, a);
+    return ((1 - n) * o * r + (1 - o) * n * t + o * n * i) / _;
   }
-  function tt(r, t, e, n, s) {
-    let i = t[e] > 0,
-      _ = s === 4 ? 3 : s;
-    for (let a = 0; a < _; a++) r[n + a] = NaN;
-    return ((t[e] = 1), s === 4 && (r[n + 3] = 1), i ? 0 : 1);
+  function nt(r, t, e, n, o) {
+    let _ = t[e] > 0,
+      a = o === 4 ? 3 : o;
+    for (let i = 0; i < a; i++) r[n + i] = NaN;
+    return ((t[e] = 1), o === 4 && (r[n + 3] = 1), _ ? 0 : 1);
   }
-  function He(r) {
-    return r.some(t => $t.has(t.blendMode ?? 'normal'))
+  function xr(r) {
+    return r.some(t => Zt.has(t.blendMode ?? 'normal'))
       ? r.some(t => t.channels >= 3)
         ? 3
         : 1
@@ -139,468 +139,512 @@
           ? 3
           : 1;
   }
-  function tr(r, t, e, n, s, i = 1) {
-    let _ = (e * r.width + t) * r.channels,
-      a = r.data;
+  function Mr(r, t, e, n, o, _ = 1) {
+    let a = (e * r.width + t) * r.channels,
+      i = r.data;
     if (r.channels === 1) {
-      let c = a[_] * i;
-      for (let l = 0; l < n; l++) s[l] = l === 3 ? r.typeMax || 1 : c;
+      let c = i[a] * _;
+      for (let l = 0; l < n; l++) o[l] = l === 3 ? r.typeMax || 1 : c;
     } else if (r.channels === 2) {
-      let c = a[_] * i;
-      for (let l = 0; l < n; l++) s[l] = l === 3 ? a[_ + 1] : c;
+      let c = i[a] * _;
+      for (let l = 0; l < n; l++) o[l] = l === 3 ? i[a + 1] : c;
     } else
       for (let c = 0; c < n; c++) {
-        let l = a[_ + Math.min(c, r.channels - 1)];
-        s[c] = c === 3 ? l : l * i;
+        let l = i[a + Math.min(c, r.channels - 1)];
+        o[c] = c === 3 ? l : l * _;
       }
   }
-  function er(r, t, e, n, s, i, _, a, c, l, d, u, f, x) {
+  function kr(r, t, e, n, o, _, a, i, c, l, u, d, p, k) {
     let b = r.data,
       m = r.channels,
-      v = u >= 1,
-      w = x / (r.typeMax || x);
+      x = d >= 1,
+      h = k / (r.typeMax || k);
     if (n === 4 && m <= 2) {
-      for (let p = _; p < c; p++) {
-        let y = p * s + i,
+      for (let f = a; f < c; f++) {
+        let y = f * o + _,
           g = y * 4,
-          h = ((p - d) * r.width + (i - l)) * m;
-        for (let M = i; M < a; M++, y++, g += 4, h += m) {
-          let F = m === 2 ? Number(b[h + 1]) / (r.typeMax || x) : 1;
+          w = ((f - u) * r.width + (_ - l)) * m;
+        for (let v = _; v < i; v++, y++, g += 4, w += m) {
+          let F = m === 2 ? Number(b[w + 1]) / (r.typeMax || k) : 1;
           if (!Number.isFinite(F)) {
-            f += tt(t, e, y, g, 4);
+            p += nt(t, e, y, g, 4);
             continue;
           }
-          let j = Math.max(0, Math.min(1, F * u));
+          let j = Math.max(0, Math.min(1, F * d));
           if (j <= 0) continue;
-          let L = Number(b[h]) * w,
+          let z = Number(b[w]) * h,
             S = e[y],
-            C = j + S * (1 - j);
+            L = j + S * (1 - j);
           (S <= 0
-            ? ((t[g] = t[g + 1] = t[g + 2] = L), f++)
-            : ((t[g] = P(t[g], L, j, S, C)),
-              (t[g + 1] = P(t[g + 1], L, j, S, C)),
-              (t[g + 2] = P(t[g + 2], L, j, S, C))),
-            (e[y] = C),
-            (t[g + 3] = C));
+            ? ((t[g] = t[g + 1] = t[g + 2] = z), p++)
+            : ((t[g] = H(t[g], z, j, S, L)),
+              (t[g + 1] = H(t[g + 1], z, j, S, L)),
+              (t[g + 2] = H(t[g + 2], z, j, S, L))),
+            (e[y] = L),
+            (t[g + 3] = L));
         }
       }
-      return f;
+      return p;
     }
     if (n === 4 && m >= 3) {
-      for (let p = _; p < c; p++) {
-        let y = p * s + i,
+      for (let f = a; f < c; f++) {
+        let y = f * o + _,
           g = y * 4,
-          h = ((p - d) * r.width + (i - l)) * m;
-        for (let M = i; M < a; M++, y++, g += 4, h += m) {
-          let F = m === 4 ? Number(b[h + 3]) / (r.typeMax || 255) : 1;
+          w = ((f - u) * r.width + (_ - l)) * m;
+        for (let v = _; v < i; v++, y++, g += 4, w += m) {
+          let F = m === 4 ? Number(b[w + 3]) / (r.typeMax || 255) : 1;
           if (!Number.isFinite(F)) {
-            f += tt(t, e, y, g, 4);
+            p += nt(t, e, y, g, 4);
             continue;
           }
-          let j = Math.max(0, Math.min(1, F * u));
+          let j = Math.max(0, Math.min(1, F * d));
           if (j <= 0) continue;
-          let L = e[y],
-            S = j + L * (1 - j),
-            C = b[h] * w,
-            Q = b[h + 1] * w,
-            Z = b[h + 2] * w;
-          (L <= 0
-            ? ((t[g] = C), (t[g + 1] = Q), (t[g + 2] = Z), f++)
-            : ((t[g] = P(t[g], C, j, L, S)),
-              (t[g + 1] = P(t[g + 1], Q, j, L, S)),
-              (t[g + 2] = P(t[g + 2], Z, j, L, S))),
+          let z = e[y],
+            S = j + z * (1 - j),
+            L = b[w] * h,
+            D = b[w + 1] * h,
+            B = b[w + 2] * h;
+          (z <= 0
+            ? ((t[g] = L), (t[g + 1] = D), (t[g + 2] = B), p++)
+            : ((t[g] = H(t[g], L, j, z, S)),
+              (t[g + 1] = H(t[g + 1], D, j, z, S)),
+              (t[g + 2] = H(t[g + 2], B, j, z, S))),
             (e[y] = S),
             (t[g + 3] = S));
         }
       }
-      return f;
+      return p;
     }
     if (n === 1 && m === 1) {
-      for (let p = _; p < c; p++) {
-        let y = p * s + i,
-          g = (p - d) * r.width + (i - l);
-        for (let h = i; h < a; h++, y++, g++) {
-          let M = b[g] * w;
-          e[y] ? (t[y] = D(t[y], M, u)) : ((t[y] = M), (e[y] = 1), f++);
+      for (let f = a; f < c; f++) {
+        let y = f * o + _,
+          g = (f - u) * r.width + (_ - l);
+        for (let w = _; w < i; w++, y++, g++) {
+          let v = b[g] * h;
+          e[y] ? (t[y] = Y(t[y], v, d)) : ((t[y] = v), (e[y] = 1), p++);
         }
       }
-      return f;
+      return p;
     }
     if (n === 3 && m === 1) {
-      for (let p = _; p < c; p++) {
-        let y = p * s + i,
+      for (let f = a; f < c; f++) {
+        let y = f * o + _,
           g = y * 3,
-          h = (p - d) * r.width + (i - l);
-        for (let M = i; M < a; M++, y++, g += 3, h++) {
-          let F = b[h] * w;
+          w = (f - u) * r.width + (_ - l);
+        for (let v = _; v < i; v++, y++, g += 3, w++) {
+          let F = b[w] * h;
           e[y]
-            ? v
+            ? x
               ? ((t[g] = F), (t[g + 1] = F), (t[g + 2] = F))
-              : ((t[g] = D(t[g], F, u)),
-                (t[g + 1] = D(t[g + 1], F, u)),
-                (t[g + 2] = D(t[g + 2], F, u)))
-            : ((t[g] = F), (t[g + 1] = F), (t[g + 2] = F), (e[y] = 1), f++);
+              : ((t[g] = Y(t[g], F, d)),
+                (t[g + 1] = Y(t[g + 1], F, d)),
+                (t[g + 2] = Y(t[g + 2], F, d)))
+            : ((t[g] = F), (t[g + 1] = F), (t[g + 2] = F), (e[y] = 1), p++);
         }
       }
-      return f;
+      return p;
     }
     if (n === 3 && m === 4) {
-      for (let p = _; p < c; p++) {
-        let y = p * s + i,
+      for (let f = a; f < c; f++) {
+        let y = f * o + _,
           g = y * 3,
-          h = ((p - d) * r.width + (i - l)) * 4;
-        for (let M = i; M < a; M++, y++, g += 3, h += 4) {
-          let F = Number(b[h + 3]) / (r.typeMax || 255);
+          w = ((f - u) * r.width + (_ - l)) * 4;
+        for (let v = _; v < i; v++, y++, g += 3, w += 4) {
+          let F = Number(b[w + 3]) / (r.typeMax || 255);
           if (!Number.isFinite(F)) {
-            f += tt(t, e, y, g, 3);
+            p += nt(t, e, y, g, 3);
             continue;
           }
-          let j = Math.max(0, Math.min(1, F * u));
+          let j = Math.max(0, Math.min(1, F * d));
           if (j <= 0) continue;
-          let L = b[h] * w,
-            S = b[h + 1] * w,
-            C = b[h + 2] * w;
+          let z = b[w] * h,
+            S = b[w + 1] * h,
+            L = b[w + 2] * h;
           e[y]
-            ? ((t[g] = D(t[g], L, j)),
-              (t[g + 1] = D(t[g + 1], S, j)),
-              (t[g + 2] = D(t[g + 2], C, j)))
-            : ((t[g] = L), (t[g + 1] = S), (t[g + 2] = C), (e[y] = 1), f++);
+            ? ((t[g] = Y(t[g], z, j)),
+              (t[g + 1] = Y(t[g + 1], S, j)),
+              (t[g + 2] = Y(t[g + 2], L, j)))
+            : ((t[g] = z), (t[g + 1] = S), (t[g + 2] = L), (e[y] = 1), p++);
         }
       }
-      return f;
+      return p;
     }
     if (n === 3 && m >= 3)
-      for (let p = _; p < c; p++) {
-        let y = p * s + i,
+      for (let f = a; f < c; f++) {
+        let y = f * o + _,
           g = y * 3,
-          h = ((p - d) * r.width + (i - l)) * m;
-        for (let M = i; M < a; M++, y++, g += 3, h += m) {
-          let F = b[h] * w,
-            j = b[h + 1] * w,
-            L = b[h + 2] * w;
+          w = ((f - u) * r.width + (_ - l)) * m;
+        for (let v = _; v < i; v++, y++, g += 3, w += m) {
+          let F = b[w] * h,
+            j = b[w + 1] * h,
+            z = b[w + 2] * h;
           e[y]
-            ? v
-              ? ((t[g] = F), (t[g + 1] = j), (t[g + 2] = L))
-              : ((t[g] = D(t[g], F, u)),
-                (t[g + 1] = D(t[g + 1], j, u)),
-                (t[g + 2] = D(t[g + 2], L, u)))
-            : ((t[g] = F), (t[g + 1] = j), (t[g + 2] = L), (e[y] = 1), f++);
+            ? x
+              ? ((t[g] = F), (t[g + 1] = j), (t[g + 2] = z))
+              : ((t[g] = Y(t[g], F, d)),
+                (t[g + 1] = Y(t[g + 1], j, d)),
+                (t[g + 2] = Y(t[g + 2], z, d)))
+            : ((t[g] = F), (t[g + 1] = j), (t[g + 2] = z), (e[y] = 1), p++);
         }
       }
-    return f;
+    return p;
   }
-  function rr(r, t, e, n, s, i, _) {
-    let a = r.data,
-      c = r.typeMax || _,
-      l = _ / c;
-    for (let d = 0, u = 0; d < e.length; d++, u += 4) {
-      let f = Math.max(0, Math.min(1, (Number(a[u + 3]) / c) * s));
-      if (!Number.isFinite(f)) {
-        i += tt(t, e, d, u, 4);
+  function vr(r, t, e, n, o, _, a) {
+    let i = r.data,
+      c = r.typeMax || a,
+      l = a / c;
+    for (let u = 0, d = 0; u < e.length; u++, d += 4) {
+      let p = Math.max(0, Math.min(1, (Number(i[d + 3]) / c) * o));
+      if (!Number.isFinite(p)) {
+        _ += nt(t, e, u, d, 4);
         continue;
       }
-      if (f <= 0) continue;
-      let x = e[d],
-        b = f + x * (1 - f);
-      if (x <= 0) ((t[u] = a[u] * l), (t[u + 1] = a[u + 1] * l), (t[u + 2] = a[u + 2] * l), i++);
+      if (p <= 0) continue;
+      let k = e[u],
+        b = p + k * (1 - p);
+      if (k <= 0) ((t[d] = i[d] * l), (t[d + 1] = i[d + 1] * l), (t[d + 2] = i[d + 2] * l), _++);
       else
         for (let m = 0; m < 3; m++) {
-          let v = Number(a[u + m]) * l,
-            w = t[u + m];
-          t[u + m] = ne(w, v, n, f, x, b, _);
+          let x = Number(i[d + m]) * l,
+            h = t[d + m];
+          t[d + m] = we(h, x, n, p, k, b, a);
         }
-      ((e[d] = b), (t[u + 3] = b));
-    }
-    return i;
-  }
-  function Pt(r, t, e) {
-    let n = r.rasterMask;
-    if (!n) return 1;
-    let s = t - Math.round(n.offsetX ?? r.offsetX ?? 0),
-      i = e - Math.round(n.offsetY ?? r.offsetY ?? 0);
-    if (s < 0 || i < 0 || s >= n.width || i >= n.height) return n.invert ? 1 : 0;
-    let _ = Math.max(1, n.channels ?? 1),
-      a = Number(n.data[(i * n.width + s) * _]),
-      c = Number.isFinite(a) ? a / (n.typeMax || 255) : 0;
-    return ((c = Math.max(0, Math.min(1, c))), n.invert ? 1 - c : c);
-  }
-  function se(r, t, e) {
-    let n = t - Math.round(r.offsetX ?? 0),
-      s = e - Math.round(r.offsetY ?? 0);
-    if (n < 0 || s < 0 || n >= r.width || s >= r.height || !r.data) return 0;
-    let i = (s * r.width + n) * r.channels,
-      _ = Pt(r, t, e) * Math.max(0, Math.min(1, r.opacity ?? 1));
-    if (_ <= 0) return 0;
-    let a =
-      r.channels === 2 || r.channels === 4
-        ? Number(r.data[i + r.channels - 1]) / (r.typeMax || 255)
-        : 1;
-    return Number.isFinite(a) ? Math.max(0, Math.min(1, a * _)) : NaN;
-  }
-  function nr(r, t, e) {
-    let n = new Float32Array(t * e),
-      s = Math.max(0, Math.round(r.offsetX ?? 0)),
-      i = Math.max(0, Math.round(r.offsetY ?? 0)),
-      _ = Math.min(t, Math.round(r.offsetX ?? 0) + r.width),
-      a = Math.min(e, Math.round(r.offsetY ?? 0) + r.height);
-    for (let c = i; c < a; c++) for (let l = s; l < _; l++) n[c * t + l] = se(r, l, c);
-    return n;
-  }
-  var Zt = new WeakMap(),
-    gt = { groupHits: 0, groupMisses: 0, clippingHits: 0, clippingMisses: 0 };
-  function oe(r, t, e, n, s = new Set()) {
-    let i = r.filter(a => (a.parentId || void 0) === n),
-      _ = [];
-    for (let a of i) {
-      if (a.kind !== 'group') {
-        (a.data || (a.kind === 'adjustment' && a.adjustment)) && _.push(a);
-        continue;
-      }
-      let c = a.id || '';
-      if (!c || s.has(c)) continue;
-      let l = new Set(s);
-      l.add(c);
-      let d = oe(r, t, e, c, l),
-        u = d.map(b => _e(b)),
-        f = Zt.get(a),
-        x;
-      (f && f.width === t && f.height === e && ce(f.snapshots, u)
-        ? (gt.groupHits++, (x = f.surface))
-        : (gt.groupMisses++,
-          (x = le(d, t, e)),
-          Zt.set(a, { snapshots: u, width: t, height: e, surface: x })),
-        _.push({
-          ...a,
-          kind: 'raster',
-          parentId: void 0,
-          data: x.data,
-          width: t,
-          height: e,
-          channels: x.channels,
-          isFloat: x.isFloat,
-          typeMax: x.typeMax,
-          offsetX: a.offsetX ?? 0,
-          offsetY: a.offsetY ?? 0,
-        }));
+      ((e[u] = b), (t[d + 3] = b));
     }
     return _;
   }
-  function Bt(r, t) {
+  function te(r, t, e) {
+    let n = r.rasterMask;
+    if (!n) return 1;
+    let o = t - Math.round(n.offsetX ?? r.offsetX ?? 0),
+      _ = e - Math.round(n.offsetY ?? r.offsetY ?? 0);
+    if (o < 0 || _ < 0 || o >= n.width || _ >= n.height) return n.invert ? 1 : 0;
+    let a = Math.max(1, n.channels ?? 1),
+      i = Number(n.data[(_ * n.width + o) * a]),
+      c = Number.isFinite(i) ? i / (n.typeMax || 255) : 0;
+    return ((c = Math.max(0, Math.min(1, c))), n.invert ? 1 - c : c);
+  }
+  function me(r, t, e) {
+    let n = t - Math.round(r.offsetX ?? 0),
+      o = e - Math.round(r.offsetY ?? 0);
+    if (n < 0 || o < 0 || n >= r.width || o >= r.height || !r.data) return 0;
+    let _ = (o * r.width + n) * r.channels,
+      a = te(r, t, e) * Math.max(0, Math.min(1, r.opacity ?? 1));
+    if (a <= 0) return 0;
+    let i =
+      r.channels === 2 || r.channels === 4
+        ? Number(r.data[_ + r.channels - 1]) / (r.typeMax || 255)
+        : 1;
+    return Number.isFinite(i) ? Math.max(0, Math.min(1, i * a)) : NaN;
+  }
+  function Ar(r, t, e) {
+    let n = new Float32Array(t * e),
+      o = Math.max(0, Math.round(r.offsetX ?? 0)),
+      _ = Math.max(0, Math.round(r.offsetY ?? 0)),
+      a = Math.min(t, Math.round(r.offsetX ?? 0) + r.width),
+      i = Math.min(e, Math.round(r.offsetY ?? 0) + r.height);
+    for (let c = _; c < i; c++) for (let l = o; l < a; l++) n[c * t + l] = me(r, l, c);
+    return n;
+  }
+  var de = new WeakMap(),
+    mt = { groupHits: 0, groupMisses: 0, clippingHits: 0, clippingMisses: 0 };
+  function ye(r, t, e, n, o = new Set()) {
+    let _ = r.filter(i => (i.parentId || void 0) === n),
+      a = [];
+    for (let i of _) {
+      if (i.kind !== 'group') {
+        (i.data || (i.kind === 'adjustment' && i.adjustment)) && a.push(i);
+        continue;
+      }
+      let c = i.id || '';
+      if (!c || o.has(c)) continue;
+      let l = new Set(o);
+      l.add(c);
+      let u = ye(r, t, e, c, l),
+        d = u.map(b => Me(b)),
+        p = de.get(i),
+        k;
+      (p && p.width === t && p.height === e && ke(p.snapshots, d)
+        ? (mt.groupHits++, (k = p.surface))
+        : (mt.groupMisses++,
+          (k = ve(u, t, e)),
+          de.set(i, { snapshots: d, width: t, height: e, surface: k })),
+        a.push({
+          ...i,
+          kind: 'raster',
+          parentId: void 0,
+          data: k.data,
+          width: t,
+          height: e,
+          channels: k.channels,
+          isFloat: k.isFloat,
+          typeMax: k.typeMax,
+          offsetX: i.offsetX ?? 0,
+          offsetY: i.offsetY ?? 0,
+        }));
+    }
+    return a;
+  }
+  function ee(r, t) {
     let e = r
       .filter(n => Number.isFinite(n.input) && Number.isFinite(n.output))
-      .sort((n, s) => n.input - s.input)
-      .filter((n, s, i) => s === 0 || n.input !== i[s - 1].input);
+      .sort((n, o) => n.input - o.input)
+      .filter((n, o, _) => o === 0 || n.input !== _[o - 1].input);
     if (!e.length) return t;
     if (t <= e[0].input) return e[0].output;
     for (let n = 1; n < e.length; n++)
       if (t <= e[n].input) {
-        let s = e[n - 1],
-          i = e[n],
-          _ = i.input - s.input;
-        if (!_) return i.output;
-        let a = e[Math.max(0, n - 2)],
+        let o = e[n - 1],
+          _ = e[n],
+          a = _.input - o.input;
+        if (!a) return _.output;
+        let i = e[Math.max(0, n - 2)],
           c = e[Math.min(e.length - 1, n + 1)],
-          l = (w, p) => (p.output - w.output) / Math.max(1e-6, p.input - w.input),
-          d = l(s, i),
-          u = n === 1 ? d : (l(a, s) + d) / 2,
-          f = n === e.length - 1 ? d : (d + l(i, c)) / 2;
-        ((!d || u * d < 0) && (u = 0), (!d || f * d < 0) && (f = 0));
-        let x = (t - s.input) / _,
-          b = x * x,
-          m = b * x,
-          v =
-            (2 * m - 3 * b + 1) * s.output +
-            (m - 2 * b + x) * _ * u +
-            (-2 * m + 3 * b) * i.output +
-            (m - b) * _ * f;
-        return Math.max(Math.min(s.output, i.output), Math.min(Math.max(s.output, i.output), v));
+          l = (h, f) => (f.output - h.output) / Math.max(1e-6, f.input - h.input),
+          u = l(o, _),
+          d = n === 1 ? u : (l(i, o) + u) / 2,
+          p = n === e.length - 1 ? u : (u + l(_, c)) / 2;
+        ((!u || d * u < 0) && (d = 0), (!u || p * u < 0) && (p = 0));
+        let k = (t - o.input) / a,
+          b = k * k,
+          m = b * k,
+          x =
+            (2 * m - 3 * b + 1) * o.output +
+            (m - 2 * b + k) * a * d +
+            (-2 * m + 3 * b) * _.output +
+            (m - b) * a * p;
+        return Math.max(Math.min(o.output, _.output), Math.min(Math.max(o.output, _.output), x));
       }
     return e[e.length - 1].output;
   }
-  function Ht(r, t, e) {
+  function pe(r, t, e) {
     if (!t) return r;
-    if (Array.isArray(t)) return (Bt(t, (r * 255) / e) * e) / 255;
+    if (Array.isArray(t)) return (ee(t, (r * 255) / e) * e) / 255;
     let n = (r * 255) / e,
-      s = t.shadowInput ?? 0,
-      i = t.highlightInput ?? 255,
-      _ = Math.max(0.01, t.midtoneInput ?? 1),
-      a = Math.max(0, Math.min(1, (n - s) / Math.max(1e-6, i - s))),
+      o = t.shadowInput ?? 0,
+      _ = t.highlightInput ?? 255,
+      a = Math.max(0.01, t.midtoneInput ?? 1),
+      i = Math.max(0, Math.min(1, (n - o) / Math.max(1e-6, _ - o))),
       c = t.shadowOutput ?? 0,
       l = t.highlightOutput ?? 255;
-    return ((c + Math.pow(a, 1 / _) * (l - c)) * e) / 255;
+    return ((c + Math.pow(i, 1 / a) * (l - c)) * e) / 255;
   }
-  function pt(r, t, e) {
+  function Qt(r, t, e) {
     let n = Math.max(r, t, e),
-      s = Math.min(r, t, e),
-      i = n - s,
-      _ = 0,
-      a = (n + s) / 2;
-    i && (_ = 60 * (n === r ? ((t - e) / i) % 6 : n === t ? (e - r) / i + 2 : (r - t) / i + 4));
-    let c = i ? i / (1 - Math.abs(2 * a - 1)) : 0;
-    return [(_ + 360) % 360, c, a];
+      o = Math.min(r, t, e),
+      _ = n - o,
+      a = 0,
+      i = (n + o) / 2;
+    _ && (a = 60 * (n === r ? ((t - e) / _) % 6 : n === t ? (e - r) / _ + 2 : (r - t) / _ + 4));
+    let c = _ ? _ / (1 - Math.abs(2 * i - 1)) : 0;
+    return [(a + 360) % 360, c, i];
   }
-  function ie(r, t, e) {
+  function Fr(r, t, e) {
     let n = (1 - Math.abs(2 * e - 1)) * t,
-      s = n * (1 - Math.abs(((r / 60) % 2) - 1)),
-      i = e - n / 2,
-      [_, a, c] =
+      o = n * (1 - Math.abs(((r / 60) % 2) - 1)),
+      _ = e - n / 2,
+      [a, i, c] =
         r < 60
-          ? [n, s, 0]
+          ? [n, o, 0]
           : r < 120
-            ? [s, n, 0]
+            ? [o, n, 0]
             : r < 180
-              ? [0, n, s]
+              ? [0, n, o]
               : r < 240
-                ? [0, s, n]
+                ? [0, o, n]
                 : r < 300
-                  ? [s, 0, n]
-                  : [n, 0, s];
-    return [_ + i, a + i, c + i];
+                  ? [o, 0, n]
+                  : [n, 0, o];
+    return [a + _, i + _, c + _];
   }
-  function ae(r, t) {
+  function xe(r, t) {
     let e = Math.abs(((r - t + 540) % 360) - 180);
     return e <= 30 ? 1 : e >= 60 ? 0 : (60 - e) / 30;
   }
-  function sr(r, t, e) {
-    if (!t || !['a', 'b', 'c', 'd'].every(c => Number.isFinite(t[c]))) return ae(r, e);
-    let n = t.a,
-      s = t.b,
-      i = t.c,
-      _ = t.d;
-    for (; s < n;) s += 360;
-    for (; i < s;) i += 360;
-    for (; _ < i;) _ += 360;
-    let a = 0;
-    for (let c = r - 360; c <= r + 720; c += 360)
-      c < n ||
-        c > _ ||
-        (a = Math.max(
-          a,
-          c < s ? (c - n) / Math.max(1e-6, s - n) : c <= i ? 1 : (_ - c) / Math.max(1e-6, _ - i)
-        ));
-    return Math.max(0, Math.min(1, a));
-  }
-  var te = new WeakMap();
-  function or(r, t) {
-    let e = te.get(r);
-    e || ((e = new Map()), te.set(r, e));
+  var fe = new WeakMap();
+  function jr(r, t) {
+    if (r.type === 'hue/saturation') return zr(r);
+    let e = fe.get(r);
+    e || ((e = new Map()), fe.set(r, e));
     let n = e.get(t);
     if (n) return n;
-    let s;
+    let o;
     return (
       r.type === 'levels' || r.type === 'curves'
-        ? (s = {
+        ? (o = {
             kind: 'lut',
-            tables: ['red', 'green', 'blue'].map(a => {
+            tables: ['red', 'green', 'blue'].map(i => {
               let c = new Float32Array(256);
               for (let l = 0; l < 256; l++) {
-                let d = (l * t) / 255;
-                c[l] = Ht(Ht(d, r.rgb, t), r[a], t);
+                let u = (l * t) / 255;
+                c[l] = pe(pe(u, r.rgb, t), r[i], t);
               }
               return c;
             }),
           })
-        : r.type === 'hue/saturation'
-          ? (s = { kind: 'hue', value: r })
-          : (s = { kind: 'direct', value: r }),
-      e.set(t, s),
-      s
+        : (o = { kind: 'direct', value: r }),
+      e.set(t, o),
+      o
     );
   }
-  function ir(r, t, e) {
-    let n = Math.max(0, Math.min(255, (t * 255) / e)),
-      s = Math.floor(n),
-      i = Math.min(255, s + 1),
-      _ = n - s;
-    return r[s] + (r[i] - r[s]) * _;
+  function ge(r, t) {
+    if (!r) return null;
+    let e = ['a', 'b', 'c', 'd'].every(i => Number.isFinite(r[i])),
+      n = 0,
+      o = 0,
+      _ = 0,
+      a = 0;
+    if (e) {
+      for (n = r.a, o = r.b, _ = r.c, a = r.d; o < n;) o += 360;
+      for (; _ < o;) _ += 360;
+      for (; a < _;) a += 360;
+    }
+    return {
+      hue: r.hue || 0,
+      saturationStep: (r.saturation || 0) / 100,
+      lightnessStep: (r.lightness || 0) / 100,
+      center: t,
+      configured: e,
+      a: n,
+      b: o,
+      c: _,
+      d: a,
+    };
   }
-  function X(r) {
+  function zr(r) {
+    let t =
+        r.colorize && r.colorizeEnabled !== !1
+          ? {
+              hue: (r.colorize.hue + 360) % 360,
+              saturation: Math.max(0, Math.min(1, r.colorize.saturation / 100)),
+              delta: Math.max(-1, Math.min(1, r.colorize.lightness / 100)),
+            }
+          : null,
+      e = [
+        ['reds', 0],
+        ['yellows', 60],
+        ['greens', 120],
+        ['cyans', 180],
+        ['blues', 240],
+        ['magentas', 300],
+      ],
+      n = [];
+    for (let [o, _] of e) {
+      let a = ge(r[o], _);
+      a && n.push(a);
+    }
+    return { kind: 'hue', colorize: t, master: ge(r.master, 0), bands: n };
+  }
+  function Rr(r, t) {
+    if (!t.configured) return xe(r, t.center);
+    let e = t.a,
+      n = t.b,
+      o = t.c,
+      _ = t.d,
+      a = 0;
+    for (let i = r - 360; i <= r + 720; i += 360)
+      i < e ||
+        i > _ ||
+        (a = Math.max(
+          a,
+          i < n ? (i - e) / Math.max(1e-6, n - e) : i <= o ? 1 : (_ - i) / Math.max(1e-6, _ - o)
+        ));
+    return Math.max(0, Math.min(1, a));
+  }
+  function Sr(r, t, e) {
+    let n = Math.max(0, Math.min(255, (t * 255) / e)),
+      o = Math.floor(n),
+      _ = Math.min(255, o + 1),
+      a = n - o;
+    return r[o] + (r[_] - r[o]) * a;
+  }
+  function $(r) {
     return Math.max(0, Math.min(1, r));
   }
-  function ar(r, t, e = !1) {
+  function Lr(r, t, e = !1) {
     let n = [
         { position: 0, color: { r: 0, g: 0, b: 0 } },
         { position: 1, color: { r: 255, g: 255, b: 255 } },
       ],
-      s = (r?.length ? r : n)
-        .map(a => ({ ...a, position: X(a.position) }))
-        .sort((a, c) => a.position - c.position),
-      i = e ? 1 - t : t;
-    if (i <= s[0].position) {
-      let a = s[0].color;
-      return [a.r / 255, a.g / 255, a.b / 255];
+      o = (r?.length ? r : n)
+        .map(i => ({ ...i, position: $(i.position) }))
+        .sort((i, c) => i.position - c.position),
+      _ = e ? 1 - t : t;
+    if (_ <= o[0].position) {
+      let i = o[0].color;
+      return [i.r / 255, i.g / 255, i.b / 255];
     }
-    for (let a = 1; a < s.length; a++)
-      if (i <= s[a].position) {
-        let c = s[a - 1],
-          l = s[a],
-          d = (i - c.position) / Math.max(1e-6, l.position - c.position);
+    for (let i = 1; i < o.length; i++)
+      if (_ <= o[i].position) {
+        let c = o[i - 1],
+          l = o[i],
+          u = (_ - c.position) / Math.max(1e-6, l.position - c.position);
         return [
-          c.color.r + (l.color.r - c.color.r) * d,
-          c.color.g + (l.color.g - c.color.g) * d,
-          c.color.b + (l.color.b - c.color.b) * d,
-        ].map(u => u / 255);
+          c.color.r + (l.color.r - c.color.r) * u,
+          c.color.g + (l.color.g - c.color.g) * u,
+          c.color.b + (l.color.b - c.color.b) * u,
+        ].map(d => d / 255);
       }
-    let _ = s[s.length - 1].color;
-    return [_.r / 255, _.g / 255, _.b / 255];
+    let a = o[o.length - 1].color;
+    return [a.r / 255, a.g / 255, a.b / 255];
   }
-  function _r(r, t, e, n) {
-    let s = t,
-      i = e,
-      _ = n,
-      a = () => 0.2126 * s + 0.7152 * i + 0.0722 * _;
+  function Cr(r, t, e, n) {
+    let o = t,
+      _ = e,
+      a = n,
+      i = () => 0.2126 * o + 0.7152 * _ + 0.0722 * a;
     if (r.type === 'brightness/contrast') {
       let c = (r.brightness || 0) / 100,
         l = Math.max(-0.99, Math.min(0.99, (r.contrast || 0) / 100)),
-        d = (1 + l) / (1 - l);
-      ((s = (s - 0.5) * d + 0.5 + c), (i = (i - 0.5) * d + 0.5 + c), (_ = (_ - 0.5) * d + 0.5 + c));
+        u = (1 + l) / (1 - l);
+      ((o = (o - 0.5) * u + 0.5 + c), (_ = (_ - 0.5) * u + 0.5 + c), (a = (a - 0.5) * u + 0.5 + c));
     } else if (r.type === 'exposure') {
       let c = Math.pow(2, r.exposure || 0),
         l = r.offset || 0,
-        d = Math.max(0.01, r.gamma ?? 1);
-      ((s = Math.pow(Math.max(0, s * c + l), 1 / d)),
-        (i = Math.pow(Math.max(0, i * c + l), 1 / d)),
-        (_ = Math.pow(Math.max(0, _ * c + l), 1 / d)));
-    } else if (r.type === 'invert') ((s = 1 - s), (i = 1 - i), (_ = 1 - _));
+        u = Math.max(0.01, r.gamma ?? 1);
+      ((o = Math.pow(Math.max(0, o * c + l), 1 / u)),
+        (_ = Math.pow(Math.max(0, _ * c + l), 1 / u)),
+        (a = Math.pow(Math.max(0, a * c + l), 1 / u)));
+    } else if (r.type === 'invert') ((o = 1 - o), (_ = 1 - _), (a = 1 - a));
     else if (r.type === 'channel mixer') {
-      let c = (l, d) => {
-        let u = l || d;
+      let c = (l, u) => {
+        let d = l || u;
         return (
-          (s * (u.red ?? 0)) / 100 +
-          (i * (u.green ?? 0)) / 100 +
-          (_ * (u.blue ?? 0)) / 100 +
-          (u.constant ?? 0) / 100
+          (o * (d.red ?? 0)) / 100 +
+          (_ * (d.green ?? 0)) / 100 +
+          (a * (d.blue ?? 0)) / 100 +
+          (d.constant ?? 0) / 100
         );
       };
       r.monochrome
-        ? (s = i = _ = c(r.gray, { red: 40, green: 40, blue: 20 }))
-        : ([s, i, _] = [
+        ? (o = _ = a = c(r.gray, { red: 40, green: 40, blue: 20 }))
+        : ([o, _, a] = [
             c(r.red, { red: 100 }),
             c(r.green, { green: 100 }),
             c(r.blue, { blue: 100 }),
           ]);
     } else if (r.type === 'color balance') {
-      let c = pt(s, i, _)[2],
-        l = a(),
-        d = [
-          { value: r.shadows, weight: X((0.5 - l) * 2) },
+      let c = Qt(o, _, a)[2],
+        l = i(),
+        u = [
+          { value: r.shadows, weight: $((0.5 - l) * 2) },
           { value: r.midtones, weight: 1 - Math.abs(l - 0.5) * 2 },
-          { value: r.highlights, weight: X((l - 0.5) * 2) },
+          { value: r.highlights, weight: $((l - 0.5) * 2) },
         ];
-      for (let { value: u, weight: f } of d)
-        u &&
-          f > 0 &&
-          ((s += ((u.cyanRed || 0) / 100) * f),
-          (i += ((u.magentaGreen || 0) / 100) * f),
-          (_ += ((u.yellowBlue || 0) / 100) * f));
+      for (let { value: d, weight: p } of u)
+        d &&
+          p > 0 &&
+          ((o += ((d.cyanRed || 0) / 100) * p),
+          (_ += ((d.magentaGreen || 0) / 100) * p),
+          (a += ((d.yellowBlue || 0) / 100) * p));
       if (r.preserveLuminosity) {
-        let [u, f] = pt(X(s), X(i), X(_));
-        [s, i, _] = ie(u, f, c);
+        let [d, p] = Qt($(o), $(_), $(a));
+        [o, _, a] = Fr(d, p, c);
       }
     } else if (r.type === 'black & white') {
-      let [c, l] = pt(s, i, _),
-        d = [0, 60, 120, 180, 240, 300],
-        u = [
+      let [c, l] = Qt(o, _, a),
+        u = [0, 60, 120, 180, 240, 300],
+        d = [
           r.reds ?? 40,
           r.yellows ?? 60,
           r.greens ?? 40,
@@ -608,86 +652,103 @@
           r.blues ?? 20,
           r.magentas ?? 80,
         ],
-        f = 0,
-        x = 0;
-      for (let m = 0; m < d.length; m++) {
-        let v = ae(c, d[m]);
-        ((f += u[m] * v), (x += v));
+        p = 0,
+        k = 0;
+      for (let m = 0; m < u.length; m++) {
+        let x = xe(c, u[m]);
+        ((p += d[m] * x), (k += x));
       }
-      s = i = _ = a() + (((x ? f / x : 50) - 50) / 100) * l * 0.5;
-    } else if (r.type === 'threshold') s = i = _ = a() * 255 >= (r.level ?? 128) ? 1 : 0;
+      o = _ = a = i() + (((k ? p / k : 50) - 50) / 100) * l * 0.5;
+    } else if (r.type === 'threshold') o = _ = a = i() * 255 >= (r.level ?? 128) ? 1 : 0;
     else if (r.type === 'posterize') {
       let c = Math.max(2, Math.min(255, Math.round(r.levels ?? 4))),
-        l = d => Math.round(d * (c - 1)) / (c - 1);
-      ((s = l(s)), (i = l(i)), (_ = l(_)));
-    } else r.type === 'gradient map' && ([s, i, _] = ar(r.stops, X(a()), r.reverse));
-    return [X(s), X(i), X(_)];
+        l = u => Math.round(u * (c - 1)) / (c - 1);
+      ((o = l(o)), (_ = l(_)), (a = l(a)));
+    } else r.type === 'gradient map' && ([o, _, a] = Lr(r.stops, $(i()), r.reverse));
+    return [$(o), $(_), $(a)];
   }
-  function cr(r, t, e, n, s, i) {
-    let _ = e === 4 ? 3 : e;
+  function Nr(r, t, e, n, o, _) {
+    let a = e === 4 ? 3 : e;
     if (n.kind === 'lut') {
-      for (let a = 0; a < _; a++) {
-        let c = r[t + a],
-          l = ir(n.tables[Math.min(a, 2)], c, s);
-        r[t + a] = c + (l - c) * i;
+      for (let i = 0; i < a; i++) {
+        let c = r[t + i],
+          l = Sr(n.tables[Math.min(i, 2)], c, o);
+        r[t + i] = c + (l - c) * _;
       }
       return;
     }
     if (n.kind === 'direct') {
-      if (_ >= 3) {
-        let a = r[t],
+      if (a >= 3) {
+        let i = r[t],
           c = r[t + 1],
           l = r[t + 2],
-          d = _r(n.value, a / s, c / s, l / s);
-        ((r[t] = a + (d[0] * s - a) * i),
-          (r[t + 1] = c + (d[1] * s - c) * i),
-          (r[t + 2] = l + (d[2] * s - l) * i));
+          u = Cr(n.value, i / o, c / o, l / o);
+        ((r[t] = i + (u[0] * o - i) * _),
+          (r[t + 1] = c + (u[1] * o - c) * _),
+          (r[t + 2] = l + (u[2] * o - l) * _));
       }
       return;
     }
-    if (_ >= 3) {
-      let a = n.value,
-        c = r[t],
-        l = r[t + 1],
-        d = r[t + 2],
-        [u, f, x] = pt(c / s, l / s, d / s);
-      if (a.colorize && a.colorizeEnabled !== !1) {
-        ((u = (a.colorize.hue + 360) % 360),
-          (f = Math.max(0, Math.min(1, a.colorize.saturation / 100))));
-        let p = Math.max(-1, Math.min(1, a.colorize.lightness / 100));
-        x = p < 0 ? x * (1 + p) : x + (1 - x) * p;
+    if (a >= 3) {
+      let i = r[t],
+        c = r[t + 1],
+        l = r[t + 2],
+        u = i / o,
+        d = c / o,
+        p = l / o,
+        k = Math.max(u, d, p),
+        b = Math.min(u, d, p),
+        m = k - b,
+        x = 0,
+        h = (k + b) / 2;
+      m && (x = 60 * (k === u ? ((d - p) / m) % 6 : k === d ? (p - u) / m + 2 : (u - d) / m + 4));
+      let f = m ? m / (1 - Math.abs(2 * h - 1)) : 0;
+      if (((x = (x + 360) % 360), n.colorize)) {
+        ((x = n.colorize.hue), (f = n.colorize.saturation));
+        let D = n.colorize.delta;
+        h = D < 0 ? h * (1 + D) : h + (1 - h) * D;
       } else {
-        let p = u,
-          y = (h, M) => {
-            !h ||
-              M <= 0 ||
-              ((u = (u + (h.hue || 0) * M + 360) % 360),
-              (f = Math.max(0, Math.min(1, f + ((h.saturation || 0) / 100) * M))),
-              (x = Math.max(0, Math.min(1, x + ((h.lightness || 0) / 100) * M))));
-          };
-        y(a.master, 1);
-        let g = [
-          ['reds', 0],
-          ['yellows', 60],
-          ['greens', 120],
-          ['cyans', 180],
-          ['blues', 240],
-          ['magentas', 300],
-        ];
-        for (let [h, M] of g) {
-          let F = a[h];
-          y(F, sr(p, F, M));
+        let D = x,
+          B = n.master;
+        B &&
+          ((x = (x + B.hue * 1 + 360) % 360),
+          (f = Math.max(0, Math.min(1, f + B.saturationStep * 1))),
+          (h = Math.max(0, Math.min(1, h + B.lightnessStep * 1))));
+        let V = n.bands;
+        for (let T = 0; T < V.length; T++) {
+          let W = V[T],
+            C = Rr(D, W);
+          C <= 0 ||
+            ((x = (x + W.hue * C + 360) % 360),
+            (f = Math.max(0, Math.min(1, f + W.saturationStep * C))),
+            (h = Math.max(0, Math.min(1, h + W.lightnessStep * C))));
         }
       }
-      let b = ie(u, f, x),
-        m = b[0] * s,
-        v = b[1] * s,
-        w = b[2] * s;
-      ((r[t] = c + (m - c) * i), (r[t + 1] = l + (v - l) * i), (r[t + 2] = d + (w - d) * i));
+      let y = (1 - Math.abs(2 * h - 1)) * f,
+        g = y * (1 - Math.abs(((x / 60) % 2) - 1)),
+        w = h - y / 2,
+        v,
+        F,
+        j;
+      x < 60
+        ? ((v = y), (F = g), (j = 0))
+        : x < 120
+          ? ((v = g), (F = y), (j = 0))
+          : x < 180
+            ? ((v = 0), (F = y), (j = g))
+            : x < 240
+              ? ((v = 0), (F = g), (j = y))
+              : x < 300
+                ? ((v = g), (F = 0), (j = y))
+                : ((v = y), (F = 0), (j = g));
+      let z = (v + w) * o,
+        S = (F + w) * o,
+        L = (j + w) * o;
+      ((r[t] = i + (z - i) * _), (r[t + 1] = c + (S - c) * _), (r[t + 2] = l + (L - l) * _));
     }
   }
-  var ee = new WeakMap();
-  function _e(r, t = !1) {
+  var be = new WeakMap();
+  function Me(r, t = !1) {
     return {
       id: r.id,
       data: r.data,
@@ -708,1617 +769,409 @@
       maskData: r.rasterMask?.data,
     };
   }
-  function ce(r, t) {
+  function ke(r, t) {
     if (r.length !== t.length) return !1;
     for (let e = 0; e < r.length; e++) {
       let n = r[e],
-        s = t[e];
+        o = t[e];
       if (
-        n.id !== s.id ||
-        n.data !== s.data ||
-        n.adjustment !== s.adjustment ||
-        n.visible !== s.visible ||
-        n.opacity !== s.opacity ||
-        n.blendMode !== s.blendMode ||
-        n.offsetX !== s.offsetX ||
-        n.offsetY !== s.offsetY ||
-        n.clipped !== s.clipped ||
-        n.width !== s.width ||
-        n.height !== s.height ||
-        n.channels !== s.channels ||
-        n.isFloat !== s.isFloat ||
-        n.typeMax !== s.typeMax ||
-        n.maskCondition !== s.maskCondition ||
-        n.mask !== s.mask ||
-        n.maskData !== s.maskData
+        n.id !== o.id ||
+        n.data !== o.data ||
+        n.adjustment !== o.adjustment ||
+        n.visible !== o.visible ||
+        n.opacity !== o.opacity ||
+        n.blendMode !== o.blendMode ||
+        n.offsetX !== o.offsetX ||
+        n.offsetY !== o.offsetY ||
+        n.clipped !== o.clipped ||
+        n.width !== o.width ||
+        n.height !== o.height ||
+        n.channels !== o.channels ||
+        n.isFloat !== o.isFloat ||
+        n.typeMax !== o.typeMax ||
+        n.maskCondition !== o.maskCondition ||
+        n.mask !== o.mask ||
+        n.maskData !== o.maskData
       )
         return !1;
     }
     return !0;
   }
-  function lr(r, t, e) {
+  function Ir(r, t, e) {
     let n = [];
-    for (let s = 0; s < r.length;) {
-      let i = r[s];
-      if (i.clipped || !i.data) {
-        (n.push(i), s++);
+    for (let o = 0; o < r.length;) {
+      let _ = r[o];
+      if (_.clipped || !_.data) {
+        (n.push(_), o++);
         continue;
       }
-      let _ = s + 1;
-      for (; _ < r.length && r[_].clipped;) _++;
-      if (_ === s + 1) {
-        (n.push(i), s++);
+      let a = o + 1;
+      for (; a < r.length && r[a].clipped;) a++;
+      if (a === o + 1) {
+        (n.push(_), o++);
         continue;
       }
-      let a = r.slice(s, _),
-        c = a.map((u, f) => _e(u, f === 0)),
-        l = ee.get(i),
-        d;
-      if (l && l.width === t && l.height === e && ce(l.snapshots, c))
-        (gt.clippingHits++, (d = l.surface));
+      let i = r.slice(o, a),
+        c = i.map((d, p) => Me(d, p === 0)),
+        l = be.get(_),
+        u;
+      if (l && l.width === t && l.height === e && ke(l.snapshots, c))
+        (mt.clippingHits++, (u = l.surface));
       else {
-        gt.clippingMisses++;
-        let u = { ...i, visible: !0, opacity: 1, blendMode: 'normal', clipped: !1 };
-        ((d = ue([u, ...a.slice(1)], t, e)),
-          ee.set(i, { snapshots: c, width: t, height: e, surface: d }));
+        mt.clippingMisses++;
+        let d = { ..._, visible: !0, opacity: 1, blendMode: 'normal', clipped: !1 };
+        ((u = Ae([d, ...i.slice(1)], t, e)),
+          be.set(_, { snapshots: c, width: t, height: e, surface: u }));
       }
       (n.push({
-        ...i,
-        data: d.data,
+        ..._,
+        data: u.data,
         width: t,
         height: e,
-        channels: d.channels,
-        isFloat: d.isFloat,
-        typeMax: d.typeMax,
+        channels: u.channels,
+        isFloat: u.isFloat,
+        typeMax: u.typeMax,
         offsetX: 0,
         offsetY: 0,
         rasterMask: void 0,
         clipped: !1,
       }),
-        (s = _));
+        (o = a));
     }
     return n;
   }
-  function le(r, t, e) {
-    return ue(lr(r, t, e), t, e);
+  function ve(r, t, e) {
+    return Ae(Ir(r, t, e), t, e);
   }
-  function ue(r, t, e) {
+  function Ae(r, t, e) {
     let n = r.filter(
-        w =>
-          w &&
-          w.visible !== !1 &&
-          (w.opacity ?? 1) > 0 &&
-          (w.data || (w.kind === 'adjustment' && w.adjustment))
+        h =>
+          h &&
+          h.visible !== !1 &&
+          (h.opacity ?? 1) > 0 &&
+          (h.data || (h.kind === 'adjustment' && h.adjustment))
       ),
-      s = n.length ? He(n) : 1,
-      i = n.find(w => w.data)?.typeMax ?? 1,
-      _ = t * e,
-      a = new Float32Array(_ * s);
-    s !== 4 && a.fill(NaN);
-    let c = new Float32Array(_),
-      l = new Float32Array(s),
-      d = 0,
-      u = null;
-    for (let w = 0; w < n.length; w++) {
-      let p = n[w],
-        y = Math.round(p.offsetX ?? 0),
-        g = Math.round(p.offsetY ?? 0),
-        h = Math.max(0, Math.min(1, p.opacity ?? 1)),
-        M = We.has(p.blendMode ?? 'normal') ? (p.blendMode ?? 'normal') : 'normal',
-        F = $t.has(M),
-        j = Ke.has(M),
-        L = M === 'mask',
+      o = n.length ? xr(n) : 1,
+      _ = n.find(h => h.data)?.typeMax ?? 1,
+      a = t * e,
+      i = new Float32Array(a * o);
+    o !== 4 && i.fill(NaN);
+    let c = new Float32Array(a),
+      l = new Float32Array(o),
+      u = 0,
+      d = null;
+    for (let h = 0; h < n.length; h++) {
+      let f = n[h],
+        y = Math.round(f.offsetX ?? 0),
+        g = Math.round(f.offsetY ?? 0),
+        w = Math.max(0, Math.min(1, f.opacity ?? 1)),
+        v = br.has(f.blendMode ?? 'normal') ? (f.blendMode ?? 'normal') : 'normal',
+        F = Zt.has(v),
+        j = hr.has(v),
+        z = v === 'mask',
         S = Math.max(0, y),
-        C = Math.max(0, g),
-        Q = Math.min(t, y + p.width),
-        Z = Math.min(e, g + p.height),
-        H = p.clipped ? u : null;
-      if (!(p.clipped && !H)) {
-        if (p.kind === 'adjustment' && p.adjustment) {
-          let $ = i,
-            Ut = or(p.adjustment, $);
-          for (let O = 0; O < e; O++)
-            for (let q = 0; q < t; q++) {
-              let N = O * t + q;
-              if (!c[N]) continue;
-              let E = H ? (H[N] > 0 ? 1 : 0) : 1,
-                ut = h * Pt(p, q, O) * E;
-              ut > 0 && cr(a, N * s, s, Ut, $, ut);
+        L = Math.max(0, g),
+        D = Math.min(t, y + f.width),
+        B = Math.min(e, g + f.height),
+        V = f.clipped ? d : null;
+      if (!(f.clipped && !V)) {
+        if (f.kind === 'adjustment' && f.adjustment) {
+          let T = _,
+            W = jr(f.adjustment, T);
+          for (let C = 0; C < e; C++)
+            for (let Q = 0; Q < t; Q++) {
+              let U = C * t + Q;
+              if (!c[U]) continue;
+              let X = V ? (V[U] > 0 ? 1 : 0) : 1,
+                bt = w * te(f, Q, C) * X;
+              bt > 0 && Nr(i, U * o, o, W, T, bt);
             }
           continue;
         }
-        if (M === 'normal' && !p.rasterMask && !p.clipped)
-          d = er(p, a, c, s, t, S, C, Q, Z, y, g, h, d, i);
+        if (v === 'normal' && !f.rasterMask && !f.clipped)
+          u = kr(f, i, c, o, t, S, L, D, B, y, g, w, u, _);
         else if (
           j &&
-          s === 4 &&
-          p.channels === 4 &&
-          !p.rasterMask &&
-          !p.clipped &&
+          o === 4 &&
+          f.channels === 4 &&
+          !f.rasterMask &&
+          !f.clipped &&
           y === 0 &&
           g === 0 &&
-          p.width === t &&
-          p.height === e
+          f.width === t &&
+          f.height === e
         )
-          d = rr(p, a, c, M, h, d, i);
+          u = vr(f, i, c, v, w, u, _);
         else
-          for (let $ = C; $ < Z; $++) {
-            let Ut = $ - g;
-            for (let O = S; O < Q; O++) {
-              let q = O - y,
-                N = $ * t + O,
-                E = N * s,
-                ut = !F && !L ? i / (p.typeMax || i) : 1;
-              if ((tr(p, q, Ut, s, l, ut), L)) {
-                let T = p.channels >= 3 ? 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] : l[0];
-                if (c[N] && !Je(T, p.maskCondition)) {
-                  for (let z = 0; z < s; z++) a[E + z] = s === 4 ? 0 : NaN;
-                  ((c[N] = 0), d--);
+          for (let T = L; T < B; T++) {
+            let W = T - g;
+            for (let C = S; C < D; C++) {
+              let Q = C - y,
+                U = T * t + C,
+                X = U * o,
+                bt = !F && !z ? _ / (f.typeMax || _) : 1;
+              if ((Mr(f, Q, W, o, l, bt), z)) {
+                let P = f.channels >= 3 ? 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] : l[0];
+                if (c[U] && !wr(P, f.maskCondition)) {
+                  for (let N = 0; N < o; N++) i[X + N] = o === 4 ? 0 : NaN;
+                  ((c[U] = 0), u--);
                 }
                 continue;
               }
-              let qe = Pt(p, O, $),
-                dt = H ? H[N] : 1;
+              let fr = te(f, C, T),
+                ht = V ? V[U] : 1;
               if (F) {
-                let T = h * qe * dt;
-                if (T <= 0) continue;
-                if (!c[N]) {
-                  for (let z = 0; z < s; z++) a[E + z] = l[z];
-                  ((c[N] = 1), d++);
+                let P = w * fr * ht;
+                if (P <= 0) continue;
+                if (!c[U]) {
+                  for (let N = 0; N < o; N++) i[X + N] = l[N];
+                  ((c[U] = 1), u++);
                   continue;
                 }
-                for (let z = 0; z < s; z++) {
-                  let V = a[E + z],
-                    Yt = Qe(V, l[z], M);
-                  a[E + z] =
-                    T >= 1
-                      ? Yt
-                      : Number.isFinite(Yt) && Number.isFinite(V)
-                        ? V + (Yt - V) * T
+                for (let N = 0; N < o; N++) {
+                  let Z = i[X + N],
+                    Jt = mr(Z, l[N], v);
+                  i[X + N] =
+                    P >= 1
+                      ? Jt
+                      : Number.isFinite(Jt) && Number.isFinite(Z)
+                        ? Z + (Jt - Z) * P
                         : NaN;
                 }
                 continue;
               }
               if (!j) continue;
-              let Et = se(p, O, $);
-              if (Et <= 0 || dt <= 0) continue;
-              if (!Number.isFinite(Et) || !Number.isFinite(dt)) {
-                d += tt(a, c, N, E, s);
+              let Wt = me(f, C, T);
+              if (Wt <= 0 || ht <= 0) continue;
+              if (!Number.isFinite(Wt) || !Number.isFinite(ht)) {
+                u += nt(i, c, U, X, o);
                 continue;
               }
-              let ft = Et * dt;
-              if (ft <= 0) continue;
-              let Dt = c[N],
-                Xt = ft + Dt * (1 - ft),
-                Ve = s === 4 ? 3 : s;
-              for (let T = 0; T < Ve; T++) {
-                let z = l[T],
-                  V = a[E + T];
-                a[E + T] = ne(V, z, M, ft, Dt, Xt, i);
+              let wt = Wt * ht;
+              if (wt <= 0) continue;
+              let Ht = c[U],
+                Kt = wt + Ht * (1 - wt),
+                gr = o === 4 ? 3 : o;
+              for (let P = 0; P < gr; P++) {
+                let N = l[P],
+                  Z = i[X + P];
+                i[X + P] = we(Z, N, v, wt, Ht, Kt, _);
               }
-              (Dt || d++, (c[N] = Xt), s === 4 && (a[E + 3] = Xt));
+              (Ht || u++, (c[U] = Kt), o === 4 && (i[X + 3] = Kt));
             }
           }
-        p.clipped || (u = n[w + 1]?.clipped ? nr(p, t, e) : null);
+        f.clipped || (d = n[h + 1]?.clipped ? Ar(f, t, e) : null);
       }
     }
-    let f = n.some(w => w.isFloat) || n.some(w => $t.has(w.blendMode ?? 'normal')),
-      x = i;
-    if (s === 4) for (let w = 0; w < _; w++) a[w * 4 + 3] *= x;
+    let p = n.some(h => h.isFloat) || n.some(h => Zt.has(h.blendMode ?? 'normal')),
+      k = _;
+    if (o === 4) for (let h = 0; h < a; h++) i[h * 4 + 3] *= k;
     let b = 1 / 0,
       m = -1 / 0,
-      v = s === 4 ? 3 : s;
-    for (let w = 0; w < _; w++)
-      if (c[w])
-        for (let p = 0; p < v; p++) {
-          let y = a[w * s + p];
+      x = o === 4 ? 3 : o;
+    for (let h = 0; h < a; h++)
+      if (c[h])
+        for (let f = 0; f < x; f++) {
+          let y = i[h * o + f];
           Number.isFinite(y) && ((b = Math.min(b, y)), (m = Math.max(m, y)));
         }
     return (
       b === 1 / 0 && ((b = 0), (m = 0)),
       {
-        data: a,
+        data: i,
         width: t,
         height: e,
-        channels: s,
-        isFloat: f,
-        typeMax: x,
+        channels: o,
+        isFloat: p,
+        typeMax: k,
         stats: { min: b, max: m },
-        coveredCount: d,
+        coveredCount: u,
       }
     );
   }
-  function bt(r, t, e) {
-    return le(oe(r, t, e), t, e);
+  function yt(r, t, e) {
+    return ve(ye(r, t, e), t, e);
   }
-  function de(r, t, e, n) {
-    let s = Math.max(0, Math.min(t, Math.floor(n.x))),
-      i = Math.max(0, Math.min(e, Math.floor(n.y))),
-      _ = Math.max(0, Math.min(t - s, Math.ceil(n.width))),
-      a = Math.max(0, Math.min(e - i, Math.ceil(n.height)));
-    if (!_ || !a) return bt([], Math.max(1, _), Math.max(1, a));
-    let c = new Map(r.filter(u => u.kind === 'group' && u.id).map(u => [u.id, u])),
-      l = u => {
-        let f = u.parentId,
-          x = 0,
+  function Fe(r, t, e, n) {
+    let o = Math.max(0, Math.min(t, Math.floor(n.x))),
+      _ = Math.max(0, Math.min(e, Math.floor(n.y))),
+      a = Math.max(0, Math.min(t - o, Math.ceil(n.width))),
+      i = Math.max(0, Math.min(e - _, Math.ceil(n.height)));
+    if (!a || !i) return yt([], Math.max(1, a), Math.max(1, i));
+    let c = new Map(r.filter(d => d.kind === 'group' && d.id).map(d => [d.id, d])),
+      l = d => {
+        let p = d.parentId,
+          k = 0,
           b = 0,
           m = new Set();
-        for (; f && !m.has(f);) {
-          m.add(f);
-          let v = c.get(f);
-          if (!v) break;
-          ((x += v.offsetX || 0), (b += v.offsetY || 0), (f = v.parentId));
+        for (; p && !m.has(p);) {
+          m.add(p);
+          let x = c.get(p);
+          if (!x) break;
+          ((k += x.offsetX || 0), (b += x.offsetY || 0), (p = x.parentId));
         }
-        return { x, y: b };
+        return { x: k, y: b };
       },
-      d = r.map(u => {
-        let f = l(u),
-          x = u.kind === 'group' ? 0 : (u.offsetX || 0) + f.x - s,
-          b = u.kind === 'group' ? 0 : (u.offsetY || 0) + f.y - i;
+      u = r.map(d => {
+        let p = l(d),
+          k = d.kind === 'group' ? 0 : (d.offsetX || 0) + p.x - o,
+          b = d.kind === 'group' ? 0 : (d.offsetY || 0) + p.y - _;
         return {
-          ...u,
-          offsetX: x,
+          ...d,
+          offsetX: k,
           offsetY: b,
-          rasterMask: u.rasterMask
+          rasterMask: d.rasterMask
             ? {
-                ...u.rasterMask,
-                offsetX: (u.rasterMask.offsetX ?? u.offsetX ?? 0) + f.x - s,
-                offsetY: (u.rasterMask.offsetY ?? u.offsetY ?? 0) + f.y - i,
+                ...d.rasterMask,
+                offsetX: (d.rasterMask.offsetX ?? d.offsetX ?? 0) + p.x - o,
+                offsetY: (d.rasterMask.offsetY ?? d.offsetY ?? 0) + p.y - _,
               }
             : void 0,
         };
       });
-    return bt(d, _, a);
+    return yt(u, a, i);
   }
-  var yr = {},
-    o,
-    et = null;
-  function K() {
-    return ((et === null || et.byteLength === 0) && (et = new Uint8Array(o.memory.buffer)), et);
+  var Yr = {},
+    s,
+    st = null;
+  function et() {
+    return ((st === null || st.byteLength === 0) && (st = new Uint8Array(s.memory.buffer)), st);
   }
-  var ht = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 });
-  ht.decode();
-  var ur = 2146435072,
-    Gt = 0;
-  function dr(r, t) {
+  function I(r, t) {
+    return ((r = r >>> 0), et().subarray(r / 1, r / 1 + t));
+  }
+  var xt = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 });
+  xt.decode();
+  var Or = 2146435072,
+    re = 0;
+  function Tr(r, t) {
     return (
-      (Gt += t),
-      Gt >= ur &&
-        ((ht = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 })), ht.decode(), (Gt = t)),
-      ht.decode(K().subarray(r, r + t))
+      (re += t),
+      re >= Or &&
+        ((xt = new TextDecoder('utf-8', { ignoreBOM: !0, fatal: !0 })), xt.decode(), (re = t)),
+      xt.decode(et().subarray(r, r + t))
     );
   }
   function R(r, t) {
-    return ((r = r >>> 0), dr(r, t));
+    return ((r = r >>> 0), Tr(r, t));
   }
-  var rt = null;
-  function Ce() {
-    return ((rt === null || rt.byteLength === 0) && (rt = new Uint16Array(o.memory.buffer)), rt);
+  var ot = null;
+  function er() {
+    return ((ot === null || ot.byteLength === 0) && (ot = new Uint16Array(s.memory.buffer)), ot);
   }
-  function qt(r, t) {
-    return ((r = r >>> 0), Ce().subarray(r / 2, r / 2 + t));
+  function oe(r, t) {
+    return ((r = r >>> 0), er().subarray(r / 2, r / 2 + t));
   }
-  function J(r, t) {
-    return ((r = r >>> 0), K().subarray(r / 1, r / 1 + t));
+  var _t = null;
+  function rr() {
+    return ((_t === null || _t.byteLength === 0) && (_t = new Float32Array(s.memory.buffer)), _t);
   }
-  var nt = null;
-  function Ne() {
-    return ((nt === null || nt.byteLength === 0) && (nt = new Float32Array(o.memory.buffer)), nt);
-  }
-  function U(r, t) {
-    return ((r = r >>> 0), Ne().subarray(r / 4, r / 4 + t));
+  function O(r, t) {
+    return ((r = r >>> 0), rr().subarray(r / 4, r / 4 + t));
   }
   var A = 0,
-    at = new TextEncoder();
-  'encodeInto' in at ||
-    (at.encodeInto = function (r, t) {
-      let e = at.encode(r);
+    lt = new TextEncoder();
+  'encodeInto' in lt ||
+    (lt.encodeInto = function (r, t) {
+      let e = lt.encode(r);
       return (t.set(e), { read: r.length, written: e.length });
     });
-  function fr(r, t, e) {
+  function _e(r, t, e) {
     if (e === void 0) {
-      let a = at.encode(r),
-        c = t(a.length, 1) >>> 0;
+      let i = lt.encode(r),
+        c = t(i.length, 1) >>> 0;
       return (
-        K()
-          .subarray(c, c + a.length)
-          .set(a),
-        (A = a.length),
+        et()
+          .subarray(c, c + i.length)
+          .set(i),
+        (A = i.length),
         c
       );
     }
     let n = r.length,
-      s = t(n, 1) >>> 0,
-      i = K(),
-      _ = 0;
-    for (; _ < n; _++) {
-      let a = r.charCodeAt(_);
-      if (a > 127) break;
-      i[s + _] = a;
+      o = t(n, 1) >>> 0,
+      _ = et(),
+      a = 0;
+    for (; a < n; a++) {
+      let i = r.charCodeAt(a);
+      if (i > 127) break;
+      _[o + a] = i;
     }
-    if (_ !== n) {
-      (_ !== 0 && (r = r.slice(_)), (s = e(s, n, (n = _ + r.length * 3), 1) >>> 0));
-      let a = K().subarray(s + _, s + n),
-        c = at.encodeInto(r, a);
-      ((_ += c.written), (s = e(s, n, _, 1) >>> 0));
+    if (a !== n) {
+      (a !== 0 && (r = r.slice(a)), (o = e(o, n, (n = a + r.length * 3), 1) >>> 0));
+      let i = et().subarray(o + a, o + n),
+        c = lt.encodeInto(r, i);
+      ((a += c.written), (o = e(o, n, a, 1) >>> 0));
     }
-    return ((A = _), s);
+    return ((A = a), o);
   }
-  var B = null;
-  function fe() {
+  var K = null;
+  function ne() {
     return (
-      (B === null ||
-        B.buffer.detached === !0 ||
-        (B.buffer.detached === void 0 && B.buffer !== o.memory.buffer)) &&
-        (B = new DataView(o.memory.buffer)),
-      B
+      (K === null ||
+        K.buffer.detached === !0 ||
+        (K.buffer.detached === void 0 && K.buffer !== s.memory.buffer)) &&
+        (K = new DataView(s.memory.buffer)),
+      K
     );
   }
-  function G(r, t) {
-    let e = t(r.length * 1, 1) >>> 0;
-    return (K().set(r, e / 1), (A = r.length), e);
-  }
-  function k(r) {
-    let t = o.__wbindgen_externrefs.get(r);
-    return (o.__externref_table_dealloc(r), t);
-  }
-  function I(r, t) {
+  function E(r, t) {
     let e = t(r.length * 4, 4) >>> 0;
-    return (Ne().set(r, e / 4), (A = r.length), e);
-  }
-  var st = null;
-  function Ie() {
-    return ((st === null || st.byteLength === 0) && (st = new Float64Array(o.memory.buffer)), st);
-  }
-  function pr(r, t) {
-    let e = t(r.length * 8, 8) >>> 0;
-    return (Ie().set(r, e / 8), (A = r.length), e);
-  }
-  function W(r, t) {
-    let e = t(r.length * 2, 2) >>> 0;
-    return (Ce().set(r, e / 2), (A = r.length), e);
-  }
-  var ot = null;
-  function Oe() {
-    return ((ot === null || ot.byteLength === 0) && (ot = new Uint32Array(o.memory.buffer)), ot);
-  }
-  function pe(r, t) {
-    let e = t(r.length * 4, 4) >>> 0;
-    return (Oe().set(r, e / 4), (A = r.length), e);
+    return (rr().set(r, e / 4), (A = r.length), e);
   }
   var it = null;
-  function gr() {
-    return ((it === null || it.byteLength === 0) && (it = new Int32Array(o.memory.buffer)), it);
+  function nr() {
+    return ((it === null || it.byteLength === 0) && (it = new Float64Array(s.memory.buffer)), it);
   }
-  function Nt(r, t) {
-    return ((r = r >>> 0), gr().subarray(r / 4, r / 4 + t));
+  function J(r, t) {
+    return ((r = r >>> 0), nr().subarray(r / 8, r / 8 + t));
   }
-  function Te(r, t) {
-    return ((r = r >>> 0), Oe().subarray(r / 4, r / 4 + t));
+  function tt(r, t) {
+    let e = t(r.length * 2, 2) >>> 0;
+    return (er().set(r, e / 2), (A = r.length), e);
   }
-  function _t(r, t) {
-    return ((r = r >>> 0), Ie().subarray(r / 8, r / 8 + t));
+  function M(r) {
+    let t = s.__wbindgen_externrefs.get(r);
+    return (s.__externref_table_dealloc(r), t);
   }
-  var ge =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_decodedarray_free(r >>> 0, 1)),
-    mt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), ge.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), ge.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_decodedarray_free(t, 0);
-      }
-      get sample_kind() {
-        return o.decodedarray_sample_kind(this.__wbg_ptr) >>> 0;
-      }
-      get valid_count() {
-        return o.decodedarray_valid_count(this.__wbg_ptr);
-      }
-      discard_data() {
-        o.decodedarray_discard_data(this.__wbg_ptr);
-      }
-      get format_label() {
-        let t, e;
-        try {
-          let n = o.decodedarray_format_label(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get metadata_json() {
-        let t, e;
-        try {
-          let n = o.decodedarray_metadata_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get sample_format() {
-        return o.decodedarray_sample_format(this.__wbg_ptr) >>> 0;
-      }
-      get bits_per_sample() {
-        return o.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
-      }
-      take_data_as_u8() {
-        let t = o.decodedarray_take_data_as_u8(this.__wbg_ptr);
-        if (t[3]) throw k(t[2]);
-        var e = J(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 1, 1), e);
-      }
-      get can_reuse_source() {
-        return o.decodedarray_can_reuse_source(this.__wbg_ptr) !== 0;
-      }
-      get non_finite_count() {
-        return o.decodedarray_non_finite_count(this.__wbg_ptr);
-      }
-      take_data_as_f32() {
-        let t = o.decodedarray_take_data_as_f32(this.__wbg_ptr);
-        if (t[3]) throw k(t[2]);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      take_data_as_u16() {
-        let t = o.decodedarray_take_data_as_u16(this.__wbg_ptr);
-        if (t[3]) throw k(t[2]);
-        var e = qt(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 2, 2), e);
-      }
-      get source_data_offset() {
-        return o.decodedarray_source_data_offset(this.__wbg_ptr) >>> 0;
-      }
-      get source_numeric_type() {
-        let t, e;
-        try {
-          let n = o.decodedarray_source_numeric_type(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      copy_data_as_u8_into(t) {
-        let e = o.decodedarray_copy_data_as_u8_into(this.__wbg_ptr, t);
-        if (e[1]) throw k(e[0]);
-      }
-      copy_data_as_f32_into(t) {
-        let e = o.decodedarray_copy_data_as_f32_into(this.__wbg_ptr, t);
-        if (e[1]) throw k(e[0]);
-      }
-      copy_data_as_u16_into(t) {
-        let e = o.decodedarray_copy_data_as_u16_into(this.__wbg_ptr, t);
-        if (e[1]) throw k(e[0]);
-      }
-      get width() {
-        return o.decodedarray_width(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.decodedarray_height(this.__wbg_ptr) >>> 0;
-      }
-      get channels() {
-        return o.decodedarray_channels(this.__wbg_ptr) >>> 0;
-      }
-      get data_len() {
-        return o.decodedarray_data_len(this.__wbg_ptr) >>> 0;
-      }
-      get data_max() {
-        return o.decodedarray_data_max(this.__wbg_ptr);
-      }
-      get data_min() {
-        return o.decodedarray_data_min(this.__wbg_ptr);
-      }
-      get type_max() {
-        return o.decodedarray_type_max(this.__wbg_ptr);
-      }
-      get type_min() {
-        return o.decodedarray_type_min(this.__wbg_ptr);
-      }
-    };
-  Symbol.dispose && (mt.prototype[Symbol.dispose] = mt.prototype.free);
-  var be =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_demosaicresult_free(r >>> 0, 1)),
-    wt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), be.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), be.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_demosaicresult_free(t, 0);
-      }
-      get width() {
-        return o.demosaicresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get gain_b() {
-        return o.demosaicresult_gain_b(this.__wbg_ptr);
-      }
-      get gain_g() {
-        return o.demosaicresult_gain_g(this.__wbg_ptr);
-      }
-      get gain_r() {
-        return o.demosaicresult_gain_r(this.__wbg_ptr);
-      }
-      get height() {
-        return o.demosaicresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get channels() {
-        return o.demosaicresult_channels(this.__wbg_ptr) >>> 0;
-      }
-      take_data() {
-        let t = o.demosaicresult_take_data(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-    };
-  Symbol.dispose && (wt.prototype[Symbol.dispose] = wt.prototype.free);
-  var he =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_exrresult_free(r >>> 0, 1)),
-    yt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), he.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), he.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_exrresult_free(t, 0);
-      }
-      get all_tags_json() {
-        let t, e;
-        try {
-          let n = o.exrresult_all_tags_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get timing_pack_ms() {
-        return o.decodedarray_type_max(this.__wbg_ptr);
-      }
-      get timing_read_ms() {
-        return o.decodedarray_type_min(this.__wbg_ptr);
-      }
-      get timing_total_ms() {
-        return o.decodedarray_data_min(this.__wbg_ptr);
-      }
-      take_data_as_f32() {
-        let t = o.exrresult_take_data_as_f32(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get channel_names_csv() {
-        let t, e;
-        try {
-          let n = o.exrresult_channel_names_csv(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get displayed_channels_csv() {
-        let t, e;
-        try {
-          let n = o.exrresult_displayed_channels_csv(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get width() {
-        return o.exrresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get format() {
-        return o.decodedarray_height(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.exrresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get channels() {
-        return o.decodedarray_width(this.__wbg_ptr) >>> 0;
-      }
-      get data_max() {
-        return o.decodedarray_non_finite_count(this.__wbg_ptr);
-      }
-      get data_min() {
-        return o.decodedarray_data_max(this.__wbg_ptr);
-      }
-      get data_type() {
-        return o.decodedarray_channels(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (yt.prototype[Symbol.dispose] = yt.prototype.free);
-  var me =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_exrzipplanjs_free(r >>> 0, 1)),
-    xt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), me.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), me.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_exrzipplanjs_free(t, 0);
-      }
-      get channel_name() {
-        let t, e;
-        try {
-          let n = o.exrzipplanjs_channel_name(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get all_tags_json() {
-        let t, e;
-        try {
-          let n = o.exrzipplanjs_all_tags_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get y_coordinates() {
-        let t = o.exrzipplanjs_y_coordinates(this.__wbg_ptr);
-        var e = Nt(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      take_compressed() {
-        let t = o.exrzipplanjs_take_compressed(this.__wbg_ptr);
-        var e = J(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 1, 1), e);
-      }
-      get width() {
-        return o.exrzipplanjs_width(this.__wbg_ptr) >>> 0;
-      }
-      get counts() {
-        let t = o.exrzipplanjs_counts(this.__wbg_ptr);
-        var e = Te(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get data_y() {
-        return o.exrzipplanjs_data_y(this.__wbg_ptr);
-      }
-      get height() {
-        return o.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (xt.prototype[Symbol.dispose] = xt.prototype.free);
-  var we =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_hdrresult_free(r >>> 0, 1)),
-    Mt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), we.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), we.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_hdrresult_free(t, 0);
-      }
-      get all_tags_json() {
-        let t, e;
-        try {
-          let n = o.hdrresult_all_tags_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      take_data_as_f32() {
-        let t = o.hdrresult_take_data_as_f32(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      take_metadata_as_f64() {
-        let t = o.hdrresult_take_metadata_as_f64(this.__wbg_ptr);
-        var e = _t(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 8, 8), e);
-      }
-      get channels() {
-        return o.hdrresult_channels(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (Mt.prototype[Symbol.dispose] = Mt.prototype.free);
-  var ye =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_histogramresult_free(r >>> 0, 1)),
-    kt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), ye.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), ye.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_histogramresult_free(t, 0);
-      }
-      get non_finite_count() {
-        return o.histogramresult_non_finite_count(this.__wbg_ptr) >>> 0;
-      }
-      get max() {
-        return o.decodedarray_type_max(this.__wbg_ptr);
-      }
-      get min() {
-        return o.decodedarray_type_min(this.__wbg_ptr);
-      }
-      get total() {
-        return o.histogramresult_total(this.__wbg_ptr) >>> 0;
-      }
-      get counts() {
-        let t = o.histogramresult_counts(this.__wbg_ptr);
-        var e = Nt(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-    };
-  Symbol.dispose && (kt.prototype[Symbol.dispose] = kt.prototype.free);
-  var xe =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_imagestats_free(r >>> 0, 1)),
-    At = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), xe.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), xe.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_imagestats_free(t, 0);
-      }
-      get total_count() {
-        return o.imagestats_total_count(this.__wbg_ptr);
-      }
-      get valid_count() {
-        return o.decodedarray_non_finite_count(this.__wbg_ptr);
-      }
-      get non_finite_count() {
-        return o.decodedarray_valid_count(this.__wbg_ptr);
-      }
-      get max() {
-        return o.decodedarray_type_max(this.__wbg_ptr);
-      }
-      get min() {
-        return o.decodedarray_type_min(this.__wbg_ptr);
-      }
-      get std() {
-        return o.decodedarray_data_max(this.__wbg_ptr);
-      }
-      get mean() {
-        return o.decodedarray_data_min(this.__wbg_ptr);
-      }
-    };
-  Symbol.dispose && (At.prototype[Symbol.dispose] = At.prototype.free);
-  var Me =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_jpegresult_free(r >>> 0, 1)),
-    vt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), Me.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), Me.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_jpegresult_free(t, 0);
-      }
-      take_data_as_u8() {
-        let t = o.jpegresult_take_data_as_u8(this.__wbg_ptr);
-        var e = J(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 1, 1), e);
-      }
-      get width() {
-        return o.demosaicresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.demosaicresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get channels() {
-        return o.demosaicresult_channels(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (vt.prototype[Symbol.dispose] = vt.prototype.free);
-  var ke =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_labelresult_free(r >>> 0, 1)),
-    Ft = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), ke.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), ke.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_labelresult_free(t, 0);
-      }
-      take_labels_as_i32() {
-        let t = o.labelresult_take_labels_as_i32(this.__wbg_ptr);
-        if (t[3]) throw k(t[2]);
-        var e = Nt(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get count() {
-        return o.demosaicresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get width() {
-        return o.demosaicresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.demosaicresult_channels(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (Ft.prototype[Symbol.dispose] = Ft.prototype.free);
-  var Ae =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_pngresult_free(r >>> 0, 1)),
-    jt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), Ae.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), Ae.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_pngresult_free(t, 0);
-      }
-      get color_type() {
-        return o.decodedarray_width(this.__wbg_ptr) >>> 0;
-      }
-      get timing_total_ms() {
-        return o.decodedarray_data_max(this.__wbg_ptr);
-      }
-      take_data_as_u16() {
-        let t = o.pngresult_take_data_as_u16(this.__wbg_ptr);
-        var e = qt(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 2, 2), e);
-      }
-      get timing_decode_ms() {
-        return o.decodedarray_type_max(this.__wbg_ptr);
-      }
-      get timing_convert_ms() {
-        return o.decodedarray_data_min(this.__wbg_ptr);
-      }
-      get timing_read_info_ms() {
-        return o.decodedarray_type_min(this.__wbg_ptr);
-      }
-      get width() {
-        return o.pngresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.pngresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get channels() {
-        return o.exrresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get bit_depth() {
-        return o.exrresult_height(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (jt.prototype[Symbol.dispose] = jt.prototype.free);
-  var ve =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_rgbalayercompositor_free(r >>> 0, 1)),
-    Y = class {
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), ve.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_rgbalayercompositor_free(t, 0);
-      }
-      get covered_count() {
-        return o.exrzipplanjs_width(this.__wbg_ptr) >>> 0;
-      }
-      add_channels_i8(t, e, n, s, i, _, a, c, l) {
-        let d = G(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_i8(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      add_channels_u8(t, e, n, s, i, _, a, c, l) {
-        let d = G(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_u8(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      finish_isolated(t, e) {
-        let n = o.rgbalayercompositor_finish_isolated(this.__wbg_ptr, t, e);
-        if (n[1]) throw k(n[0]);
-      }
-      add_channels_f32(t, e, n, s, i, _, a, c, l) {
-        let d = I(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_f32(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      add_channels_f64(t, e, n, s, i, _, a, c, l) {
-        let d = pr(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_f64(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      add_channels_i16(t, e, n, s, i, _, a, c, l) {
-        let d = W(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_i16(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      add_channels_i32(t, e, n, s, i, _, a, c, l) {
-        let d = pe(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_i32(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      add_channels_u16(t, e, n, s, i, _, a, c, l) {
-        let d = W(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_u16(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      add_channels_u32(t, e, n, s, i, _, a, c, l) {
-        let d = pe(t, o.__wbindgen_malloc),
-          u = A,
-          f = o.rgbalayercompositor_add_channels_u32(this.__wbg_ptr, d, u, e, n, s, i, _, a, c, l);
-        if (f[1]) throw k(f[0]);
-      }
-      begin_isolated_u8(t, e, n, s, i) {
-        let _ = G(t, o.__wbindgen_malloc),
-          a = A,
-          c = o.rgbalayercompositor_begin_isolated_u8(this.__wbg_ptr, _, a, e, n, s, i);
-        if (c[1]) throw k(c[0]);
-      }
-      begin_isolated_f32(t, e, n, s, i, _) {
-        let a = I(t, o.__wbindgen_malloc),
-          c = A,
-          l = o.rgbalayercompositor_begin_isolated_f32(this.__wbg_ptr, a, c, e, n, s, i, _);
-        if (l[1]) throw k(l[0]);
-      }
-      begin_isolated_u16(t, e, n, s, i, _) {
-        let a = W(t, o.__wbindgen_malloc),
-          c = A,
-          l = o.rgbalayercompositor_begin_isolated_u16(this.__wbg_ptr, a, c, e, n, s, i, _);
-        if (l[1]) throw k(l[0]);
-      }
-      isolated_apply_hue(t, e, n, s, i) {
-        let _ = o.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, t, e, n, s, i);
-        if (_[1]) throw k(_[0]);
-      }
-      isolated_apply_lut(t, e) {
-        let n = I(t, o.__wbindgen_malloc),
-          s = A,
-          i = o.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, n, s, e);
-        if (i[1]) throw k(i[0]);
-      }
-      isolated_apply_direct(t, e, n) {
-        let s = I(e, o.__wbindgen_malloc),
-          i = A,
-          _ = o.rgbalayercompositor_isolated_apply_direct(this.__wbg_ptr, t, s, i, n);
-        if (_[1]) throw k(_[0]);
-      }
-      take_data_as_channels(t) {
-        let e = o.rgbalayercompositor_take_data_as_channels(this.__wbg_ptr, t);
-        if (e[3]) throw k(e[2]);
-        var n = U(e[0], e[1]).slice();
-        return (o.__wbindgen_free(e[0], e[1] * 4, 4), n);
-      }
-      take_isolated_surface() {
-        let t = o.rgbalayercompositor_take_isolated_surface(this.__wbg_ptr);
-        if (t[3]) throw k(t[2]);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      isolated_add_f32_surface(t, e, n, s) {
-        let i = I(t, o.__wbindgen_malloc),
-          _ = A,
-          a = o.rgbalayercompositor_isolated_add_f32_surface(this.__wbg_ptr, i, _, e, n, s);
-        if (a[1]) throw k(a[0]);
-      }
-      add_arithmetic_f32_surface(t, e, n, s) {
-        let i = I(t, o.__wbindgen_malloc),
-          _ = A,
-          a = o.rgbalayercompositor_add_arithmetic_f32_surface(this.__wbg_ptr, i, _, e, n, s);
-        if (a[1]) throw k(a[0]);
-      }
-      isolated_apply_alpha_mask_u8(t, e, n, s, i, _, a, c) {
-        let l = G(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_isolated_apply_alpha_mask_u8(
-            this.__wbg_ptr,
-            l,
-            d,
-            e,
-            n,
-            s,
-            i,
-            _,
-            a,
-            c
-          );
-        if (u[1]) throw k(u[0]);
-      }
-      isolated_apply_selective_hue(t, e) {
-        let n = I(t, o.__wbindgen_malloc),
-          s = A,
-          i = o.rgbalayercompositor_isolated_apply_selective_hue(this.__wbg_ptr, n, s, e);
-        if (i[1]) throw k(i[0]);
-      }
-      isolated_apply_alpha_mask_f32(t, e, n, s, i, _, a, c) {
-        let l = I(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_isolated_apply_alpha_mask_f32(
-            this.__wbg_ptr,
-            l,
-            d,
-            e,
-            n,
-            s,
-            i,
-            _,
-            a,
-            c
-          );
-        if (u[1]) throw k(u[0]);
-      }
-      isolated_apply_alpha_mask_u16(t, e, n, s, i, _, a, c) {
-        let l = W(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_isolated_apply_alpha_mask_u16(
-            this.__wbg_ptr,
-            l,
-            d,
-            e,
-            n,
-            s,
-            i,
-            _,
-            a,
-            c
-          );
-        if (u[1]) throw k(u[0]);
-      }
-      isolated_begin_masked_adjustment() {
-        let t = o.rgbalayercompositor_isolated_begin_masked_adjustment(this.__wbg_ptr);
-        if (t[1]) throw k(t[0]);
-      }
-      apply_brightness_mask_f32_surface(t, e, n, s) {
-        let i = I(t, o.__wbindgen_malloc),
-          _ = A,
-          a = o.rgbalayercompositor_apply_brightness_mask_f32_surface(
-            this.__wbg_ptr,
-            i,
-            _,
-            e,
-            n,
-            s
-          );
-        if (a[1]) throw k(a[0]);
-      }
-      isolated_add_arithmetic_f32_surface(t, e, n, s) {
-        let i = I(t, o.__wbindgen_malloc),
-          _ = A,
-          a = o.rgbalayercompositor_isolated_add_arithmetic_f32_surface(
-            this.__wbg_ptr,
-            i,
-            _,
-            e,
-            n,
-            s
-          );
-        if (a[1]) throw k(a[0]);
-      }
-      isolated_finish_masked_adjustment_u8(t, e, n, s, i, _, a, c) {
-        let l = G(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_isolated_finish_masked_adjustment_u8(
-            this.__wbg_ptr,
-            l,
-            d,
-            e,
-            n,
-            s,
-            i,
-            _,
-            a,
-            c
-          );
-        if (u[1]) throw k(u[0]);
-      }
-      isolated_finish_masked_adjustment_f32(t, e, n, s, i, _, a, c) {
-        let l = I(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_isolated_finish_masked_adjustment_f32(
-            this.__wbg_ptr,
-            l,
-            d,
-            e,
-            n,
-            s,
-            i,
-            _,
-            a,
-            c
-          );
-        if (u[1]) throw k(u[0]);
-      }
-      isolated_finish_masked_adjustment_u16(t, e, n, s, i, _, a, c) {
-        let l = W(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_isolated_finish_masked_adjustment_u16(
-            this.__wbg_ptr,
-            l,
-            d,
-            e,
-            n,
-            s,
-            i,
-            _,
-            a,
-            c
-          );
-        if (u[1]) throw k(u[0]);
-      }
-      constructor(t, e, n) {
-        let s = o.rgbalayercompositor_new(t, e, n);
-        if (s[2]) throw k(s[1]);
-        return ((this.__wbg_ptr = s[0] >>> 0), ve.register(this, this.__wbg_ptr, this), this);
-      }
-      add_u8(t, e, n, s, i, _, a) {
-        let c = G(t, o.__wbindgen_malloc),
-          l = A,
-          d = o.rgbalayercompositor_add_u8(this.__wbg_ptr, c, l, e, n, s, i, _, a);
-        if (d[1]) throw k(d[0]);
-      }
-      add_f32(t, e, n, s, i, _, a, c) {
-        let l = I(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_add_f32(this.__wbg_ptr, l, d, e, n, s, i, _, a, c);
-        if (u[1]) throw k(u[0]);
-      }
-      add_u16(t, e, n, s, i, _, a, c) {
-        let l = W(t, o.__wbindgen_malloc),
-          d = A,
-          u = o.rgbalayercompositor_add_u16(this.__wbg_ptr, l, d, e, n, s, i, _, a, c);
-        if (u[1]) throw k(u[0]);
-      }
-      get max_value() {
-        return o.rgbalayercompositor_max_value(this.__wbg_ptr);
-      }
-      get min_value() {
-        return o.rgbalayercompositor_min_value(this.__wbg_ptr);
-      }
-      take_data() {
-        let t = o.rgbalayercompositor_take_data(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-    };
-  Symbol.dispose && (Y.prototype[Symbol.dispose] = Y.prototype.free);
-  var Fe =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_stabilitycurveresult_free(r >>> 0, 1)),
-    Lt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), Fe.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), Fe.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_stabilitycurveresult_free(t, 0);
-      }
-      get object_counts() {
-        let t = o.stabilitycurveresult_object_counts(this.__wbg_ptr);
-        var e = Te(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get plateau_width() {
-        return o.stabilitycurveresult_plateau_width(this.__wbg_ptr);
-      }
-      get suggested_bin() {
-        return o.exrresult_height(this.__wbg_ptr);
-      }
-      get area_fractions() {
-        let t = o.stabilitycurveresult_area_fractions(this.__wbg_ptr);
-        var e = _t(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 8, 8), e);
-      }
-      get bins() {
-        let t = o.stabilitycurveresult_bins(this.__wbg_ptr);
-        var e = Nt(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get values() {
-        let t = o.stabilitycurveresult_values(this.__wbg_ptr);
-        var e = _t(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 8, 8), e);
-      }
-    };
-  Symbol.dispose && (Lt.prototype[Symbol.dispose] = Lt.prototype.free);
-  var je =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_tifffloatstripplanjs_free(r >>> 0, 1)),
-    Rt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), je.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), je.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_tifffloatstripplanjs_free(t, 0);
-      }
-      get tile_width() {
-        return o.exrzipplanjs_data_y(this.__wbg_ptr) >>> 0;
-      }
-      get block_count() {
-        return o.tifffloatstripplanjs_block_count(this.__wbg_ptr) >>> 0;
-      }
-      get compression() {
-        return o.pngresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get orientation() {
-        return o.decodedarray_height(this.__wbg_ptr) >>> 0;
-      }
-      get strip_count() {
-        return o.tifffloatstripplanjs_strip_count(this.__wbg_ptr) >>> 0;
-      }
-      get tile_length() {
-        return o.decodedarray_sample_kind(this.__wbg_ptr) >>> 0;
-      }
-      get blocks_across() {
-        return o.tifffloatstripplanjs_blocks_across(this.__wbg_ptr) >>> 0;
-      }
-      get little_endian() {
-        return o.tifffloatstripplanjs_little_endian(this.__wbg_ptr) !== 0;
-      }
-      get sample_format() {
-        return o.exrresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get rows_per_strip() {
-        return o.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
-      }
-      get bits_per_sample() {
-        return o.hdrresult_channels(this.__wbg_ptr) >>> 0;
-      }
-      get blocks_per_unit() {
-        return o.tifffloatstripplanjs_blocks_per_unit(this.__wbg_ptr) >>> 0;
-      }
-      get planar_configuration() {
-        return o.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
-      }
-      get photometric_interpretation() {
-        return o.exrzipplanjs_width(this.__wbg_ptr) >>> 0;
-      }
-      get lerc_additional_compression() {
-        return o.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr) >>> 0;
-      }
-      get width() {
-        return o.histogramresult_non_finite_count(this.__wbg_ptr) >>> 0;
-      }
-      get counts() {
-        let t = o.tifffloatstripplanjs_counts(this.__wbg_ptr);
-        var e = _t(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 8, 8), e);
-      }
-      get height() {
-        return o.tifffloatstripplanjs_height(this.__wbg_ptr) >>> 0;
-      }
-      get offsets() {
-        let t = o.tifffloatstripplanjs_offsets(this.__wbg_ptr);
-        var e = _t(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 8, 8), e);
-      }
-      get channels() {
-        return o.tifffloatstripplanjs_channels(this.__wbg_ptr) >>> 0;
-      }
-      get predictor() {
-        return o.tifffloatstripplanjs_predictor(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (Rt.prototype[Symbol.dispose] = Rt.prototype.free);
-  var Le =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_tiffregiondecoder_free(r >>> 0, 1)),
-    St = class {
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), Le.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_tiffregiondecoder_free(t, 0);
-      }
-      constructor(t) {
-        let e = G(t, o.__wbindgen_malloc),
-          n = A,
-          s = o.tiffregiondecoder_new(e, n);
-        return ((this.__wbg_ptr = s >>> 0), Le.register(this, this.__wbg_ptr, this), this);
-      }
-      decode(t, e, n, s, i) {
-        let _ = o.tiffregiondecoder_decode(this.__wbg_ptr, t, e, n, s, i);
-        if (_[2]) throw k(_[1]);
-        return ct.__wrap(_[0]);
-      }
-    };
-  Symbol.dispose && (St.prototype[Symbol.dispose] = St.prototype.free);
-  var Re =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_tiffregionjs_free(r >>> 0, 1)),
-    ct = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), Re.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), Re.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_tiffregionjs_free(t, 0);
-      }
-      get sample_format() {
-        return o.hdrresult_channels(this.__wbg_ptr) >>> 0;
-      }
-      get blocks_decoded() {
-        return o.pngresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get bits_per_sample() {
-        return o.tifffloatstripplanjs_channels(this.__wbg_ptr) >>> 0;
-      }
-      take_data_as_f32() {
-        let t = o.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get x() {
-        return o.demosaicresult_width(this.__wbg_ptr) >>> 0;
-      }
-      get y() {
-        return o.demosaicresult_height(this.__wbg_ptr) >>> 0;
-      }
-      get width() {
-        return o.demosaicresult_channels(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.histogramresult_non_finite_count(this.__wbg_ptr) >>> 0;
-      }
-      get channels() {
-        return o.tifffloatstripplanjs_height(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (ct.prototype[Symbol.dispose] = ct.prototype.free);
-  var Se =
-      typeof FinalizationRegistry > 'u'
-        ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_tiffresult_free(r >>> 0, 1)),
-    zt = class r {
-      static __wrap(t) {
-        t = t >>> 0;
-        let e = Object.create(r.prototype);
-        return ((e.__wbg_ptr = t), Se.register(e, e.__wbg_ptr, e), e);
-      }
-      __destroy_into_raw() {
-        let t = this.__wbg_ptr;
-        return ((this.__wbg_ptr = 0), Se.unregister(this), t);
-      }
-      free() {
-        let t = this.__destroy_into_raw();
-        o.__wbg_tiffresult_free(t, 0);
-      }
-      get tile_count() {
-        return o.tiffresult_tile_count(this.__wbg_ptr) >>> 0;
-      }
-      get tile_width() {
-        return o.tiffresult_tile_width(this.__wbg_ptr) >>> 0;
-      }
-      get compression() {
-        return o.tiffresult_compression(this.__wbg_ptr) >>> 0;
-      }
-      get sample_kind() {
-        return o.tiffresult_sample_kind(this.__wbg_ptr) >>> 0;
-      }
-      get strip_count() {
-        return o.tiffresult_strip_count(this.__wbg_ptr) >>> 0;
-      }
-      get tile_length() {
-        return o.tiffresult_tile_length(this.__wbg_ptr) >>> 0;
-      }
-      get all_tags_json() {
-        let t, e;
-        try {
-          let n = o.tiffresult_all_tags_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get direct_decode() {
-        return o.tiffresult_direct_decode(this.__wbg_ptr) !== 0;
-      }
-      get sample_format() {
-        return o.tiffresult_sample_format(this.__wbg_ptr) >>> 0;
-      }
-      get_data_bytes() {
-        let t = o.tiffresult_get_data_bytes(this.__wbg_ptr);
-        var e = J(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 1, 1), e);
-      }
-      get rows_per_strip() {
-        return o.tiffresult_rows_per_strip(this.__wbg_ptr) >>> 0;
-      }
-      get timing_pack_ms() {
-        return o.tiffresult_timing_pack_ms(this.__wbg_ptr);
-      }
-      get bits_per_sample() {
-        return o.tiffresult_bits_per_sample(this.__wbg_ptr) >>> 0;
-      }
-      get_data_as_f32() {
-        let t = o.tiffresult_get_data_as_f32(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      take_data_as_u8() {
-        let t = o.tiffresult_take_data_as_u8(this.__wbg_ptr);
-        var e = J(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 1, 1), e);
-      }
-      get timing_stats_ms() {
-        return o.tiffresult_timing_stats_ms(this.__wbg_ptr);
-      }
-      take_data_as_f32() {
-        let t = o.tiffresult_take_data_as_f32(this.__wbg_ptr);
-        var e = U(t[0], t[1]).slice();
-        return (o.__wbindgen_free(t[0], t[1] * 4, 4), e);
-      }
-      get timing_decode_ms() {
-        return o.decodedarray_valid_count(this.__wbg_ptr);
-      }
-      get timing_convert_ms() {
-        return o.imagestats_total_count(this.__wbg_ptr);
-      }
-      get timing_metadata_ms() {
-        return o.decodedarray_non_finite_count(this.__wbg_ptr);
-      }
-      get page_directory_json() {
-        let t, e;
-        try {
-          let n = o.tiffresult_page_directory_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get planar_configuration() {
-        return o.tiffresult_planar_configuration(this.__wbg_ptr) >>> 0;
-      }
-      get strip_byte_count_max() {
-        return o.tiffresult_strip_byte_count_max(this.__wbg_ptr);
-      }
-      get strip_byte_count_total() {
-        return o.tiffresult_strip_byte_count_total(this.__wbg_ptr);
-      }
-      get photometric_interpretation() {
-        return o.tiffresult_photometric_interpretation(this.__wbg_ptr) >>> 0;
-      }
-      get width() {
-        return o.decodedarray_source_data_offset(this.__wbg_ptr) >>> 0;
-      }
-      get height() {
-        return o.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr) >>> 0;
-      }
-      get ome_xml() {
-        let t, e;
-        try {
-          let n = o.tiffresult_ome_xml(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get channels() {
-        return o.tiffresult_channels(this.__wbg_ptr) >>> 0;
-      }
-      get data_len() {
-        return o.tiffresult_data_len(this.__wbg_ptr) >>> 0;
-      }
-      get geo_json() {
-        let t, e;
-        try {
-          let n = o.tiffresult_geo_json(this.__wbg_ptr);
-          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
-        } finally {
-          o.__wbindgen_free(t, e, 1);
-        }
-      }
-      get max_value() {
-        return o.decodedarray_data_max(this.__wbg_ptr);
-      }
-      get min_value() {
-        return o.decodedarray_data_min(this.__wbg_ptr);
-      }
-      get predictor() {
-        return o.tiffresult_predictor(this.__wbg_ptr) >>> 0;
-      }
-    };
-  Symbol.dispose && (zt.prototype[Symbol.dispose] = zt.prototype.free);
+  function q(r, t) {
+    let e = t(r.length * 1, 1) >>> 0;
+    return (et().set(r, e / 1), (A = r.length), e);
+  }
+  var at = null;
+  function sr() {
+    return ((at === null || at.byteLength === 0) && (at = new Uint32Array(s.memory.buffer)), at);
+  }
+  function se(r, t) {
+    let e = t(r.length * 4, 4) >>> 0;
+    return (sr().set(r, e / 4), (A = r.length), e);
+  }
+  function Ur(r, t) {
+    let e = t(r.length * 8, 8) >>> 0;
+    return (nr().set(r, e / 8), (A = r.length), e);
+  }
+  function Mt(r, t) {
+    return ((r = r >>> 0), sr().subarray(r / 4, r / 4 + t));
+  }
+  var ct = null;
+  function Er() {
+    return ((ct === null || ct.byteLength === 0) && (ct = new Int32Array(s.memory.buffer)), ct);
+  }
+  function ut(r, t) {
+    return ((r = r >>> 0), Er().subarray(r / 4, r / 4 + t));
+  }
+  function je(r, t) {
+    r = r >>> 0;
+    let e = ne(),
+      n = [];
+    for (let o = r; o < r + 4 * t; o += 4) n.push(s.__wbindgen_externrefs.get(e.getUint32(o, !0)));
+    return (s.__externref_drop_slice(r, t), n);
+  }
   var ze =
       typeof FinalizationRegistry > 'u'
         ? { register: () => {}, unregister: () => {} }
-        : new FinalizationRegistry(r => o.__wbg_tiffstripmetadatajs_free(r >>> 0, 1)),
-    Ct = class r {
+        : new FinalizationRegistry(r => s.__wbg_decodedarray_free(r >>> 0, 1)),
+    rt = class r {
       static __wrap(t) {
         t = t >>> 0;
         let e = Object.create(r.prototype);
@@ -2330,60 +1183,1687 @@
       }
       free() {
         let t = this.__destroy_into_raw();
-        o.__wbg_tiffstripmetadatajs_free(t, 0);
+        s.__wbg_decodedarray_free(t, 0);
       }
-      get page_count() {
-        return o.exrresult_height(this.__wbg_ptr) >>> 0;
+      get sample_kind() {
+        return s.decodedarray_sample_kind(this.__wbg_ptr) >>> 0;
+      }
+      get valid_count() {
+        return s.decodedarray_valid_count(this.__wbg_ptr);
+      }
+      discard_data() {
+        s.decodedarray_discard_data(this.__wbg_ptr);
+      }
+      get format_label() {
+        let t, e;
+        try {
+          let n = s.decodedarray_format_label(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get metadata_json() {
+        let t, e;
+        try {
+          let n = s.decodedarray_metadata_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get sample_format() {
+        return s.decodedarray_sample_format(this.__wbg_ptr) >>> 0;
+      }
+      get bits_per_sample() {
+        return s.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
+      }
+      take_data_as_u8() {
+        let t = s.decodedarray_take_data_as_u8(this.__wbg_ptr);
+        if (t[3]) throw M(t[2]);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get can_reuse_source() {
+        return s.decodedarray_can_reuse_source(this.__wbg_ptr) !== 0;
+      }
+      get non_finite_count() {
+        return s.decodedarray_non_finite_count(this.__wbg_ptr);
+      }
+      take_data_as_f32() {
+        let t = s.decodedarray_take_data_as_f32(this.__wbg_ptr);
+        if (t[3]) throw M(t[2]);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      take_data_as_u16() {
+        let t = s.decodedarray_take_data_as_u16(this.__wbg_ptr);
+        if (t[3]) throw M(t[2]);
+        var e = oe(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 2, 2), e);
+      }
+      get source_data_offset() {
+        return s.decodedarray_source_data_offset(this.__wbg_ptr) >>> 0;
+      }
+      get source_numeric_type() {
+        let t, e;
+        try {
+          let n = s.decodedarray_source_numeric_type(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      copy_data_as_u8_into(t) {
+        let e = s.decodedarray_copy_data_as_u8_into(this.__wbg_ptr, t);
+        if (e[1]) throw M(e[0]);
+      }
+      copy_data_as_f32_into(t) {
+        let e = s.decodedarray_copy_data_as_f32_into(this.__wbg_ptr, t);
+        if (e[1]) throw M(e[0]);
+      }
+      copy_data_as_u16_into(t) {
+        let e = s.decodedarray_copy_data_as_u16_into(this.__wbg_ptr, t);
+        if (e[1]) throw M(e[0]);
+      }
+      get width() {
+        return s.decodedarray_width(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.decodedarray_height(this.__wbg_ptr) >>> 0;
+      }
+      get channels() {
+        return s.decodedarray_channels(this.__wbg_ptr) >>> 0;
+      }
+      get data_len() {
+        return s.decodedarray_data_len(this.__wbg_ptr) >>> 0;
+      }
+      get data_max() {
+        return s.decodedarray_data_max(this.__wbg_ptr);
+      }
+      get data_min() {
+        return s.decodedarray_data_min(this.__wbg_ptr);
+      }
+      get type_max() {
+        return s.decodedarray_type_max(this.__wbg_ptr);
+      }
+      get type_min() {
+        return s.decodedarray_type_min(this.__wbg_ptr);
+      }
+    };
+  Symbol.dispose && (rt.prototype[Symbol.dispose] = rt.prototype.free);
+  var Re =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_demosaicresult_free(r >>> 0, 1)),
+    kt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Re.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Re.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_demosaicresult_free(t, 0);
+      }
+      get width() {
+        return s.demosaicresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get gain_b() {
+        return s.demosaicresult_gain_b(this.__wbg_ptr);
+      }
+      get gain_g() {
+        return s.demosaicresult_gain_g(this.__wbg_ptr);
+      }
+      get gain_r() {
+        return s.demosaicresult_gain_r(this.__wbg_ptr);
+      }
+      get height() {
+        return s.demosaicresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get channels() {
+        return s.demosaicresult_channels(this.__wbg_ptr) >>> 0;
+      }
+      take_data() {
+        let t = s.demosaicresult_take_data(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+    };
+  Symbol.dispose && (kt.prototype[Symbol.dispose] = kt.prototype.free);
+  var Se =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_exrresult_free(r >>> 0, 1)),
+    vt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Se.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Se.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_exrresult_free(t, 0);
       }
       get all_tags_json() {
         let t, e;
         try {
-          let n = o.tiffstripmetadatajs_all_tags_json(this.__wbg_ptr);
+          let n = s.exrresult_all_tags_json(this.__wbg_ptr);
           return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
         } finally {
-          o.__wbindgen_free(t, e, 1);
+          s.__wbindgen_free(t, e, 1);
         }
+      }
+      get timing_pack_ms() {
+        return s.decodedarray_type_max(this.__wbg_ptr);
+      }
+      get timing_read_ms() {
+        return s.decodedarray_type_min(this.__wbg_ptr);
+      }
+      get timing_total_ms() {
+        return s.decodedarray_data_min(this.__wbg_ptr);
+      }
+      take_data_as_f32() {
+        let t = s.exrresult_take_data_as_f32(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get channel_names_csv() {
+        let t, e;
+        try {
+          let n = s.exrresult_channel_names_csv(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get displayed_channels_csv() {
+        let t, e;
+        try {
+          let n = s.exrresult_displayed_channels_csv(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get width() {
+        return s.exrresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get format() {
+        return s.decodedarray_height(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.exrresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get channels() {
+        return s.decodedarray_width(this.__wbg_ptr) >>> 0;
+      }
+      get data_max() {
+        return s.decodedarray_non_finite_count(this.__wbg_ptr);
+      }
+      get data_min() {
+        return s.decodedarray_data_max(this.__wbg_ptr);
+      }
+      get data_type() {
+        return s.decodedarray_channels(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (vt.prototype[Symbol.dispose] = vt.prototype.free);
+  var Le =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_exrzipplanjs_free(r >>> 0, 1)),
+    At = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Le.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Le.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_exrzipplanjs_free(t, 0);
+      }
+      get channel_name() {
+        let t, e;
+        try {
+          let n = s.exrzipplanjs_channel_name(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get all_tags_json() {
+        let t, e;
+        try {
+          let n = s.exrzipplanjs_all_tags_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get channel_kinds() {
+        let t = s.exrzipplanjs_channel_kinds(this.__wbg_ptr);
+        var e = Mt(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get channel_names() {
+        let t = s.exrzipplanjs_channel_names(this.__wbg_ptr);
+        var e = je(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get y_coordinates() {
+        let t = s.exrzipplanjs_y_coordinates(this.__wbg_ptr);
+        var e = ut(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get displayed_names() {
+        let t = s.exrzipplanjs_displayed_names(this.__wbg_ptr);
+        var e = je(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      take_compressed() {
+        let t = s.exrzipplanjs_take_compressed(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get width() {
+        return s.exrzipplanjs_width(this.__wbg_ptr) >>> 0;
+      }
+      get counts() {
+        let t = s.exrzipplanjs_counts(this.__wbg_ptr);
+        var e = Mt(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get data_y() {
+        return s.exrzipplanjs_data_y(this.__wbg_ptr);
+      }
+      get height() {
+        return s.exrzipplanjs_height(this.__wbg_ptr) >>> 0;
+      }
+      get selection() {
+        let t = s.exrzipplanjs_selection(this.__wbg_ptr);
+        var e = ut(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+    };
+  Symbol.dispose && (At.prototype[Symbol.dispose] = At.prototype.free);
+  var Ce =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_f32rangeresult_free(r >>> 0, 1)),
+    Ft = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ce.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ce.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_f32rangeresult_free(t, 0);
+      }
+      get max() {
+        return s.decodedarray_type_max(this.__wbg_ptr);
+      }
+      get min() {
+        return s.decodedarray_type_min(this.__wbg_ptr);
+      }
+      take_data() {
+        let t = s.f32rangeresult_take_data(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+    };
+  Symbol.dispose && (Ft.prototype[Symbol.dispose] = Ft.prototype.free);
+  var Ne =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_hdrresult_free(r >>> 0, 1)),
+    jt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ne.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ne.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_hdrresult_free(t, 0);
+      }
+      get all_tags_json() {
+        let t, e;
+        try {
+          let n = s.hdrresult_all_tags_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      take_data_as_f32() {
+        let t = s.hdrresult_take_data_as_f32(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      take_metadata_as_f64() {
+        let t = s.hdrresult_take_metadata_as_f64(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+      get channels() {
+        return s.hdrresult_channels(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (jt.prototype[Symbol.dispose] = jt.prototype.free);
+  var Ie =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_hdrscanlineplanjs_free(r >>> 0, 1)),
+    zt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ie.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ie.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_hdrscanlineplanjs_free(t, 0);
+      }
+      get all_tags_json() {
+        let t, e;
+        try {
+          let n = s.hdrscanlineplanjs_all_tags_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get gamma() {
+        return s.hdrscanlineplanjs_gamma(this.__wbg_ptr);
+      }
+      get width() {
+        return s.hdrscanlineplanjs_width(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.hdrscanlineplanjs_height(this.__wbg_ptr) >>> 0;
+      }
+      get offsets() {
+        let t = s.hdrscanlineplanjs_offsets(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+      get exposure() {
+        return s.demosaicresult_gain_b(this.__wbg_ptr);
+      }
+    };
+  Symbol.dispose && (zt.prototype[Symbol.dispose] = zt.prototype.free);
+  var Oe =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_histogramresult_free(r >>> 0, 1)),
+    Rt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Oe.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Oe.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_histogramresult_free(t, 0);
+      }
+      get non_finite_count() {
+        return s.hdrscanlineplanjs_width(this.__wbg_ptr) >>> 0;
+      }
+      get max() {
+        return s.decodedarray_type_max(this.__wbg_ptr);
+      }
+      get min() {
+        return s.decodedarray_type_min(this.__wbg_ptr);
+      }
+      get total() {
+        return s.histogramresult_total(this.__wbg_ptr) >>> 0;
+      }
+      get counts() {
+        let t = s.histogramresult_counts(this.__wbg_ptr);
+        var e = ut(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+    };
+  Symbol.dispose && (Rt.prototype[Symbol.dispose] = Rt.prototype.free);
+  var Te =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_imagestats_free(r >>> 0, 1)),
+    St = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Te.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Te.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_imagestats_free(t, 0);
+      }
+      get total_count() {
+        return s.imagestats_total_count(this.__wbg_ptr);
+      }
+      get valid_count() {
+        return s.decodedarray_non_finite_count(this.__wbg_ptr);
+      }
+      get non_finite_count() {
+        return s.decodedarray_valid_count(this.__wbg_ptr);
+      }
+      get max() {
+        return s.decodedarray_type_max(this.__wbg_ptr);
+      }
+      get min() {
+        return s.decodedarray_type_min(this.__wbg_ptr);
+      }
+      get std() {
+        return s.decodedarray_data_max(this.__wbg_ptr);
+      }
+      get mean() {
+        return s.decodedarray_data_min(this.__wbg_ptr);
+      }
+    };
+  Symbol.dispose && (St.prototype[Symbol.dispose] = St.prototype.free);
+  var Ue =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_jpegresult_free(r >>> 0, 1)),
+    Lt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ue.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ue.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_jpegresult_free(t, 0);
+      }
+      take_data_as_u8() {
+        let t = s.jpegresult_take_data_as_u8(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get width() {
+        return s.demosaicresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.demosaicresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get channels() {
+        return s.demosaicresult_channels(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (Lt.prototype[Symbol.dispose] = Lt.prototype.free);
+  var Ee =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_labelresult_free(r >>> 0, 1)),
+    Ct = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ee.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ee.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_labelresult_free(t, 0);
+      }
+      take_labels_as_i32() {
+        let t = s.labelresult_take_labels_as_i32(this.__wbg_ptr);
+        if (t[3]) throw M(t[2]);
+        var e = ut(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get count() {
+        return s.demosaicresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get width() {
+        return s.demosaicresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.demosaicresult_channels(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (Ct.prototype[Symbol.dispose] = Ct.prototype.free);
+  var De =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_lowbitpngjs_free(r >>> 0, 1)),
+    Nt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), De.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), De.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_lowbitpngjs_free(t, 0);
+      }
+      get width() {
+        return s.__wbg_get_lowbitpngjs_width(this.__wbg_ptr) >>> 0;
+      }
+      set width(t) {
+        s.__wbg_set_lowbitpngjs_width(this.__wbg_ptr, t);
+      }
+      get height() {
+        return s.__wbg_get_lowbitpngjs_height(this.__wbg_ptr) >>> 0;
+      }
+      set height(t) {
+        s.__wbg_set_lowbitpngjs_height(this.__wbg_ptr, t);
+      }
+      get bit_depth() {
+        return s.__wbg_get_lowbitpngjs_bit_depth(this.__wbg_ptr) >>> 0;
+      }
+      set bit_depth(t) {
+        s.__wbg_set_lowbitpngjs_bit_depth(this.__wbg_ptr, t);
+      }
+      get color_type() {
+        return s.__wbg_get_lowbitpngjs_color_type(this.__wbg_ptr) >>> 0;
+      }
+      set color_type(t) {
+        s.__wbg_set_lowbitpngjs_color_type(this.__wbg_ptr, t);
+      }
+      take_data() {
+        let t = s.lowbitpngjs_take_data(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+    };
+  Symbol.dispose && (Nt.prototype[Symbol.dispose] = Nt.prototype.free);
+  var Pe =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_niftidataset_free(r >>> 0, 1)),
+    It = class {
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Pe.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_niftidataset_free(t, 0);
+      }
+      constructor(t) {
+        let e = q(t, s.__wbindgen_malloc),
+          n = A,
+          o = s.niftidataset_new(e, n);
+        if (o[2]) throw M(o[1]);
+        return ((this.__wbg_ptr = o[0] >>> 0), Pe.register(this, this.__wbg_ptr, this), this);
+      }
+      decode(t) {
+        let e = _e(t, s.__wbindgen_malloc, s.__wbindgen_realloc),
+          n = A,
+          o = s.niftidataset_decode(this.__wbg_ptr, e, n);
+        if (o[2]) throw M(o[1]);
+        return rt.__wrap(o[0]);
+      }
+    };
+  Symbol.dispose && (It.prototype[Symbol.dispose] = It.prototype.free);
+  var Be =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_numpydataset_free(r >>> 0, 1)),
+    Ot = class {
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Be.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_numpydataset_free(t, 0);
+      }
+      constructor(t) {
+        let e = q(t, s.__wbindgen_malloc),
+          n = A,
+          o = s.numpydataset_new(e, n);
+        if (o[2]) throw M(o[1]);
+        return ((this.__wbg_ptr = o[0] >>> 0), Be.register(this, this.__wbg_ptr, this), this);
+      }
+      decode(t) {
+        let e = _e(t, s.__wbindgen_malloc, s.__wbindgen_realloc),
+          n = A,
+          o = s.numpydataset_decode(this.__wbg_ptr, e, n);
+        if (o[2]) throw M(o[1]);
+        return rt.__wrap(o[0]);
+      }
+    };
+  Symbol.dispose && (Ot.prototype[Symbol.dispose] = Ot.prototype.free);
+  var Xe =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_pngresult_free(r >>> 0, 1)),
+    Tt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Xe.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Xe.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_pngresult_free(t, 0);
+      }
+      get color_type() {
+        return s.decodedarray_width(this.__wbg_ptr) >>> 0;
+      }
+      get timing_total_ms() {
+        return s.decodedarray_data_max(this.__wbg_ptr);
+      }
+      take_data_as_u16() {
+        let t = s.pngresult_take_data_as_u16(this.__wbg_ptr);
+        var e = oe(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 2, 2), e);
+      }
+      get timing_decode_ms() {
+        return s.decodedarray_type_max(this.__wbg_ptr);
+      }
+      get timing_convert_ms() {
+        return s.decodedarray_data_min(this.__wbg_ptr);
+      }
+      get timing_read_info_ms() {
+        return s.decodedarray_type_min(this.__wbg_ptr);
+      }
+      get width() {
+        return s.pngresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.pngresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get channels() {
+        return s.exrresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get bit_depth() {
+        return s.exrresult_height(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (Tt.prototype[Symbol.dispose] = Tt.prototype.free);
+  var Ye =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_pngrgba8js_free(r >>> 0, 1)),
+    Ut = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ye.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ye.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_pngrgba8js_free(t, 0);
+      }
+      get width() {
+        return s.demosaicresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.demosaicresult_height(this.__wbg_ptr) >>> 0;
+      }
+      take_data() {
+        let t = s.pngrgba8js_take_data(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+    };
+  Symbol.dispose && (Ut.prototype[Symbol.dispose] = Ut.prototype.free);
+  var $e =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_psdcompositeplanjs_free(r >>> 0, 1)),
+    Et = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), $e.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), $e.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_psdcompositeplanjs_free(t, 0);
+      }
+      get row_counts() {
+        let t = s.psdcompositeplanjs_row_counts(this.__wbg_ptr);
+        var e = Mt(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get compression() {
+        return s.psdcompositeplanjs_compression(this.__wbg_ptr) >>> 0;
+      }
+      get row_offsets() {
+        let t = s.psdcompositeplanjs_row_offsets(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+      get global_alpha() {
+        return s.psdcompositeplanjs_global_alpha(this.__wbg_ptr) !== 0;
+      }
+      get width() {
+        return s.hdrresult_channels(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.pngresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get targets() {
+        let t = s.psdcompositeplanjs_targets(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get grayscale() {
+        return s.psdcompositeplanjs_grayscale(this.__wbg_ptr) !== 0;
+      }
+    };
+  Symbol.dispose && (Et.prototype[Symbol.dispose] = Et.prototype.free);
+  var Ge =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_rawrangeresult_free(r >>> 0, 1)),
+    Dt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ge.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ge.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_rawrangeresult_free(t, 0);
+      }
+      take_planes() {
+        let t = s.rawrangeresult_take_planes(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get max() {
+        return s.rawrangeresult_max(this.__wbg_ptr);
+      }
+      get min() {
+        return s.rawrangeresult_min(this.__wbg_ptr);
+      }
+      get has_range() {
+        return s.rawrangeresult_has_range(this.__wbg_ptr) !== 0;
+      }
+      take_data() {
+        let t = s.rawrangeresult_take_data(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+    };
+  Symbol.dispose && (Dt.prototype[Symbol.dispose] = Dt.prototype.free);
+  var qe =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_rgbalayercompositor_free(r >>> 0, 1)),
+    G = class {
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), qe.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_rgbalayercompositor_free(t, 0);
+      }
+      get covered_count() {
+        return s.rgbalayercompositor_covered_count(this.__wbg_ptr) >>> 0;
+      }
+      add_channels_i8(t, e, n, o, _, a, i, c, l) {
+        let u = q(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_i8(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      add_channels_u8(t, e, n, o, _, a, i, c, l) {
+        let u = q(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_u8(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      finish_isolated(t, e) {
+        let n = s.rgbalayercompositor_finish_isolated(this.__wbg_ptr, t, e);
+        if (n[1]) throw M(n[0]);
+      }
+      add_channels_f32(t, e, n, o, _, a, i, c, l) {
+        let u = E(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_f32(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      add_channels_f64(t, e, n, o, _, a, i, c, l) {
+        let u = Ur(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_f64(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      add_channels_i16(t, e, n, o, _, a, i, c, l) {
+        let u = tt(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_i16(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      add_channels_i32(t, e, n, o, _, a, i, c, l) {
+        let u = se(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_i32(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      add_channels_u16(t, e, n, o, _, a, i, c, l) {
+        let u = tt(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_u16(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      add_channels_u32(t, e, n, o, _, a, i, c, l) {
+        let u = se(t, s.__wbindgen_malloc),
+          d = A,
+          p = s.rgbalayercompositor_add_channels_u32(this.__wbg_ptr, u, d, e, n, o, _, a, i, c, l);
+        if (p[1]) throw M(p[0]);
+      }
+      begin_isolated_u8(t, e, n, o, _) {
+        let a = q(t, s.__wbindgen_malloc),
+          i = A,
+          c = s.rgbalayercompositor_begin_isolated_u8(this.__wbg_ptr, a, i, e, n, o, _);
+        if (c[1]) throw M(c[0]);
+      }
+      begin_isolated_f32(t, e, n, o, _, a) {
+        let i = E(t, s.__wbindgen_malloc),
+          c = A,
+          l = s.rgbalayercompositor_begin_isolated_f32(this.__wbg_ptr, i, c, e, n, o, _, a);
+        if (l[1]) throw M(l[0]);
+      }
+      begin_isolated_u16(t, e, n, o, _, a) {
+        let i = tt(t, s.__wbindgen_malloc),
+          c = A,
+          l = s.rgbalayercompositor_begin_isolated_u16(this.__wbg_ptr, i, c, e, n, o, _, a);
+        if (l[1]) throw M(l[0]);
+      }
+      isolated_apply_hue(t, e, n, o, _) {
+        let a = s.rgbalayercompositor_isolated_apply_hue(this.__wbg_ptr, t, e, n, o, _);
+        if (a[1]) throw M(a[0]);
+      }
+      isolated_apply_lut(t, e) {
+        let n = E(t, s.__wbindgen_malloc),
+          o = A,
+          _ = s.rgbalayercompositor_isolated_apply_lut(this.__wbg_ptr, n, o, e);
+        if (_[1]) throw M(_[0]);
+      }
+      isolated_apply_direct(t, e, n) {
+        let o = E(e, s.__wbindgen_malloc),
+          _ = A,
+          a = s.rgbalayercompositor_isolated_apply_direct(this.__wbg_ptr, t, o, _, n);
+        if (a[1]) throw M(a[0]);
+      }
+      take_data_as_channels(t) {
+        let e = s.rgbalayercompositor_take_data_as_channels(this.__wbg_ptr, t);
+        if (e[3]) throw M(e[2]);
+        var n = O(e[0], e[1]).slice();
+        return (s.__wbindgen_free(e[0], e[1] * 4, 4), n);
+      }
+      take_isolated_surface() {
+        let t = s.rgbalayercompositor_take_isolated_surface(this.__wbg_ptr);
+        if (t[3]) throw M(t[2]);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      isolated_add_f32_surface(t, e, n, o) {
+        let _ = E(t, s.__wbindgen_malloc),
+          a = A,
+          i = s.rgbalayercompositor_isolated_add_f32_surface(this.__wbg_ptr, _, a, e, n, o);
+        if (i[1]) throw M(i[0]);
+      }
+      add_arithmetic_f32_surface(t, e, n, o) {
+        let _ = E(t, s.__wbindgen_malloc),
+          a = A,
+          i = s.rgbalayercompositor_add_arithmetic_f32_surface(this.__wbg_ptr, _, a, e, n, o);
+        if (i[1]) throw M(i[0]);
+      }
+      isolated_apply_alpha_mask_u8(t, e, n, o, _, a, i, c) {
+        let l = q(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_isolated_apply_alpha_mask_u8(
+            this.__wbg_ptr,
+            l,
+            u,
+            e,
+            n,
+            o,
+            _,
+            a,
+            i,
+            c
+          );
+        if (d[1]) throw M(d[0]);
+      }
+      isolated_apply_selective_hue(t, e) {
+        let n = E(t, s.__wbindgen_malloc),
+          o = A,
+          _ = s.rgbalayercompositor_isolated_apply_selective_hue(this.__wbg_ptr, n, o, e);
+        if (_[1]) throw M(_[0]);
+      }
+      isolated_apply_alpha_mask_f32(t, e, n, o, _, a, i, c) {
+        let l = E(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_isolated_apply_alpha_mask_f32(
+            this.__wbg_ptr,
+            l,
+            u,
+            e,
+            n,
+            o,
+            _,
+            a,
+            i,
+            c
+          );
+        if (d[1]) throw M(d[0]);
+      }
+      isolated_apply_alpha_mask_u16(t, e, n, o, _, a, i, c) {
+        let l = tt(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_isolated_apply_alpha_mask_u16(
+            this.__wbg_ptr,
+            l,
+            u,
+            e,
+            n,
+            o,
+            _,
+            a,
+            i,
+            c
+          );
+        if (d[1]) throw M(d[0]);
+      }
+      isolated_begin_masked_adjustment() {
+        let t = s.rgbalayercompositor_isolated_begin_masked_adjustment(this.__wbg_ptr);
+        if (t[1]) throw M(t[0]);
+      }
+      apply_brightness_mask_f32_surface(t, e, n, o) {
+        let _ = E(t, s.__wbindgen_malloc),
+          a = A,
+          i = s.rgbalayercompositor_apply_brightness_mask_f32_surface(
+            this.__wbg_ptr,
+            _,
+            a,
+            e,
+            n,
+            o
+          );
+        if (i[1]) throw M(i[0]);
+      }
+      isolated_add_arithmetic_f32_surface(t, e, n, o) {
+        let _ = E(t, s.__wbindgen_malloc),
+          a = A,
+          i = s.rgbalayercompositor_isolated_add_arithmetic_f32_surface(
+            this.__wbg_ptr,
+            _,
+            a,
+            e,
+            n,
+            o
+          );
+        if (i[1]) throw M(i[0]);
+      }
+      isolated_finish_masked_adjustment_u8(t, e, n, o, _, a, i, c) {
+        let l = q(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_isolated_finish_masked_adjustment_u8(
+            this.__wbg_ptr,
+            l,
+            u,
+            e,
+            n,
+            o,
+            _,
+            a,
+            i,
+            c
+          );
+        if (d[1]) throw M(d[0]);
+      }
+      isolated_finish_masked_adjustment_f32(t, e, n, o, _, a, i, c) {
+        let l = E(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_isolated_finish_masked_adjustment_f32(
+            this.__wbg_ptr,
+            l,
+            u,
+            e,
+            n,
+            o,
+            _,
+            a,
+            i,
+            c
+          );
+        if (d[1]) throw M(d[0]);
+      }
+      isolated_finish_masked_adjustment_u16(t, e, n, o, _, a, i, c) {
+        let l = tt(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_isolated_finish_masked_adjustment_u16(
+            this.__wbg_ptr,
+            l,
+            u,
+            e,
+            n,
+            o,
+            _,
+            a,
+            i,
+            c
+          );
+        if (d[1]) throw M(d[0]);
+      }
+      constructor(t, e, n) {
+        let o = s.rgbalayercompositor_new(t, e, n);
+        if (o[2]) throw M(o[1]);
+        return ((this.__wbg_ptr = o[0] >>> 0), qe.register(this, this.__wbg_ptr, this), this);
+      }
+      add_u8(t, e, n, o, _, a, i) {
+        let c = q(t, s.__wbindgen_malloc),
+          l = A,
+          u = s.rgbalayercompositor_add_u8(this.__wbg_ptr, c, l, e, n, o, _, a, i);
+        if (u[1]) throw M(u[0]);
+      }
+      add_f32(t, e, n, o, _, a, i, c) {
+        let l = E(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_add_f32(this.__wbg_ptr, l, u, e, n, o, _, a, i, c);
+        if (d[1]) throw M(d[0]);
+      }
+      add_u16(t, e, n, o, _, a, i, c) {
+        let l = tt(t, s.__wbindgen_malloc),
+          u = A,
+          d = s.rgbalayercompositor_add_u16(this.__wbg_ptr, l, u, e, n, o, _, a, i, c);
+        if (d[1]) throw M(d[0]);
+      }
+      get max_value() {
+        return s.rgbalayercompositor_max_value(this.__wbg_ptr);
+      }
+      get min_value() {
+        return s.rgbalayercompositor_min_value(this.__wbg_ptr);
+      }
+      take_data() {
+        let t = s.rgbalayercompositor_take_data(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+    };
+  Symbol.dispose && (G.prototype[Symbol.dispose] = G.prototype.free);
+  var Ve =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_stabilitycurveresult_free(r >>> 0, 1)),
+    Pt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ve.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ve.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_stabilitycurveresult_free(t, 0);
+      }
+      get object_counts() {
+        let t = s.stabilitycurveresult_object_counts(this.__wbg_ptr);
+        var e = Mt(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get plateau_width() {
+        return s.stabilitycurveresult_plateau_width(this.__wbg_ptr);
+      }
+      get suggested_bin() {
+        return s.exrresult_height(this.__wbg_ptr);
+      }
+      get area_fractions() {
+        let t = s.stabilitycurveresult_area_fractions(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+      get bins() {
+        let t = s.stabilitycurveresult_bins(this.__wbg_ptr);
+        var e = ut(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get values() {
+        let t = s.stabilitycurveresult_values(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+    };
+  Symbol.dispose && (Pt.prototype[Symbol.dispose] = Pt.prototype.free);
+  var We =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tifffloatstripplanjs_free(r >>> 0, 1)),
+    Bt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), We.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), We.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tifffloatstripplanjs_free(t, 0);
+      }
+      get tile_width() {
+        return s.tifffloatstripplanjs_tile_width(this.__wbg_ptr) >>> 0;
+      }
+      get block_count() {
+        return s.tifffloatstripplanjs_block_count(this.__wbg_ptr) >>> 0;
+      }
+      get compression() {
+        return s.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
+      }
+      get jpeg_tables() {
+        let t = s.tifffloatstripplanjs_jpeg_tables(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get orientation() {
+        return s.tifffloatstripplanjs_orientation(this.__wbg_ptr) >>> 0;
+      }
+      get strip_count() {
+        return s.tifffloatstripplanjs_strip_count(this.__wbg_ptr) >>> 0;
+      }
+      get tile_length() {
+        return s.tifffloatstripplanjs_tile_length(this.__wbg_ptr) >>> 0;
+      }
+      get blocks_across() {
+        return s.tifffloatstripplanjs_blocks_across(this.__wbg_ptr) >>> 0;
+      }
+      get little_endian() {
+        return s.tifffloatstripplanjs_little_endian(this.__wbg_ptr) !== 0;
+      }
+      preview_input() {
+        let t = s.tifffloatstripplanjs_preview_input(this.__wbg_ptr);
+        return dt.__wrap(t);
+      }
+      get sample_format() {
+        return s.rgbalayercompositor_covered_count(this.__wbg_ptr) >>> 0;
+      }
+      get rows_per_strip() {
+        return s.tifffloatstripplanjs_rows_per_strip(this.__wbg_ptr) >>> 0;
+      }
+      get bits_per_sample() {
+        return s.exrresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get blocks_per_unit() {
+        return s.tifffloatstripplanjs_blocks_per_unit(this.__wbg_ptr) >>> 0;
+      }
+      get planar_configuration() {
+        return s.decodedarray_bits_per_sample(this.__wbg_ptr) >>> 0;
+      }
+      get photometric_interpretation() {
+        return s.decodedarray_sample_kind(this.__wbg_ptr) >>> 0;
+      }
+      get lerc_additional_compression() {
+        return s.tifffloatstripplanjs_lerc_additional_compression(this.__wbg_ptr) >>> 0;
+      }
+      get width() {
+        return s.hdrresult_channels(this.__wbg_ptr) >>> 0;
+      }
+      get counts() {
+        let t = s.tifffloatstripplanjs_counts(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+      get height() {
+        return s.pngresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get offsets() {
+        let t = s.tifffloatstripplanjs_offsets(this.__wbg_ptr);
+        var e = J(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 8, 8), e);
+      }
+      get channels() {
+        return s.psdcompositeplanjs_compression(this.__wbg_ptr) >>> 0;
+      }
+      get predictor() {
+        return s.decodedarray_height(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (Bt.prototype[Symbol.dispose] = Bt.prototype.free);
+  var He =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tiffpreviewinput_free(r >>> 0, 1)),
+    dt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), He.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), He.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tiffpreviewinput_free(t, 0);
+      }
+      get memory() {
+        return s.tiffpreviewinput_memory(this.__wbg_ptr);
+      }
+      sample(t, e, n, o) {
+        let _ = se(t, s.__wbindgen_malloc),
+          a = A,
+          i = s.tiffpreviewinput_sample(this.__wbg_ptr, _, a, e, n, o);
+        if (i[2]) throw M(i[1]);
+        return pt.__wrap(i[0]);
+      }
+      input_ptr(t) {
+        let e = s.tiffpreviewinput_input_ptr(this.__wbg_ptr, t);
+        if (e[2]) throw M(e[1]);
+        return e[0] >>> 0;
+      }
+    };
+  Symbol.dispose && (dt.prototype[Symbol.dispose] = dt.prototype.free);
+  var Ke =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tiffpreviewrangeresult_free(r >>> 0, 1)),
+    pt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ke.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ke.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tiffpreviewrangeresult_free(t, 0);
+      }
+      get max() {
+        return s.tiffpreviewrangeresult_max(this.__wbg_ptr);
+      }
+      get min() {
+        return s.tiffpreviewrangeresult_min(this.__wbg_ptr);
+      }
+      take_data() {
+        let t = s.tiffpreviewrangeresult_take_data(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+    };
+  Symbol.dispose && (pt.prototype[Symbol.dispose] = pt.prototype.free);
+  var Je =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tiffregiondecoder_free(r >>> 0, 1)),
+    Xt = class {
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Je.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tiffregiondecoder_free(t, 0);
+      }
+      constructor(t) {
+        let e = q(t, s.__wbindgen_malloc),
+          n = A,
+          o = s.tiffregiondecoder_new(e, n);
+        return ((this.__wbg_ptr = o >>> 0), Je.register(this, this.__wbg_ptr, this), this);
+      }
+      decode(t, e, n, o, _) {
+        let a = s.tiffregiondecoder_decode(this.__wbg_ptr, t, e, n, o, _);
+        if (a[2]) throw M(a[1]);
+        return ft.__wrap(a[0]);
+      }
+    };
+  Symbol.dispose && (Xt.prototype[Symbol.dispose] = Xt.prototype.free);
+  var Qe =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tiffregionjs_free(r >>> 0, 1)),
+    ft = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Qe.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Qe.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tiffregionjs_free(t, 0);
+      }
+      get sample_format() {
+        return s.hdrresult_channels(this.__wbg_ptr) >>> 0;
+      }
+      get blocks_decoded() {
+        return s.pngresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get bits_per_sample() {
+        return s.tiffregionjs_bits_per_sample(this.__wbg_ptr) >>> 0;
+      }
+      take_data_as_f32() {
+        let t = s.tiffregionjs_take_data_as_f32(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get x() {
+        return s.demosaicresult_width(this.__wbg_ptr) >>> 0;
+      }
+      get y() {
+        return s.demosaicresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get width() {
+        return s.demosaicresult_channels(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.hdrscanlineplanjs_width(this.__wbg_ptr) >>> 0;
+      }
+      get channels() {
+        return s.hdrscanlineplanjs_height(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (ft.prototype[Symbol.dispose] = ft.prototype.free);
+  var Ze =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tiffresult_free(r >>> 0, 1)),
+    Yt = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), Ze.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), Ze.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tiffresult_free(t, 0);
+      }
+      planes_f32() {
+        let t = s.tiffresult_planes_f32(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get tile_count() {
+        return s.tiffresult_tile_count(this.__wbg_ptr) >>> 0;
+      }
+      get tile_width() {
+        return s.tiffresult_tile_width(this.__wbg_ptr) >>> 0;
+      }
+      get compression() {
+        return s.tiffresult_compression(this.__wbg_ptr) >>> 0;
+      }
+      get sample_kind() {
+        return s.tiffresult_sample_kind(this.__wbg_ptr) >>> 0;
+      }
+      get strip_count() {
+        return s.tiffresult_strip_count(this.__wbg_ptr) >>> 0;
+      }
+      get tile_length() {
+        return s.tiffresult_tile_length(this.__wbg_ptr) >>> 0;
+      }
+      get all_tags_json() {
+        let t, e;
+        try {
+          let n = s.tiffresult_all_tags_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get direct_decode() {
+        return s.tiffresult_direct_decode(this.__wbg_ptr) !== 0;
+      }
+      get sample_format() {
+        return s.tiffresult_sample_format(this.__wbg_ptr) >>> 0;
+      }
+      get_data_bytes() {
+        let t = s.tiffresult_get_data_bytes(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get rows_per_strip() {
+        return s.exrzipplanjs_height(this.__wbg_ptr) >>> 0;
+      }
+      get timing_pack_ms() {
+        return s.tiffresult_timing_pack_ms(this.__wbg_ptr);
+      }
+      get bits_per_sample() {
+        return s.tifffloatstripplanjs_blocks_across(this.__wbg_ptr) >>> 0;
+      }
+      get_data_as_f32() {
+        let t = s.tiffresult_get_data_as_f32(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      take_data_as_u8() {
+        let t = s.tiffresult_take_data_as_u8(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get timing_stats_ms() {
+        return s.tiffresult_timing_stats_ms(this.__wbg_ptr);
+      }
+      take_data_as_f32() {
+        let t = s.tiffresult_take_data_as_f32(this.__wbg_ptr);
+        var e = O(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 4, 4), e);
+      }
+      get timing_decode_ms() {
+        return s.decodedarray_valid_count(this.__wbg_ptr);
+      }
+      get timing_convert_ms() {
+        return s.imagestats_total_count(this.__wbg_ptr);
+      }
+      get timing_metadata_ms() {
+        return s.decodedarray_non_finite_count(this.__wbg_ptr);
       }
       get page_directory_json() {
         let t, e;
         try {
-          let n = o.tiffstripmetadatajs_page_directory_json(this.__wbg_ptr);
+          let n = s.tiffresult_page_directory_json(this.__wbg_ptr);
           return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
         } finally {
-          o.__wbindgen_free(t, e, 1);
+          s.__wbindgen_free(t, e, 1);
         }
       }
+      get planar_configuration() {
+        return s.tiffresult_planar_configuration(this.__wbg_ptr) >>> 0;
+      }
+      get strip_byte_count_max() {
+        return s.tiffresult_strip_byte_count_max(this.__wbg_ptr);
+      }
+      get strip_byte_count_total() {
+        return s.tiffresult_strip_byte_count_total(this.__wbg_ptr);
+      }
       get photometric_interpretation() {
-        return o.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
+        return s.tiffresult_photometric_interpretation(this.__wbg_ptr) >>> 0;
+      }
+      get width() {
+        return s.decodedarray_source_data_offset(this.__wbg_ptr) >>> 0;
+      }
+      get height() {
+        return s.tifffloatstripplanjs_tile_width(this.__wbg_ptr) >>> 0;
       }
       get ome_xml() {
         let t, e;
         try {
-          let n = o.tiffstripmetadatajs_ome_xml(this.__wbg_ptr);
+          let n = s.tiffresult_ome_xml(this.__wbg_ptr);
           return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
         } finally {
-          o.__wbindgen_free(t, e, 1);
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get channels() {
+        return s.tiffresult_channels(this.__wbg_ptr) >>> 0;
+      }
+      get data_len() {
+        return s.tiffresult_data_len(this.__wbg_ptr) >>> 0;
+      }
+      get geo_json() {
+        let t, e;
+        try {
+          let n = s.tiffresult_geo_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get max_value() {
+        return s.decodedarray_data_max(this.__wbg_ptr);
+      }
+      get min_value() {
+        return s.decodedarray_data_min(this.__wbg_ptr);
+      }
+      planes_u8() {
+        let t = s.tiffresult_planes_u8(this.__wbg_ptr);
+        var e = I(t[0], t[1]).slice();
+        return (s.__wbindgen_free(t[0], t[1] * 1, 1), e);
+      }
+      get predictor() {
+        return s.tiffresult_predictor(this.__wbg_ptr) >>> 0;
+      }
+    };
+  Symbol.dispose && (Yt.prototype[Symbol.dispose] = Yt.prototype.free);
+  var tr =
+      typeof FinalizationRegistry > 'u'
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(r => s.__wbg_tiffstripmetadatajs_free(r >>> 0, 1)),
+    $t = class r {
+      static __wrap(t) {
+        t = t >>> 0;
+        let e = Object.create(r.prototype);
+        return ((e.__wbg_ptr = t), tr.register(e, e.__wbg_ptr, e), e);
+      }
+      __destroy_into_raw() {
+        let t = this.__wbg_ptr;
+        return ((this.__wbg_ptr = 0), tr.unregister(this), t);
+      }
+      free() {
+        let t = this.__destroy_into_raw();
+        s.__wbg_tiffstripmetadatajs_free(t, 0);
+      }
+      get page_count() {
+        return s.stabilitycurveresult_plateau_width(this.__wbg_ptr) >>> 0;
+      }
+      get all_tags_json() {
+        let t, e;
+        try {
+          let n = s.tiffstripmetadatajs_all_tags_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get rows_per_strip() {
+        return s.exrresult_height(this.__wbg_ptr) >>> 0;
+      }
+      get page_directory_json() {
+        let t, e;
+        try {
+          let n = s.tiffstripmetadatajs_page_directory_json(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
+        }
+      }
+      get photometric_interpretation() {
+        return s.decodedarray_height(this.__wbg_ptr) >>> 0;
+      }
+      get ome_xml() {
+        let t, e;
+        try {
+          let n = s.tiffstripmetadatajs_ome_xml(this.__wbg_ptr);
+          return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
+        } finally {
+          s.__wbindgen_free(t, e, 1);
         }
       }
       get geo_json() {
         let t, e;
         try {
-          let n = o.tiffstripmetadatajs_geo_json(this.__wbg_ptr);
+          let n = s.tiffstripmetadatajs_geo_json(this.__wbg_ptr);
           return ((t = n[0]), (e = n[1]), R(n[0], n[1]));
         } finally {
-          o.__wbindgen_free(t, e, 1);
+          s.__wbindgen_free(t, e, 1);
         }
       }
     };
-  Symbol.dispose && (Ct.prototype[Symbol.dispose] = Ct.prototype.free);
-  var br = new Set(['basic', 'cors', 'default']);
-  async function hr(r, t) {
+  Symbol.dispose && ($t.prototype[Symbol.dispose] = $t.prototype.free);
+  var Dr = new Set(['basic', 'cors', 'default']);
+  async function Pr(r, t) {
     if (typeof Response == 'function' && r instanceof Response) {
       if (typeof WebAssembly.instantiateStreaming == 'function')
         try {
           return await WebAssembly.instantiateStreaming(r, t);
         } catch (n) {
-          if (r.ok && br.has(r.type) && r.headers.get('Content-Type') !== 'application/wasm')
+          if (r.ok && Dr.has(r.type) && r.headers.get('Content-Type') !== 'application/wasm')
             console.warn(
               '`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n',
               n
@@ -2397,19 +2877,25 @@
       return e instanceof WebAssembly.Instance ? { instance: e, module: r } : e;
     }
   }
-  function mr() {
+  function Br() {
     let r = {};
     return (
       (r.wbg = {}),
+      (r.wbg.__wbg___wbindgen_copy_to_typed_array_33fbd71146904370 = function (t, e, n) {
+        new Uint8Array(n.buffer, n.byteOffset, n.byteLength).set(I(t, e));
+      }),
+      (r.wbg.__wbg___wbindgen_memory_27faa6e0e73716bd = function () {
+        return s.memory;
+      }),
       (r.wbg.__wbg___wbindgen_throw_b855445ff6a94295 = function (t, e) {
         throw new Error(R(t, e));
       }),
       (r.wbg.__wbg_error_7534b8e9a36f1ab4 = function (t, e) {
-        let n, s;
+        let n, o;
         try {
-          ((n = t), (s = e), console.error(R(t, e)));
+          ((n = t), (o = e), console.error(R(t, e)));
         } finally {
-          o.__wbindgen_free(n, s, 1);
+          s.__wbindgen_free(n, o, 1);
         }
       }),
       (r.wbg.__wbg_length_4126f257d88ef51e = function (t) {
@@ -2428,19 +2914,19 @@
         return Date.now();
       }),
       (r.wbg.__wbg_set_7a75d83ea249c6e0 = function (t, e, n) {
-        t.set(qt(e, n));
+        t.set(oe(e, n));
       }),
       (r.wbg.__wbg_set_9e6516df7b7d0f19 = function (t, e, n) {
-        t.set(J(e, n));
+        t.set(I(e, n));
       }),
       (r.wbg.__wbg_set_eaa55bcb7597ecca = function (t, e, n) {
-        t.set(U(e, n));
+        t.set(O(e, n));
       }),
       (r.wbg.__wbg_stack_0ed75d68575b0f3c = function (t, e) {
         let n = e.stack,
-          s = fr(n, o.__wbindgen_malloc, o.__wbindgen_realloc),
-          i = A;
-        (fe().setInt32(t + 4, i, !0), fe().setInt32(t + 0, s, !0));
+          o = _e(n, s.__wbindgen_malloc, s.__wbindgen_realloc),
+          _ = A;
+        (ne().setInt32(t + 4, _, !0), ne().setInt32(t + 0, o, !0));
       }),
       (r.wbg.__wbg_subarray_480600f3d6a9f26c = function (t, e, n) {
         return t.subarray(e >>> 0, n >>> 0);
@@ -2455,7 +2941,7 @@
         return R(t, e);
       }),
       (r.wbg.__wbindgen_init_externref_table = function () {
-        let t = o.__wbindgen_externrefs,
+        let t = s.__wbindgen_externrefs,
           e = t.grow(4);
         (t.set(0, void 0),
           t.set(e + 0, void 0),
@@ -2466,45 +2952,45 @@
       r
     );
   }
-  function wr(r, t) {
+  function Xr(r, t) {
     return (
-      (o = r.exports),
-      (Ue.__wbindgen_wasm_module = t),
-      (B = null),
-      (nt = null),
-      (st = null),
+      (s = r.exports),
+      (or.__wbindgen_wasm_module = t),
+      (K = null),
+      (_t = null),
       (it = null),
-      (rt = null),
+      (ct = null),
       (ot = null),
-      (et = null),
-      o.__wbindgen_start(),
-      o
+      (at = null),
+      (st = null),
+      s.__wbindgen_start(),
+      s
     );
   }
-  async function Ue(r) {
-    if (o !== void 0) return o;
+  async function or(r) {
+    if (s !== void 0) return s;
     (typeof r < 'u' &&
       (Object.getPrototypeOf(r) === Object.prototype
         ? ({ module_or_path: r } = r)
         : console.warn(
             'using deprecated parameters for the initialization function; pass a single object instead'
           )),
-      typeof r > 'u' && (r = new URL('wasm/tiff-wasm.wasm', yr.url)));
-    let t = mr();
+      typeof r > 'u' && (r = new URL('wasm/tiff-wasm.wasm', Yr.url)));
+    let t = Br();
     (typeof r == 'string' ||
       (typeof Request == 'function' && r instanceof Request) ||
       (typeof URL == 'function' && r instanceof URL)) &&
       (r = fetch(r));
-    let { instance: e, module: n } = await hr(await r, t);
-    return wr(e, n);
+    let { instance: e, module: n } = await Pr(await r, t);
+    return Xr(e, n);
   }
-  var Ee = Ue;
-  var Vt = new Map(),
-    It = new Map(),
-    De = new Map(),
-    Xe = new WeakMap(),
-    Wt = !1,
-    lt = new Map([
+  var _r = or;
+  var ie = new Map(),
+    Gt = new Map(),
+    ir = new Map(),
+    ar = new WeakMap(),
+    ae = !1,
+    gt = new Map([
       ['normal', 0],
       ['multiply', 1],
       ['screen', 2],
@@ -2523,7 +3009,7 @@
       ['average', 15],
       ['mask', 16],
     ]),
-    Ot = new Set([
+    qt = new Set([
       'add',
       'subtract',
       'raw-difference',
@@ -2533,9 +3019,9 @@
       'max',
       'average',
     ]);
-  function xr(r) {
+  function $r(r) {
     let t = r.filter(e => e.visible !== !1 && (e.opacity ?? 1) > 0);
-    return t.some(e => Ot.has(e.blendMode || 'normal'))
+    return t.some(e => qt.has(e.blendMode || 'normal'))
       ? t.some(e => e.channels >= 3)
         ? 3
         : 1
@@ -2545,64 +3031,64 @@
           ? 3
           : 1;
   }
-  function Ye(r, t, e) {
+  function cr(r, t, e) {
     if (!t) return r;
-    if (Array.isArray(t)) return (Bt(t, (r * 255) / e) * e) / 255;
+    if (Array.isArray(t)) return (ee(t, (r * 255) / e) * e) / 255;
     let n = (r * 255) / e,
-      s = t.shadowInput ?? 0,
-      i = t.highlightInput ?? 255,
-      _ = Math.max(0.01, t.midtoneInput ?? 1),
-      a = Math.max(0, Math.min(1, (n - s) / Math.max(1e-6, i - s))),
+      o = t.shadowInput ?? 0,
+      _ = t.highlightInput ?? 255,
+      a = Math.max(0.01, t.midtoneInput ?? 1),
+      i = Math.max(0, Math.min(1, (n - o) / Math.max(1e-6, _ - o))),
       c = t.shadowOutput ?? 0,
       l = t.highlightOutput ?? 255;
-    return ((c + Math.pow(a, 1 / _) * (l - c)) * e) / 255;
+    return ((c + Math.pow(i, 1 / a) * (l - c)) * e) / 255;
   }
-  function Mr(r, t) {
+  function Gr(r, t) {
     let e = new Float32Array(768);
     for (let n = 0; n < 3; n++) {
-      let s = ['red', 'green', 'blue'][n];
-      for (let i = 0; i < 256; i++) {
-        let _ = (i * t) / 255;
-        e[n * 256 + i] = Ye(Ye(_, r.rgb, t), r[s], t);
+      let o = ['red', 'green', 'blue'][n];
+      for (let _ = 0; _ < 256; _++) {
+        let a = (_ * t) / 255;
+        e[n * 256 + _] = cr(cr(a, r.rgb, t), r[o], t);
       }
     }
     return e;
   }
-  function kr(r) {
+  function qr(r) {
     let t = [
         { position: 0, color: { r: 0, g: 0, b: 0 } },
         { position: 1, color: { r: 255, g: 255, b: 255 } },
       ],
       e = (r.stops?.length ? r.stops : t)
-        .map(s => ({ ...s, position: Math.max(0, Math.min(1, s.position)) }))
-        .sort((s, i) => s.position - i.position),
+        .map(o => ({ ...o, position: Math.max(0, Math.min(1, o.position)) }))
+        .sort((o, _) => o.position - _.position),
       n = new Float32Array(256 * 3);
-    for (let s = 0; s < 256; s++) {
-      let i = r.reverse ? 1 - s / 255 : s / 255,
-        _ = e[0],
+    for (let o = 0; o < 256; o++) {
+      let _ = r.reverse ? 1 - o / 255 : o / 255,
         a = e[0],
+        i = e[0],
         c = 0;
-      if (i >= e[e.length - 1].position) _ = a = e[e.length - 1];
-      else if (i > e[0].position) {
+      if (_ >= e[e.length - 1].position) a = i = e[e.length - 1];
+      else if (_ > e[0].position) {
         for (let l = 1; l < e.length; l++)
-          if (i <= e[l].position) {
-            ((_ = e[l - 1]),
-              (a = e[l]),
-              (c = (i - _.position) / Math.max(1e-6, a.position - _.position)));
+          if (_ <= e[l].position) {
+            ((a = e[l - 1]),
+              (i = e[l]),
+              (c = (_ - a.position) / Math.max(1e-6, i.position - a.position)));
             break;
           }
       }
       for (let l = 0; l < 3; l++) {
-        let d = ['r', 'g', 'b'][l];
-        n[l * 256 + s] = (_.color[d] + (a.color[d] - _.color[d]) * c) / 255;
+        let u = ['r', 'g', 'b'][l];
+        n[l * 256 + o] = (a.color[u] + (i.color[u] - a.color[u]) * c) / 255;
       }
     }
     return n;
   }
-  function Ar(r) {
-    let t = (n, s) => {
-        let i = n || s;
-        return [i.red ?? 0, i.green ?? 0, i.blue ?? 0, i.constant ?? 0];
+  function Vr(r) {
+    let t = (n, o) => {
+        let _ = n || o;
+        return [_.red ?? 0, _.green ?? 0, _.blue ?? 0, _.constant ?? 0];
       },
       e = n => [n?.cyanRed || 0, n?.magentaGreen || 0, n?.yellowBlue || 0];
     switch (r.type) {
@@ -2653,53 +3139,53 @@
       case 'posterize':
         return { operation: 9, parameters: new Float32Array([r.levels ?? 4]) };
       case 'gradient map':
-        return { operation: 10, parameters: kr(r) };
+        return { operation: 10, parameters: qr(r) };
     }
   }
-  function vr(r) {
+  function Wr(r) {
     let t = [];
     (n => {
       t.push(n?.hue || 0, n?.saturation || 0, n?.lightness || 0);
     })(r.master);
     for (let n of ['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas']) {
-      let s = r[n],
-        i = !!s && ['a', 'b', 'c', 'd'].every(_ => Number.isFinite(s[_]));
+      let o = r[n],
+        _ = !!o && ['a', 'b', 'c', 'd'].every(a => Number.isFinite(o[a]));
       t.push(
-        i ? s.a : Number.NaN,
-        i ? s.b : Number.NaN,
-        i ? s.c : Number.NaN,
-        i ? s.d : Number.NaN,
-        s?.hue || 0,
-        s?.saturation || 0,
-        s?.lightness || 0
+        _ ? o.a : Number.NaN,
+        _ ? o.b : Number.NaN,
+        _ ? o.c : Number.NaN,
+        _ ? o.d : Number.NaN,
+        o?.hue || 0,
+        o?.saturation || 0,
+        o?.lightness || 0
       );
     }
     return new Float32Array(t);
   }
-  function Fr(r) {
+  function Hr(r) {
     return !!r;
   }
-  function jr(r) {
-    if (!Wt) return 'Rust/Wasm compositor is not initialized';
+  function Kr(r) {
+    if (!ae) return 'Rust/Wasm compositor is not initialized';
     for (let t of r.filter(e => e.visible !== !1 && (e.opacity ?? 1) > 0)) {
       let e = t.name || String(t.id || 'unnamed layer');
       if (t.rasterMask && !ArrayBuffer.isView(t.rasterMask.data))
         return `"${e}" uses unsupported ${t.rasterMask.data.constructor?.name || 'mask'} storage`;
       if (t.kind === 'group') {
         if (!t.id) return `"${e}" is a group without an id`;
-        if (!lt.has(t.blendMode || 'normal'))
+        if (!gt.has(t.blendMode || 'normal'))
           return `"${e}" uses unsupported blend mode "${t.blendMode}"`;
         continue;
       }
       if (t.kind === 'adjustment') {
-        if (!Fr(t.adjustment)) return `"${e}" uses an adjustment not yet implemented in Rust/Wasm`;
+        if (!Hr(t.adjustment)) return `"${e}" uses an adjustment not yet implemented in Rust/Wasm`;
         continue;
       }
       if (t.kind && t.kind !== 'raster') return `"${e}" is a ${t.kind} layer`;
       if (t.channels < 1 || t.channels > 4)
         return `"${e}" has unsupported ${t.channels}-channel pixels`;
       if (!t.data) return `"${e}" has no raster pixels`;
-      if (!lt.has(t.blendMode || 'normal'))
+      if (!gt.has(t.blendMode || 'normal'))
         return `"${e}" uses unsupported blend mode "${t.blendMode}"`;
       if (!(
         t.data instanceof Uint8Array ||
@@ -2716,9 +3202,9 @@
     }
     return null;
   }
-  function Qt(r, t, e, n, s) {
-    let i = Math.round(t.offsetX || 0),
-      _ = Math.round(t.offsetY || 0);
+  function ue(r, t, e, n, o) {
+    let _ = Math.round(t.offsetX || 0),
+      a = Math.round(t.offsetY || 0);
     if (t.channels === 4) {
       if (t.data instanceof Uint8Array || t.data instanceof Uint8ClampedArray) {
         let c =
@@ -2726,51 +3212,51 @@
             ? t.data
             : new Uint8Array(t.data.buffer, t.data.byteOffset, t.data.byteLength);
         if ((t.typeMax || 255) === 255) {
-          r.begin_isolated_u8(c, t.width, t.height, i, _);
+          r.begin_isolated_u8(c, t.width, t.height, _, a);
           return;
         }
       } else if (t.data instanceof Uint16Array) {
-        r.begin_isolated_u16(t.data, t.width, t.height, t.typeMax || 65535, i, _);
+        r.begin_isolated_u16(t.data, t.width, t.height, t.typeMax || 65535, _, a);
         return;
       } else if (t.data instanceof Float32Array) {
-        r.begin_isolated_f32(t.data, t.width, t.height, t.typeMax || 1, i, _);
+        r.begin_isolated_f32(t.data, t.width, t.height, t.typeMax || 1, _, a);
         return;
       }
     }
-    let a = new Y(e, n, s);
+    let i = new G(e, n, o);
     try {
-      Be(a, t, 1, 0);
-      let c = a.take_data();
-      r.begin_isolated_f32(c, e, n, s, 0, 0);
+      dr(i, t, 1, 0);
+      let c = i.take_data();
+      r.begin_isolated_f32(c, e, n, o, 0, 0);
     } finally {
-      a.free();
+      i.free();
     }
   }
-  function Lr(r, t, e, n) {
-    if (t.type === 'levels' || t.type === 'curves') r.isolated_apply_lut(Mr(t, n), e);
+  function Jr(r, t, e, n) {
+    if (t.type === 'levels' || t.type === 'curves') r.isolated_apply_lut(Gr(t, n), e);
     else if (t.type === 'hue/saturation')
       if (!!t.colorize && t.colorizeEnabled !== !1) {
-        let i = t.colorize;
+        let _ = t.colorize;
         r.isolated_apply_hue(
-          i.hue || 0,
-          (i.saturation || 0) / 100,
-          (i.lightness || 0) / 100,
+          _.hue || 0,
+          (_.saturation || 0) / 100,
+          (_.lightness || 0) / 100,
           !0,
           e
         );
-      } else r.isolated_apply_selective_hue(vr(t), e);
+      } else r.isolated_apply_selective_hue(Wr(t), e);
     else {
-      let s = Ar(t);
-      r.isolated_apply_direct(s.operation, s.parameters, e);
+      let o = Vr(t);
+      r.isolated_apply_direct(o.operation, o.parameters, e);
     }
   }
-  function Tt(r, t, e) {
+  function Vt(r, t, e) {
     let n = t.rasterMask;
     if (!n) return;
-    let s = Math.max(1, n.channels ?? 1),
-      i = n.typeMax || 255,
-      _ = Math.round(n.offsetX ?? t.offsetX ?? 0),
-      a = Math.round(n.offsetY ?? t.offsetY ?? 0),
+    let o = Math.max(1, n.channels ?? 1),
+      _ = n.typeMax || 255,
+      a = Math.round(n.offsetX ?? t.offsetX ?? 0),
+      i = Math.round(n.offsetY ?? t.offsetY ?? 0),
       c =
         n.data instanceof Uint16Array
           ? 'u16'
@@ -2781,115 +3267,115 @@
     if (n.data instanceof Uint8ClampedArray)
       l = new Uint8Array(n.data.buffer, n.data.byteOffset, n.data.byteLength);
     else if (c === 'f32' && !(n.data instanceof Float32Array)) {
-      let u = n.data,
-        f = Xe.get(u);
-      (f || ((f = Float32Array.from(n.data)), Xe.set(u, f)), (l = f));
+      let d = n.data,
+        p = ar.get(d);
+      (p || ((p = Float32Array.from(n.data)), ar.set(d, p)), (l = p));
     } else l = n.data;
-    let d = e ? `isolated_finish_masked_adjustment_${c}` : `isolated_apply_alpha_mask_${c}`;
-    r[d](l, n.width, n.height, s, i, _, a, !!n.invert);
+    let u = e ? `isolated_finish_masked_adjustment_${c}` : `isolated_apply_alpha_mask_${c}`;
+    r[u](l, n.width, n.height, o, _, a, i, !!n.invert);
   }
-  function Kt(r, t, e) {
+  function ce(r, t, e) {
     t.adjustment &&
       (t.rasterMask && r.isolated_begin_masked_adjustment(),
-      Lr(r, t.adjustment, Math.max(0, Math.min(1, t.opacity ?? 1)), e),
-      t.rasterMask && Tt(r, t, !0));
+      Jr(r, t.adjustment, Math.max(0, Math.min(1, t.opacity ?? 1)), e),
+      t.rasterMask && Vt(r, t, !0));
   }
-  function Be(r, t, e, n) {
-    let s = Math.round(t.offsetX || 0),
-      i = Math.round(t.offsetY || 0),
-      _ = t.channels,
-      a = t.typeMax || 1,
+  function dr(r, t, e, n) {
+    let o = Math.round(t.offsetX || 0),
+      _ = Math.round(t.offsetY || 0),
+      a = t.channels,
+      i = t.typeMax || 1,
       c = t.data;
     if (c instanceof Uint8Array || c instanceof Uint8ClampedArray) {
       let l = c instanceof Uint8Array ? c : new Uint8Array(c.buffer, c.byteOffset, c.byteLength);
-      r.add_channels_u8(l, t.width, t.height, _, a, s, i, e, n);
+      r.add_channels_u8(l, t.width, t.height, a, i, o, _, e, n);
     } else
       c instanceof Uint16Array
-        ? r.add_channels_u16(c, t.width, t.height, _, a, s, i, e, n)
+        ? r.add_channels_u16(c, t.width, t.height, a, i, o, _, e, n)
         : c instanceof Uint32Array
-          ? r.add_channels_u32(c, t.width, t.height, _, a, s, i, e, n)
+          ? r.add_channels_u32(c, t.width, t.height, a, i, o, _, e, n)
           : c instanceof Int8Array
-            ? r.add_channels_i8(c, t.width, t.height, _, a, s, i, e, n)
+            ? r.add_channels_i8(c, t.width, t.height, a, i, o, _, e, n)
             : c instanceof Int16Array
-              ? r.add_channels_i16(c, t.width, t.height, _, a, s, i, e, n)
+              ? r.add_channels_i16(c, t.width, t.height, a, i, o, _, e, n)
               : c instanceof Int32Array
-                ? r.add_channels_i32(c, t.width, t.height, _, a, s, i, e, n)
+                ? r.add_channels_i32(c, t.width, t.height, a, i, o, _, e, n)
                 : c instanceof Float64Array
-                  ? r.add_channels_f64(c, t.width, t.height, _, a, s, i, e, n)
-                  : r.add_channels_f32(c, t.width, t.height, _, a, s, i, e, n);
+                  ? r.add_channels_f64(c, t.width, t.height, a, i, o, _, e, n)
+                  : r.add_channels_f32(c, t.width, t.height, a, i, o, _, e, n);
   }
-  function Jt(r, t, e, n) {
-    let s = new Y(t, e, n);
+  function le(r, t, e, n) {
+    let o = new G(t, e, n);
     try {
       return (
-        Qt(s, { ...r, opacity: 1, blendMode: 'normal' }, t, e, n),
-        r.rasterMask && Tt(s, r, !1),
-        s.finish_isolated(1, 0),
-        s.take_data()
+        ue(o, { ...r, opacity: 1, blendMode: 'normal' }, t, e, n),
+        r.rasterMask && Vt(o, r, !1),
+        o.finish_isolated(1, 0),
+        o.take_data()
       );
     } finally {
-      s.free();
+      o.free();
     }
   }
-  function Rr(r, t, e, n, s) {
-    let i = new Y(e, n, s);
+  function Qr(r, t, e, n, o) {
+    let _ = new G(e, n, o);
     try {
-      (Qt(i, { ...r, opacity: 1, blendMode: 'normal' }, e, n, s), r.rasterMask && Tt(i, r, !1));
-      for (let _ of t)
-        if (!(_.visible === !1 || (_.opacity ?? 1) <= 0)) {
-          if (_.kind === 'adjustment' && _.adjustment) Kt(i, _, s);
-          else if (_.data) {
-            let a = Ot.has(_.blendMode || 'normal'),
-              c = (a && _.typeMax) || s,
-              l = Jt(_, e, n, c),
-              d = lt.get(_.blendMode || 'normal') || 0;
-            i[a ? 'isolated_add_arithmetic_f32_surface' : 'isolated_add_f32_surface'](
+      (ue(_, { ...r, opacity: 1, blendMode: 'normal' }, e, n, o), r.rasterMask && Vt(_, r, !1));
+      for (let a of t)
+        if (!(a.visible === !1 || (a.opacity ?? 1) <= 0)) {
+          if (a.kind === 'adjustment' && a.adjustment) ce(_, a, o);
+          else if (a.data) {
+            let i = qt.has(a.blendMode || 'normal'),
+              c = (i && a.typeMax) || o,
+              l = le(a, e, n, c),
+              u = gt.get(a.blendMode || 'normal') || 0;
+            _[i ? 'isolated_add_arithmetic_f32_surface' : 'isolated_add_f32_surface'](
               l,
               c,
-              Math.max(0, Math.min(1, _.opacity ?? 1)),
-              d
+              Math.max(0, Math.min(1, a.opacity ?? 1)),
+              u
             );
           }
         }
-      return i.take_isolated_surface();
+      return _.take_isolated_surface();
     } finally {
-      i.free();
+      _.free();
     }
   }
-  function Ge(r, t, e, n, s, i, _ = !1) {
-    let a = new Y(t, e, n);
+  function pr(r, t, e, n, o, _, a = !1) {
+    let i = new G(t, e, n);
     try {
-      let c = r.filter(b => (b.parentId || void 0) === s);
+      let c = r.filter(b => (b.parentId || void 0) === o);
       for (let b = 0; b < c.length;) {
         let m = c[b],
-          v = b + 1;
-        for (; v < c.length && c[v].clipped;) v++;
-        let w = c.slice(b + 1, v);
+          x = b + 1;
+        for (; x < c.length && c[x].clipped;) x++;
+        let h = c.slice(b + 1, x);
         if (m.visible === !1 || (m.opacity ?? 1) <= 0) {
-          b = v;
+          b = x;
           continue;
         }
         if (m.kind === 'adjustment' && m.adjustment) {
-          let h = a.take_data();
-          (a.free(),
-            (a = new Y(t, e, n)),
-            a.begin_isolated_f32(h, t, e, n, 0, 0),
-            Kt(a, m, n),
-            a.finish_isolated(1, 0),
-            (b = v));
+          let w = i.take_data();
+          (i.free(),
+            (i = new G(t, e, n)),
+            i.begin_isolated_f32(w, t, e, n, 0, 0),
+            ce(i, m, n),
+            i.finish_isolated(1, 0),
+            (b = x));
           continue;
         }
-        let p = m;
+        let f = m;
         if (m.kind === 'group') {
-          let h = m.id || '';
-          if (!h || i.has(h)) {
-            b = v;
+          let w = m.id || '';
+          if (!w || _.has(w)) {
+            b = x;
             continue;
           }
-          let M = new Set(i);
-          M.add(h);
-          let F = Ge(r, t, e, n, h, M, !0);
-          p = {
+          let v = new Set(_);
+          v.add(w);
+          let F = pr(r, t, e, n, w, v, !0);
+          f = {
             ...m,
             kind: 'raster',
             parentId: void 0,
@@ -2900,188 +3386,189 @@
             typeMax: n,
           };
         }
-        if (!p.data) {
-          b = v;
+        if (!f.data) {
+          b = x;
           continue;
         }
-        let y = Math.max(0, Math.min(1, p.opacity ?? 1)),
-          g = lt.get(p.blendMode || 'normal') || 0;
-        if ((p.blendMode || 'normal') === 'mask') {
-          let h = Jt(p, t, e, n),
-            M =
+        let y = Math.max(0, Math.min(1, f.opacity ?? 1)),
+          g = gt.get(f.blendMode || 'normal') || 0;
+        if ((f.blendMode || 'normal') === 'mask') {
+          let w = le(f, t, e, n),
+            v =
               ['gt', 'ge', 'lt', 'le', 'eq', 'isfinite', 'isnan'].indexOf(
-                p.maskCondition?.op || ''
+                f.maskCondition?.op || ''
               ) + 1,
-            F = ((p.maskCondition?.threshold || 0) * n) / (p.typeMax || n);
-          (a.apply_brightness_mask_f32_surface(h, n, M, F), (b = v));
+            F = ((f.maskCondition?.threshold || 0) * n) / (f.typeMax || n);
+          (i.apply_brightness_mask_f32_surface(w, n, v, F), (b = x));
           continue;
         }
-        if (Ot.has(p.blendMode || 'normal') && (w.length || p.rasterMask)) {
-          let h = p.typeMax || n,
-            M = Rr(p, w, t, e, h);
-          (a.add_arithmetic_f32_surface(M, h, y, g), (b = v));
+        if (qt.has(f.blendMode || 'normal') && (h.length || f.rasterMask)) {
+          let w = f.typeMax || n,
+            v = Qr(f, h, t, e, w);
+          (i.add_arithmetic_f32_surface(v, w, y, g), (b = x));
           continue;
         }
-        if (w.length || p.rasterMask) {
-          (Qt(a, { ...p, opacity: 1, blendMode: 'normal' }, t, e, n), p.rasterMask && Tt(a, p, !1));
-          for (let h of w)
-            if (!(h.visible === !1 || (h.opacity ?? 1) <= 0)) {
-              if (h.kind === 'adjustment' && h.adjustment) Kt(a, h, n);
-              else if (h.data) {
-                let M = Ot.has(h.blendMode || 'normal'),
-                  F = (M && h.typeMax) || n,
-                  j = Jt(h, t, e, F),
-                  L = lt.get(h.blendMode || 'normal') || 0;
-                a[M ? 'isolated_add_arithmetic_f32_surface' : 'isolated_add_f32_surface'](
+        if (h.length || f.rasterMask) {
+          (ue(i, { ...f, opacity: 1, blendMode: 'normal' }, t, e, n), f.rasterMask && Vt(i, f, !1));
+          for (let w of h)
+            if (!(w.visible === !1 || (w.opacity ?? 1) <= 0)) {
+              if (w.kind === 'adjustment' && w.adjustment) ce(i, w, n);
+              else if (w.data) {
+                let v = qt.has(w.blendMode || 'normal'),
+                  F = (v && w.typeMax) || n,
+                  j = le(w, t, e, F),
+                  z = gt.get(w.blendMode || 'normal') || 0;
+                i[v ? 'isolated_add_arithmetic_f32_surface' : 'isolated_add_f32_surface'](
                   j,
                   F,
-                  Math.max(0, Math.min(1, h.opacity ?? 1)),
-                  L
+                  Math.max(0, Math.min(1, w.opacity ?? 1)),
+                  z
                 );
               }
             }
-          a.finish_isolated(y, g);
-        } else Be(a, p, y, g);
-        b = v;
+          i.finish_isolated(y, g);
+        } else dr(i, f, y, g);
+        b = x;
       }
-      let l = a.covered_count,
-        d = a.min_value,
-        u = a.max_value,
-        f = _ ? 4 : xr(r);
+      let l = i.covered_count,
+        u = i.min_value,
+        d = i.max_value,
+        p = a ? 4 : $r(r);
       return {
-        data: a.take_data_as_channels(f),
+        data: i.take_data_as_channels(p),
         width: t,
         height: e,
-        channels: f,
+        channels: p,
         isFloat: r.some(b => !!b.isFloat),
         typeMax: n,
-        stats: { min: d, max: u },
+        stats: { min: u, max: d },
         coveredCount: l,
       };
     } finally {
-      a?.free();
+      i?.free();
     }
   }
-  function $e(r, t, e, n = !1) {
-    let s = jr(r);
-    if (s) {
-      if (n) throw new Error(`Rust/Wasm compositor cannot render this document: ${s}`);
+  function lr(r, t, e, n = !1) {
+    let o = Kr(r);
+    if (o) {
+      if (n) throw new Error(`Rust/Wasm compositor cannot render this document: ${o}`);
       return null;
     }
-    let _ =
-      r.filter(a => a.visible !== !1 && (a.opacity ?? 1) > 0).find(a => !!a.data)?.typeMax || 1;
+    let a =
+      r.filter(i => i.visible !== !1 && (i.opacity ?? 1) > 0).find(i => !!i.data)?.typeMax || 1;
     try {
-      return Ge(r, t, e, _, void 0, new Set());
-    } catch (a) {
+      return pr(r, t, e, a, void 0, new Set());
+    } catch (i) {
       if (
         (console.warn(
           '[LayerCompositorWorker] Rust composition failed; retaining TypeScript fallback:',
-          a
+          i
         ),
         n)
       )
-        throw a;
+        throw i;
       return null;
     }
   }
-  function Pe(r, t, e, n, s, i, _) {
-    if (t === s && e === i) return r;
-    let a = De.get(_);
-    if (a) return a;
+  function ur(r, t, e, n, o, _, a) {
+    if (t === o && e === _) return r;
+    let i = ir.get(a);
+    if (i) return i;
     let c = r.constructor,
-      l = new c(s * i * n);
-    for (let d = 0; d < i; d++) {
-      let u = Math.min(e - 1, Math.floor(((d + 0.5) * e) / i));
-      for (let f = 0; f < s; f++) {
-        let x = Math.min(t - 1, Math.floor(((f + 0.5) * t) / s)),
-          b = (u * t + x) * n,
-          m = (d * s + f) * n;
-        for (let v = 0; v < n; v++) l[m + v] = r[b + v];
+      l = new c(o * _ * n);
+    for (let u = 0; u < _; u++) {
+      let d = Math.min(e - 1, Math.floor(((u + 0.5) * e) / _));
+      for (let p = 0; p < o; p++) {
+        let k = Math.min(t - 1, Math.floor(((p + 0.5) * t) / o)),
+          b = (d * t + k) * n,
+          m = (u * o + p) * n;
+        for (let x = 0; x < n; x++) l[m + x] = r[b + x];
       }
     }
-    return (De.set(_, l), l);
+    return (ir.set(a, l), l);
   }
-  function Sr(r, t) {
-    let e = r.dataAssetId === void 0 ? void 0 : Vt.get(r.dataAssetId),
+  function Zr(r, t) {
+    let e = r.dataAssetId === void 0 ? void 0 : ie.get(r.dataAssetId),
       n = Math.max(1, Math.round(r.width * t)),
-      s = Math.max(1, Math.round(r.height * t)),
-      i =
+      o = Math.max(1, Math.round(r.height * t)),
+      _ =
         e && r.dataAssetId !== void 0
-          ? Pe(e, r.width, r.height, r.channels, n, s, `${r.dataAssetId}:${n}x${s}:${r.channels}`)
+          ? ur(e, r.width, r.height, r.channels, n, o, `${r.dataAssetId}:${n}x${o}:${r.channels}`)
           : void 0,
-      _;
+      a;
     if (r.rasterMask) {
-      let u = Vt.get(r.rasterMask.dataAssetId);
-      if (u) {
-        let f = Math.max(1, r.rasterMask.channels || 1),
-          x = Math.max(1, Math.round(r.rasterMask.width * t)),
+      let d = ie.get(r.rasterMask.dataAssetId);
+      if (d) {
+        let p = Math.max(1, r.rasterMask.channels || 1),
+          k = Math.max(1, Math.round(r.rasterMask.width * t)),
           b = Math.max(1, Math.round(r.rasterMask.height * t));
-        ((_ = {
+        ((a = {
           ...r.rasterMask,
-          data: Pe(
-            u,
+          data: ur(
+            d,
             r.rasterMask.width,
             r.rasterMask.height,
-            f,
-            x,
+            p,
+            k,
             b,
-            `mask:${r.rasterMask.dataAssetId}:${x}x${b}:${f}`
+            `mask:${r.rasterMask.dataAssetId}:${k}x${b}:${p}`
           ),
-          width: x,
+          width: k,
           height: b,
           offsetX: Math.round((r.rasterMask.offsetX || 0) * t),
           offsetY: Math.round((r.rasterMask.offsetY || 0) * t),
         }),
-          delete _.dataAssetId);
+          delete a.dataAssetId);
       }
     }
-    let a = `${r.signature}@${t}`,
+    let i = `${r.signature}@${t}`,
       c = `${r.key}@${t}`,
-      l = It.get(c);
-    if (l?.signature === a) return l.layer;
-    let d = {
+      l = Gt.get(c);
+    if (l?.signature === i) return l.layer;
+    let u = {
       ...r,
-      data: i,
+      data: _,
       width: n,
-      height: s,
+      height: o,
       offsetX: Math.round((r.offsetX || 0) * t),
       offsetY: Math.round((r.offsetY || 0) * t),
-      rasterMask: _,
+      rasterMask: a,
     };
     return (
-      delete d.key,
-      delete d.signature,
-      delete d.dataAssetId,
-      It.set(c, { signature: a, layer: d }),
-      d
+      delete u.key,
+      delete u.signature,
+      delete u.dataAssetId,
+      Gt.set(c, { signature: i, layer: u }),
+      u
     );
   }
   self.onmessage = async r => {
     let t = r.data;
     if (t?.type === 'init-wasm') {
       try {
-        t.buffer?.byteLength && (await Ee({ module_or_path: t.buffer }), (Wt = !0));
+        (t.module || t.buffer?.byteLength) &&
+          (await _r({ module_or_path: t.module ?? t.buffer }), (ae = !0));
       } catch (n) {
         console.warn(
           '[LayerCompositorWorker] Rust/WASM initialization failed; retaining TypeScript fallback:',
           n
         );
       }
-      self.postMessage({ type: 'caps', rustCompositor: Wt });
+      self.postMessage({ type: 'caps', rustCompositor: ae });
       return;
     }
     if (t?.type !== 'compose') return;
     let e = performance.now();
     try {
-      for (let f of t.assets) Vt.set(f.id, f.data);
+      for (let p of t.assets) ie.set(p.id, p.data);
       let n = Math.max(0.01, Math.min(1, Number(t.scale) || 1)),
-        s = Math.max(1, Math.round(t.width * n)),
-        i = Math.max(1, Math.round(t.height * n)),
-        _ = new Set(),
-        a = t.layers.map(f => (_.add(f.key), Sr(f, n)));
-      for (let f of It.keys()) {
-        let x = f.slice(0, f.lastIndexOf('@'));
-        _.has(x) || It.delete(f);
+        o = Math.max(1, Math.round(t.width * n)),
+        _ = Math.max(1, Math.round(t.height * n)),
+        a = new Set(),
+        i = t.layers.map(p => (a.add(p.key), Zr(p, n)));
+      for (let p of Gt.keys()) {
+        let k = p.slice(0, p.lastIndexOf('@'));
+        a.has(k) || Gt.delete(p);
       }
       let c =
           t.requestedBackend === 'wasm'
@@ -3090,19 +3577,19 @@
               ? 'javascript'
               : 'auto',
         l = c === 'javascript' && t.region && n === 1 ? t.region : void 0,
-        d = c === 'wasm' ? $e(a, s, i, !0) : c === 'auto' && !l ? $e(a, s, i) : null,
-        u = l ? de(a, s, i, l) : c === 'wasm' ? d : d || bt(a, s, i);
+        u = c === 'wasm' ? lr(i, o, _, !0) : c === 'auto' && !l ? lr(i, o, _) : null,
+        d = l ? Fe(i, o, _, l) : c === 'wasm' ? u : u || yt(i, o, _);
       self.postMessage(
         {
           type: 'composite-result',
           id: t.id,
-          result: u,
-          backend: d ? 'rust-wasm' : 'typescript',
+          result: d,
+          backend: u ? 'rust-wasm' : 'typescript',
           scale: n,
           durationMs: performance.now() - e,
           region: l,
         },
-        [u.data.buffer]
+        [d.data.buffer]
       );
     } catch (n) {
       self.postMessage({

@@ -2,6 +2,7 @@ import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
+import { boundsAroundBox, decoderBox } from './visualization/positionBounds';
 import {
   parsePlyBytes,
   parsePlyFromRanges,
@@ -67,7 +68,7 @@ const MIN_BYTES_FOR_RANGES = 32 * 1024 * 1024;
  * @param size the file's length, from the extension: with it a large binary
  *   point cloud is fetched as four ranges at once (`parsePlyFromRanges`).
  */
-export function startPlyPrefetch(uri: unknown, size?: unknown): void {
+export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown): void {
   if (typeof uri !== 'string' || !uri || plyPrefetch) {
     return;
   }
@@ -85,10 +86,12 @@ export function startPlyPrefetch(uri: unknown, size?: unknown): void {
       ? // Four, measured: eight were slower again on large files (341 MB:
         // 2.7 s against 1.3 s) - more parts in flight than the transport and
         // the single decoding thread keep up with.
-        parsePlyFromRanges(uri, size, 4).catch(error => {
-          console.warn('[PLY] ranged fetch declined, fetching in one request:', error);
-          return whole();
-        })
+        parsePlyFromRanges(uri, size, 4, typeof header === 'string' ? header : undefined).catch(
+          error => {
+            console.warn('[PLY] ranged fetch declined, fetching in one request:', error);
+            return whole();
+          }
+        )
       : whole();
   // Rejections are handled where the result is taken; never let an unused
   // prefetch surface as an unhandled rejection.
@@ -245,6 +248,17 @@ export async function handleUltimateRawBinaryData(
   (spatialData as any).normalsArray = parsed.normalsArray;
   (spatialData as any).intensityArray = parsed.intensityArray;
   (spatialData as any).scalarFields = parsed.scalarFields;
+  // The decoder already tracked the box, so the geometry builder runs only
+  // the radius pass over the positions instead of two.
+  const box = decoderBox(parsed.positionBox, parsed.vertexCount);
+  if (box) {
+    spatialData.positionBounds = boundsAroundBox(
+      parsed.positionsArray,
+      parsed.vertexCount,
+      box.min,
+      box.max
+    );
+  }
 
   console.log(`Load: total ${(performance.now() - startTime).toFixed(1)}ms`);
 

@@ -242,7 +242,8 @@ export async function processFiles(
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
-    const fileType = detectFileType(file.name);
+    // Content decides NPY: an (..., 3) array is a point cloud, anything else a depth image.
+    const fileType = await detectFileTypeWithContent(file.name, file.data);
 
     try {
       progressCallback?.(i + 1, files.length, file.name);

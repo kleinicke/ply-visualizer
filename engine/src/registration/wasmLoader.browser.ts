@@ -33,6 +33,13 @@ let compiled: Promise<WebAssembly.Module | null> | null = null;
 export function pointcloudWasmModule(): Promise<WebAssembly.Module | null> {
   if (!compiled) {
     compiled = (async () => {
+      // Compiled by the page's inline script when the host expects a decode.
+      const early = await (
+        globalThis as { __PLY_POINTCLOUD_WASM__?: Promise<WebAssembly.Module | null> }
+      ).__PLY_POINTCLOUD_WASM__;
+      if (early) {
+        return early;
+      }
       try {
         const url = new URL(
           '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm',
@@ -72,8 +79,9 @@ export function loadRegistrationWasm(): Promise<RegistrationWasm | null> {
   if (!ready) {
     const handed = (globalThis as { __PLY_POINTCLOUD_WASM_MODULE__?: WebAssembly.Module })
       .__PLY_POINTCLOUD_WASM_MODULE__;
-    ready = wasm
-      .default(handed ? { module_or_path: handed } : undefined)
+    const early = (globalThis as { __PLY_POINTCLOUD_WASM__?: unknown }).__PLY_POINTCLOUD_WASM__;
+    ready = (handed || !early ? Promise.resolve(handed ?? null) : pointcloudWasmModule())
+      .then(module => wasm.default(module ? { module_or_path: module } : undefined))
       .then(instance => {
         const module = wasm as unknown as Record<string, unknown>;
         return { ...module, memory: instance.memory } as unknown as RegistrationWasm;

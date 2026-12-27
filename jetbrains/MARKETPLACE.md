@@ -54,9 +54,9 @@ Suggested full description:
 > JCEF. Validated on PyCharm Community 2024.3.5 on macOS ARM64; other platforms
 > have not yet been validated.
 >
-> Use self-contained assets. External glTF/OBJ companion files are not resolved,
-> and camera/scene state is not restored after closing an editor. The separate
-> scientific image viewer is not included.
+> glTF buffers and textures next to the model are read from its folder. OBJ
+> material files are not resolved yet, and camera/scene state is not restored
+> after closing an editor. The separate scientific image viewer is not included.
 
 The plugin ZIP already embeds the description, change notes, icon, license and
 dependency notices. A real viewer screenshot is available under
