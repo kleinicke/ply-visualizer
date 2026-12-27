@@ -4,6 +4,7 @@
  */
 
 import type { DepthConversionResult } from './interfaces';
+import { loadSignal } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
 import { describePngScale } from './depth/pngScale';
 import { exportWithStatus } from './hosts/exportFile';
@@ -241,7 +242,9 @@ export async function processFiles(
   const results: ParseResult[] = [];
   const { timingCallback, progressCallback, errorCallback } = options || {};
 
+  const stop = loadSignal();
   for (let i = 0; i < files.length; i++) {
+    stop.throwIfAborted();
     const file = files[i];
     // Content decides NPY: an (..., 3) array is a point cloud, anything else a depth image.
     const fileType = await detectFileTypeWithContent(file.name, file.data);

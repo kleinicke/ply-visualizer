@@ -250,3 +250,48 @@ test('the extension host is asked for the bytes the view needs', async ({ page }
     .poll(() => page.evaluate(() => [...new Set((window as any).__asked)]))
     .toEqual(['copcRead:scan-0', 'copcClose:scan-0']);
 });
+
+test('stopping another load does not cost a displayed scan its detail', async ({ page }) => {
+  await openViewer(page, 5_000);
+  await stream(page, 5_000);
+  await expect(status(page)).toContainText('Zoom in');
+  await page.evaluate(async () => {
+    const viewer = (window as any).visualizer;
+    viewer.copcStreaming.pointBudget = 100_000;
+    // Stop while nodes are being decoded.
+    while (![...viewer.copcStreaming.streams.values()].some((s: any) => s.decoding.size)) {
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    viewer.stopLoading();
+  });
+  await expect.poll(() => shown(page)).toBeGreaterThan(30_000);
+  await expect(status(page)).toContainText(/Zoom in|All detail/);
+  await expect(page.locator('body')).not.toContainText('could not be read');
+});
+
+test('a stopped open leaves no scan behind in the extension host', async ({ page }) => {
+  await page.addInitScript(() => {
+    const log = ((window as any).__asked = [] as string[]);
+    (window as any).acquireVsCodeApi = () => ({
+      postMessage(message: any) {
+        log.push(message.type);
+        if (message.type === 'stopLoading') {
+          window.postMessage({ type: 'loadingStopped' }, '*');
+        }
+      },
+      getState: () => ({}),
+      setState() {},
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+  const asked = () => page.evaluate(() => (window as any).__asked as string[]);
+  await page.evaluate(() =>
+    window.postMessage({ type: 'copcOpen', sourceId: 's', fileName: 'a.copc.laz', size: 1e6 }, '*')
+  );
+  await expect.poll(asked).toContain('copcRead');
+  await page.evaluate(() => (window as any).visualizer.stopLoading());
+  await expect.poll(asked).toContain('copcClose');
+  expect(await page.evaluate(() => (window as any).visualizer.spatialFiles.length)).toBe(0);
+  await expect(page.locator('body')).not.toContainText('Failed');
+});

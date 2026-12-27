@@ -15,6 +15,8 @@
  * null and the caller parses on one thread.
  */
 import { takeConsumable } from '../utils/consumableBytes';
+import { LAS_BYTES_PER_POINT, noteExpectedPoints } from '../utils/expectedMemory';
+import { loadsStopping, onLoadStop } from '../utils/loadStop';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { pointcloudWasmModule } from '../registration/wasmLoader.browser';
 import type { LasRangePart, PcdRangePart, PoolRequest, TextRangeReply } from './textRangeWorker';
@@ -167,6 +169,14 @@ async function startPool(): Promise<Worker[] | null> {
   }
 }
 
+/** A decode cannot be interrupted, so a stopped load ends the workers. */
+onLoadStop(() => {
+  const current = pool;
+  pool = undefined;
+  bytesSinceStart = 0;
+  void current?.then(workers => workers?.forEach(worker => endWorker(worker, 'loading stopped')));
+});
+
 /**
  * Start the workers now, for a host that knows a file for them is on its way
  * (`hosts/jetbrainsSource.ts`): they then start while it downloads.
@@ -255,7 +265,7 @@ function run(
   request: PoolRequest,
   nested: ArrayBufferLike[] = []
 ): Promise<TextRangeReply> {
-  if (ended.has(worker)) {
+  if (ended.has(worker) || loadsStopping()) {
     return Promise.resolve({ id: request.id, ok: false, error: 'decoder worker ended' });
   }
   clearTimeout(idleTimer);
@@ -1403,6 +1413,7 @@ export async function decodeLasOnWorkers(
     }
     const plannedAt = performance.now();
     const head = await read(0, plan.headEnd);
+    noteExpectedPoints(plan.pointCount, LAS_BYTES_PER_POINT);
     const assembly = new LasAssembly(plan.pointCount);
     let next = 0;
     let failure: Error | null = null;

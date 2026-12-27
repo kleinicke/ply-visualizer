@@ -921,6 +921,26 @@ button:focus-visible {
   margin-top: 8px;
 }
 
+.loading-button {
+  margin-top: 12px;
+  padding: 4px 14px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.loading-button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.file-item-loading .loading-button {
+  margin: 0 0 0 auto;
+  padding: 1px 8px;
+}
+
 /* Welcome Message */
 .welcome-message {
   position: fixed;

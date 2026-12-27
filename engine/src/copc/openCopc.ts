@@ -3,6 +3,7 @@ import type { SpatialData } from '../interfaces';
 import type { MessageOf } from '../hosts/viewerProtocol';
 import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
 import { COPC_HEAD_BYTES, MAX_WHOLE_POINTS, streamedCopcPoints } from './copcHead';
+import { loadSignal, onLoadStop } from '../utils/loadStop';
 import { blobSource, CopcScan, type RangeSource } from './copcScan';
 
 /** The page's `setStreamedLidarOpener`: null for a file that opens whole. */
@@ -26,9 +27,13 @@ export async function openCopc(
   fileName: string,
   overviewPoints?: number
 ): Promise<SpatialData> {
-  const scan = await CopcScan.open(source, fileName);
+  const stop = loadSignal();
+  let scan: CopcScan | undefined;
   try {
+    scan = await CopcScan.open(source, fileName);
     const data = await scan.overview(overviewPoints);
+    // The viewer discards what a stopped load still delivers.
+    stop.throwIfAborted();
     if (scan.pointCount > MAX_WHOLE_POINTS) {
       data.loadNotice =
         `${fileName} has ${Math.round(scan.pointCount / 1e6).toLocaleString('en-US')} million points, too many to open at once. ` +
@@ -36,7 +41,11 @@ export async function openCopc(
     }
     return data;
   } catch (error) {
-    scan.close();
+    if (scan) {
+      scan.close();
+    } else {
+      source.close?.();
+    }
     throw error;
   }
 }
@@ -47,6 +56,11 @@ interface Reading {
 }
 const readings = new Map<string, Reading>();
 let nextRequest = 0;
+/** A stop may drop replies on their way; displayed scans ask again (copcStreaming.ts). */
+onLoadStop(() => {
+  readings.forEach(reading => reading.reject(new Error('Loading was stopped')));
+  readings.clear();
+});
 
 /** The file stays with the extension host, which reads the parts asked for. */
 export async function openCopcFromHost(

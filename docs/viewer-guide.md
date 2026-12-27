@@ -152,12 +152,12 @@ agent interface and its job-status behavior.
 
 ## Splats, volumes, and reconstruction data
 
-Gaussian splat files offer a **Splats** display mode. A 3DGS PLY can also be
-inspected as colored points. Its Y axis points down, so the view starts turned
-over and the scene stands upright; the coordinates stay as they are in the file.
-Press **Y** if a file was already turned. SPZ, SPLAT, KSPLAT, and SOG containers
-use the splat renderer. Point-cloud tools do not imply access to every splat
-parameter.
+Gaussian splat files open as splats; **Points** shows them as colored points
+instead. A 3DGS PLY shows its points until the splats are ready. Its Y axis
+points down, so the view starts turned over and the scene stands upright; the
+coordinates stay as they are in the file. Press **Y** if a file was already
+turned. SPZ, SPLAT, KSPLAT, and SOG containers use the splat renderer.
+Point-cloud tools do not imply access to every splat parameter.
 
 Volume inputs have their own controls for presentation and slicing. In VS Code,
 **Open DICOM Folder as Volume** opens a series from a directory. **Open COLMAP

@@ -50,6 +50,7 @@ export interface FileItemHost {
 export interface FileListHost extends FileItemHost {
   pendingLoadDetail: string;
   pendingLoadLabel: string | null;
+  stopLoading(): void;
   sequenceFiles: string[];
   sequenceIndex: number;
   sequenceMode: boolean;

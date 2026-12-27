@@ -15,6 +15,7 @@ import { copcDecodeSlots } from '../parsers/textRangePool';
 import { copcState } from '../state/copc.svelte';
 import { hiddenClasses, setHiddenClasses } from '../utils/hiddenClasses';
 import { scalarRange, setScalarRange } from '../utils/scalarRange';
+import { loadsStopping } from '../utils/loadStop';
 import type { ViewerLifetime } from '../utils/viewerLifetime';
 import {
   replaceSpatialGeometry,
@@ -59,6 +60,8 @@ interface Streamed {
   decoded: Map<number, LasRangePart>;
   /** Nodes that could not be read; not asked for again. */
   failed: Set<number>;
+  /** The user was told that parts could not be read. */
+  reported: boolean;
 }
 
 export class CopcStreaming {
@@ -103,6 +106,7 @@ export class CopcStreaming {
       decoding: new Set(),
       decoded: new Map(),
       failed: new Set(),
+      reported: false,
     });
     this.publish(this.streams.get(entry.id)!, 'loading');
     this.start();
@@ -124,6 +128,10 @@ export class CopcStreaming {
   }
 
   private tick(): void {
+    // Stopping other files' loads ends the shared decode workers.
+    if (loadsStopping()) {
+      return;
+    }
     this.ticks++;
     for (const stream of [...this.streams.values()]) {
       const entry = this.entryOf(stream);
@@ -213,6 +221,9 @@ export class CopcStreaming {
       this.feed(stream);
       this.publish(stream);
     } catch (error) {
+      if (this.stopped(stream)) {
+        return;
+      }
       // Not chosen again for this camera; another view may avoid the problem.
       stream.chosenFor = key;
       this.reportFailure(stream, error);
@@ -235,6 +246,9 @@ export class CopcStreaming {
             }
           },
           error => {
+            if (this.stopped(stream)) {
+              return;
+            }
             stream.failed.add(node);
             this.reportFailure(stream, error);
           }
@@ -248,12 +262,23 @@ export class CopcStreaming {
     }
   }
 
+  /** Interrupted by a stop of other loads: the view is chosen again afterwards. */
+  private stopped(stream: Streamed): boolean {
+    if (!loadsStopping()) {
+      return false;
+    }
+    stream.chosenFor = '';
+    stream.queue = [];
+    return true;
+  }
+
   private reportFailure(stream: Streamed, error: unknown): void {
     if (!this.streams.has(stream.entryId)) {
       return;
     }
     console.warn(`[copc] ${stream.scan.fileName}:`, error);
-    if (stream.failed.size <= 1) {
+    if (!stream.reported) {
+      stream.reported = true;
       const reason = error instanceof Error ? error.message : String(error);
       this.host.showError(
         `Some of ${stream.scan.fileName} could not be read, so parts of it may show less detail: ${reason}`

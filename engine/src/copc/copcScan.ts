@@ -197,11 +197,17 @@ export class CopcScan {
       const end = at + pages[i + 1];
       let read = this.pagesRead.get(at);
       if (!read) {
-        read = this.source.read(at, end).then(bytes => {
-          if (!this.closed) {
-            this.tree.add_page(at, bytes);
+        read = this.source.read(at, end).then(
+          bytes => {
+            if (!this.closed) {
+              this.tree.add_page(at, bytes);
+            }
+          },
+          error => {
+            this.pagesRead.delete(at);
+            throw error;
           }
-        });
+        );
         this.pagesRead.set(at, read);
       }
       reads.push(read);

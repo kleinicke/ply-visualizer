@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { uiState } from '../state/ui.svelte';
   import { fileRows, type FileListHost } from './fileListTypes';
   import { filesState } from '../state/files.svelte';
   import { addTooltipsToTruncatedFilenames } from '../ui/dialogs';
@@ -63,8 +64,14 @@
       <div class="file-item-main">
         <span class="spinner spinner-inline"></span>
         <span class="file-name">Loading {pendingLoadLabel}…</span>
+        <button id="stop-pending-load" class="loading-button" onclick={() => host.stopLoading()}
+          >Stop</button
+        >
       </div>
       <div class="file-info" id="pending-load-detail">{pendingLoadDetail}</div>
+      {#if uiState.loadingMemory !== null}
+        <div class="file-info">{uiState.loadingMemory}</div>
+      {/if}
     </div>
   {/if}
   <AllPointSizes {host} />

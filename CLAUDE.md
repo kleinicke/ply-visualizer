@@ -232,13 +232,21 @@ and tests rebuilt WASM as well.
   while loading, recording or showing splats. Work that must draw while hidden
   awaits `gpuResidency.ensureResident()` first, as agent requests do.
 - Picking runs on the CPU by default. The optional WebGPU picker and visibility
-  renderer start only when chosen in the Controls tab
+  renderer start only when chosen in the Controls tab under Advanced
   (`setPointPickingImplementation`/`setPointRenderingImplementation`, which
   return a promise); `viewerState` holds whether they can be chosen. Specs that
   need one choose it and await that promise. CPU picking is prepared in the
   background after loading (`SelectionManager.preparePointPicking`): the Rust
   kernel, and a box per 1,024 points (`chunkBounds.ts`) so that a pick scans
   only points near the cursor.
+- Every load can be stopped (Stop button, closing the tab). In the extension
+  host `runLoad(panel, ...)` (`providerHandlers/loadCancellation.ts`) gives a
+  load an ambient abort signal that `runParseJobs`, `reportFallback` and
+  `sendToWebview` already obey; new loops over files or blocks call
+  `throwIfLoadStopped()`. In the page, `utils/loadStop.ts` does the same:
+  `trackLoad` what loads, pass `loadSignal()` to fetches, and end new worker
+  kinds from `onLoadStop`. A stopped load reports no error and starts no slower
+  fallback.
 - `engine/index.html` is the single source of truth for the UI shell.
   `src/pointCloudEditorProvider.ts` reads and rewrites it at runtime — never
   duplicate HTML between the two hosts.
@@ -254,9 +262,9 @@ and tests rebuilt WASM as well.
   OpenCV axis conventions).
 - Supported formats: PLY, XYZ, XYZN, XYZRGB, PCD, PTS, NPY (points), PLY, OBJ,
   STL, OFF, GLTF, GLB (meshes), TIFF, PNG, PFM, NPY, NPZ, EXR (depth), `.json`
-  (poses, experimental). Gaussian splats: 3DGS PLY gets DC-colored points plus a
-  per-file Spark splat-render toggle; SPZ/SPLAT/KSPLAT/SOG containers open
-  through Spark with splat mode on by default
+  (poses, experimental). Gaussian splats: 3DGS PLY and SPZ/SPLAT/KSPLAT/SOG
+  containers open in Spark's splat mode, with a per-file Points/Splats choice; a
+  3DGS PLY shows DC-colored points until its splats are decoded
   (`engine/src/visualization/splatMode.ts`).
 - Control schemes: "Legacy Trackball" (`I`), the delta-based three.js
   TrackballControls implementation, is the default. The CloudCompare-style

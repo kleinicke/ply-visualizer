@@ -80,6 +80,11 @@ export function receiveTransportMessage(data: unknown): { message: unknown } | n
   return { message: assemblies.size ? resolve(data, 0) : data };
 }
 
+/** Drop buffers that arrived in part: their loads were stopped. */
+export function dropTransportPieces(): void {
+  assemblies.clear();
+}
+
 function resolve(value: unknown, depth: number): unknown {
   if (!value || typeof value !== 'object' || depth > 32 || ArrayBuffer.isView(value)) {
     return value;

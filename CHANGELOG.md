@@ -26,6 +26,10 @@
 - Double-clicking a point lists its coordinates, color, intensity and other
   stored values in the Info tab, with a button to copy the coordinates.
   Georeferenced clouds show the real coordinates.
+- Stop a file while it loads with the new **Stop** button, which frees the
+  memory it had taken. Closing the tab stops it too; VS Code used to decode the
+  file to the end. For very large point clouds the loading view shows roughly
+  how much memory they need.
 - Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
   time, classification and the other attributes load when you first use them.
 - Color LAS classes and segmentation labels with one distinct color per value:
@@ -65,6 +69,12 @@
 - Open COPC scans (`.copc.laz`) with more points than fit into memory: the viewer
   loads the points the current view shows, says how many that are, and loads more
   as you zoom in. A new default does the same for scans from 20 million points.
+- Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
+  **Points** button still shows them as points.
+- PCD files open with the Z axis pointing up, unless another camera orientation
+  is chosen under Defaults for new files.
+- Point Picking, Point Rendering and Performance moved under a closed
+  **Advanced** heading at the end of the Controls tab.
 - The axes and camera buttons say **Show** or **Hide**, whichever they do next,
   instead of Toggle or always Show.
 - Lighting labels and loading errors say mesh or 3D data instead of PLY, because
