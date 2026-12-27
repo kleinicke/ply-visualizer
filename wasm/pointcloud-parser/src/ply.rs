@@ -952,17 +952,12 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         if !face_sizes.is_empty() {
             remap_faces(&mut face_indices, &mut face_sizes, &remap);
         }
-    }
-    if let Some((index, _)) = sink
-        .positions
-        .chunks_exact(3)
-        .enumerate()
-        .find(|(_, xyz)| xyz.iter().any(|value| !value.is_finite()))
-    {
-        return Err(format!(
-            "PLY contains a non-finite x/y/z coordinate at vertex {}",
-            index + 1
-        ));
+        if let Some(index) = first_non_finite(&sink.positions) {
+            return Err(format!(
+                "PLY contains a non-finite x/y/z coordinate at vertex {}",
+                index / 3 + 1
+            ));
+        }
     }
 
     let metadata = metadata_json(&header);
@@ -1008,7 +1003,7 @@ fn drop_non_finite_vertices(sink: &mut VertexSink) -> Option<Vec<u32>> {
             .iter()
             .all(|v| v.is_finite())
     };
-    let first = (0..count).find(|&i| !finite(i))?;
+    let first = first_non_finite(&sink.positions)? / 3;
     let keep: Vec<bool> = (0..count).map(finite).collect();
     let mut next = 0u32;
     let remap: Vec<u32> = keep
@@ -1042,11 +1037,11 @@ fn drop_non_finite_vertices(sink: &mut VertexSink) -> Option<Vec<u32>> {
     for scalar in &mut sink.scalars {
         compact(scalar, 1, &keep, first);
     }
-    sink.min = [f32::INFINITY; 3];
-    sink.max = [f32::NEG_INFINITY; 3];
-    for xyz in sink.positions.chunks_exact(3) {
-        widen(&mut sink.min, &mut sink.max, [xyz[0], xyz[1], xyz[2]]);
+    let mut bounds = Bounds::new();
+    for &xyz in sink.positions.as_chunks::<3>().0 {
+        bounds.include(xyz);
     }
+    (sink.min, sink.max) = bounds.finish();
     Some(remap)
 }
 
@@ -1368,10 +1363,7 @@ impl PlyVertexStream {
             }
         }
         if self.non_finite.is_none() {
-            if let Some(index) = self.sink.positions[..n * 3]
-                .iter()
-                .position(|value| !value.is_finite())
-            {
+            if let Some(index) = first_non_finite(&self.sink.positions[..n * 3]) {
                 self.non_finite = Some(self.decoded + index / 3);
             }
         }
@@ -1647,6 +1639,8 @@ struct FastLayout {
     xyz: [usize; 3],
     xyz_f64: bool,
     rgb: Option<[usize; 3]>,
+    /// Offsets of a splat's three float32 DC coefficients, instead of byte RGB.
+    dc: Option<[usize; 3]>,
     normals: Option<[usize; 3]>,
     intensity: Option<usize>,
     /// Scalar fields, and an intensity that is not a float.
@@ -1654,7 +1648,7 @@ struct FastLayout {
 }
 
 fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> {
-    if plan.is_splat || plan.unit_colors {
+    if plan.unit_colors || (plan.is_splat && fields.iter().any(|f| f.ty != ScalarType::F32)) {
         return None;
     }
     let mut xyz = [usize::MAX; 3];
@@ -1669,7 +1663,7 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
             Target::Y => 1,
             Target::Z => 2,
             Target::Red | Target::Green | Target::Blue => {
-                if field.ty != ScalarType::U8 {
+                if !plan.is_splat && field.ty != ScalarType::U8 {
                     return None;
                 }
                 let i = match field.target {
@@ -1726,14 +1720,12 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
     if xyz.contains(&usize::MAX) || partial(&rgb) || partial(&normals) {
         return None;
     }
+    let colors = (!rgb.contains(&usize::MAX)).then_some(rgb);
     Some(FastLayout {
         xyz,
         xyz_f64: xyz_ty == Some(ScalarType::F64),
-        rgb: if rgb.contains(&usize::MAX) {
-            None
-        } else {
-            Some(rgb)
-        },
+        dc: if plan.is_splat { colors } else { None },
+        rgb: if plan.is_splat { None } else { colors },
         normals: if normals.contains(&usize::MAX) {
             None
         } else {
@@ -1854,17 +1846,157 @@ fn read_binary_body(
     Ok(())
 }
 
-/// Bounds update by comparison. `f32::min`/`max` ignore NaN the same way,
-/// but wasm has no instruction with those semantics, so they compile to calls
-/// into libm - a measurable share of the whole loop on eight million vertices.
-#[inline]
-fn widen(min: &mut [f32; 3], max: &mut [f32; 3], xyz: [f32; 3]) {
-    for axis in 0..3 {
-        if xyz[axis] < min[axis] {
-            min[axis] = xyz[axis];
+// A single comparison per element, reduced in groups that can be vectorized.
+// Only rescan the group with a non-finite value to locate the first one.
+fn first_non_finite(values: &[f32]) -> Option<usize> {
+    let (chunks, _) = values.as_chunks::<16>();
+    let mut at = 0;
+    for chunk in chunks {
+        let mut valid = true;
+        for &v in chunk {
+            valid &= v.is_finite();
         }
-        if xyz[axis] > max[axis] {
-            max[axis] = xyz[axis];
+        if !valid {
+            break;
+        }
+        at += 16;
+    }
+    values[at..]
+        .iter()
+        .position(|v| !v.is_finite())
+        .map(|i| at + i)
+}
+
+// Compare in input order. An unordered comparison or a tie (including +0
+// vs -0) keeps the previous bound. Wasm's pseudo-min/max have exactly these
+// semantics with the previous bound as the first operand.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod bounds {
+    use std::arch::wasm32::*;
+
+    pub(super) struct Bounds(v128, v128);
+
+    impl Bounds {
+        pub(super) fn new() -> Self {
+            Self(f32x4_splat(f32::INFINITY), f32x4_splat(f32::NEG_INFINITY))
+        }
+
+        #[inline]
+        pub(super) fn include(&mut self, [x, y, z]: [f32; 3]) {
+            let xyz = f32x4(x, y, z, 0.0);
+            self.0 = f32x4_pmin(self.0, xyz);
+            self.1 = f32x4_pmax(self.1, xyz);
+        }
+
+        pub(super) fn finish(self) -> ([f32; 3], [f32; 3]) {
+            let xyz = |v| {
+                [
+                    f32x4_extract_lane::<0>(v),
+                    f32x4_extract_lane::<1>(v),
+                    f32x4_extract_lane::<2>(v),
+                ]
+            };
+            (xyz(self.0), xyz(self.1))
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+mod bounds {
+    pub(super) struct Bounds([f32; 3], [f32; 3]);
+
+    impl Bounds {
+        pub(super) fn new() -> Self {
+            Self([f32::INFINITY; 3], [f32::NEG_INFINITY; 3])
+        }
+
+        pub(super) fn include(&mut self, xyz: [f32; 3]) {
+            for (axis, v) in xyz.into_iter().enumerate() {
+                if v < self.0[axis] {
+                    self.0[axis] = v;
+                }
+                if v > self.1[axis] {
+                    self.1[axis] = v;
+                }
+            }
+        }
+
+        pub(super) fn finish(self) -> ([f32; 3], [f32; 3]) {
+            (self.0, self.1)
+        }
+    }
+}
+
+use bounds::Bounds;
+
+/// Common unpadded XYZ + RGB records. A fixed-size record and matching
+/// output slices let the compiler check the lengths once for the whole run.
+fn read_xyz_rgb(records: &[[u8; 15]], sink: &mut VertexSink) {
+    sink.reserve_exact(records.len());
+    let positions = sink.positions.as_chunks_mut::<3>().0;
+    let colors = sink.colors.as_chunks_mut::<3>().0;
+    let mut bounds = Bounds::new();
+    for ((record, position), rgb) in records.iter().zip(positions).zip(colors) {
+        *position = [
+            f32_le::<true>(record, 0),
+            f32_le::<true>(record, 4),
+            f32_le::<true>(record, 8),
+        ];
+        bounds.include(*position);
+        *rgb = [record[12], record[13], record[14]];
+    }
+    (sink.min, sink.max) = bounds.finish();
+}
+
+/// A float32 Gaussian splat typically has 59 or 62 fields. Decode
+/// positions and the three colour coefficients together, then gather
+/// retained fields by column. The header has already excluded unused
+/// harmonics, rotations and placeholder normals.
+fn read_float_splats(
+    records: &[u8],
+    stride: usize,
+    little: bool,
+    layout: &FastLayout,
+    dc: [usize; 3],
+    sink: &mut VertexSink,
+) {
+    sink.reserve_exact(records.len() / stride);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let positions = sink.positions.as_chunks_mut::<3>().0;
+    let colors = sink.colors.as_chunks_mut::<3>().0;
+    let value = |record: &[u8], at| {
+        let v = read_f32_at(record, at, little);
+        // read_scalar promotes f32 to f64 before narrowing. Retain the
+        // quiet bit that conversion sets even for a signalling NaN.
+        if v.is_nan() {
+            f32::from_bits(v.to_bits() | 0x0040_0000)
+        } else {
+            v
+        }
+    };
+    for ((record, position), rgb) in records.chunks_exact(stride).zip(positions).zip(colors) {
+        *position = layout.xyz.map(|at| value(record, at));
+        *rgb = dc.map(|at| sh_dc_to_u8(f64::from(read_f32_at(record, at, little))));
+        // Preserve the generic reader's signed-zero bounds.
+        for axis in 0..3 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    sink.min = min;
+    sink.max = max;
+    let read = |offset, out: &mut [f32]| {
+        for (rec, v) in records.chunks_exact(stride).zip(out) {
+            *v = value(rec, offset);
+        }
+    };
+    if let Some(at) = layout.intensity {
+        read(at, &mut sink.intensity);
+    }
+    for column in &layout.columns {
+        if let Target::Scalar(index) = column.target {
+            read(column.offset, &mut sink.scalars[index]);
         }
     }
 }
@@ -1878,6 +2010,23 @@ fn read_vertices_fast(
     layout: &FastLayout,
     sink: &mut VertexSink,
 ) {
+    let records = &data[start..start + n * stride];
+    if let Some(dc) = layout.dc {
+        read_float_splats(records, stride, little, layout, dc, sink);
+        return;
+    }
+    if little
+        && stride == 15
+        && !layout.xyz_f64
+        && layout.xyz == [0, 4, 8]
+        && layout.rgb == Some([12, 13, 14])
+        && layout.columns.is_empty()
+        && layout.intensity.is_none()
+        && layout.normals.is_none()
+    {
+        read_xyz_rgb(records.as_chunks::<15>().0, sink);
+        return;
+    }
     // One loop per combination of the per-file choices, so none of them is a
     // branch per vertex. The layouts outside this table are rare enough for
     // the dynamic version.
@@ -1916,7 +2065,6 @@ fn read_vertices_fast(
         }
         _ => vertex_loop_dynamic(data, start, stride, n, little, layout, sink),
     }
-    let records = &data[start..start + n * stride];
     for column in &layout.columns {
         let out = match column.target {
             Target::Scalar(index) => &mut sink.scalars[index],
@@ -2004,8 +2152,7 @@ fn vertex_loop<
     let rgb = layout.rgb.unwrap_or([0; 3]);
     let nrm = layout.normals.unwrap_or([0; 3]);
     let inten = layout.intensity.unwrap_or(0);
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
+    let mut bounds = Bounds::new();
     let records = data[start..start + n * stride].chunks_exact(stride);
     let positions = sink.positions.chunks_exact_mut(3);
     for (i, (record, position)) in records.zip(positions).enumerate() {
@@ -2023,7 +2170,7 @@ fn vertex_loop<
             ]
         };
         position.copy_from_slice(&xyz);
-        widen(&mut min, &mut max, xyz);
+        bounds.include(xyz);
         if RGB {
             let i3 = i * 3;
             sink.colors[i3] = record[rgb[0]];
@@ -2040,8 +2187,7 @@ fn vertex_loop<
             sink.intensity[i] = f32_le::<LITTLE>(record, inten);
         }
     }
-    sink.min = min;
-    sink.max = max;
+    (sink.min, sink.max) = bounds.finish();
 }
 
 /// The same loop with the choices made per vertex, for the uncommon layouts
@@ -2062,8 +2208,7 @@ fn vertex_loop_dynamic(
     let colors = &mut sink.colors;
     let normals = &mut sink.normals;
     let intensity = &mut sink.intensity;
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
+    let mut bounds = Bounds::new();
 
     for i in 0..n {
         let base = start + i * stride;
@@ -2084,7 +2229,7 @@ fn vertex_loop_dynamic(
         positions[i3] = x;
         positions[i3 + 1] = y;
         positions[i3 + 2] = z;
-        widen(&mut min, &mut max, [x, y, z]);
+        bounds.include([x, y, z]);
 
         if let Some(rgb) = layout.rgb {
             colors[i3] = data[base + rgb[0]];
@@ -2100,8 +2245,7 @@ fn vertex_loop_dynamic(
             intensity[i] = read_f32_at(data, base + offset, little);
         }
     }
-    sink.min = min;
-    sink.max = max;
+    (sink.min, sink.max) = bounds.finish();
 }
 
 /// Everything the fast layout does not cover: unusual widths, float colours,
@@ -2505,6 +2649,78 @@ mod tests {
             assert_eq!(scalars, whole.scalars, "piece {piece}");
             assert_eq!(stream.bbox(), whole.bbox(), "piece {piece}");
             assert_eq!(stream.first_non_finite(), 0);
+        }
+    }
+
+    #[test]
+    fn first_invalid_component_survives_group_and_record_boundaries() {
+        let mut values = [0.0; 67];
+        assert_eq!(first_non_finite(&values), None);
+        for at in (0..values.len()).rev() {
+            values[at] = [f32::INFINITY, f32::NAN, f32::NEG_INFINITY][at % 3];
+            assert_eq!(first_non_finite(&values), Some(at));
+            assert_eq!(first_non_finite(&values[..=at]), Some(at));
+            assert_eq!(first_non_finite(&values[..at]), None);
+        }
+
+        let mut data = b"ply\nformat binary_little_endian 1.0\nelement vertex 17\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n".to_vec();
+        for i in 0..17u8 {
+            let zero = if i == 0 { -0.0f32 } else { 0.0 };
+            let y = if i == 5 {
+                f32::NAN
+            } else {
+                12.0 - f32::from(i)
+            };
+            for v in [zero, y, f32::from(i)] {
+                data.extend(v.to_le_bytes());
+            }
+            data.extend([i, i + 1, 200]);
+        }
+        let (stream, _, colors, _) = stream_all(&data, 7);
+        assert_eq!(stream.first_non_finite(), 6);
+        assert_eq!(stream.bbox()[0].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(stream.bbox()[3].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(stream.bbox(), [-0.0, -4.0, 0.0, -0.0, 12.0, 16.0]);
+        let result = parse_ply_inner(&data).unwrap();
+        assert_eq!(result.vertex_count, 16);
+        assert_eq!(&result.colors[..15], &colors[..15]);
+        assert_eq!(&result.colors[15..], &colors[18..]);
+        assert_eq!(result.bbox(), stream.bbox());
+    }
+
+    #[test]
+    fn float_splat_records_keep_dc_order_despite_interleaved_fields() {
+        for little in [true, false] {
+            let endian = if little { "little" } else { "big" };
+            let mut data =
+                format!("ply\nformat binary_{endian}_endian 1.0\nelement vertex 2\n").into_bytes();
+            for name in [
+                "x", "z", "nx", "y", "f_dc_2", "f_rest_0", "f_dc_0", "opacity", "f_dc_1", "scale_0",
+            ] {
+                data.extend(format!("property float {name}\n").bytes());
+            }
+            data.extend(b"end_header\n");
+            for v in [
+                1.0f32, 3.0, 0.0, 2.0, 0.0, 91.0, -3.0, 0.25, 3.0, -1.0, 4.0, 6.0, 0.0, 5.0, -1.0,
+                92.0, 0.0, 0.75, 1.0, -2.0,
+            ] {
+                data.extend(if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                });
+            }
+            let (stream, positions, colors, scalars) = stream_all(&data, 13);
+            assert!(stream.is_gaussian_splat());
+            assert!(!stream.has_normals());
+            assert_eq!(stream.scalar_field_names(), ["opacity", "scale_0"]);
+            assert_eq!(positions, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+            assert_eq!(colors, [0, 255, 128, 128, 199, 56]);
+            assert_eq!(scalars, [vec![0.25, 0.75], vec![-1.0, -2.0]]);
+            let whole = parse_ply_inner(&data).unwrap();
+            assert_eq!(whole.positions, positions);
+            assert_eq!(whole.colors, colors);
+            assert_eq!(whole.scalars, scalars);
         }
     }
 

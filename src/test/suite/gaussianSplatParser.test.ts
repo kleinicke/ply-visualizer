@@ -74,6 +74,20 @@ suite('Gaussian Splat PLY Support', () => {
     assert.ok(Math.abs(result.scalarFields!.opacity[0] - -2.5) < 1e-6);
   });
 
+  test("splat scalar fields retain the generic decoder's quiet NaN bits", async () => {
+    const data = buildBinary3dgs();
+    const parser = new PlyParser();
+    const header = await parser.parseHeaderOnly(data, () => {});
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    // Signalling NaN in the first opacity, negative zero in the next.
+    view.setUint32(header.binaryDataStart + 6 * 4, 0x7f812345, true);
+    view.setFloat32(header.binaryDataStart + (14 + 6) * 4, -0, true);
+    const result = await parser.parse(data, () => {});
+    const values = result.scalarFields!.opacity;
+    const bits = new Uint32Array(values.buffer, values.byteOffset, values.length);
+    assert.deepStrictEqual(Array.from(bits), [0x7fc12345, 0x80000000]);
+  });
+
   test('parseHeaderOnly reports the splat layout for the ultimate path', async () => {
     const header = await new PlyParser().parseHeaderOnly(buildBinary3dgs(), () => {});
 

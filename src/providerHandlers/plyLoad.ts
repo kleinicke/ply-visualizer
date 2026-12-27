@@ -75,7 +75,7 @@ async function sendBinaryPly(context: LoadContext, head: Uint8Array): Promise<vo
   const fileUri = panel.webview.asWebviewUri(source.uri).toString();
   const fileSizeInBytes = await source.size();
   // The same 16 KB of header the page's prefetch decision reads
-  // (binaryPlyPrefetchUri), so exactly one of the two sends the records.
+  // (binaryPlyStartup), so exactly one of the two sends the records.
   const pushed = source.localPath
     ? pushablePly(plyHeaderText(head.subarray(0, 16 * 1024)), fileSizeInBytes)
     : null;

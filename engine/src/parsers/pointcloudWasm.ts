@@ -1436,12 +1436,15 @@ export async function parsePlyFromPushedRecords(
  * `PlyVertexStream` declines (ASCII, meshes, list properties). Produces
  * exactly what `parsePlyBytes` gives for the same bytes.
  */
-export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseResult | null> {
+export async function parsePlyFromBlob(blob: Blob, parts?: number): Promise<PlyParseResult | null> {
+  const signal = loadSignal();
   const wasm = await loadPointcloudWasm();
+  signal.throwIfAborted();
   if (!wasm?.memory || !wasm.PlyVertexStream) {
     return null;
   }
   const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 1 << 20)).arrayBuffer());
+  signal.throwIfAborted();
   const headerEnd = findHeaderEnd([head], head.byteLength);
   if (headerEnd < 0) {
     return null;
@@ -1467,7 +1470,24 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
       throw truncatedError(count, Math.max(0, Math.floor((blob.size - dataStart) / stride)));
     }
     const out = allocatePlyOutputs(first, count);
-    const elsewhere = await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out);
+    // With fast XYZ/RGB decoding, sending medium clouds through the pool
+    // and copying each returned range costs more than reading one stream
+    // into the final arrays. That reverses for larger clouds (24M points).
+    // Keep richer layouts on the pool, and honour explicit range counts.
+    const direct =
+      parts === undefined &&
+      count >= 2_000_000 &&
+      count <= 8_000_000 &&
+      stride <= 28 &&
+      out.colors !== null &&
+      !out.normals &&
+      !out.scalars.length &&
+      !first.is_gaussian_splat;
+    const elsewhere = direct
+      ? null
+      : await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out);
+    // A worker terminated by Stop must not restart on the main thread.
+    signal.throwIfAborted();
     if (elsewhere) {
       return elsewhere.nonFinite
         ? (() => {
@@ -1476,7 +1496,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
           })()
         : plyStreamResult(first, out, count, elsewhere.box);
     }
-    const ranges = recordRanges(count, Math.max(1, parts));
+    const ranges = recordRanges(count, direct ? 1 : Math.max(1, parts ?? 4));
     const streams = ranges.map((_, index) => (index === 0 ? first : open()!));
     const robust = new RobustSampler(count);
     // Settled, not raced: no range may still be writing into a stream after
@@ -1484,7 +1504,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
     const settled = await Promise.allSettled(
       ranges.map(({ firstRecord, records }, index) => {
         const start = dataStart + firstRecord * stride;
-        const reader = blobPieceReader(blob.slice(start, start + records * stride));
+        const reader = blobPieceReader(blob.slice(start, start + records * stride), signal);
         readers.push(reader);
         return decodeRecordsInto(
           wasm.memory!,
@@ -1498,6 +1518,7 @@ export async function parsePlyFromBlob(blob: Blob, parts = 4): Promise<PlyParseR
         );
       })
     );
+    signal.throwIfAborted();
     const failed = settled.find(result => result.status === 'rejected');
     if (failed) {
       throw (failed as PromiseRejectedResult).reason;

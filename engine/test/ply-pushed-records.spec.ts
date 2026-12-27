@@ -130,3 +130,75 @@ test('pushed PLY records carry the robust extents of their positions', async ({ 
   expect(result.sampled).toHaveLength(6);
   expect(result.sampled).toEqual(result.measured);
 });
+
+test('overlapping pushes keep each file and release their expiry timers on pickup', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const pushed = (window as any).__plyPushed;
+    const head = new TextEncoder().encode(
+      'ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n'
+    );
+    const timers = new Set<number>();
+    const schedule = window.setTimeout;
+    const clear = window.clearTimeout;
+    window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) => {
+      const id = schedule(fn, delay, ...args);
+      if (delay === 60_000) {
+        timers.add(id);
+      }
+      return id;
+    }) as typeof window.setTimeout;
+    window.clearTimeout = id => {
+      if (typeof id === 'number') {
+        timers.delete(id);
+      }
+      clear(id);
+    };
+    try {
+      pushed.start({ id: 'a', fileUri: 'a.ply', head });
+      pushed.chunk({ id: 'a', data: Float32Array.of(1).buffer });
+      pushed.start({ id: 'b', fileUri: 'b.ply', head });
+      pushed.chunk({ id: 'b', data: Float32Array.of(4, 5, 6).buffer });
+      pushed.end({ id: 'b' });
+      pushed.chunk({ id: 'a', data: Float32Array.of(2, 3).buffer });
+      pushed.end({ id: 'a' });
+      const second = pushed.take('b.ply');
+      const first = pushed.take('a.ply');
+      const pending = timers.size;
+      const [a, b] = await Promise.all([first, second]);
+      return {
+        a: Array.from(a?.positionsArray ?? []),
+        b: Array.from(b?.positionsArray ?? []),
+        pending,
+        taken: pushed.take('a.ply') === null && pushed.take('b.ply') === null,
+      };
+    } finally {
+      window.setTimeout = schedule;
+      window.clearTimeout = clear;
+    }
+  });
+  expect(result).toEqual({ a: [1, 2, 3], b: [4, 5, 6], pending: 0, taken: true });
+});
+
+test('Stop wakes an incomplete PLY reader and drops an unclaimed push', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const pushed = (window as any).__plyPushed;
+    const head = new TextEncoder().encode(
+      'ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n'
+    );
+    pushed.start({ id: 'pending', fileUri: 'pending.ply', head });
+    const parsed = pushed.take('pending.ply').then(
+      () => 'loaded',
+      () => 'stopped'
+    );
+    pushed.start({ id: 'unused', fileUri: 'unused.ply', head });
+    (window as any).visualizer.stopLoading();
+    const status = await Promise.race([
+      parsed,
+      new Promise(resolve => setTimeout(() => resolve('timed out'), 2500)),
+    ]);
+    return { status, released: pushed.take('unused.ply') === null };
+  });
+  expect(result).toEqual({ status: 'stopped', released: true });
+});

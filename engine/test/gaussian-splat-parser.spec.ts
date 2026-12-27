@@ -83,8 +83,12 @@ test('ultimate binary path (whole file to the webview) synthesizes DC colors', a
   const host = {
     vscode: { postMessage: () => {} },
     lastAbsoluteMs: 0,
-    addNewFiles: (files: SpatialData[]) => captured.push(...files),
-    displayFiles: async () => {},
+    showError: (message: string) => {
+      throw new Error(message);
+    },
+    displayFiles: async (files: SpatialData[]) => {
+      captured.push(...files);
+    },
     handleUltimateRawBinaryData: async () => {},
   };
   // The extension host now sends the file as it is: the webview parses it,
