@@ -35,6 +35,7 @@ engine/playwright-report/
 # Benchmark output (scripts/benchmark-vscode.mjs); regenerated on every run.
 benchmark-vscode-result.json
 engine/no-gpu-benchmark-result.json
+engine/point-order-result.json
 
 # Local Netlify folder
 .netlify

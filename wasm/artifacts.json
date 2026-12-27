@@ -120,7 +120,7 @@
     "wasm/pointcloud-parser/src/float_records.rs": "64f73bcc0190f4492f2f446d63ccc5057908387467abc2ef0a5f70b4d60f7a1b",
     "wasm/pointcloud-parser/src/gltf.rs": "db4a1d96d05d2fdcd34a065bf848f343fcbda513690124740d6e1c7ec3753fa8",
     "wasm/pointcloud-parser/src/inspection.rs": "5bdfe59d7060a6956d4470eccf720adaa1426cec690ad06c08557e164703aade",
-    "wasm/pointcloud-parser/src/lib.rs": "7ea6f021fcd96e0f170c83fdd51c7b2e07b2110681859af0337bb0ab16623649",
+    "wasm/pointcloud-parser/src/lib.rs": "abd81cf32a7197fe8aae38dec399d7b1349a3c301bfeab197e7373443637c7b9",
     "wasm/pointcloud-parser/src/lidar.rs": "e1af7b71a872ab8bf6457776415b1975d9dc4872550263fa126f598efd0202e1",
     "wasm/pointcloud-parser/src/mesh.rs": "af4f70fedc7cfa11a801da1589fa861fe8fded7bb8496431958404ebf35d50e2",
     "wasm/pointcloud-parser/src/mesh_check.rs": "d8100f0db6a92d20f420b32ca91d2369a17b18d0b67c7e65e887c34fe09e0506",
@@ -129,6 +129,7 @@
     "wasm/pointcloud-parser/src/pick.rs": "c565709500def362bf93bb42b00c66108b8a318143d60cdf43a8a3e9974fb3b2",
     "wasm/pointcloud-parser/src/ply.rs": "bcbed47bdd5af48f70b4b04e9a8310ba2933d4433ed95f58b538d4f116e9dee7",
     "wasm/pointcloud-parser/src/ply_export.rs": "898deb229ef04c742b8083a57415fbbd5e87ba2a8b0db625b2341715a15c9a08",
+    "wasm/pointcloud-parser/src/point_order.rs": "bcc1d07621e6aab64405b0bed476d31d14b035f80200cf333101924d474f6615",
     "wasm/pointcloud-parser/src/registration/bindings.rs": "ee65ecffe91b2152d60d521f8449b59c5079f101a5cce42f22542463109e5cbd",
     "wasm/pointcloud-parser/src/registration/coarse_align.rs": "c6e1c871bbdb3e2fc4c3c7dfbafae20ab9aa33048b5799b2894e8eb6ce739caa",
     "wasm/pointcloud-parser/src/registration/conditioning.rs": "a1abdb8762ee444a471bb55d6996d394ee3ac0cce7376cac06ca656223b36179",
@@ -164,13 +165,13 @@
   "outputs": {
     "engine/media/wasm/tiff_wasm.js": "21aebc1fc928e5e92a7a8b4a6d044c6fb9629bab606afbd98b5aa137fadb727d",
     "engine/media/wasm/tiff_wasm_bg.wasm": "6795c9187cad7f77d9da72a4a3b9b57194832102db9fe1cf860c4c6b5ad73c79",
-    "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "bee0b5076120aff582a2cb283879e3800a00f97c91c430694fd5da1e43f0e3b3",
-    "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "560f6f1b2598dc5ecb4fa7618b8869e613150ca8142c0d9837867a43618ce6d8",
-    "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "eb3b412e1891f3affbe593c289a957ce937495c5fa734943c9de953f1f48b6ef",
-    "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm.d.ts": "7cc78f882fa8b2e3762acadbe5978cdc22dc180aea932fdf5f8dc481de562849",
-    "wasm/pointcloud-parser/pkg/pointcloud_parser.d.ts": "7a8278119e3288532cdc47e0c47c0010bfc858edb8d7b8c38e29d410995bb9d1",
-    "wasm/pointcloud-parser/pkg/pointcloud_parser.js": "14b9d1edbd5a57709fff850d9ad62eb05cb24339c80a40caedba9ddfa64215bc",
-    "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm": "eb3b412e1891f3affbe593c289a957ce937495c5fa734943c9de953f1f48b6ef",
-    "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm.d.ts": "7cc78f882fa8b2e3762acadbe5978cdc22dc180aea932fdf5f8dc481de562849"
+    "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "9c8cd6c75ecda65ee5829ffb1dbb8b352ba9dda2c54668385e46fcdb1464267a",
+    "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "219c0a0b82cfc5868c77bf9a0533cfbf07fcbf6f457cea8ce3871396ba2abcd1",
+    "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "deecbe2fdf9cb165c9107cca58abe51f170610042d001f082b05116f9a85fed2",
+    "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm.d.ts": "4cf61e7e97cf8a10c34f5320303b3d7d68e13b37da272270ed90bf3aefb6c0a7",
+    "wasm/pointcloud-parser/pkg/pointcloud_parser.d.ts": "e45d54ec86f6d3c760e8b4f23cbb7c16f7bcc17e0f8af902bd8506fbca7620e9",
+    "wasm/pointcloud-parser/pkg/pointcloud_parser.js": "ceb1436f40b9ecca40b5d23d6b73b29910f6f071334f3965983bb021a569b3b3",
+    "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm": "deecbe2fdf9cb165c9107cca58abe51f170610042d001f082b05116f9a85fed2",
+    "wasm/pointcloud-parser/pkg/pointcloud_parser_bg.wasm.d.ts": "4cf61e7e97cf8a10c34f5320303b3d7d68e13b37da272270ed90bf3aefb6c0a7"
   }
 }

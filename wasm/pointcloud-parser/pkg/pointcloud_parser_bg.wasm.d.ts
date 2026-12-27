@@ -212,6 +212,7 @@ export const offpart_take_positions: (a: number) => [number, number];
 export const offpart_take_triangle_colors: (a: number) => [number, number];
 export const offstream_finish: (a: number) => [number, number, number];
 export const offstream_push: (a: number, b: number, c: number) => [number, number];
+export const order_points: (a: number, b: number, c: any, d: number, e: number, f: any, g: number) => [number, number, number, number];
 export const parse_at: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];
 export const parse_colmap_images: (a: number, b: number) => [number, number, number, number];

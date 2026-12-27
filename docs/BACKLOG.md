@@ -925,6 +925,29 @@ each span the whole floor plan, so from most views every chunk is on screen;
 culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
 process 476-508 MB either way).
 
+**Sorting points for faster drawing: only clouds in random order (December
+2026).** `visualization/pointOrder.ts` puts such a cloud's vertex buffers in
+Morton order once it is on screen, 512K points at a time: a worker sorts a piece
+(`order_points` in the point cloud crate), and the page rewrites that range of
+each buffer in one task, so every frame is complete and no second copy is
+needed. The CPU arrays keep the file's order, so point numbers, picking and
+exports do not change.
+
+M1 Pro, 8M points in random order: 24.0 to 4.9 ms a frame for the whole cloud,
+28.5 to 8.5 close up, load time unchanged. Scans (8M generated, J5, Abschnitt_A)
+ran at 0.94x to 1.17x, so they are left alone: `pointScatter.ts` compares how
+far a point's successors are with how far random points are. Real scan orders
+give 0.006 to 0.137, shuffled clouds 0.93 to 1.03, and the limit is 0.6. Sorting
+the whole cloud at once and shuffling within the sorted chunks were no better
+and are gone. The cost is 4 bytes a point in the page for the order. The
+graphics process also kept 118 MB more, which fits ANGLE on Metal replacing a
+buffer that is still drawn from when `bufferSubData` writes to it; the pieces
+now go through a small buffer and `copyBufferSubData`. Whether that removes the
+118 MB has not been measured on a Mac yet. The picture may differ only where two
+points share a depth and a pixel: 2 of 97,000 covered pixels in the 1.2M-point
+test. `?pointOrder=off` and `=always` exist for
+`cd engine && npm run bench:point-order`.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —

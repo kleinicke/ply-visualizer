@@ -1210,6 +1210,15 @@ export function off_stream(head: Uint8Array | number[], total_len: number): OffS
 export function off_text_plan(head: Uint8Array | number[]): number;
 
 /**
+ * Reorder `positions` (xyz triples) in place and write to `order`, for each
+ * place in the new sequence, the point drawn there. Returns the min and max
+ * xyz of each run of `chunk` points of the new sequence.
+ *
+ * Points in the same cell keep their order.
+ */
+export function order_points(positions: Float32Array, order: Uint32Array, chunk: number): Float32Array;
+
+/**
  * Parse a buffer already sitting in WASM memory at `ptr`/`len`.
  */
 export function parse_at(ptr: number, len: number, format: string): PointCloudResult;
