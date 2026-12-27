@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { npm, npmFolders, manifests, own, standalone } = JSON.parse(
+const { npm, npmFolders, manifests, own, modified } = JSON.parse(
   readFileSync(path.join(root, 'scripts/third-party-licenses.json'), 'utf8')
 );
 
@@ -92,12 +92,12 @@ for (const component of sorted) {
 }
 const describe = ({ id, license, source, texts }) =>
   `${id}\n  License: ${license ?? 'see its text'}\n  Source: ${source ?? 'not stated'}` +
+  (modified[id.split(' ')[0]]
+    ? `\n  Changed for this extension: ${modified[id.split(' ')[0]]}`
+    : '') +
   (texts.length ? '' : '\n  Its published package contains no license text.');
 sections.push(['Components', '', ...sorted.map(describe)].join('\n'));
 for (const { text, users } of byText.values()) sections.push(`${users.join('\n')}\n\n${text}`);
-for (const { title, file } of standalone) {
-  sections.push(`${title}\n\n${readFileSync(path.join(root, file), 'utf8').trim()}`);
-}
 writeFileSync(
   path.join(root, 'THIRD_PARTY_LICENSES.txt'),
   sections

@@ -19,5 +19,5 @@
     { "manifest": "wasm/tiff-decoder/Cargo.toml" }
   ],
   "own": ["camera-models", "pointcloud-parser", "scientific-image-decoders", "tiff-wasm"],
-  "standalone": []
+  "modified": { "laz": "wasm/laz/VENDORING.md" }
 }
