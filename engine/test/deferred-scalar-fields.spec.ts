@@ -9,7 +9,7 @@ import { expect, test, type Page } from '@playwright/test';
 const POINTS = 4;
 
 /** The viewer with a stand-in extension host that keeps the requests it gets. */
-async function openCloud(page: Page, intensity = true): Promise<void> {
+async function openCloud(page: Page): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__requests = [];
     (window as any).acquireVsCodeApi = () => ({
@@ -24,66 +24,61 @@ async function openCloud(page: Page, intensity = true): Promise<void> {
   });
   await page.goto('/');
   await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
-  await page.evaluate(
-    ([count, intensity]) => {
-      // These tests read the points' colours from the CPU attribute.
-      (window as any).visualizer.gpuColormaps = false;
-      const post = (message: object) => window.postMessage(message, '*');
-      const file = { transferId: 'scan', fileName: 'scan.laz' };
-      (window as any).__part = (fields: object) => ({
-        positions: new Float32Array(0),
-        colorsHigh: new Uint8Array(0),
-        colorsLow: new Uint8Array(0),
-        maxColor: 0,
-        colorChannelsAboveByte: 0,
-        bounds: new Float32Array(6),
-        intensity: new Uint8Array(0),
-        classification: new Uint8Array(0),
-        returnNumber: new Uint8Array(0),
-        numberOfReturns: new Uint8Array(0),
-        scanAngle: new Uint8Array(0),
-        gpsTime: new Uint8Array(0),
-        userData: new Uint8Array(0),
-        pointSourceId: new Uint8Array(0),
-        extra: [],
-        ...fields,
-      });
-      post({
-        ...file,
-        type: 'startLargeFile',
-        totalVertices: count,
-        totalChunks: 1,
-        lasRanges: true,
-        deferredScalarFields: {
-          sourceId: 'scan',
-          names: [...(intensity ? ['intensity'] : []), 'classification', 'gpsTime'],
-        },
-        useTypedArrays: true,
-        hasColors: false,
-        hasNormals: false,
-        format: 'binary_little_endian',
-        messageType: 'multiSpatialData',
-      });
-      post({
-        ...file,
-        type: 'largeFileChunk',
-        chunkIndex: 0,
-        startIndex: 0,
-        vertexCount: count,
-        totalChunks: 1,
-        lasRange: (window as any).__part({
-          positions: Float32Array.from({ length: count * 3 }, (_, i) => i),
-          bounds: new Float32Array([0, 1, 2, count * 3 - 3, count * 3 - 2, count * 3 - 1]),
-          intensity: Uint16Array.from({ length: intensity ? count : 0 }, (_, i) => i * 10),
-        }),
-      });
-      post({ ...file, type: 'largeFileComplete', messageType: 'multiSpatialData' });
-    },
-    [POINTS, intensity] as const
-  );
-  if (intensity) {
-    await expect(page.locator('#file-list .file-item')).toHaveCount(1);
-  }
+  await page.evaluate(count => {
+    // These tests read the points' colours from the CPU attribute.
+    (window as any).visualizer.gpuColormaps = false;
+    const post = (message: object) => window.postMessage(message, '*');
+    const file = { transferId: 'scan', fileName: 'scan.laz' };
+    (window as any).__part = (fields: object) => ({
+      positions: new Float32Array(0),
+      colorsHigh: new Uint8Array(0),
+      colorsLow: new Uint8Array(0),
+      maxColor: 0,
+      colorChannelsAboveByte: 0,
+      bounds: new Float32Array(6),
+      intensity: new Uint8Array(0),
+      classification: new Uint8Array(0),
+      returnNumber: new Uint8Array(0),
+      numberOfReturns: new Uint8Array(0),
+      scanAngle: new Uint8Array(0),
+      gpsTime: new Uint8Array(0),
+      userData: new Uint8Array(0),
+      pointSourceId: new Uint8Array(0),
+      extra: [],
+      ...fields,
+    });
+    post({
+      ...file,
+      type: 'startLargeFile',
+      totalVertices: count,
+      totalChunks: 1,
+      lasRanges: true,
+      deferredScalarFields: {
+        sourceId: 'scan',
+        names: ['intensity', 'classification', 'gpsTime'],
+      },
+      useTypedArrays: true,
+      hasColors: false,
+      hasNormals: false,
+      format: 'binary_little_endian',
+      messageType: 'multiSpatialData',
+    });
+    post({
+      ...file,
+      type: 'largeFileChunk',
+      chunkIndex: 0,
+      startIndex: 0,
+      vertexCount: count,
+      totalChunks: 1,
+      lasRange: (window as any).__part({
+        positions: Float32Array.from({ length: count * 3 }, (_, i) => i),
+        bounds: new Float32Array([0, 1, 2, count * 3 - 3, count * 3 - 2, count * 3 - 1]),
+        intensity: Uint16Array.from({ length: count }, (_, i) => i * 10),
+      }),
+    });
+    post({ ...file, type: 'largeFileComplete', messageType: 'multiSpatialData' });
+  }, POINTS);
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
 }
 
 /** The host's answer to the request at `index`: classes 9, 6, 5, 2 and times 0 to 1.5. */
@@ -177,30 +172,6 @@ test('class colours are offered before the classification is decoded', async ({ 
   await expect.poll(async () => (await requests(page)).length).toBe(1);
   await answer(page, 0);
   await expect(picker(page)).toHaveValue('scalar:classification:classes');
-});
-
-test('a cloud without colours or intensity opens in class colours', async ({ page }) => {
-  await openCloud(page, false);
-  await expect.poll(async () => (await requests(page)).length).toBe(1);
-  expect((await requests(page))[0].fields).toEqual(['classification']);
-  // It appears once, in its final colours.
-  await expect(page.locator('#file-list .file-item')).toHaveCount(0);
-  await answer(page, 0);
-  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
-  await expect(picker(page)).toHaveValue('scalar:classification:classes');
-  expect(await requests(page)).toHaveLength(1);
-});
-
-test('a cloud whose classes cannot be read opens anyway and says why', async ({ page }) => {
-  await openCloud(page, false);
-  await expect.poll(async () => (await requests(page)).length).toBe(1);
-  await page.evaluate(() => {
-    const { requestId } = (window as any).__requests[0];
-    window.postMessage({ type: 'scalarFieldsDone', requestId, error: 'the file is gone' }, '*');
-  });
-  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
-  await expect(picker(page)).toHaveValue('assigned');
-  await expect(page.locator('#error-message')).toContainText('the file is gone');
 });
 
 test('the Info tab reads the missing values of a double-clicked point', async ({ page }) => {

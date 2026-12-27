@@ -51,10 +51,12 @@ const deferredSources = new WeakMap<vscode.WebviewPanel, Map<string, DeferredSou
 /**
  * The scalar fields a complete decode of the file gives, when it can be
  * decoded in parts: a LAZ whose attributes are compressed apart, on disk to
- * be read again.
+ * be read again. Not one that starts without colours and intensity, which is
+ * looked at by its other attributes and opens in class colours: decoding
+ * everything at once is faster than reading it twice.
  */
 function deferrableFields(split: LasSplit): Map<string, string> | null {
-  if (!split.layered || split.job.source instanceof Uint8Array) {
+  if (!split.layered || !split.startsMeasured || split.job.source instanceof Uint8Array) {
     return null;
   }
   const standard = [
@@ -167,7 +169,8 @@ export async function sendScalarFields(
  * webview joins the ranges (`LasAssembly`, as the website does) and shows the
  * cloud only once it is complete.
  *
- * A LAZ of point formats 6-10 opens with the fields `openingFields` names.
+ * A LAZ of point formats 6-10 with colours or intensity opens with the fields
+ * `openingFields` names.
  * Its other attributes are only named; the webview asks for them when one is
  * used (`sendScalarFields`).
  *

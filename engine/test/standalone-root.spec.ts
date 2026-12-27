@@ -6,7 +6,7 @@ test('standalone deployment serves the visualizer at its root', async ({ page })
 
   await expect(page).toHaveTitle('3D Point Cloud Visualizer');
   await expect(page.locator('#viewer-container')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'About' })).toHaveAttribute(
+  await expect(page.locator('#info-tab .site-links a', { hasText: 'About' })).toHaveAttribute(
     'href',
     'https://f-kleinicke.de/'
   );
@@ -78,18 +78,35 @@ test('mobile file picker allows files from document providers', async ({ page })
   expect(await fileInput.evaluate(element => getComputedStyle(element).display)).not.toBe('none');
 });
 
-test('mobile keeps the legal navigation in the bottom right', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+for (const [name, width, height] of [
+  ['wide', 1280, 720],
+  ['phone', 390, 844],
+] as const) {
+  test(`Impressum and Datenschutz stay in reach at the bottom right (${name})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    const links = page.locator('.bottom-right-nav a');
+    await expect(links).toHaveText(['Impressum', 'Datenschutz']);
+    const bounds = (await page.locator('.bottom-right-nav').boundingBox())!;
+    expect(bounds.x + bounds.width).toBeGreaterThan(width - 90);
+    expect(bounds.y + bounds.height).toBeGreaterThan(height - 84);
 
-  const navigation = page.locator('.bottom-right-nav');
-  await expect(navigation).toBeVisible();
-  const bounds = await navigation.boundingBox();
-
-  expect(bounds).not.toBeNull();
-  expect(bounds!.x + bounds!.width).toBeGreaterThan(300);
-  expect(bounds!.y + bounds!.height).toBeGreaterThan(760);
-});
+    // Help and About are in the Info tab, which leaves the links uncovered.
+    await page.locator('.tab-button[data-tab="info"]').click();
+    await expect(page.locator('.site-links a')).toHaveText(['Help', 'About']);
+    await expect(page.locator('.site-links')).toBeVisible();
+    const uncovered = await links.evaluateAll(all =>
+      all.map(link => {
+        const box = link.getBoundingClientRect();
+        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return at === link;
+      })
+    );
+    expect(uncovered).toEqual([true, true]);
+  });
+}
 
 test('mobile long press cannot select the standalone website', async ({ page }) => {
   await page.goto('/');

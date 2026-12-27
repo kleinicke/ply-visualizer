@@ -51,6 +51,7 @@ html = html
   )
   .replace(/<link\b[^>]*rel="(?:manifest|canonical)"[^>]*>/gi, '')
   .replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '')
+  .replace(/<nav class="panel-section site-links"[\s\S]*?<\/nav>/, '')
   // The website build prerenders the welcome inside its mount; the desktop shell hides it.
   .replace(
     /<div id="welcome-message-mount"[^>]*>(?:[\s\S]*?<!--\/welcome-message-mount-->)?<\/div>/,

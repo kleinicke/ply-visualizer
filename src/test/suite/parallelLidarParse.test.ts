@@ -20,7 +20,7 @@ import {
   loadScalarFields,
 } from '../../../engine/src/deferredFields';
 import type { SpatialData } from '../../../engine/src/interfaces';
-import { getPointCloudColorOptions } from '../../../engine/src/colorOptions';
+import { defaultClassColorMode, getPointCloudColorOptions } from '../../../engine/src/colorOptions';
 import { isClassField } from '../../../engine/src/utils/classColors';
 import { hasIntensityData } from '../../../engine/src/utils/intensity';
 import { getExtraScalarFieldNames } from '../../../engine/src/utils/scalarFields';
@@ -293,6 +293,8 @@ suite('Parallel LAS decode', function () {
       const data = {
         fileName: name,
         vertexCount: cloud.vertexCount,
+        hasColors: !!cloud.colors,
+        colorsArray: cloud.colors,
         scalarFields: cloud.scalarFields,
         deferredScalarFields: header.deferredScalarFields,
       } as unknown as SpatialData;
@@ -365,6 +367,22 @@ suite('Parallel LAS decode', function () {
         }
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    test('a LAZ never coloured nor measured is decoded completely at once', async () => {
+      const options = { workers: 2, minPoints: 0 };
+      for (const [file, hasColors] of [
+        ['unmeasured.laz', false],
+        ['uncolored.laz', true],
+      ] as const) {
+        const location = path.join(path.dirname(fixture), file);
+        const { data } = await open(location);
+        const complete = await parallelParseLas(fs.readFileSync(location), file, options);
+        assert.strictEqual(data.hasColors, hasColors);
+        assert.strictEqual(data.deferredScalarFields, undefined);
+        assert.deepStrictEqual(data.scalarFields, complete!.scalarFields);
+        assert.strictEqual(defaultClassColorMode(data), 'scalar:classification:classes');
       }
     });
 

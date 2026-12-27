@@ -73,6 +73,8 @@ export interface RangePlan {
   metadata: Record<string, unknown>;
   /** Whether decoding only some attributes saves the others' decoding (LAZ formats 6-10). */
   layered: boolean;
+  /** Whether one of a layered file's first points has a colour or an intensity. */
+  startsMeasured: boolean;
   hasGpsTime: boolean;
   /** The Extra Bytes dimensions the file names, in order. */
   extraFields: string[];

@@ -72,3 +72,29 @@ test('Phase 4: controls tab, camera tab, and stats render and respond', async ({
   await page.click('[data-tab="info"]');
   await expect(page.locator('#file-stats')).toContainText('Vertices');
 });
+
+test('axes and camera buttons name what they do next', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  await page.click('[data-tab="controls"]');
+  const axes = page.locator('#toggle-axes');
+  await expect(axes).toContainText('Show Axes');
+  await axes.click();
+  await expect(axes).toContainText('Hide Axes');
+  // The key changes the same button.
+  await page.keyboard.press('a');
+  await expect(axes).toContainText('Show Axes');
+  await axes.click();
+  await expect(axes).toContainText('Hide Axes');
+
+  const cameras = page.locator('#toggle-cameras');
+  await expect(cameras).toHaveText('Hide Cameras');
+  await cameras.click();
+  await expect(cameras).toHaveText('Show Cameras');
+  await cameras.click();
+  await expect(cameras).toHaveText('Hide Cameras');
+
+  await expect(page.locator('#toggle-gamma-correction')).toContainText('Gamma Correction');
+  await expect(page.locator('#toggle-unlit-ply')).toHaveText('Use Unlit Mesh (Uniform)');
+  await expect(page.locator('.control-button', { hasText: 'Toggle' })).toHaveCount(0);
+});

@@ -5,7 +5,8 @@
  * file opens with its positions, colours and intensity, and the rest (GPS
  * time, classification, scan angle, ...) is decoded when something first
  * needs it: a colour mode, a double-clicked point's values in the Info tab, a
- * saved PLY or an agent command. Until then
+ * saved PLY or an agent command. (One without colours and intensity opens
+ * with everything; the host decides, see `lasStream.ts`.) Until then
  * `SpatialData.deferredScalarFields` lists their names.
  *
  * The host reads them from the file again. If that is no longer the file the
@@ -14,8 +15,6 @@
  */
 import type { ScalarArray, SpatialData } from './interfaces';
 import { LasAssembly, unpackLasRange, type PackedLasRange } from './parsers/lasAssembly';
-import { isClassFieldName } from './utils/classColors';
-import { hasIntensityData } from './utils/intensity';
 import { parseScalarColorMode } from './utils/scalarFields';
 
 interface FieldsMessage {
@@ -38,24 +37,6 @@ const pending = new Map<string, PendingLoad>();
 const loading = new WeakMap<SpatialData, Map<string, Promise<void>>>();
 /** The colour mode last asked for, which an earlier one still loading must not replace. */
 const wantedModes = new WeakMap<SpatialData, symbol>();
-
-/**
- * Load what a cloud's opening colours need: one without colours or intensity
- * starts with the colours of a class field (`defaultClassColorMode`). A file
- * that can no longer be read opens without, and the reason is returned.
- */
-export async function loadOpeningFields(data: SpatialData): Promise<string | null> {
-  if (data.hasColors || hasIntensityData(data)) {
-    return null;
-  }
-  const classes = missingScalarFields(data).filter(isClassFieldName);
-  try {
-    await loadScalarFields(data, classes);
-    return null;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}
 
 /** Where requests go: the extension host that opened the file. */
 export function configureDeferredFields(send: (message: FieldsMessage) => void): void {

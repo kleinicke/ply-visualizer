@@ -134,7 +134,6 @@
   }
   function onToggleAxes() {
     host.toggleAxesVisibility();
-    host.updateAxesButtonState();
     axesVisible = host.axesPermanentlyVisible;
   }
   function onToggleCameras() {
@@ -259,7 +258,7 @@
     host.rebuildAllPlyMaterials();
     host.initSceneLighting();
     host.updateLightingButtonsState();
-    host.showStatus('Using unlit PLY (uniform)');
+    host.showStatus('Using unlit meshes (uniform)');
   }
   function onUseNormalLighting() {
     host.lightingMode = 'normal';
@@ -440,13 +439,13 @@
       Reset Camera <span class="button-shortcut">R</span>
     </button>
     <button id="toggle-axes" class="control-button" class:active={axesVisible} onclick={onToggleAxes}>
-      Toggle Axes <span class="button-shortcut">A</span>
+      {axesVisible ? 'Hide' : 'Show'} Axes <span class="button-shortcut">A</span>
     </button>
     <button
       id="toggle-cameras"
       class="control-button"
       class:active={camerasVisible}
-      onclick={onToggleCameras}>Show Cameras</button
+      onclick={onToggleCameras}>{camerasVisible ? 'Hide' : 'Show'} Cameras</button
     >
     <button id="set-rotation-origin" class="control-button" onclick={onSetRotationOrigin}>
       Set Rotation Center to Origin <span class="button-shortcut">W</span>
@@ -721,11 +720,11 @@
       class:active={gammaEnabled}
       onclick={onToggleGammaCorrection}
     >
-      Toggle Gamma Correction <span class="button-shortcut">G</span>
+      Gamma Correction <span class="button-shortcut">G</span>
     </button>
   </div>
   <p class="setting-description">
-    Gamma affects original vertex colors. Unlit PLY ignores scene lights. Choose Normal or Flat
+    Gamma affects original vertex colors. Unlit meshes ignore scene lights. Choose Normal or Flat
     lighting for scene illumination.
   </p>
   <div class="control-buttons">
@@ -733,7 +732,7 @@
       id="toggle-unlit-ply"
       class="control-button"
       class:active={viewerState.lightingMode === 'unlit'}
-      onclick={onToggleUnlitPly}>Use Unlit PLY (Uniform)</button
+      onclick={onToggleUnlitPly}>Use Unlit Mesh (Uniform)</button
     >
     <button
       id="use-normal-lighting"
@@ -748,5 +747,8 @@
       onclick={onUseFlatLighting}>Use Flat Lighting</button
     >
   </div>
-  <p class="setting-description">Shading options only affect PLY files with faces.</p>
+  <p class="setting-description">
+    Shading only affects meshes, not points. Unlit does not change glTF, FBX, STEP and similar model
+    files.
+  </p>
 </div>
