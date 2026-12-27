@@ -2,21 +2,46 @@
 
 ## [1.10.0]
 
-- Group all Explorer right-click entries in a **Visualizer** submenu, shared with the Scientific Image Visualizer
-- Explain what to do when the computer provides no WebGL (VS Code on a machine without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
-- Fix 16-bit PNG depth images coming out 1000x too large: stored values are now divided by the PNG setting once, so a millimetre PNG at the default 1000 gives metres, as documented. The setting is now labelled **PNG stored steps per metre** and shows the resulting resolution (e.g. "1 step = 1 mm (16-bit max 65.5 m)"). Disparity PNGs are unchanged.
-- Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics) blending into each other where facets meet: each facet now keeps its own flat colour. Uncoloured STL files load exactly as before.
-- Open files in VS Code's Restricted Mode: a dataset folder no longer has to be trusted before its 3D files can be viewed. The tools for AI agents still need a trusted folder.
-- Stop labelling every measured distance in metres. STL, OBJ, OFF and other models that store no unit, and gaussian splats, show plain numbers: a 50 mm STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and FBX and NRRD in the unit the file names.
-- Show a model's dimensions along X, Y and Z in the Info tab, in the file's unit where it is known.
-- Double-clicking a point lists its coordinates, color, intensity and other stored values in the Info tab, with a button to copy the coordinates. Georeferenced clouds show the real coordinates.
-- Color LAS classes and segmentation labels with one distinct color per value: choose **(Classes)** in the Color selector.
-- The legend shows a color ramp with the smallest and largest value, or the classes in the file with their names for LAS and LAZ.
+- Group all Explorer right-click entries in a **Visualizer** submenu, shared
+  with the Scientific Image Visualizer
+- Explain what to do when the computer provides no WebGL (VS Code on a machine
+  without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
+- Fix 16-bit PNG depth images coming out 1000x too large: stored values are now
+  divided by the PNG setting once, so a millimetre PNG at the default 1000 gives
+  metres, as documented. The setting is now labelled **PNG stored steps per
+  metre** and shows the resulting resolution (e.g. "1 step = 1 mm (16-bit max
+  65.5 m)"). Disparity PNGs are unchanged.
+- Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics)
+  blending into each other where facets meet: each facet now keeps its own flat
+  colour. Uncoloured STL files load exactly as before.
+- Open files in VS Code's Restricted Mode: a dataset folder no longer has to be
+  trusted before its 3D files can be viewed. The tools for AI agents still need
+  a trusted folder.
+- Stop labelling every measured distance in metres. STL, OBJ, OFF and other
+  models that store no unit, and gaussian splats, show plain numbers: a 50 mm
+  STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and
+  FBX and NRRD in the unit the file names.
+- Show a model's dimensions along X, Y and Z in the Info tab, in the file's unit
+  where it is known.
+- Double-clicking a point lists its coordinates, color, intensity and other
+  stored values in the Info tab, with a button to copy the coordinates.
+  Georeferenced clouds show the real coordinates.
+- Color LAS classes and segmentation labels with one distinct color per value:
+  choose **(Classes)** in the Color selector.
+- The legend shows a color ramp with the smallest and largest value, or the
+  classes in the file with their names for LAS and LAZ.
 - Measurements list each segment's length along X, Y and Z.
-- **Check mesh** in the Info tab says whether a mesh is closed, with its surface area and volume, and counts what keeps it from being closed.
-- Set the value range that intensity and other scalar colors span, or leave out the lowest and highest 2%.
-- Gaussian splat PLY files open upright instead of upside down. Their coordinates are unchanged.
-- Point clouds with a class or label field but no colors or intensity open in class colors instead of one flat color.
+- **Check mesh** in the Info tab says whether a mesh is closed, with its surface
+  area and volume, and counts what keeps it from being closed.
+- Set the value range that intensity and other scalar colors span, or leave out
+  the lowest and highest 2%.
+- Gaussian splat PLY files open upright instead of upside down. Their
+  coordinates are unchanged.
+- Point clouds with a class or label field but no colors or intensity open in
+  class colors instead of one flat color.
+- Depth images show the distance they cover, so that a wrong scale is easy to
+  see. PNG depth offers the scales of KITTI, TUM RGB-D and other common sources.
+- Save a screenshot with 2 or 4 times the pixels per side.
 
 ## [1.9.0] - 2026-10-21
 
@@ -33,29 +58,31 @@
 - Add Kitti's .bin file support
 - Add Gaussian Splatting support
 - Add unofficial Stonex x3r lidar scanner support, improve e57 support
-- Depth images are now decoded only by the Rust/WASM decoder; the geotiff.js fallback is gone. TIFF support gains tiled and planar layouts, sub-byte bit depths (10/12/14-bit), ...
+- Depth images are now decoded only by the Rust/WASM decoder; the geotiff.js
+  fallback is gone. TIFF support gains tiled and planar layouts, sub-byte bit
+  depths (10/12/14-bit), ...
 - Add EXR depth images
-
 
 ## [1.7.0] - 2026-07-17
 
 - Internal refactoring - move to svelte
 - Speedup for computing point clouds out of depth
 - Add double click onto empty region to automatically fit to point cloud
-- Color point clouds by any extra PLY scalar property (e.g. confidence, error) via Viridis/Gray colormaps in the Color dropdown
-- Add Clip Planes (near / far), Save Screenshot (PNG) and Copy Camera JSON (position/target/up/fov) to the camera tab
+- Color point clouds by any extra PLY scalar property (e.g. confidence, error)
+  via Viridis/Gray colormaps in the Color dropdown
+- Add Clip Planes (near / far), Save Screenshot (PNG) and Copy Camera JSON
+  (position/target/up/fov) to the camera tab
 - Add LAS/LAZ and E57 file formats
 - Finally Inverse Camera Rotation
 - Add video mode
 - Add distance measurement paths
 
-
 ## [1.6.0] - 2026-06-07
 
 - Visualizing points as round points instead of squares
 - Add support for intensity values (for ply, pcd, pts and xyz)
-- Speedup during loading of point clouds using rust decoders and strongly modifying loading routines
-
+- Speedup during loading of point clouds using rust decoders and strongly
+  modifying loading routines
 
 ## [1.5.0] - 2026-05-02
 
@@ -67,19 +94,28 @@
 ## [1.4.0] - 2025-11-24
 
 - **Npy point clouds**: Add support for npy point clouds (dimension [...,3])
-- **Collapsible File Items**: Added collapse/expand arrows to each point cloud, mesh, pose, and camera entry for cleaner UI organization
-- **Resizable Panel**: Main UI panel can now be resized by dragging from the bottom edge
-- **Distance Measuring**: Measure the distance between a shift double click selected point and the rotation center
-- **24 bit mode**: Can convert 8 bit rgb images into 24 bit depth images to display as a point cloud
-- **Name adaptation** Now the extension is called: 3D Point Cloud and Mesh Visualizer (PLY, ...)
+- **Collapsible File Items**: Added collapse/expand arrows to each point cloud,
+  mesh, pose, and camera entry for cleaner UI organization
+- **Resizable Panel**: Main UI panel can now be resized by dragging from the
+  bottom edge
+- **Distance Measuring**: Measure the distance between a shift double click
+  selected point and the rotation center
+- **24 bit mode**: Can convert 8 bit rgb images into 24 bit depth images to
+  display as a point cloud
+- **Name adaptation** Now the extension is called: 3D Point Cloud and Mesh
+  Visualizer (PLY, ...)
 
 ## [1.3.0] - 2025-09-16
 
 - Add easier selection of material
-- Add support for fx, fy, cx, cy, disp offset, bias and scale and inverse depth support for depth images
-- Add support for different camera distortion models for depth to point cloud conversion: Pinhole + OpenCV Distortion, Fisheye + OpenCV Distortion and Fisheye Kannala-Brandt
+- Add support for fx, fy, cx, cy, disp offset, bias and scale and inverse depth
+  support for depth images
+- Add support for different camera distortion models for depth to point cloud
+  conversion: Pinhole + OpenCV Distortion, Fisheye + OpenCV Distortion and
+  Fisheye Kannala-Brandt
 - Option to load calibration files (experimentally)
-- Improve performance (for occluded points, idle state and removing transparency by default)
+- Improve performance (for occluded points, idle state and removing transparency
+  by default)
 
 ## [1.2.0] - 2025-08-25
 
@@ -111,14 +147,19 @@
 
 ## [0.0.14] - 2025-07-23
 
-- **Added Rotation Center Controls**: New "Modify Rotation Center" button in camera panel with coordinate display and editing dialog
-- **Enhanced Camera Control Status**: Added visual indicator showing currently active camera control mode (Trackball, Orbit, etc.)
-- **Fixed Matrix Formatting**: Ignores all additional symbols when interpreting a matrix, only focusses on the numbers.
-- **Improved Camera Rotation Logic**: Fixed camera positioning relative to orbit controls target for stable rotation behavior
+- **Added Rotation Center Controls**: New "Modify Rotation Center" button in
+  camera panel with coordinate display and editing dialog
+- **Enhanced Camera Control Status**: Added visual indicator showing currently
+  active camera control mode (Trackball, Orbit, etc.)
+- **Fixed Matrix Formatting**: Ignores all additional symbols when interpreting
+  a matrix, only focusses on the numbers.
+- **Improved Camera Rotation Logic**: Fixed camera positioning relative to orbit
+  controls target for stable rotation behavior
 
 ## [0.0.13] - 2025-07-18
 
-- Add improved TIF to point cloud support for multiple depth types: Euclidean, Orthogonal, and Disparity
+- Add improved TIF to point cloud support for multiple depth types: Euclidean,
+  Orthogonal, and Disparity
 - Remove additional gamma correction
 - Improved error messages and TIF processing stability
 - Enhanced TIF controls UI with color mapping support

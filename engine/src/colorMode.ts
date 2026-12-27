@@ -1,3 +1,4 @@
+import { minPointPixels } from './visualization/PointCloudRenderer';
 import type { FileEntryRegistry } from './state/fileEntries';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
@@ -58,6 +59,13 @@ export function setupPointSrgbDecode(material: THREE.PointsMaterial): void {
   material.onBeforeCompile = shader => {
     // Intensity / field colour from the table, when this material has one.
     injectGpuColormap(material, shader);
+    shader.uniforms.plyMinPointPixels = minPointPixels;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float plyMinPointPixels;')
+      .replace(
+        '#include <logdepthbuf_vertex>',
+        'gl_PointSize = max( gl_PointSize, plyMinPointPixels );\n#include <logdepthbuf_vertex>'
+      );
     if (!material.userData.srgbDecode) {
       return; // stock shader: vertex colors used as-is (linear)
     }

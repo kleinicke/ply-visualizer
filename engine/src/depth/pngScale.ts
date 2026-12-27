@@ -52,3 +52,21 @@ export function describePngScale(stepsPerUnit: number, disparity = false): strin
   }
   return `1 step = ${length(1 / stepsPerUnit)} (16-bit max ${length(MAX_16_BIT / stepsPerUnit)})`;
 }
+
+export interface PngScalePreset {
+  label: string;
+  steps: number;
+}
+
+/** How common depth PNGs are stored. Offered, never guessed from the file. */
+export const PNG_DEPTH_PRESETS: readonly PngScalePreset[] = [
+  { label: 'Millimetres (RealSense, Kinect, ScanNet)', steps: 1000 },
+  { label: 'KITTI depth', steps: 256 },
+  { label: 'TUM RGB-D', steps: 5000 },
+  { label: 'Centimetres (Virtual KITTI 2)', steps: 100 },
+  { label: 'Metres', steps: 1 },
+];
+export const PNG_DISPARITY_PRESETS: readonly PngScalePreset[] = [
+  { label: 'KITTI disparity', steps: 256 },
+  { label: 'Whole pixels', steps: 1 },
+];

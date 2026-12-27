@@ -113,6 +113,10 @@ nothing to draw or was cut short.
 4. Inspect the projected cloud. Return to the parameters if the shape or scale
    is wrong; decoding an image does not establish its calibration.
 
+The depth settings show the distance the image covers ("Depth from 0.4 m to 8.2
+m"), so a wrong scale is easy to see. For PNG depth, pick how the values are
+stored from a list (millimetres, KITTI, TUM RGB-D and others) or enter a number.
+
 Depth inputs include TIFF, PNG, PFM, NPY/NPZ, and EXR. Supported camera options
 include pinhole and fisheye variants. A normal color photograph is not a depth
 map; this workflow does not estimate depth from RGB.
