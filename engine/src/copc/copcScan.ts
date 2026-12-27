@@ -425,7 +425,7 @@ export class CopcScan {
     }
 
     const uploadId = nextUpload--;
-    upload?.reserve(uploadId, total);
+    upload?.reserve(uploadId, total, positions);
     let finished = false;
     try {
       for (const [node, { first, count }] of layout.nodes) {
