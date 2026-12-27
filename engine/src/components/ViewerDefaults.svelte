@@ -182,7 +182,7 @@
     <select
       id="default-orientation"
       class="control-input"
-      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define"
+      title="LAS, LAZ, E57 and Stonex files always open Z up, as their formats define. PCD files open Z up unless you choose another orientation here."
       value={viewerDefaultsState.orientation}
       onchange={choose('orientation')}
     >

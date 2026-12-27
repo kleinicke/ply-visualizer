@@ -43,6 +43,7 @@ test('point controls expose independent fallbacks when WebGPU is unavailable', a
     };
   });
   await page.locator('[data-tab="controls"]').click();
+  await page.locator('#advanced-controls summary').click();
   const cpu = page.locator('#point-picking-cpu');
   const webgpu = page.locator('#point-picking-webgpu');
   const currentRendering = page.locator('#point-rendering-current');

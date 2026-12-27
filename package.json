@@ -124,7 +124,7 @@
             "Z up."
           ],
           "default": "last-used",
-          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up."
+          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up, PCD files unless this is set to another orientation."
         },
         "plyViewer.defaults.controls": {
           "type": "string",
