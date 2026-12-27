@@ -664,6 +664,127 @@ export class LidarScanResult {
 }
 if (Symbol.dispose) LidarScanResult.prototype[Symbol.dispose] = LidarScanResult.prototype.free;
 
+export class MeshCheck {
+    static __wrap(ptr) {
+        const obj = Object.create(MeshCheck.prototype);
+        obj.__wbg_ptr = ptr;
+        MeshCheckFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        MeshCheckFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_meshcheck_free(ptr, 0);
+    }
+    /**
+     * @returns {boolean}
+     */
+    get closed() {
+        const ret = wasm.__wbg_get_meshcheck_closed(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Triangles with two equal corners, or a corner that is not a number; they are left out.
+     * @returns {number}
+     */
+    get degenerate_triangles() {
+        const ret = wasm.__wbg_get_meshcheck_degenerate_triangles(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Edges whose two triangles face opposite sides.
+     * @returns {number}
+     */
+    get flipped_edges() {
+        const ret = wasm.__wbg_get_meshcheck_flipped_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Edges with a triangle on one side only.
+     * @returns {number}
+     */
+    get open_edges() {
+        const ret = wasm.__wbg_get_meshcheck_open_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Edges shared by three or more triangles.
+     * @returns {number}
+     */
+    get shared_edges() {
+        const ret = wasm.__wbg_get_meshcheck_shared_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Negative when the triangles face inwards; meaningful only for a closed mesh.
+     * @returns {number}
+     */
+    get signed_volume() {
+        const ret = wasm.__wbg_get_meshcheck_signed_volume(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get surface_area() {
+        const ret = wasm.__wbg_get_meshcheck_surface_area(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {boolean} arg0
+     */
+    set closed(arg0) {
+        wasm.__wbg_set_meshcheck_closed(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Triangles with two equal corners, or a corner that is not a number; they are left out.
+     * @param {number} arg0
+     */
+    set degenerate_triangles(arg0) {
+        wasm.__wbg_set_meshcheck_degenerate_triangles(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Edges whose two triangles face opposite sides.
+     * @param {number} arg0
+     */
+    set flipped_edges(arg0) {
+        wasm.__wbg_set_meshcheck_flipped_edges(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Edges with a triangle on one side only.
+     * @param {number} arg0
+     */
+    set open_edges(arg0) {
+        wasm.__wbg_set_meshcheck_open_edges(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Edges shared by three or more triangles.
+     * @param {number} arg0
+     */
+    set shared_edges(arg0) {
+        wasm.__wbg_set_meshcheck_shared_edges(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Negative when the triangles face inwards; meaningful only for a closed mesh.
+     * @param {number} arg0
+     */
+    set signed_volume(arg0) {
+        wasm.__wbg_set_meshcheck_signed_volume(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set surface_area(arg0) {
+        wasm.__wbg_set_meshcheck_surface_area(this.__wbg_ptr, arg0);
+    }
+}
+if (Symbol.dispose) MeshCheck.prototype[Symbol.dispose] = MeshCheck.prototype.free;
+
 /**
  * A parsed triangle mesh. Buffers are moved out with the `take_*` methods.
  */
@@ -3316,6 +3437,28 @@ export function camera_project_points_indexed(camera_model, fx, fy, cx, cy, coef
 }
 
 /**
+ * `indices` empty means that every three vertices are a triangle.
+ * @param {Float32Array | number[]} positions
+ * @param {Uint32Array | number[]} indices
+ * @returns {MeshCheck}
+ */
+export function check_mesh(positions, indices) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.check_mesh(ptr0, len0, ptr1, len1);
+    return MeshCheck.__wrap(ret);
+}
+
+/**
  * Smallest eigenvalue of a cloud's normalized normal-covariance, in [0, 1/3].
  *
  * A caller ordering a multi-cloud alignment uses this to tell which clouds can
@@ -3397,6 +3540,28 @@ export function dealloc(ptr, len) {
 }
 
 /**
+ * `e57_images_only` for a file read on demand.
+ *
+ * # Errors
+ * Fails on a file the whole-file decoder would also reject, or when a range
+ * cannot be read.
+ * @param {any} file
+ * @param {number} file_len
+ * @param {number} origin_x
+ * @param {number} origin_y
+ * @param {number} origin_z
+ * @param {boolean} has_origin
+ * @returns {LidarCollectionResult}
+ */
+export function e57_images_from(file, file_len, origin_x, origin_y, origin_z, has_origin) {
+    const ret = wasm.e57_images_from(file, file_len, origin_x, origin_y, origin_z, has_origin);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LidarCollectionResult.__wrap(ret[0]);
+}
+
+/**
  * The embedded images of an E57 on their own, for a file whose scans were
  * decoded elsewhere. `has_origin` false records a zero origin.
  *
@@ -3452,6 +3617,37 @@ export function e57_scan_plan(data, workers) {
         return getStringFromWasm0(ptr3, len3);
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * `e57_scan_plan` for a file read on demand: the plan needs the XML, the
+ * packet headers and the first points, not the rest.
+ *
+ * # Errors
+ * Fails on a file the whole-file decoder would also reject, or when a range
+ * cannot be read.
+ * @param {any} file
+ * @param {number} file_len
+ * @param {number} workers
+ * @returns {string}
+ */
+export function e57_scan_plan_from(file, file_len, workers) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.e57_scan_plan_from(file, file_len, workers);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -4936,6 +5132,26 @@ export function row_stream(layout, color, rows_hint, skip_non_finite) {
 }
 
 /**
+ * The values below which `low` and `high` (0 to 1) of the finite values lie;
+ * empty when there are none. A few outliers move these far less than the
+ * minimum and maximum.
+ * @param {Float32Array | number[]} values
+ * @param {number} low
+ * @param {number} high
+ * @returns {Float32Array}
+ */
+export function scalar_percentiles(values, low, high) {
+    const val2 = +low;
+    const val3 = +high;
+    const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.scalar_percentiles(ptr0, len0, val2, val3);
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v4;
+}
+
+/**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
  *
  * Categories are keyed on the float's bits. For finite `f32`, `to_string` is
@@ -5191,6 +5407,13 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
+        __wbg_read_4aaeae337ee45438: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = arg1.read(arg2, arg3);
+            const ptr1 = passArray8ToWasm0(ret, wasm.__wbindgen_malloc);
+            const len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+        }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
@@ -5229,6 +5452,9 @@ const LidarCollectionResultFinalization = (typeof FinalizationRegistry === 'unde
 const LidarScanResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lidarscanresult_free(ptr, 1));
+const MeshCheckFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_meshcheck_free(ptr, 1));
 const MeshResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_meshresult_free(ptr, 1));
@@ -5310,6 +5536,12 @@ const VolumePointsFinalization = (typeof FinalizationRegistry === 'undefined')
 const VoxelMeshFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_voxelmesh_free(ptr, 1));
+
+function addToExternrefTable0(obj) {
+    const idx = wasm.__externref_table_alloc();
+    wasm.__wbindgen_externrefs.set(idx, obj);
+    return idx;
+}
 
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
@@ -5398,6 +5630,15 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function handleError(f, args) {
+    try {
+        return f.apply(this, args);
+    } catch (e) {
+        const idx = addToExternrefTable0(e);
+        wasm.__wbindgen_exn_store(idx);
+    }
 }
 
 function isLikeNone(x) {

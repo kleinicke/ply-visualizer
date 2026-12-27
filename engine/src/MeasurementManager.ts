@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { exportWithStatus } from './hosts/exportFile';
+import { formatDistance, type LengthUnit } from './utils/lengthUnit';
 import { measurementState } from './state/measurement.svelte';
 import type { ViewerRenderer } from './rendering/viewerRenderer';
 
@@ -11,6 +12,8 @@ interface MeasurementPersistenceHost {
   showStatus(message: string): void;
   /** Source coordinates of the scene origin when georeferenced clouds were moved near it. */
   measurementSceneOrigin?(): readonly number[] | null;
+  /** Unit of the scene's distances; null prints plain numbers. */
+  measurementUnit(): LengthUnit | null;
 }
 
 function validOrigin(value: unknown): number[] | null {
@@ -19,22 +22,6 @@ function validOrigin(value: unknown): number[] | null {
     value.every(item => typeof item === 'number' && Number.isFinite(item))
     ? value
     : null;
-}
-
-/**
- * Format a distance with appropriate units. Shared by the 3D labels and the
- * Measurements panel.
- */
-export function formatDistance(distance: number): string {
-  if (distance < 0.01) {
-    return `${(distance * 1000).toFixed(2)} mm`;
-  } else if (distance < 1.0) {
-    return `${(distance * 100).toFixed(2)} cm`;
-  } else if (distance < 1000) {
-    return `${distance.toFixed(3)} m`;
-  } else {
-    return `${(distance / 1000).toFixed(3)} km`;
-  }
 }
 
 /**
@@ -165,13 +152,30 @@ export class MeasurementManager {
     label.style.whiteSpace = 'nowrap';
     label.style.border = '1px solid #ff0000';
     label.style.pointerEvents = 'none';
-    label.textContent = formatDistance(distance);
+    label.textContent = formatDistance(distance, measurementState.unit);
 
     if (this.labelsContainer) {
       this.labelsContainer.appendChild(label);
     }
 
     return label;
+  }
+
+  /** Relabels existing measurements when the loaded files change the unit. */
+  refreshUnit(): void {
+    const unit = this.persistenceHost.measurementUnit();
+    if (unit === measurementState.unit) {
+      return;
+    }
+    measurementState.unit = unit;
+    for (const measurement of this.measurements) {
+      measurement.label.textContent = formatDistance(measurement.distance, unit);
+    }
+    for (const path of this.paths) {
+      this.getSegmentLengths(path).forEach((length, index) => {
+        path.labels[index].textContent = formatDistance(length, unit);
+      });
+    }
   }
 
   /**
@@ -495,6 +499,10 @@ export class MeasurementManager {
     measurementState.pathStartMode = this.pendingStartMode;
     measurementState.pathCount = this.getPathCount();
     measurementState.segmentLengths = lengths;
+    measurementState.segmentOffsets = lengths.map((_, i) => {
+      const points = path!.points;
+      return points[(i + 1) % points.length].clone().sub(points[i]).toArray();
+    });
     measurementState.totalLength = lengths.reduce((a, b) => a + b, 0);
   }
 
@@ -525,7 +533,7 @@ export class MeasurementManager {
     label.style.whiteSpace = 'nowrap';
     label.style.border = `1px solid ${closing ? '#ffd166' : '#ffb300'}`;
     label.style.pointerEvents = 'none';
-    label.textContent = formatDistance(distance);
+    label.textContent = formatDistance(distance, measurementState.unit);
     this.labelsContainer?.appendChild(label);
     return label;
   }

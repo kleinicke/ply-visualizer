@@ -70,6 +70,12 @@
   "imports": {
     "#registration-wasm-loader": "./out/engine/src/registration/wasmLoader.js"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Files open and can be viewed, measured and exported. The 3D tools for AI agents need a trusted workspace."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "3D Visualizer",
@@ -103,12 +109,6 @@
           "order": 903,
           "description": "Design experiment: Chevron on the active tab. The active panel tab shows ▾ (▸ when collapsed), so it is visible that clicking it folds the panel. Off keeps the current design. See docs/experiments.md."
         },
-        "plyViewer.experiments.lightCanvas": {
-          "type": "boolean",
-          "default": false,
-          "order": 904,
-          "description": "Design experiment: Light canvas in light themes. In a light theme the 3D background starts light grey instead of near-black, until you move the Background slider. Off keeps the current design. See docs/experiments.md."
-        },
         "plyViewer.experiments.earlyDepthCheck": {
           "type": "boolean",
           "default": false,
@@ -132,12 +132,6 @@
           "default": false,
           "order": 908,
           "description": "Design experiment: Welcome card clear of the panel. At 200% page zoom or in a narrow window, the welcome card moves beside or below the panel instead of under it. Off keeps the current design. See docs/experiments.md."
-        },
-        "plyViewer.experiments.edlAutoPlainObj": {
-          "type": "boolean",
-          "default": false,
-          "order": 909,
-          "description": "Design experiment: EDL Auto shades plain point-only OBJ. An OBJ with only vertices and no colours is shaded by Eye Dome Lighting in Auto mode, like an uncoloured PLY. Today it is drawn flat. Off keeps the current design. See docs/experiments.md."
         }
       }
     },
@@ -1757,7 +1751,7 @@
             "color_mode": {
               "anyOf": [
                 {
-                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors))$",
+                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors|classes))$",
                   "type": "string"
                 },
                 {
@@ -3001,7 +2995,7 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "22.20.0",
     "@types/pako": "^2.0.4",
-    "@types/three": "^0.186.0",
+    "@types/three": "^0.188.0",
     "@types/vscode": "1.106.0",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
@@ -3037,7 +3031,7 @@
     "ajv": "^8.20.0",
     "js-yaml": "^5.6.0",
     "lzma": "^2.3.2",
-    "three": "^0.186.1"
+    "three": "^0.188.0"
   },
   "vsce": {
     "dependencies": false

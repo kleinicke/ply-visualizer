@@ -824,29 +824,106 @@ page on parking, so it counts on both sides. Releasing the pool right after each
 projection (`IDLE_RELEASE_MS = 0`) lowered the plateau to ~965 MB with identical
 output, but a depth change made within the 15 s then starts eight workers and
 sends the rows again: range+split 150-230 ms instead of 0, reapply 1025-1580 ms
-against 510-1370 warm (load 9-13, so only the phase counts are firm). That
-trade-off was not shipped; a short idle (1-2 s, enough to keep slider drags
-warm) is the candidate if the held memory matters more than a reapply a few
-seconds after the open. Detaching each position band on the page after its GPU
-upload changed nothing measurable. Not yet explained: after a warm reapply the
-webview sits at ~1880 MB (old and new cloud?) until parking, and ~1145 MB
-afterwards, 400 MB above the open.
+against 510-1370 warm (load 9-13, so only the phase counts are firm). **Decided
+against (Flo, December 2026):** depth-parameter changes must stay fast, so the
+pool keeps its 15 s idle period. Memory work on this path must never trade
+reapply speed for memory. Detaching each position band on the page after its GPU
+upload changed nothing measurable.
 
-Checked, and it is **not the replaced cloud**. In the standalone page the old
-positions array and geometry are collected after a reapply (a `WeakRef` to each
-is empty after a forced GC). Detaching the replaced data's position and colour
-buffers (`ArrayBuffer.transfer(0)`) right after the swap, which frees them
-without waiting for a GC, changed nothing in VS Code. In the default benchmark
-the reapply comes after parking (24 s settle). There, warm runs with and without
-the detach both give the same footprint: open ~1295 MB, parked ~752; reapply
-~1665, parked ~1140. The excess, ~370 MB before parking and ~385 after, is about
-one position array (33.16 M points x 12 B = 398 MB). It survives parking, so it
-sits on the page, not in the workers. Reapply time was unaffected (705 vs 759
-ms; load 12, so that difference is noise). Next suspects: a second page-side
-copy of the new positions on the reapply path (compare it with
-`PositionPreupload.take`/`finish` on the open), and how the GPU process and
-ANGLE account for the replaced buffer. A heap snapshot at 8K after the reapply
-should settle it.
+**The 400 MB a reapply kept was the replaced cloud, held by the WebGPU picker
+(fixed December 2026).** The picker copies each visible cloud's positions to the
+GPU in idle time and keys that copy by the position attribute. Only removing a
+file pruned the cache; replacing a cloud's geometry (depth reapply, colour image
+for depth, volume mode) did not, so the old attribute kept the old positions
+array on the page and its copy in the GPU process, one more per change. A heap
+snapshot of the standalone page after a reapply showed it directly: a 379 MB
+`JSArrayBufferData` retained by `selectionManager.webgpuPicker.positionBuffers`
+(the JS heap itself is ~7 MB, so `Runtime.getHeapUsage` never shows it).
+Standalone footprint after parking, per reapply: renderer 893 → 1277 → 1663 MB,
+GPU process 887 → 1648 → 2027. `replaceSpatialGeometry` now calls the viewer's
+`releaseDroppedGeometryCaches` (the same pruning a removal does): renderer stays
+at ~895, GPU at ~1275. VS Code 1.151, 8K float PFM, footprint after the workers
+park: reapply 1103-1147 MB before, 711-763 after, the same as after the open
+(732-766); plateau before parking 1560-1571 → 1174-1186. Peaks unchanged
+(~1670). The GPU process settles at ~1430-1465 instead of ~1800. Main-thread
+phases are the same (geometry 0.5-0.7 ms, render 4-6 ms). VS Code reapply totals
+were 754-1050 ms before and 634-1760 after at load 12-16, the spread all in the
+worker's projection, which runs before the new code; four reapplies in a row in
+the standalone page took 636-897 ms before and 412-716 after (load 16 and 8).
+Without the fix every reapply added another ~390 MB to the page and the GPU
+process (four: renderer 2435 MB, GPU 2785); with it both stay flat. The earlier
+`WeakRef` check missed it, probably because it ran before idle preparation had
+reached the old cloud.
+
+Left: with the position pre-upload, the GPU process keeps ~380 MB more after the
+first reapply (stable over later ones; standalone 897 → 1273). It comes from the
+new buffer being allocated while the old one is still drawn; with the pre-upload
+off on the reapply it does not appear. Deleting the old buffer first would leave
+nothing to draw for a moment, so it stays.
+
+**Leak sweep (December 2026).** Standalone page, Chromium with WebGPU, each
+action repeated 5-12 times; after forced GC, JS heap via CDP and `footprint` of
+the renderer and GPU processes, first repetition discarded. One leak: a cloud
+removed or replaced before its first pick kept a 16 MB WebGPU picking chunk in
+the GPU process for good (+16 MB per open/close; fixed in 639d204, see the
+commit). Clean, per repetition: open/close of a 213 MB PLY and a 7M-point NRRD,
+adding and removing four files, switching through eight formats, colour modes
+(RGB, uniform, scalar), EDL cycling plus 3DGS splat mode on/off, colour image
+on/off for a 2048² depth map, volume render modes, 14-frame sequence playback,
+and hide >10 s/show (context release and restore). The JS heap creeps ~0.1 MB
+per repetition everywhere; heap snapshots show JIT code and buffered
+performance-timeline entries (bounded), not app objects. Not chased: after all
+files are removed `renderer.info.memory.geometries` stays at 1 when a mesh was
+loaded (constant, not per repetition).
+
+GPU process on a large PLY open (December 2026, J5: 7.3M points, M1, VS Code
+1.151 `MEMORY=1 STEPS=open,orbit`). The peak above the GPU process's base was,
+largest first:
+
+1. Apple GPU tiler memory, +278 MB (in half the runs +548): `footprint`'s "Owned
+   physical footprint (unmapped)". It grows with the points drawn in one render
+   pass (1.8M: 240 MB, 0.9M: 122, 0.5M: 34), appears in a bare page that draws
+   an 84 MB buffer and not without the draw, and is freed about a second after
+   frames stop - so it was held for the whole of every orbit.
+2. The WebGL buffers, +138 MB, held for as long as the cloud is shown.
+3. ANGLE's zero-fill scratch, 84 MB (`zeroFillScratch.ts`), which was released
+   1.5 s after the upload and so overlapped the first frames and the picker.
+4. The idle WebGPU picking copy, +84-90 MB persistent; its 4 MB slices are
+   uploaded one at a time and do not double-hold anything.
+5. Transfer buffers (+30) and shared images (±14).
+
+`rendering/pointPassSplit.ts` now draws point draws over 2^19 points as
+consecutive sub-ranges with a `flush()` before each new pass. The same vertices
+go through the same pipeline in the same order, so every pixel is identical
+(checked on J5 in 7 views with EDL and the round pass, and by
+`point-pass-split.spec.ts`); 30 frames of the bare page also drew faster (940 →
+600 ms). The scratch is released after the task that uploaded. GPU process,
+before → after: peak +901 → +438 MB, settled +350 → +311-350 MB, orbit p95
+10.2-12.9 → 9.3-11.4 ms and max 18-26 → 10-13 ms; the first-frame build stays
+~21-22 ms. Picks are unchanged and as fast.
+
+**Only the on-screen 64K chunks are drawn (December 2026).** Clouds above 2^19
+points already had a box per 64K points, used only to narrow the round pass to
+one span. `rendering/chunkCulling.ts` now has both passes draw only the chunks
+whose box, widened by the largest disc a point there can have (three's
+`gl_PointSize` at the chunk's nearest depth, clamped to
+`ALIASED_POINT_SIZE_RANGE`, plus 2 px), touches the frustum: one plain
+`drawArrays` per run of consecutive visible chunks, in the original order (no
+multi-draw). Skipped points have no fragments and the rest keep their order, so
+every pixel is the same: canvas hashes equal dev on J5 in 4 zooms x 5 angles x
+EDL off/all/auto plus the round pass at 20x point size, and on Abschnitt_A.x3a
+in two close views; `chunk-culling.spec.ts` checks a turn, EDL, the round pass
+and discs that reach into the screen from a skipped-looking chunk (it fails with
+the padding cut to -6 px). Standalone page, M1 Pro, Metal, frames timed with a
+1-pixel `readPixels`, culling toggled frame by frame in one page (median / p95
+ms): Abschnitt_A.x3a fitted view, turning, 2.6 / 3.0 -> 1.5 / 2.9 (7.2M -> 4.1M
+vertices; its scans are stored in scan order, so a chunk covers one part of one
+scan), J5 at 10x zoom 4.5 / 4.8 -> 3.8 / 4.6, J5 whole cloud 4.2 / 6.4 both ways
+(nothing culled, no overhead). With SwiftShader, a close X3A view went from 375
+to 102 ms a frame (7.2M -> 1.8M vertices). J5 is stored in height slices that
+each span the whole floor plan, so from most views every chunk is on screen;
+culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
+process 476-508 MB either way).
 
 ### LingBot-Map multi-array NPZ prediction import
 
@@ -1909,6 +1986,30 @@ WASM port could not have done better: the colours have to be copied back into a
 JavaScript `Float32Array` for the geometry attribute either way, and the scalar
 field has to be copied in, so ~4N floats cross the boundary to replace a loop
 that now costs 60ms.
+
+**Follow-up (December 2026): integer fields are coloured in the shader.** For a
+point cloud whose intensity or scalar field holds only integers (LAS intensity,
+the compacted Uint8/Uint16/Int16 fields), the loop no longer runs at all: the
+field array itself becomes the `plyScalar` vertex attribute and the point shader
+looks the colour up in a table holding, for every integer from min to max, the
+colour `buildScalarColorArray16` gives it - computed by that very function, so
+the frames are bit-identical (`gpu-colormap-identity.spec.ts`: 7 modes x
+square/round points x EDL Auto/All/Off, 0 differing bytes; PLY export too).
+Standalone page, 8M points, headless Chromium on ANGLE Metal, medians of 10
+changes after a discarded one, three runs each against dev-2026-12:
+
+| step                               | before | after |
+| ---------------------------------- | ------ | ----- |
+| colormap change, Uint16 field      | 159ms  | 12ms  |
+| colormap change, integer intensity | 123ms  | 11ms  |
+| switch intensity ↔ field           | 130ms  | 19ms  |
+| orbit frame                        | 6.2ms  | 6.1ms |
+| JS heap after the changes          | 294MB  | 183MB |
+
+The GPU process footprint moved by less than its run-to-run noise (300-380 MB
+either way). A fractional float field keeps the CPU loop: repeating its
+double-precision normalization in float32 would shift some pixels by one level.
+Meshes and the WebGPU backend keep it too.
 
 `robustPointBounds` samples to 50,000 points before sorting, so it is 10ms
 regardless of cloud size and runs once per load. Copying a 96MB position array

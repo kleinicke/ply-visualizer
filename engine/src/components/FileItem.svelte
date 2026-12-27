@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ClassList from './ClassList.svelte';
+  import ColorRange from './ColorRange.svelte';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
@@ -94,6 +96,9 @@
     if (kind === 'pointcloud' && data && colorMode?.startsWith('scalar:')) {
       if (colorMode.endsWith(':grayscale')) {
         return 'background: linear-gradient(90deg, #111, #fff); border: 1px solid #666;';
+      }
+      if (colorMode.endsWith(':classes')) {
+        return 'background: linear-gradient(90deg, #b07d46 25%, #6cc04a 25% 50%, #ff8c42 50% 75%, #3fa7ff 75%); border: 1px solid #666;';
       }
       // Viridis-ish ramp for scalar-field modes.
       return 'background: linear-gradient(90deg, #440154, #31688e, #35b779, #fde725); border: 1px solid #666;';
@@ -713,6 +718,8 @@
             </div>
           {/if}
         </div>
+        <ColorRange {host} {index} {data} {colorMode} />
+        <ClassList {host} {index} {data} {colorMode} />
       {/if}
     {:else if kind === 'pose' && meta}
       <div class="file-info">

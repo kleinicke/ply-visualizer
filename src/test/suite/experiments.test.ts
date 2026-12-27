@@ -39,7 +39,7 @@ suite('Design experiments', () => {
     assert.deepStrictEqual(
       normalizeExperiments({
         panelChevron: true,
-        lightCanvas: false,
+        shortcutHints: false,
         other: true,
         zoomSafeLayout: 1,
       }),
@@ -47,8 +47,8 @@ suite('Design experiments', () => {
     );
     assert.deepStrictEqual(normalizeExperiments(null), {});
     assert.deepStrictEqual(experimentsFromQuery(''), {});
-    assert.deepStrictEqual(experimentsFromQuery('?experiments=lightCanvas,nope'), {
-      lightCanvas: true,
+    assert.deepStrictEqual(experimentsFromQuery('?experiments=panelChevron,nope'), {
+      panelChevron: true,
     });
     assert.strictEqual(
       Object.keys(experimentsFromQuery('?experiments=all')).length,

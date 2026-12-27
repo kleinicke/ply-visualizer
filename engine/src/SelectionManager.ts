@@ -1,8 +1,22 @@
 import * as THREE from 'three';
 import { FileEntryRegistry } from './state/fileEntries';
-import { CHUNK_POINTS, chunkBoxes } from './visualization/chunkBounds';
+import { pointBounds, whenPointBounds } from './visualization/chunkBounds';
 import { raycastTriangleMesh } from './utils/triangleRaycast';
-import { PICK_KERNEL_MIN_POINTS, PICK_KERNEL_SLICE, pickPointsKernel } from './utils/pickKernel';
+import {
+  PICK_KERNEL_MIN_POINTS,
+  PICK_KERNEL_SLICE,
+  pickPointsKernel,
+  pickPointsKernelReady,
+} from './utils/pickKernel';
+import type { ScalarArray } from './interfaces';
+import { hiddenClasses, pickablePositions } from './utils/hiddenClasses';
+import { SCALAR_ATTRIBUTE } from './visualization/scalarColormapGpu';
+import { MAX_PICK_RADIUS, visitPickRuns } from './utils/pickRuns';
+
+/** The scalar field that colours a cloud on the GPU. */
+function shownField(cloud: THREE.Points): ScalarArray | undefined {
+  return cloud.geometry.getAttribute(SCALAR_ATTRIBUTE)?.array as ScalarArray | undefined;
+}
 
 /**
  * Result from a selection operation with logging information
@@ -52,8 +66,11 @@ export interface SelectionContext {
 export class SelectionManager {
   private context: SelectionContext;
   private webgpuPicker: import('./WebGPUPointPicker').WebGPUPointPicker | null = null;
-  private webgpuUnavailableReason: string | null = 'WebGPU availability has not been checked';
+  private webgpuStart: Promise<void> | null = null;
+  private webgpuUnavailableReason: string | null = 'WebGPU picking has not been started';
   private pointPickingImplementation: PointPickingImplementation = 'cpu';
+  /** The version of each position attribute that CPU picking was prepared for. */
+  private cpuPrepared = new WeakMap<THREE.BufferAttribute, number>();
 
   constructor(context: SelectionContext) {
     this.context = context;
@@ -66,7 +83,17 @@ export class SelectionManager {
     this.context = context;
   }
 
-  async initializeWebGPUPicker(): Promise<void> {
+  /**
+   * Create the WebGPU picker's device and pipelines, once. Only called when a
+   * person chooses WebGPU picking: the picker keeps its own copy of every
+   * cloud's positions, and the CPU picker answers fast enough without it.
+   */
+  initializeWebGPUPicker(): Promise<void> {
+    this.webgpuStart ??= this.createWebGPUPicker();
+    return this.webgpuStart;
+  }
+
+  private async createWebGPUPicker(): Promise<void> {
     try {
       const { WebGPUPointPicker } = await import(
         /* webpackChunkName: "webgpu-point-picker" */ './WebGPUPointPicker'
@@ -74,11 +101,9 @@ export class SelectionManager {
       const result = await WebGPUPointPicker.create();
       this.webgpuPicker = result.picker;
       this.webgpuUnavailableReason = result.unavailableReason;
-      this.pointPickingImplementation = result.picker ? 'webgpu' : 'cpu';
     } catch (error) {
-      // An optional picker chunk must not prevent the WebGL viewer loading.
+      // An optional picker chunk must not break the WebGL viewer.
       this.webgpuUnavailableReason = error instanceof Error ? error.message : String(error);
-      this.pointPickingImplementation = 'cpu';
     }
   }
 
@@ -109,19 +134,19 @@ export class SelectionManager {
     let selectedPoint = this.selectCameraProfile(mouseScreenX, mouseScreenY, canvas);
     if (selectedPoint) {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
-      return { point: selectedPoint, info: `camera profile at distance ${distance.toFixed(4)}m` };
+      return { point: selectedPoint, info: `camera profile at distance ${distance.toFixed(4)}` };
     }
     selectedPoint = this.selectPoseKeypoint(mouseScreenX, mouseScreenY, canvas);
     if (selectedPoint) {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
-      return { point: selectedPoint, info: `pose keypoint at distance ${distance.toFixed(4)}m` };
+      return { point: selectedPoint, info: `pose keypoint at distance ${distance.toFixed(4)}` };
     }
     selectedPoint = this.selectTriangleMesh(mouseScreenX, mouseScreenY, canvas);
     if (selectedPoint) {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `triangle mesh surface at distance ${distance.toFixed(4)}m`,
+        info: `triangle mesh surface at distance ${distance.toFixed(4)}`,
       };
     }
     selectedPoint = this.selectGaussianSplat(mouseScreenX, mouseScreenY, canvas);
@@ -129,7 +154,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `gaussian splat surface at distance ${distance.toFixed(4)}m`,
+        info: `gaussian splat surface at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -137,7 +162,12 @@ export class SelectionManager {
     if (clouds.length === 0) {
       return null;
     }
-    if (this.pointPickingImplementation === 'webgpu' && this.webgpuPicker) {
+    // The WebGPU picker knows no hidden classes.
+    const classesHidden = clouds.some(cloud => {
+      const field = shownField(cloud);
+      return !!field && hiddenClasses(field) !== null;
+    });
+    if (this.pointPickingImplementation === 'webgpu' && this.webgpuPicker && !classesHidden) {
       try {
         const hit = await this.webgpuPicker.pick(
           mouseScreenX,
@@ -158,15 +188,16 @@ export class SelectionManager {
   }
 
   /**
-   * Upload the visible clouds' positions for WebGPU picking one slice at a
-   * time while `hasTime()` allows, so the first pick on a cloud does not pay
-   * for it. Returns true when nothing is left to upload, otherwise the slice
-   * still being copied to wait for, or false when idle time ran out.
+   * Get picking ready for the visible clouds, so the first pick on one does not
+   * pay for it: bounds and the Rust kernel for the CPU, or uploaded positions
+   * for WebGPU, one slice at a time while `hasTime()` allows. Returns true when
+   * nothing is left to do, otherwise the work in progress to wait for, or false
+   * when idle time ran out.
    */
   preparePointPicking(hasTime: () => boolean): true | false | Promise<void> {
     const picker = this.webgpuPicker;
     if (!picker || this.pointPickingImplementation !== 'webgpu') {
-      return true;
+      return this.prepareCpuPicking();
     }
     for (const mesh of this.getVisiblePointClouds()) {
       const position = mesh.geometry.getAttribute('position');
@@ -185,6 +216,33 @@ export class SelectionManager {
       }
     }
     return true;
+  }
+
+  /**
+   * Both parts run in the background: the bounds in short timer slices, which
+   * stop for a cloud that is replaced or no longer drawn, and then the kernel's
+   * compile off the main thread, late enough not to compete with the first frame.
+   */
+  private prepareCpuPicking(): true | Promise<void> {
+    const work: Promise<unknown>[] = [];
+    for (const mesh of this.getVisiblePointClouds()) {
+      const position = mesh.geometry.getAttribute('position');
+      if (
+        !(position instanceof THREE.BufferAttribute) ||
+        position.count < PICK_KERNEL_MIN_POINTS ||
+        this.cpuPrepared.get(position) === position.version
+      ) {
+        continue;
+      }
+      // Asked for once per version: work given up is not started over here.
+      this.cpuPrepared.set(position, position.version);
+      work.push(whenPointBounds(position));
+    }
+    return work.length
+      ? Promise.all(work)
+          .then(pickPointsKernelReady)
+          .then(() => {})
+      : true;
   }
 
   /** For benchmarks: resolves once prepared uploads have reached the GPU. */
@@ -270,7 +328,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `camera profile at distance ${distance.toFixed(4)}m`,
+        info: `camera profile at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -280,7 +338,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `pose keypoint at distance ${distance.toFixed(4)}m`,
+        info: `pose keypoint at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -290,7 +348,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `triangle mesh surface at distance ${distance.toFixed(4)}m`,
+        info: `triangle mesh surface at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -300,7 +358,7 @@ export class SelectionManager {
       const distance = this.context.camera.position.distanceTo(selectedPoint);
       return {
         point: selectedPoint,
-        info: `gaussian splat surface at distance ${distance.toFixed(4)}m`,
+        info: `gaussian splat surface at distance ${distance.toFixed(4)}`,
       };
     }
 
@@ -843,10 +901,7 @@ export class SelectionManager {
     const sphereCenter = new THREE.Vector3();
     const worldPoint = new THREE.Vector3();
 
-    // computeSelectionPixelRadius clamps to 150px, so no point farther than
-    // this from the cursor can ever be selected
-    const maxPickRadius = 150;
-    const maxPickRadiusSq = maxPickRadius * maxPickRadius;
+    const maxPickRadiusSq = MAX_PICK_RADIUS * MAX_PICK_RADIUS;
 
     let bestMesh: THREE.Points | null = null;
     let bestIndex = -1;
@@ -881,7 +936,7 @@ export class SelectionManager {
           mouseScreenY,
           canvas
         );
-        if (screenDistance !== null && screenDistance > maxPickRadius) {
+        if (screenDistance !== null && screenDistance > MAX_PICK_RADIUS) {
           continue;
         }
       }
@@ -903,29 +958,14 @@ export class SelectionManager {
       const interleaved = (positionAttribute as any).isInterleavedBufferAttribute === true;
       const array: ArrayLike<number> = interleaved
         ? (positionAttribute as any).data.array
-        : (positionAttribute as THREE.BufferAttribute).array;
+        : pickablePositions((positionAttribute as THREE.BufferAttribute).array, shownField(mesh));
       const stride = interleaved ? (positionAttribute as any).data.stride : 3;
       const count = positionAttribute.count;
       const offset = interleaved ? (positionAttribute as any).offset : 0;
-      // Per-chunk bounds of a large cloud (shared with the renderer, built in
-      // the background; the first pick on a cloud starts them and scans in
-      // full). Chunks whose projected box stays out of pick range are dropped,
-      // the rest are visited nearest first, and a chunk wholly behind the best
-      // hit so far is skipped. The lowest-index tie-break below keeps the
-      // result identical to a full scan in index order.
-      const boxes = interleaved ? null : chunkBoxes(positionAttribute as THREE.BufferAttribute);
-      const span = boxes ? CHUNK_POINTS : count;
-      const plan = boxes
-        ? chunkPickPlan(
-            boxes,
-            mvpElements,
-            width,
-            height,
-            mouseScreenX,
-            mouseScreenY,
-            maxPickRadius
-          )
-        : [{ chunk: 0, nearest: -Infinity }];
+      // Bounds of a large cloud's points (shared with the renderer and built in
+      // the background after loading) leave few of them to scan; without them
+      // every point is.
+      const bounds = interleaved ? null : pointBounds(positionAttribute as THREE.BufferAttribute);
 
       // Large plain float clouds run the same loop in Rust (bit-identical,
       // several times faster); the state array carries the best hit across
@@ -968,16 +1008,12 @@ export class SelectionManager {
         };
       }
 
-      for (const { chunk, nearest } of plan) {
-        if (nearest > bestDepth * (1 + 1e-9) + 1e-9) {
-          continue;
-        }
-        const chunkStart = chunk * span;
-        const chunkEnd = Math.min(count, chunkStart + span);
+      const scan = (scanStart: number, scanEnd: number, maxRadiusSq: number): void => {
         if (kernel && kernelArgs) {
-          const { state } = kernelArgs;
-          for (let start = chunkStart; start < chunkEnd; start += PICK_KERNEL_SLICE) {
-            const end = Math.min(chunkEnd, start + PICK_KERNEL_SLICE);
+          const { state, params } = kernelArgs;
+          params[4] = Math.min(maxPickRadiusSq, maxRadiusSq);
+          for (let start = scanStart; start < scanEnd; start += PICK_KERNEL_SLICE) {
+            const end = Math.min(scanEnd, start + PICK_KERNEL_SLICE);
             state[0] = bestDepth;
             state[1] = bestPixelDistanceSq;
             state[2] = bestMesh === mesh ? bestIndex : -1;
@@ -987,7 +1023,7 @@ export class SelectionManager {
               kernelArgs.mvp,
               kernelArgs.world,
               kernelArgs.planes,
-              kernelArgs.params,
+              params,
               state
             );
             if (state[5] === 1) {
@@ -999,11 +1035,11 @@ export class SelectionManager {
               bestPixelRadius = state[4];
             }
           }
-          continue;
+          return;
         }
         for (
-          let i = chunkStart, base = offset + chunkStart * stride;
-          i < chunkEnd;
+          let i = scanStart, base = offset + scanStart * stride;
+          i < scanEnd;
           i++, base += stride
         ) {
           const x = array[base];
@@ -1055,7 +1091,25 @@ export class SelectionManager {
           bestRenderedSize = renderedSize;
           bestPixelRadius = pixelRadius;
         }
-      }
+      };
+      visitPickRuns(
+        bounds,
+        count,
+        {
+          mvp: mvpElements,
+          width,
+          height,
+          mouseX: mouseScreenX,
+          mouseY: mouseScreenY,
+          radiusAt: depth =>
+            this.computeSelectionPixelRadius(
+              this.computeRenderedPointSize(material, depth, canvas),
+              depth
+            ),
+        },
+        () => bestDepth,
+        scan
+      );
     }
 
     if (!bestMesh) {
@@ -1225,77 +1279,11 @@ export class SelectionManager {
     const fileIndex = this.context.meshes.indexOf(hit.mesh);
     const material = hit.mesh.material as THREE.PointsMaterial;
     const info =
-      `${implementation} screen-space pick: point #${hit.pointIndex} in mesh ${fileIndex}, depth=${hit.viewDepth.toFixed(4)}m, ` +
+      `${implementation} screen-space pick: point #${hit.pointIndex} in mesh ${fileIndex}, depth=${hit.viewDepth.toFixed(4)}, ` +
       `pixelDist=${hit.pixelDistance.toFixed(1)}px, pickRadius=${hit.pixelRadius.toFixed(1)}px, ` +
       `materialSize=${material.size.toFixed(1)}px, renderedSize=${hit.renderedSize.toFixed(1)}px, ` +
       `sizeAttenuation=${material.sizeAttenuation}${adjusted}`;
 
     return { point: worldPoint, info, objectIndex: fileIndex, pointIndex: hit.pointIndex };
   }
-}
-
-/**
- * The chunks of a cloud that can hold a screen-space pick, each with its
- * nearest view depth, nearest first. A chunk is dropped when its box projects,
- * padded by the largest pick radius, away from the cursor. A box with any
- * corner behind the camera, or with no finite extent (all-NaN points), cannot
- * be bounded and is kept with depth -Infinity. Inside the w > 0 half-space a
- * perspective projection keeps every point of the box within its corners'
- * screen rectangle, and depth is affine, so its minimum is at a corner.
- */
-function chunkPickPlan(
-  boxes: Float32Array,
-  m: number[],
-  width: number,
-  height: number,
-  mouseX: number,
-  mouseY: number,
-  radius: number
-): { chunk: number; nearest: number }[] {
-  // One pixel absorbs rounding between corner and per-point projections.
-  const pad = radius + 1;
-  const plan: { chunk: number; nearest: number }[] = [];
-  for (let chunk = 0; chunk < boxes.length / 6; chunk++) {
-    const o = chunk * 6;
-    const minX = boxes[o];
-    const minY = boxes[o + 1];
-    const minZ = boxes[o + 2];
-    const maxX = boxes[o + 3];
-    const maxY = boxes[o + 4];
-    const maxZ = boxes[o + 5];
-    if (!(minX <= maxX && minY <= maxY && minZ <= maxZ)) {
-      plan.push({ chunk, nearest: -Infinity });
-      continue;
-    }
-    let left = Infinity;
-    let right = -Infinity;
-    let top = Infinity;
-    let bottom = -Infinity;
-    let nearest = Infinity;
-    for (let corner = 0; corner < 8; corner++) {
-      const x = corner & 1 ? maxX : minX;
-      const y = corner & 2 ? maxY : minY;
-      const z = corner & 4 ? maxZ : minZ;
-      const w = m[3] * x + m[7] * y + m[11] * z + m[15];
-      if (!(w >= 1e-6)) {
-        nearest = -Infinity;
-        break;
-      }
-      const sx = (((m[0] * x + m[4] * y + m[8] * z + m[12]) / w) * 0.5 + 0.5) * width;
-      const sy = (((m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * -0.5 + 0.5) * height;
-      left = Math.min(left, sx);
-      right = Math.max(right, sx);
-      top = Math.min(top, sy);
-      bottom = Math.max(bottom, sy);
-      nearest = Math.min(nearest, w);
-    }
-    if (
-      nearest !== -Infinity &&
-      (mouseX < left - pad || mouseX > right + pad || mouseY < top - pad || mouseY > bottom + pad)
-    ) {
-      continue;
-    }
-    plan.push({ chunk, nearest });
-  }
-  return plan.sort((a, b) => a.nearest - b.nearest);
 }

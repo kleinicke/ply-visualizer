@@ -1,5 +1,5 @@
 import type { ViewerLifetime } from './utils/viewerLifetime';
-import type { EDLPass } from './postprocessing/EDLPass';
+import type { SceneDraw } from './rendering/sceneDepth';
 import * as THREE from 'three';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -109,12 +109,12 @@ export function addAxesHelper(host: AxesFeatureHost): void {
  * The axes only appear once a drag starts, so their line and sprite programs
  * used to compile on the first drag: a cold Metal compile froze that first
  * interaction for ~0.5 s. Start the compile in the background instead, for both
- * targets the axes can be drawn into (the canvas, and EDL's linear target).
+ * targets the axes can be drawn into (the scene's own, and EDL's linear target).
  */
 export function precompileAxes(
   renderer: THREE.WebGLRenderer,
   host: Pick<AxesFeatureHost, 'camera' | 'scene'>,
-  edl: Pick<EDLPass, 'sceneRenderTarget' | 'asScene'> | null
+  draws: readonly SceneDraw[]
 ): void {
   const axesGroup = (host as any).axesGroup as THREE.Group | undefined;
   if (!axesGroup) {
@@ -129,10 +129,11 @@ export function precompileAxes(
     renderer.compile(axesGroup, host.camera, host.scene);
   };
   try {
-    compile(null);
-    // EDL draws with its own depth convention, which is part of the program
-    // key: compiled outside it, the first drag with EDL compiled again.
-    edl?.asScene(renderer, () => compile(edl.sceneRenderTarget));
+    // The depth convention is part of the program key: compiled outside it,
+    // the first drag compiled again.
+    for (const draw of draws) {
+      draw.asScene(renderer, () => compile(draw.sceneRenderTarget));
+    }
   } catch (error) {
     // Purely an optimisation: the first drag compiles them as before.
     console.warn('Axes shader precompile failed:', error);

@@ -9,7 +9,14 @@
  * the decoder used to return, so the viewer sees the same arrays as before.
  */
 import type { ScalarArray } from '../interfaces';
-import { compactScalarFields } from '../utils/scalarFields';
+import {
+  allocateScalarArray,
+  compactScalarFields,
+  constantScalarBits,
+  fillScalarBits,
+  scalarArrayType,
+  type ScalarArrayType,
+} from '../utils/scalarFields';
 
 /** One decoded range, as the crate's `LasRangeResult` hands it over. */
 export interface LasRangePart {
@@ -86,10 +93,70 @@ export function takeLasRange(raw: RawLasRange): LasRangePart {
 }
 
 /** The buffers of a range, to transfer it between threads without a copy. */
-export function lasRangeTransferables(part: LasRangePart): ArrayBuffer[] {
-  return [...Object.values(part), ...part.extra.map(([, values]) => values)]
+export function lasRangeTransferables(part: LasRangePart | PackedLasRange): ArrayBuffer[] {
+  return [...Object.values(part), ...part.extra.map(([, values]) => values as unknown)]
     .filter((value): value is Float32Array => ArrayBuffer.isView(value))
     .map(array => array.buffer as ArrayBuffer);
+}
+
+/** An array whose elements all share one bit pattern, as `constantScalarBits` reads it. */
+interface ConstantArray {
+  type: ScalarArrayType;
+  length: number;
+  bits: number;
+}
+
+/**
+ * A decoded range as it crosses to another thread or into the webview: an
+ * attribute with one value over the whole range (user data, return counts,
+ * the 16-bit reading of 8-bit colours) goes as that value.
+ */
+export type PackedLasRange = {
+  [K in keyof LasRangePart]: K extends 'extra'
+    ? Array<[string, Float32Array | ConstantArray]>
+    : LasRangePart[K] extends ScalarArray
+      ? LasRangePart[K] | ConstantArray
+      : LasRangePart[K];
+};
+
+function packArray<T extends ScalarArray>(values: T): T | ConstantArray {
+  const bits = constantScalarBits(values, 0, values.length);
+  return bits === null ? values : { type: scalarArrayType(values), length: values.length, bits };
+}
+
+function unpackArray(values: ScalarArray | ConstantArray): ScalarArray {
+  if (ArrayBuffer.isView(values)) {
+    return values;
+  }
+  const array = allocateScalarArray(values.type, values.length);
+  if (values.bits !== 0) {
+    fillScalarBits(array, 0, values.length, values.bits);
+  }
+  return array;
+}
+
+export function packLasRange(part: LasRangePart): PackedLasRange {
+  const packed = Object.fromEntries(
+    Object.entries(part).map(([name, value]) => [
+      name,
+      ArrayBuffer.isView(value) && name !== 'bounds' ? packArray(value as ScalarArray) : value,
+    ])
+  ) as unknown as PackedLasRange;
+  packed.extra = part.extra.map(([name, values]) => [name, packArray(values)]);
+  return packed;
+}
+
+export function unpackLasRange(packed: PackedLasRange): LasRangePart {
+  const part = Object.fromEntries(
+    Object.entries(packed).map(([name, value]) => [
+      name,
+      value && typeof value === 'object' && 'length' in value && !Array.isArray(value)
+        ? unpackArray(value as ScalarArray | ConstantArray)
+        : value,
+    ])
+  ) as unknown as LasRangePart;
+  part.extra = packed.extra.map(([name, values]) => [name, unpackArray(values) as Float32Array]);
+  return part;
 }
 
 /** The scalar fields the decoder names itself; an Extra Bytes name among them is renamed. */
@@ -161,13 +228,12 @@ type FieldName =
   | 'pointSourceId';
 
 /**
- * Field order, and the type each is joined in. Intensity is read as floats by
- * the intensity modes, so it widens here; the byte fields are already what
- * compaction makes of them; the point source narrows to bytes at the end when
- * every ID fits.
+ * Field order, and the type each is joined in. The byte fields are already
+ * what compaction makes of them; intensity and the point source narrow to
+ * bytes at the end when every value fits.
  */
 const FIELDS: Array<[FieldName, new (length: number) => ScalarArray]> = [
-  ['intensity', Float32Array],
+  ['intensity', Uint16Array],
   ['classification', Uint8Array],
   ['returnNumber', Uint8Array],
   ['numberOfReturns', Uint8Array],
@@ -305,9 +371,11 @@ export class LasAssembly {
     for (const [name, values] of this.extraFields) {
       scalarFields[name] = values;
     }
-    const sources = scalarFields.pointSourceId as Uint16Array | undefined;
-    if (sources && fitsInBytes(sources)) {
-      scalarFields.pointSourceId = new Uint8Array(sources);
+    for (const name of ['intensity', 'pointSourceId']) {
+      const values = scalarFields[name] as Uint16Array | undefined;
+      if (values && fitsInBytes(values)) {
+        scalarFields[name] = new Uint8Array(values);
+      }
     }
     // Scan angles and GPS times are floats that may happen to be whole.
     compactScalarFields(scalarFields);

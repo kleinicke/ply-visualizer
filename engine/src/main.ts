@@ -1,3 +1,4 @@
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -25,6 +26,8 @@ import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { EDLPass } from './postprocessing/EDLPass';
+import { GPU_MEMORY_MESSAGE, ranOutOfGpuMemory } from './rendering/gpuMemoryCheck';
+import { SceneDepthPass, type SceneDraw } from './rendering/sceneDepth';
 import {
   SpatialVertex,
   SpatialFace,
@@ -32,11 +35,16 @@ import {
   CameraParams,
   DepthBytes,
   DepthConversionResult,
+  ScalarArray,
 } from './interfaces';
 import { CustomArcballControls, TurntableControls, VirtualBallControls } from './controls';
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
 import { RotationCenterManager, RotationCenterMode } from './RotationCenterManager';
 import { MeasurementManager } from './MeasurementManager';
+import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
+import { computePositionBounds } from './visualization/fastBounds';
+import { pickedPointState } from './state/pickedPoint.svelte';
+import { describeCloudPoint, describePosition } from './utils/pickedPoint';
 import { measurementState } from './state/measurement.svelte';
 import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
@@ -50,6 +58,7 @@ import {
   SelectionManager,
   SelectionContext,
   type PointPickingImplementation,
+  type SelectionResult,
 } from './SelectionManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -84,7 +93,7 @@ import {
   robustPointBounds,
   robustPointExtents,
 } from './visualization/robustBounds';
-import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
+import { DEFAULT_POINT_SIZE, minPointPixels } from './visualization/PointCloudRenderer';
 import { emptyFileNotice } from './visualization/emptyFileNotice';
 import { loadingErrorMessage } from './utils/loadMessages';
 import * as containerPerf from './utils/containerPerf';
@@ -127,7 +136,9 @@ import * as stationPipelineFeature from './stationPipelineFeature';
 import * as rotationCenterFeature from './rotationCenterFeature';
 import {
   applyScannerStartView,
+  applyYDownOrientation,
   applyZUpOrientation,
+  shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
   shouldOrientZUp,
@@ -171,10 +182,12 @@ import { filesState, createEntryPresentation } from './state/files.svelte';
 import { GpuTimer, NULL_GPU_TIMER, createGpuTimer } from './rendering/gpuTimer';
 import type { ViewerRenderer } from './rendering/viewerRenderer';
 import { RendererBackend, WEBGPU_CAVEATS, createViewerRenderer } from './rendering/rendererBackend';
+import { configureGpuColormap, gpuColormapFor } from './visualization/scalarColormapGpu';
 import {
   WebGPUVisibilityRenderer,
   type PointRenderingImplementation,
   type VisibilityRenderContext,
+  type VisibilityRendererCreation,
 } from './rendering/WebGPUVisibilityRenderer';
 import { FileEntryRegistry } from './state/fileEntries';
 import { insertEntryState } from './state/fileEntryState';
@@ -345,6 +358,12 @@ export class PointCloudVisualizer {
   /** Which backend `renderer` actually is; see rendering/rendererBackend.ts. */
   rendererBackend: RendererBackend = 'webgl';
   /**
+   * Colour integer intensity / scalar fields in the point shader rather than
+   * building a colour attribute (visualization/scalarColormapGpu.ts). False
+   * forces the CPU route; tests compare the two.
+   */
+  gpuColormaps = true;
+  /**
    * The same renderer as `renderer`, typed concretely — but null on the WebGPU
    * backend. EDL and Spark splat rendering are WebGL-only and use this to tell
    * whether they can run at all.
@@ -389,10 +408,10 @@ export class PointCloudVisualizer {
   edlSecondRingWeight: number = 0.0;
   brightnessStops: number = 0.0;
   backgroundBrightness: number = 13;
-  /** Set by the Background slider; the `lightCanvas` experiment then keeps the user's choice. */
-  backgroundBrightnessTouched = false;
   effectComposer: EffectComposer | null = null;
   edlPass: EDLPass | null = null;
+  /** Draws the scene without EDL; null on the WebGPU backend. */
+  private sceneDepthPass: SceneDepthPass | null = null;
   private readonly pendingSpreadPrewarms = new Set<THREE.Points>();
   rotationCenterManager: RotationCenterManager = new RotationCenterManager();
   private measurementManager: MeasurementManager | null = null;
@@ -402,10 +421,14 @@ export class PointCloudVisualizer {
   pointPickingImplementation: PointPickingImplementation = 'cpu';
   webgpuPointRenderingAvailable: boolean = false;
   webgpuPointRenderingUnavailableReason: string | null = 'WebGPU availability has not been checked';
-  /** Settles (never rejects) once the optional WebGPU helpers are known. */
+  /** Settles (never rejects) once every WebGPU helper asked for so far has started or failed. */
   webgpuReady: Promise<void> = Promise.resolve();
+  /** The latest choice wins when the helper it needs is still starting. */
+  private pointPickingRequest = 0;
+  private pointRenderingRequest = 0;
   pointRenderingImplementation: PointRenderingImplementation = 'current';
   private webgpuVisibilityRenderer: WebGPUVisibilityRenderer | null = null;
+  private webgpuVisibilityStart: Promise<VisibilityRendererCreation> | null = null;
   // Video mode: camera keyframes, playback and recording (film/FilmManager.ts)
   filmManager: FilmManager | null = null;
 
@@ -787,7 +810,7 @@ export class PointCloudVisualizer {
         return;
       }
       this.applyEnvironmentSpecificUI();
-      installExperimentsView(this, this.lifetime.signal);
+      installExperimentsView(this.lifetime.signal);
       this.setupEventListeners();
       mountSvelteSmokeTest(this.lifetime);
       mountLoadingOverlay(this.lifetime);
@@ -906,6 +929,8 @@ export class PointCloudVisualizer {
     this.renderer = selection.renderer;
     this.rendererBackend = selection.backend;
     this.webglRenderer = selection.webglRenderer;
+    this.sceneDepthPass =
+      this.webglRenderer && new SceneDepthPass(this.webglRenderer, this.scene, this.camera);
     this.sectionPlanes.attachRenderer(this.renderer);
     if (selection.fallbackReason) {
       console.warn(`⚠️ Falling back to WebGL. ${selection.fallbackReason}`);
@@ -963,47 +988,17 @@ export class PointCloudVisualizer {
     this.measurementManager = new MeasurementManager(this.scene, this.camera, this.renderer, this);
 
     // Initialize selection manager
-    const selectionManager = new SelectionManager(this.getSelectionContext());
-    this.selectionManager = selectionManager;
-    // The WebGPU picker and visibility renderer are optional, and creating
-    // their devices and pipelines cold took ~220 ms - on the first viewer of a
-    // VS Code session, ahead of its file. They now finish after the viewer is
-    // ready; until then picking takes the CPU path and points render as usual.
-    // Both must settle before publishing capabilities or disposing them.
-    this.webgpuReady = Promise.allSettled([
-      selectionManager.initializeWebGPUPicker(),
-      WebGPUVisibilityRenderer.create(container),
-    ]).then(([picker, visibility]) => {
-      // One helper failing must not leak the other's device.
-      const visibilityRenderer =
-        visibility.status === 'fulfilled' ? visibility.value.renderer : null;
-      if (this.lifetime.disposed) {
-        visibilityRenderer?.dispose();
-        selectionManager.dispose();
-        return;
-      }
-      for (const result of [picker, visibility]) {
-        if (result.status === 'rejected') {
-          console.warn('Optional WebGPU helper failed to start:', result.reason);
-        }
-      }
-      this.webgpuPickingAvailable = selectionManager.isWebGPUPickingAvailable();
-      this.webgpuPickingUnavailableReason = selectionManager.getWebGPUUnavailableReason();
-      this.pointPickingImplementation = selectionManager.getPointPickingImplementation();
-      console.log(
-        this.webgpuPickingAvailable
-          ? '⚡ WebGPU point picking available and enabled'
-          : `ℹ️ WebGPU point picking unavailable; using CPU (${this.webgpuPickingUnavailableReason})`
-      );
-      this.webgpuVisibilityRenderer = visibilityRenderer;
-      this.webgpuPointRenderingAvailable = visibilityRenderer !== null;
-      this.webgpuPointRenderingUnavailableReason =
-        visibility.status === 'fulfilled'
-          ? visibility.value.unavailableReason
-          : String(visibility.reason);
-      this.publishWebGPUCapabilities();
-      this.preparePointPickingWhenIdle();
-    });
+    this.selectionManager = new SelectionManager(this.getSelectionContext());
+    // The WebGPU picker and visibility renderer each need a device, pipelines
+    // and a copy of the points, so they start when someone chooses them.
+    // Until then only whether the browser offers WebGPU at all is known.
+    const webgpuMissing = (navigator as { gpu?: unknown }).gpu
+      ? null
+      : 'navigator.gpu is unavailable in this environment';
+    this.webgpuPickingAvailable = this.webgpuPointRenderingAvailable = !webgpuMissing;
+    this.webgpuPickingUnavailableReason = webgpuMissing;
+    this.webgpuPointRenderingUnavailableReason = webgpuMissing;
+    this.publishWebGPUCapabilities();
 
     // Initialize video mode (camera keyframes / recording)
     this.filmManager = new FilmManager(this);
@@ -1236,7 +1231,7 @@ export class PointCloudVisualizer {
     return sceneBrightness.getBackgroundBrightnessLabel(this);
   }
 
-  applyBackgroundBrightness(): void {
+  private applyBackgroundBrightness(): void {
     sceneBrightness.applyBackgroundBrightness(this);
   }
 
@@ -1353,6 +1348,9 @@ export class PointCloudVisualizer {
       this.filmManager.dispose();
       this.filmManager = null;
     }
+
+    this.sceneDepthPass?.dispose();
+    this.sceneDepthPass = null;
 
     // Clean up EDL resources
     if (this.edlPass) {
@@ -1584,6 +1582,11 @@ export class PointCloudVisualizer {
     this.needsRender = true;
   }
 
+  /** The ways a frame may be drawn, for compiling shaders ahead of it. */
+  private sceneDraws(): SceneDraw[] {
+    return [this.sceneDepthPass, this.edlPass].filter(draw => draw !== null);
+  }
+
   /**
    * Compile the drag-only axes shaders once the viewer is up: a few
    * milliseconds that do not belong on the startup path, done long before
@@ -1592,11 +1595,11 @@ export class PointCloudVisualizer {
   private precompileWhenIdle(): void {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
-        axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
+        axesFeature.precompileAxes(this.webglRenderer, this, this.sceneDraws());
         rotationCenterFeature.precompileRotationCenterFeedback(
           this.webglRenderer,
           this,
-          this.edlPass ?? null
+          this.sceneDraws()
         );
       }
     };
@@ -1609,13 +1612,16 @@ export class PointCloudVisualizer {
   }
 
   /**
-   * Upload the visible clouds' positions to the WebGPU picker in idle time,
-   * 4 MB at a time, so the first double-click on a cloud does not
-   * wait for it (50-130 ms for 4-8M points). Idle callbacks only run between
-   * frames with time to spare, so opening and orbiting are not slowed. The
-   * picker would upload the same buffers on the first pick anyway; nothing is
+   * Get double-click picking ready for the visible clouds once the page is
+   * idle, so the first one does not wait for it. On the CPU that is the point
+   * bounds and the Rust kernel (without them a first pick scanned every point
+   * in unoptimized JavaScript, 850 ms on a large cloud). With the WebGPU picker
+   * it is the upload of the positions, 4 MB at a time, which the first pick
+   * would do anyway. Idle callbacks only run between frames with time to spare,
+   * so opening and orbiting are not slowed; the timeout is for a page that
+   * never idles, where the CPU's work still runs in short slices. Nothing is
    * prepared while the view is hidden or its context is released, and the
-   * release drops these buffers as before.
+   * release drops the uploaded buffers as before.
    */
   private preparePointPickingWhenIdle(): void {
     if (this.pointPickingPreparationPending || !this.selectionManager) {
@@ -1635,7 +1641,7 @@ export class PointCloudVisualizer {
         deadline ? deadline.timeRemaining() > 4 : budget-- > 0
       );
       if (done instanceof Promise) {
-        // The next slice waits until the GPU has copied this one.
+        // Look again once this is done: the next slice, or a cloud added since.
         this.pointPickingPreparationPending = true;
         void done.then(() => {
           this.pointPickingPreparationPending = false;
@@ -1647,7 +1653,7 @@ export class PointCloudVisualizer {
     };
     // No cancel on disposal: the step checks it.
     if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(step);
+      requestIdleCallback(step, { timeout: 1000 });
     } else {
       setTimeout(step, 50);
     }
@@ -1680,7 +1686,7 @@ export class PointCloudVisualizer {
             cloud,
             this.scene,
             this.camera,
-            this.edlPass ?? null
+            this.sceneDraws()
           );
         }
       }
@@ -1734,8 +1740,8 @@ export class PointCloudVisualizer {
   }
 
   /**
-   * Centralized render method — routes through EDL EffectComposer when enabled,
-   * falls back to direct renderer.render() when disabled for zero overhead.
+   * Centralized render method: through the EDL EffectComposer when enabled,
+   * otherwise through SceneDepthPass, which keeps depth precise at a distance.
    */
   performRender(): void {
     if (this.lifetime.disposed) {
@@ -1793,11 +1799,15 @@ export class PointCloudVisualizer {
     // Dense distant clouds are drawn spread over the GPU's tiles, only in the
     // frame the user sees; picking and captures keep the ordinary draw.
     const spread = this.adaptivePointRenderer.spread;
-    spread.active = this.rendererBackend === 'webgl';
+    // It draws one-pixel points only, and an enlarged screenshot asks for more.
+    spread.active = this.rendererBackend === 'webgl' && minPointPixels.value === 0;
     try {
       if (useEDL && this.effectComposer) {
         this.effectComposer.render();
+      } else if (this.sceneDepthPass && !this.splatMode.anyActive()) {
+        this.sceneDepthPass.render();
       } else {
+        // Splats bring their own renderer, which draws to the canvas.
         this.renderer.render(this.scene, this.camera);
       }
     } finally {
@@ -1882,6 +1892,13 @@ export class PointCloudVisualizer {
     if (this.loopSleep.tick(active, !filmState.recording) && this.animationId !== null) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
+      if (
+        !uiState.fileLoading &&
+        this.webglRenderer &&
+        ranOutOfGpuMemory(this.webglRenderer.getContext())
+      ) {
+        this.showError(GPU_MEMORY_MESSAGE);
+      }
     }
   }
 
@@ -2017,33 +2034,108 @@ export class PointCloudVisualizer {
     viewerState.webgpuPointRenderingUnavailableReason = this.webgpuPointRenderingUnavailableReason;
   }
 
-  setPointPickingImplementation(implementation: PointPickingImplementation): void {
-    this.selectionManager?.setPointPickingImplementation(implementation);
-    this.pointPickingImplementation =
-      this.selectionManager?.getPointPickingImplementation() ?? 'cpu';
-    viewerState.pointPickingImplementation = this.pointPickingImplementation;
+  /** Resolves once the choice is in effect; WebGPU starts its helper on first use. */
+  setPointPickingImplementation(implementation: PointPickingImplementation): Promise<void> {
+    return this.trackWebGPUStart(this.applyPointPicking(implementation));
+  }
+
+  /** Resolves once the choice is in effect; WebGPU starts its helper on first use. */
+  setPointRenderingImplementation(implementation: PointRenderingImplementation): Promise<void> {
+    return this.trackWebGPUStart(this.applyPointRendering(implementation));
+  }
+
+  private trackWebGPUStart(applied: Promise<void>): Promise<void> {
+    this.webgpuReady = Promise.allSettled([this.webgpuReady, applied]).then(() => undefined);
+    return applied;
+  }
+
+  private async applyPointPicking(implementation: PointPickingImplementation): Promise<void> {
+    const request = ++this.pointPickingRequest;
+    const selection = this.selectionManager;
+    if (!selection) {
+      return;
+    }
+    if (implementation === 'webgpu' && this.webgpuPickingAvailable) {
+      await selection.initializeWebGPUPicker();
+      if (this.lifetime.disposed) {
+        selection.dispose();
+        return;
+      }
+      this.webgpuPickingAvailable = selection.isWebGPUPickingAvailable();
+      this.webgpuPickingUnavailableReason = selection.getWebGPUUnavailableReason();
+      if (request !== this.pointPickingRequest) {
+        this.publishWebGPUCapabilities();
+        return;
+      }
+    }
+    selection.setPointPickingImplementation(implementation);
+    this.pointPickingImplementation = selection.getPointPickingImplementation();
+    if (this.pointPickingImplementation === 'cpu') {
+      // Nothing reads the picker's copies of the points any more.
+      selection.releaseUnusedPointBuffers(new Set());
+    }
+    this.publishWebGPUCapabilities();
     this.preparePointPickingWhenIdle();
     this.showStatus(
       this.pointPickingImplementation === 'webgpu'
         ? 'Using WebGPU point picking'
-        : 'Using CPU point picking'
+        : implementation === 'webgpu'
+          ? `WebGPU point picking is unavailable: ${this.webgpuPickingUnavailableReason}`
+          : 'Using CPU point picking'
     );
   }
 
-  setPointRenderingImplementation(implementation: PointRenderingImplementation): void {
+  private async applyPointRendering(implementation: PointRenderingImplementation): Promise<void> {
+    const request = ++this.pointRenderingRequest;
+    if (
+      implementation === 'webgpu-visibility' &&
+      this.webgpuPointRenderingAvailable &&
+      !(await this.startWebGPUVisibilityRenderer())
+    ) {
+      return;
+    }
+    if (request !== this.pointRenderingRequest) {
+      return;
+    }
     this.pointRenderingImplementation =
       implementation === 'webgpu-visibility' && this.webgpuVisibilityRenderer
         ? 'webgpu-visibility'
         : 'current';
-    this.webgpuVisibilityRenderer?.setEnabled(
-      this.pointRenderingImplementation === 'webgpu-visibility'
-    );
+    const visibility = this.pointRenderingImplementation === 'webgpu-visibility';
+    this.webgpuVisibilityRenderer?.setEnabled(visibility);
+    if (!visibility) {
+      this.webgpuVisibilityRenderer?.retainGeometries(new Set());
+    }
     this.showStatus(
-      this.pointRenderingImplementation === 'webgpu-visibility'
+      visibility
         ? 'Using WebGPU one-pixel visibility rendering where compatible'
-        : 'Using current point rendering'
+        : implementation === 'webgpu-visibility'
+          ? `WebGPU visibility rendering is unavailable: ${this.webgpuPointRenderingUnavailableReason}`
+          : 'Using current point rendering'
     );
     this.requestRender();
+  }
+
+  /** Create the visibility renderer once; false when the viewer was disposed meanwhile. */
+  private async startWebGPUVisibilityRenderer(): Promise<boolean> {
+    const canvas = this.renderer.domElement;
+    this.webgpuVisibilityStart ??= WebGPUVisibilityRenderer.create(canvas.parentElement!).catch(
+      error => ({ renderer: null, unavailableReason: String(error) })
+    );
+    const { renderer, unavailableReason } = await this.webgpuVisibilityStart;
+    if (this.lifetime.disposed) {
+      renderer?.dispose();
+      return false;
+    }
+    if (renderer && !this.webgpuVisibilityRenderer) {
+      // Directly above the drawing it replaces, below every overlay.
+      canvas.after(renderer.canvas);
+    }
+    this.webgpuVisibilityRenderer = renderer;
+    this.webgpuPointRenderingAvailable = renderer !== null;
+    this.webgpuPointRenderingUnavailableReason = unavailableReason;
+    this.publishWebGPUCapabilities();
+    return true;
   }
 
   private async onDoubleClick(event: MouseEvent): Promise<void> {
@@ -2093,6 +2185,7 @@ export class PointCloudVisualizer {
       } else {
         console.log(`⚫ Selected point cloud: ${info}`);
       }
+      this.showPickedPoint(result);
 
       // Correspondence picking is on Cmd/Ctrl + double-click, not on the plain
       // one. Claiming the plain gesture meant that while picking was armed the
@@ -2146,6 +2239,20 @@ export class PointCloudVisualizer {
     );
   }
 
+  /** The Info tab's description of a double-clicked point. */
+  private showPickedPoint({ point, objectIndex, pointIndex }: SelectionResult): void {
+    const data = objectIndex === undefined ? null : this.spatialFiles[objectIndex];
+    const positions = this.meshes[objectIndex ?? -1]?.geometry.getAttribute('position');
+    pickedPointState.current =
+      data && positions && pointIndex !== undefined
+        ? describeCloudPoint(
+            data,
+            pointIndex,
+            new THREE.Vector3().fromBufferAttribute(positions, pointIndex).toArray()
+          )
+        : describePosition(point.toArray(), this.measurementSceneOrigin());
+  }
+
   private setRotationCenter(point: THREE.Vector3): void {
     rotationCenterFeature.setRotationCenter(this, point);
   }
@@ -2154,7 +2261,7 @@ export class PointCloudVisualizer {
     rotationCenterFeature.showRotationCenterFeedback(this, point);
   }
 
-  private getIntensityArray(data: SpatialData): Float32Array | null {
+  private getIntensityArray(data: SpatialData): ScalarArray | null {
     return intensity.getIntensityArray(data);
   }
 
@@ -2163,17 +2270,14 @@ export class PointCloudVisualizer {
   }
 
   private buildIntensityColorArrayForMode(
-    values: Float32Array,
+    values: ScalarArray,
     pointCount: number,
     colorMode: string
   ): Float32Array {
     return intensity.buildIntensityColorArrayForMode(values, pointCount, colorMode);
   }
 
-  private mapIntensityValue(
-    value: number,
-    mapName: 'grayscale' | 'viridis' | 'colors'
-  ): [number, number, number] {
+  private mapIntensityValue(value: number, mapName: intensity.RampName): [number, number, number] {
     return intensity.mapIntensityValue(value, mapName);
   }
 
@@ -3228,6 +3332,8 @@ export class PointCloudVisualizer {
       // baked-Float32 path, 4x less memory).
       this.setupPointSrgbDecode(material);
       material.userData.srgbDecode = this.pointColorsNeedSrgbDecode(data, colorMode);
+      // Intensity / field colours from a table in the shader, where exact.
+      configureGpuColormap(material, gpuColormapFor(this, data, colorMode));
 
       return material;
     }
@@ -3326,6 +3432,8 @@ export class PointCloudVisualizer {
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
       if (shouldOrientZUp(this.spatialFiles)) {
         applyZUpOrientation(this);
+      } else if (shouldOrientYDown(this.spatialFiles)) {
+        applyYDownOrientation(this);
       }
       this.fitCameraToAllObjects();
     }
@@ -3345,6 +3453,7 @@ export class PointCloudVisualizer {
     }
     filesState.statsLoadingFileName = null;
     filesState.statsTick++;
+    this.measurementManager?.refreshUnit();
   }
 
   updateFileList(): void {
@@ -3727,11 +3836,11 @@ export class PointCloudVisualizer {
               data.metadata?.volumeRenderMode === 'voxels') &&
             data.hasColors
           ? 'original'
-          : this.useOriginalColors && data.hasColors
+          : this.useOriginalColors && hasStoredColors(data)
             ? 'original'
-            : this.hasIntensityData(data)
+            : hasMeasuredIntensity(data)
               ? 'intensity'
-              : 'assigned';
+              : (defaultClassColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;
 
       console.log(
@@ -3825,6 +3934,28 @@ export class PointCloudVisualizer {
     }
   }
 
+  /**
+   * Optional WebGPU caches must release removed or replaced geometry even if
+   * no further pick or visibility render occurs (including removal of the
+   * last file). The picker keys its copies by position attribute, so a
+   * replaced cloud's entry kept the old positions array on the page and its
+   * GPU copy alive - 400 MB each for an 8K depth image after every reapply.
+   */
+  releaseDroppedGeometryCaches(): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    for (const entry of this.fileEntries.all) {
+      if (entry.spatial) {
+        geometries.add(entry.spatial.object.geometry);
+      }
+    }
+    this.selectionManager?.releaseUnusedPointBuffers(geometries);
+    this.webgpuVisibilityRenderer?.retainGeometries(geometries);
+    // The selection context is a snapshot of the derived collections, taken
+    // at the last pick or idle pick preparation; refresh it so it does not
+    // keep the dropped file's arrays alive.
+    this.selectionManager?.updateContext(this.getSelectionContext());
+  }
+
   removeFileByIndex(fileIndex: number): void {
     registrationFeature.endSession(this);
     const removed = this.fileEntries.removeAt(fileIndex);
@@ -3856,20 +3987,7 @@ export class PointCloudVisualizer {
     // for a 4M-triangle STL). Resetting the state drops the reference.
     this.webglRenderer?.resetState();
 
-    // Optional WebGPU caches must release removed files even if no further
-    // pick or visibility render occurs (including removal of the last file).
-    const geometries = new Set<THREE.BufferGeometry>();
-    for (const entry of this.fileEntries.all) {
-      if (entry.spatial) {
-        geometries.add(entry.spatial.object.geometry);
-      }
-    }
-    this.selectionManager?.releaseUnusedPointBuffers(geometries);
-    this.webgpuVisibilityRenderer?.retainGeometries(geometries);
-    // The selection context is a snapshot of the derived collections, taken
-    // at the last pick or idle pick preparation; refresh it so it does not
-    // keep the removed file's arrays alive.
-    this.selectionManager?.updateContext(this.getSelectionContext());
+    this.releaseDroppedGeometryCaches();
 
     // Reassign file indices
     this.fileEntries.ofKind('spatial').forEach((entry, index) => {
@@ -4721,6 +4839,23 @@ export class PointCloudVisualizer {
 
   private savePlyFile(fileIndex: number): void {
     void plyExport.savePlyFile(this, fileIndex);
+  }
+
+  measurementUnit(): LengthUnit | null {
+    return measurementUnit(this.spatialFiles);
+  }
+
+  /** Extent of a file's own coordinates, before any transform applied here. */
+  fileDimensions(index: number): [number, number, number] | null {
+    const geometry = this.meshes[index]?.geometry;
+    if (!geometry) {
+      return null;
+    }
+    if (!geometry.boundingBox) {
+      computePositionBounds(geometry);
+    }
+    const size = geometry.boundingBox!.getSize(new THREE.Vector3());
+    return size.toArray().every(Number.isFinite) ? size.toArray() : null;
   }
 
   measurementSceneOrigin(): readonly number[] | null {

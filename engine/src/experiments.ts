@@ -53,13 +53,6 @@ export const EXPERIMENTS = [
     hosts: ALL,
   },
   {
-    key: 'lightCanvas',
-    title: 'Light canvas in light themes',
-    summary:
-      'In a light theme the 3D background starts light grey instead of near-black, until you move the Background slider.',
-    hosts: ALL,
-  },
-  {
     key: 'earlyDepthCheck',
     title: 'Check depth images before the camera form',
     summary:
@@ -85,13 +78,6 @@ export const EXPERIMENTS = [
     title: 'Welcome card clear of the panel',
     summary:
       'At 200% page zoom or in a narrow window, the welcome card moves beside or below the panel instead of under it.',
-    hosts: ALL,
-  },
-  {
-    key: 'edlAutoPlainObj',
-    title: 'EDL Auto shades plain point-only OBJ',
-    summary:
-      'An OBJ with only vertices and no colours is shaded by Eye Dome Lighting in Auto mode, like an uncoloured PLY. Today it is drawn flat.',
     hosts: ALL,
   },
 ] as const satisfies readonly ExperimentDefinition[];

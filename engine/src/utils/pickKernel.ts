@@ -3,8 +3,8 @@
  * cloud crate), for `SelectionManager.pickPointScreenSpace`.
  *
  * Picking is synchronous, so the kernel is used only once the crate has
- * loaded; the first request starts that load and the TypeScript loop answers
- * until it is ready. Both produce bit-identical hits (the Rust mirrors the f64
+ * loaded; preparing a cloud for picking (or else the first request) starts that
+ * load, and the TypeScript loop answers until it is ready. Both produce bit-identical hits (the Rust mirrors the f64
  * arithmetic operation for operation), which `point-picking.spec.ts` checks.
  */
 import { loadRegistrationWasm } from '../registration/wasmLoader';
@@ -46,7 +46,7 @@ export function pickPointsKernel(): PickPointsKernel | null {
   return kernel;
 }
 
-/** Resolves once the kernel is usable (or its load has failed); for tests. */
+/** Resolves once the kernel is usable (or its load has failed). */
 export async function pickPointsKernelReady(): Promise<boolean> {
   pickPointsKernel();
   const wasm = await loadRegistrationWasm().catch(() => null);

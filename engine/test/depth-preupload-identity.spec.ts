@@ -31,7 +31,10 @@ function pfm(): Buffer {
   return Buffer.concat([header, Buffer.from(samples.buffer)]);
 }
 
-/** The WebGL canvas alone, without the panels drawn over it. */
+/**
+ * The WebGL canvas alone, without the panels drawn over it. The first capture
+ * after hiding the panels can still show them, so capture until two agree.
+ */
 async function canvasPixels(page: Page): Promise<Buffer> {
   // Two frames, so nothing is still waiting to be drawn.
   await page.evaluate(
@@ -41,7 +44,16 @@ async function canvasPixels(page: Page): Promise<Buffer> {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       })
   );
-  return page.locator('#three-canvas').screenshot();
+  let previous = await page.locator('#three-canvas').screenshot();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await page.waitForTimeout(200);
+    const current = await page.locator('#three-canvas').screenshot();
+    if (current.equals(previous)) {
+      return current;
+    }
+    previous = current;
+  }
+  return previous;
 }
 
 async function open(page: Page, preupload: boolean) {

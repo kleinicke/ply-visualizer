@@ -6,6 +6,7 @@
  * reads from the same bytes, through the same `row_stream` builder.
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
+import { decoderFailureText, isDecoderCrash } from '../utils/decoderFailure';
 import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
 import {
   decodeMesh,
@@ -30,7 +31,7 @@ import {
 } from './plyRecords';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
-import { compactScalarFields } from '../utils/scalarFields';
+import { compactLidarScan } from '../utils/scalarFields';
 import {
   runStonexColourScanJob,
   runStonexDecodeScanJob,
@@ -243,7 +244,7 @@ export interface E57PlanRequest {
   /** Workers to plan for: a scan larger than its share is split into parts. */
   workers: number;
   /**
-   * Reply with the plan alone and keep the bytes for an `e57Images` request,
+   * Reply with the plan alone and keep the file for an `e57Images` request,
    * so the scans' decode need not wait for the images.
    */
   deferImages?: boolean;
@@ -348,6 +349,8 @@ export interface TextRangeReply {
   id: number;
   ok: boolean;
   error?: string;
+  /** The crate trapped or ran out of memory: replace the worker (`isDecoderCrash`). */
+  crashed?: boolean;
   positions?: Float32Array;
   colors?: Uint8Array | null;
   normals?: Float32Array | null;
@@ -379,6 +382,7 @@ const workerScope: any = self;
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
 let ready: Promise<{ memory: WebAssembly.Memory }> | null = null;
+let wasmMemory: WebAssembly.Memory | undefined;
 
 async function decodePlyRange(memory: WebAssembly.Memory, message: PlyRangeRequest) {
   const stream = wasm.PlyVertexStream.open(message.head) as unknown as RawPlyStream | undefined;
@@ -497,21 +501,47 @@ async function requestBytes(
   return bytes ?? new Uint8Array(await file!.slice(start, end).arrayBuffer());
 }
 
-/** A planned file's bytes and origin, kept for its `e57Images` request. */
-let heldE57: { bytes: Uint8Array; origin: number[] | null } | null = null;
+/** Worker-only, so missing from the DOM library this file is checked with. */
+declare const FileReaderSync: new () => { readAsArrayBuffer(blob: Blob): ArrayBuffer };
 
-async function e57Plan(message: E57PlanRequest): Promise<void> {
-  const bytes = await requestBytes(message.bytes, message.file);
-  const plan = wasm.e57_scan_plan(bytes, message.workers);
+/** A file the crate reads ranges of as it needs them. */
+interface FileRanges {
+  read(start: number, end: number): Uint8Array;
+  size: number;
+  /** Frees the bytes the request brought, if any. */
+  release(): void;
+}
+
+function fileRanges(bytes: Uint8Array | undefined, file: Blob | undefined): FileRanges {
+  if (bytes) {
+    return {
+      read: (start, end) => bytes.subarray(start, end),
+      size: bytes.byteLength,
+      release: () => releaseBytes(bytes),
+    };
+  }
+  const reader = new FileReaderSync();
+  return {
+    read: (start, end) => new Uint8Array(reader.readAsArrayBuffer(file!.slice(start, end))),
+    size: file!.size,
+    release: () => undefined,
+  };
+}
+
+/** A planned file and its origin, kept for its `e57Images` request. */
+let heldE57: { file: FileRanges; origin: number[] | null } | null = null;
+
+function e57Plan(message: E57PlanRequest): void {
+  const file = fileRanges(message.bytes, message.file);
+  const plan = wasm.e57_scan_plan_from(file, file.size, message.workers);
   const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
   if (message.deferImages && parsed.imageCount > 0) {
-    heldE57 = { bytes, origin: parsed.origin };
+    heldE57 = { file, origin: parsed.origin };
     workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
     return;
   }
-  const images = parsed.imageCount > 0 ? readE57Images(bytes, parsed.origin) : [];
-  // The whole file, in wasm memory now and read nowhere else.
-  releaseBytes(bytes);
+  const images = parsed.imageCount > 0 ? readE57Images(file, parsed.origin) : [];
+  file.release();
   postE57Images(message.id, images, plan);
 }
 
@@ -521,14 +551,14 @@ function e57Images(message: E57ImagesRequest): void {
   if (!held) {
     throw new Error('No E57 file was planned for its images');
   }
-  const images = readE57Images(held.bytes, held.origin);
-  releaseBytes(held.bytes);
+  const images = readE57Images(held.file, held.origin);
+  held.file.release();
   postE57Images(message.id, images);
 }
 
-function readE57Images(bytes: Uint8Array, origin: number[] | null): E57EmbeddedImage[] {
+function readE57Images(file: FileRanges, origin: number[] | null): E57EmbeddedImage[] {
   const [x, y, z] = origin ?? [0, 0, 0];
-  const collection = wasm.e57_images_only(bytes, x, y, z, origin !== null);
+  const collection = wasm.e57_images_from(file, file.size, x, y, z, origin !== null);
   try {
     return takeE57Images(collection);
   } finally {
@@ -563,7 +593,7 @@ async function e57Scan(message: E57ScanRequest): Promise<void> {
     // A whole scan is narrowed here, off the page, as the one-worker decode
     // narrows it; a part's type depends on every part (`mergeE57Parts`).
     if (scan && !job.part) {
-      compactScalarFields(scan.scalarFields);
+      compactLidarScan(scan);
     }
   } finally {
     raw.free();
@@ -606,6 +636,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       throw new Error('text range worker was not initialized');
     }
     const { memory } = await ready;
+    wasmMemory = memory;
     if (message.type === 'plyRange') {
       await decodePlyRange(memory, message);
       return;
@@ -663,7 +694,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       return;
     }
     if (message.type === 'e57Plan') {
-      await e57Plan(message);
+      e57Plan(message);
       return;
     }
     if (message.type === 'e57Images') {
@@ -784,7 +815,8 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     workerScope.postMessage({
       id: message.id,
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: decoderFailureText(error, wasmMemory?.buffer.byteLength),
+      crashed: isDecoderCrash(error),
     } satisfies TextRangeReply);
   }
 };
@@ -806,7 +838,8 @@ function meshPieces(message: MeshPiecesOpenRequest | MeshPiecesRequest): void {
     workerScope.postMessage({
       id: message.id,
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: decoderFailureText(error, wasmMemory?.buffer.byteLength),
+      crashed: isDecoderCrash(error),
     } satisfies TextRangeReply);
   };
   if (message.type === 'meshPiecesOpen') {

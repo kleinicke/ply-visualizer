@@ -1,4 +1,5 @@
-import { MtlParser } from '../../engine/src/parsers/mtlParser';
+import { MtlParser, mtlPayload } from '../../engine/src/parsers/mtlParser';
+import { viewerDepthDefaults } from '../../engine/src/depth/savedDepthSettings';
 import {
   handleCameraParametersRequest,
   handleCameraParametersWithScaleRequest,
@@ -339,10 +340,7 @@ export class WebPointCloudEditorProvider
           fileIndex: message.fileIndex,
           entryId: message.entryId,
           fileName: selected[0].path.split('/').pop(),
-          data: {
-            materials: Object.fromEntries(parsed.materials),
-            materialCount: parsed.materials.size,
-          },
+          data: mtlPayload(parsed),
         });
         break;
       }
@@ -361,12 +359,7 @@ export class WebPointCloudEditorProvider
       case 'requestDefaultDepthSettings':
         await post({
           type: 'defaultDepthSettings',
-          settings: this.context.globalState.get('defaultDepthSettings') ?? {
-            fx: 1000,
-            cameraModel: 'pinhole-ideal',
-            depthType: 'euclidean',
-            convention: 'opengl',
-          },
+          settings: viewerDepthDefaults(this.context.globalState.get('defaultDepthSettings')),
           viewConvention: this.context.globalState.get('defaultCameraConvention'),
         });
         break;

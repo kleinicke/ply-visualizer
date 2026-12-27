@@ -4,6 +4,7 @@
   import { captureScreenshot, copyCameraStateToClipboard } from '../utils/viewCapture';
 
   let { host }: { host: any } = $props();
+  let screenshotScale = $state(1);
 
   function onFovSliderInput(e: Event) {
     const newFov = parseFloat((e.target as HTMLInputElement).value);
@@ -72,7 +73,7 @@
   }
 
   function onScreenshot() {
-    captureScreenshot(host);
+    captureScreenshot(host, screenshotScale);
   }
 
   function onCopyCameraState() {
@@ -193,6 +194,17 @@
       style="flex:1;min-width:0;margin-bottom:0;font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
       onclick={onScreenshot}>Save Screenshot</button
     >
+    <select
+      id="screenshot-scale"
+      bind:value={screenshotScale}
+      aria-label="Screenshot size"
+      title="Screenshot size: the same view with 1, 2 or 4 times the pixels per side"
+      style="font-size:9px;"
+    >
+      <option value={1}>1x</option>
+      <option value={2}>2x</option>
+      <option value={4}>4x</option>
+    </select>
     <button
       id="copy-camera-state"
       class="control-button"

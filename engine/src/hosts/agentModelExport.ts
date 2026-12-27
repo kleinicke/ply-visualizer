@@ -31,7 +31,7 @@ export async function exportAgentModels(host: ControlHost) {
       file.sceneModel.root.traverse(node => originals.push(node));
       let index = 0;
       root.traverse(node => {
-        node.uuid = originals[index++].uuid;
+        (node as { uuid: string }).uuid = originals[index++].uuid;
       });
       wrapper.add(root);
       for (const original of file.sceneModel.clips) {

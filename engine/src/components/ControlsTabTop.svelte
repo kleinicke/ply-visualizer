@@ -1,10 +1,9 @@
 <script lang="ts">
   import { experimentState } from '../state/experiments.svelte';
-  import { defaultBackgroundBrightness } from '../experimentsView';
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
-  import { formatDistance } from '../MeasurementManager';
+  import { formatDistance, plainNumber } from '../utils/lengthUnit';
 
   let { host }: { host: any } = $props();
 
@@ -40,8 +39,7 @@
 
   function onBackgroundInput(e: Event) {
     const val = parseFloat((e.target as HTMLInputElement).value);
-    host.backgroundBrightness = Number.isFinite(val) ? val : defaultBackgroundBrightness(host);
-    host.backgroundBrightnessTouched = true;
+    host.backgroundBrightness = Number.isFinite(val) ? val : 13;
     viewerState.backgroundBrightness = host.backgroundBrightness;
     host.applyBackgroundBrightness();
     host.requestRender();
@@ -49,9 +47,8 @@
 
   function resetBackground(e: MouseEvent) {
     e.preventDefault();
-    host.backgroundBrightness = defaultBackgroundBrightness(host);
-    host.backgroundBrightnessTouched = false;
-    viewerState.backgroundBrightness = host.backgroundBrightness;
+    host.backgroundBrightness = 13;
+    viewerState.backgroundBrightness = 13;
     host.applyBackgroundBrightness();
     host.requestRender();
   }
@@ -147,10 +144,11 @@
     host.updateRotationOriginButtonState();
   }
   function setPointPickingImplementation(implementation: 'cpu' | 'webgpu') {
-    host.setPointPickingImplementation(implementation);
+    void host.setPointPickingImplementation(implementation);
   }
-  function setPointRenderingImplementation(implementation: 'current' | 'webgpu-visibility') {
-    host.setPointRenderingImplementation(implementation);
+  async function setPointRenderingImplementation(implementation: 'current' | 'webgpu-visibility') {
+    // The first use of WebGPU creates its device before it takes effect.
+    await host.setPointRenderingImplementation(implementation);
     pointRenderingImplementation = host.pointRenderingImplementation;
   }
 
@@ -503,10 +501,16 @@
     <div id="measurement-path-info" style="font-size: 11px; margin-top: 8px; font-family: monospace;">
       {#if measurementState.segmentLengths.length > 0}
         {#each measurementState.segmentLengths as length, i}
-          <div>Segment {i + 1}: {formatDistance(length)}</div>
+          <div>Segment {i + 1}: {formatDistance(length, measurementState.unit)}</div>
+          {#if measurementState.segmentOffsets[i]}
+            <div style="opacity: 0.75; padding-left: 8px;">
+              X {plainNumber(measurementState.segmentOffsets[i][0])}, Y {plainNumber(measurementState.segmentOffsets[i][1])},
+              Z {plainNumber(measurementState.segmentOffsets[i][2])}
+            </div>
+          {/if}
         {/each}
         <div style="margin-top: 4px; font-weight: bold;">
-          Total: {formatDistance(measurementState.totalLength)}
+          Total: {formatDistance(measurementState.totalLength, measurementState.unit)}
         </div>
       {:else}
         <div>1 point picked — double-click the next point.</div>
@@ -639,8 +643,8 @@
     </button>
   </div>
   <p class="setting-description">
-    WebGPU scans point clouds in parallel and is selected automatically when available. CPU keeps
-    the original screen-space implementation.
+    CPU needs no extra memory. WebGPU scans the points on the graphics card, which can pick faster
+    in very large clouds, but keeps a second copy of their positions there.
   </p>
 </div>
 <div class="panel-section">
