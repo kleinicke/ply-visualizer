@@ -2842,9 +2842,9 @@ export class PointCloudVisualizer {
             const dataArray = Array.isArray(message.data) ? message.data : [message.data];
             await this.loadWithPerf('ply', message, () => this.displayFiles(dataArray));
           } catch (error) {
-            console.error('Error displaying PLY data:', error);
+            console.error('Error displaying 3D data:', error);
             this.showError(
-              'Failed to display PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
@@ -2855,9 +2855,9 @@ export class PointCloudVisualizer {
             const dataArray = Array.isArray(message.data) ? message.data : [message.data];
             await this.loadWithPerf('ply', message, () => this.displayFiles(dataArray));
           } catch (error) {
-            console.error('Error displaying PLY data:', error);
+            console.error('Error displaying 3D data:', error);
             this.showError(
-              'Failed to display PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
@@ -2903,9 +2903,9 @@ export class PointCloudVisualizer {
             await this.loadWithPerf('ply', message, () => this.handleBinarySpatialData(message));
             stationPipelineFeature.flushPendingLoadTimeColors(this);
           } catch (error) {
-            console.error('Error handling binary PLY data:', error);
+            console.error('Error handling binary 3D data:', error);
             this.showError(
-              'Failed to handle binary PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }

@@ -60,6 +60,10 @@
   default: metres, centimetres, millimetres, feet, US survey feet or inches.
 - LAS and LAZ files whose coordinate system is in feet read in feet. Their
   distances used to be labelled as metres.
+- The axes and camera buttons say **Show** or **Hide**, whichever they do next,
+  instead of Toggle or always Show.
+- Lighting labels and loading errors say mesh or 3D data instead of PLY, because
+  they apply to every mesh or file format.
 
 ## [1.9.0] - 2026-10-21
 

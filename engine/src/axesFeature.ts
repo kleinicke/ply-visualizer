@@ -218,6 +218,8 @@ export function toggleAxesVisibility(host: AxesFeatureHost): void {
   // When permanently visible, keep axes shown regardless of idle timeout in setupAxesVisibility
   // When turned off, allow setupAxesVisibility handlers to hide them after interactions
 
+  // The A key and agents switch the axes too; the button names what it does next.
+  host.updateAxesButtonState();
   host.requestRender();
 }
 
@@ -229,7 +231,7 @@ export function updateAxesButtonState(host: AxesFeatureHost): void {
   // Active (blue) when axes are permanently visible
   if (host.axesPermanentlyVisible) {
     toggleBtn.classList.add('active');
-    toggleBtn.innerHTML = 'Show Axes <span class="button-shortcut">A</span>';
+    toggleBtn.innerHTML = 'Hide Axes <span class="button-shortcut">A</span>';
   } else {
     toggleBtn.classList.remove('active');
     toggleBtn.innerHTML = 'Show Axes <span class="button-shortcut">A</span>';
