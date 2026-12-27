@@ -1,4 +1,5 @@
 import { ScalarArray, SpatialData, SpatialVertex } from './interfaces';
+import { loadOpeningFields } from './deferredFields';
 import { LasAssembly, unpackLasRange } from './parsers/lasAssembly';
 import {
   allocateScalarArray,
@@ -59,6 +60,7 @@ export interface LargeFileChunkingHost {
   updateWelcomeMessageVisibility(): void;
   addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
+  showError(message: string): void;
 }
 
 export function handleStartLargeFile(host: LargeFileChunkingHost, message: any): void {
@@ -312,6 +314,7 @@ export async function handleLargeFileComplete(
     splatSource: fileState.splatSource,
   };
 
+  const fieldsError = await loadOpeningFields(spatialData);
   const assemblyTime = performance.now() - assemblyStartTime;
 
   // Process the completed file based on original message type
@@ -320,6 +323,10 @@ export async function handleLargeFileComplete(
     await host.displayFiles([spatialData]);
   } else if (message.messageType === 'addFiles') {
     host.addNewFiles([spatialData]);
+  }
+
+  if (fieldsError) {
+    host.showError(fieldsError);
   }
 
   // Normals visualizer will be created on-demand when user clicks normals button

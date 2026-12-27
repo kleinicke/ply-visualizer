@@ -20,6 +20,9 @@ import {
   loadScalarFields,
 } from '../../../engine/src/deferredFields';
 import type { SpatialData } from '../../../engine/src/interfaces';
+import { getPointCloudColorOptions } from '../../../engine/src/colorOptions';
+import { isClassField } from '../../../engine/src/utils/classColors';
+import { hasIntensityData } from '../../../engine/src/utils/intensity';
 import { getExtraScalarFieldNames } from '../../../engine/src/utils/scalarFields';
 import { LasAssembly, unpackLasRange } from '../../../engine/src/parsers/lasAssembly';
 import { reportFallback, setFallbackLog } from '../../providerHandlers/decodeFallback';
@@ -323,6 +326,46 @@ suite('Parallel LAS decode', function () {
       assert.strictEqual(requested.length, 3);
       assert.deepStrictEqual(Object.keys(data.scalarFields!), order);
       assert.deepStrictEqual(data.scalarFields, complete.scalarFields);
+    });
+
+    test('the colour menu is that of a complete decode from the start', async () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'layers-'));
+      try {
+        // The two Extra Bytes dimensions, renamed to class fields of the same
+        // length: one holds fractions and so has no class colours to offer.
+        const bytes = fs.readFileSync(fixture);
+        for (const [from, to] of [
+          ['height', 'labels'],
+          ['intensity', 'segmentid'],
+        ]) {
+          bytes.write(to, bytes.indexOf(from), 'latin1');
+        }
+        const copy = path.join(directory, name);
+        fs.writeFileSync(copy, bytes);
+        const menu = (data: SpatialData) =>
+          getPointCloudColorOptions({ fileColors: [], hasIntensityData }, data, 0);
+
+        for (const file of [fixture, copy]) {
+          const { data } = await open(file);
+          const before = menu(data);
+          const loaded = Object.keys(data.scalarFields!);
+          assert.deepStrictEqual(
+            loaded,
+            file === copy ? ['intensity', 'labels', 'segmentid'] : ['intensity']
+          );
+          assert.ok(before.some(option => option.label === 'classification (Classes)'));
+          await loadScalarFields(data);
+          assert.deepStrictEqual(menu(data), before);
+          assert.strictEqual(
+            before.filter(option => option.value.endsWith(':classes')).length,
+            Object.entries(data.scalarFields!).filter(([field, values]) =>
+              isClassField(field, values)
+            ).length
+          );
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
     });
 
     test('only the colour mode asked for last is applied', async () => {

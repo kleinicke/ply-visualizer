@@ -6,6 +6,7 @@ import {
   type PackedLasRange,
 } from '../../engine/src/parsers/lasAssembly';
 import { reportFallback } from './decodeFallback';
+import { isClassFieldName } from '../../engine/src/utils/classColors';
 import { sourceSize, type DecodeSource } from './fileRanges';
 import {
   decodeLasRanges,
@@ -22,8 +23,18 @@ export interface LasStreamFile {
   container?: unknown;
 }
 
-/** What a LAZ with separately compressed attributes opens with; the rest waits until used. */
-const FIRST_FIELDS = ['position', 'color', 'intensity'];
+/**
+ * What a LAZ with separately compressed attributes opens with; the rest waits
+ * until used. An Extra Bytes field named like classes comes along, because
+ * only its values tell whether it has class colours to offer in the menu. The
+ * classification itself always does (`getPointCloudColorOptions`).
+ */
+function openingFields(fields: Map<string, string>): string[] {
+  const classes = [...fields].filter(
+    ([name, field]) => field.startsWith('extra:') && isClassFieldName(name)
+  );
+  return ['position', 'color', 'intensity', ...classes.map(([, field]) => field)];
+}
 
 /** An opened file whose other attributes the webview may still ask for. */
 interface DeferredSource {
@@ -130,7 +141,7 @@ export async function sendScalarFields(
  * webview joins the ranges (`LasAssembly`, as the website does) and shows the
  * cloud only once it is complete.
  *
- * A LAZ of point formats 6-10 opens with its positions, colours and intensity.
+ * A LAZ of point formats 6-10 opens with the fields `openingFields` names.
  * Its other attributes are only named; the webview asks for them when one is
  * used (`sendScalarFields`).
  *
@@ -212,7 +223,7 @@ export async function sendStreamedLas(
           lasRange: part,
         });
       },
-      fields ? FIRST_FIELDS : undefined
+      fields ? openingFields(fields) : undefined
     );
     await header;
     if (received !== plan.pointCount) {

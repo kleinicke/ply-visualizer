@@ -1,6 +1,8 @@
 <script lang="ts">
   import { filesState } from '../state/files.svelte';
   import { pickedPointState } from '../state/pickedPoint.svelte';
+  import { uiState } from '../state/ui.svelte';
+  import type { PickedPoint } from '../utils/pickedPoint';
 
   let { host }: { host: any } = $props();
 
@@ -13,6 +15,26 @@
       ? current
       : null;
   });
+
+  // Double-clicking also sets the rotation centre, so attributes the file was
+  // opened without are only read for someone looking at them.
+  $effect(() => {
+    const shown = uiState.activeTab === 'info' ? picked : null;
+    shown?.complete?.().then(
+      full => replace(shown, full),
+      error => {
+        replace(shown, { ...shown, complete: undefined });
+        host.showError(error instanceof Error ? error.message : String(error));
+        host.updateFileList();
+      }
+    );
+  });
+
+  function replace(shown: PickedPoint, next: PickedPoint) {
+    if (pickedPointState.current === shown) {
+      pickedPointState.current = next;
+    }
+  }
 
   async function copy() {
     if (!picked) return;
@@ -40,5 +62,8 @@
     {#each picked.rows as row (row.label)}
       <div><strong>{row.label}:</strong> <span style="user-select: text;">{row.value}</span></div>
     {/each}
+    {#if picked.complete}
+      <div>Reading the other attributes…</div>
+    {/if}
   </div>
 {/if}
