@@ -30,6 +30,8 @@
  * software rasterizer. To measure that on any machine:
  *   VSCODE_ARGS="--disable-gpu --use-angle=swiftshader --enable-unsafe-swiftshader" \
  *     STEPS=open,orbit node scripts/benchmark-vscode.mjs
+ * SETTINGS='{"plyViewer.decodedCache.maxSizeGB":20}' runs with these user settings;
+ * with that one, every open after the first reads the decoded copy.
  * VSCODE_EXECUTABLE=<path> uses an installed VS Code instead of downloading one
  * (on Linux without a display, run the script under `xvfb-run -a`). The `orbit`
  * column is the median frame, and its PERF line names the WebGL renderer.
@@ -134,7 +136,10 @@ async function main() {
 
   const userData = path.join(tempRoot, 'user');
   const resultFile = path.join(tempRoot, 'result.json');
-  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
+  if (process.env.SETTINGS) {
+    fs.writeFileSync(path.join(userData, 'User', 'settings.json'), process.env.SETTINGS);
+  }
   Object.assign(process.env, {
     PLY_PERF_FILES: JSON.stringify(scenario === 'sequential' ? inputs : base),
     PLY_PERF_ITER: String(iterations),
