@@ -194,9 +194,9 @@ for (const edl of ['off', 'all'] as const) {
     await page.waitForTimeout(2500);
     const before = (await frame(2)).programs;
     await frame(12);
-    await page.waitForTimeout(500);
+    // The chunk bounds follow in idle slices.
+    await expect.poll(async () => (await frame(12)).chunks).toBeGreaterThan(1);
     const far = await frame(12);
-    expect(far.chunks).toBeGreaterThan(1);
     expect(far.split).toBe(true);
     expect(far.programs).toBe(before);
   });
