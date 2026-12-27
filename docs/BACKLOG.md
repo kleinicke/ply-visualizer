@@ -640,13 +640,13 @@ Parsing is NOT the bottleneck — IO is. Per-path IO behavior:
 
 **Fixed (July 2026):** the initial binary-PLY open used to read the full file in
 the extension host only to parse a few-KB header, then the webview fetched all
-bytes again — two full disk passes. `documentLoader` now reads a 64 KB header
-prefix (`readFileHead`, same pattern as the PCD gate) and falls back to a full
-read only for ascii files or over-long headers. Expected: `read+parse` drops
-from ~200 ms to single-digit ms on large clouds; the webview fetch may gain a
-little (it no longer starts with an OS cache pre-warmed by the extension read),
-net win expected clearly positive on SSDs — verify by comparing PERF lines
-before/after.
+bytes again — two full disk passes. The loader (now `plyLoad.ts`) reads a 64 KB
+header prefix (now `LoadSource.head`, same pattern as the PCD gate) and falls
+back to a full read only for ascii files or over-long headers. Expected:
+`read+parse` drops from ~200 ms to single-digit ms on large clouds; the webview
+fetch may gain a little (it no longer starts with an OS cache pre-warmed by the
+extension read), net win expected clearly positive on SSDs — verify by comparing
+PERF lines before/after.
 
 Remaining ideas, roughly by expected value:
 
