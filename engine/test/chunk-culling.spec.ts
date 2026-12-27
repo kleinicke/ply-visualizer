@@ -75,6 +75,13 @@ const VIEWS: View[] = [
   { name: 'top-down, close', position: [0, -1, 3], target: [0, 0, 0], size: 0.05 },
 ];
 const TOP_DOWN = VIEWS[5];
+/** All of the plane, its near half drawn as discs and its far half as squares. */
+const BOTH_BANDS: View = {
+  name: 'near discs, far squares',
+  position: [0, -75, 20],
+  target: [0, 0, 0],
+  size: 0.6,
+};
 
 async function load(page: Page, buffer = scanPlane()): Promise<void> {
   await page.addInitScript(() => {
@@ -181,6 +188,25 @@ test('drawing only the on-screen chunks keeps every pixel', async ({ page }) => 
   // At the overview every chunk is on screen, so nothing is skipped.
   const overview = await frame(page, VIEWS[0], true, 'off');
   expect(overview.drawn).toBe((await frame(page, VIEWS[0], false, 'off')).drawn);
+});
+
+test('a chunk whose points are all discs or all squares goes through one pass', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await load(page);
+  await expect
+    .poll(async () => (await frame(page, TOP_DOWN, true, 'off')).drawn, { timeout: 30_000 })
+    .toBeLessThan(600_000);
+  for (const edl of ['off', 'all'] as const) {
+    const whole = await frame(page, BOTH_BANDS, false, edl);
+    const culled = await frame(page, BOTH_BANDS, true, edl);
+    expect(culled.round).toBe(true);
+    expect(culled.hash, edl).toBe(whole.hash);
+    // Only the chunks around the change of size are drawn by both.
+    expect(culled.drawn, edl).toBeLessThan(1_200_000 * 1.35);
+    expect(whole.drawn, edl).toBeGreaterThan(1_200_000 * 1.4);
+  }
 });
 
 test('the frames of a turn are the whole draw, frame by frame', async ({ page }) => {

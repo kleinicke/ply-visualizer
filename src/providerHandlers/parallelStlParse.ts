@@ -2,7 +2,7 @@ import { inspectStl } from '../../engine/src/parsers/stlContent';
 import { planStlParts, type StlMesh, type StlPart } from '../../engine/src/parsers/meshDecode';
 import type { StlMergeJob, StlPartJob, StlRepeatsJob } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
-import { sharedBytes } from './parallelLidarParse';
+import { sharedBytes } from './fileRanges';
 
 /**
  * Weld a large binary STL on several threads at once.

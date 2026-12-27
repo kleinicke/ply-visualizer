@@ -50,42 +50,67 @@ test('retains a file selected while optional GPU initialization is pending', asy
     .toBe(1);
 });
 
-test('the WebGL viewer is ready before the optional WebGPU helpers finish', async ({ page }) => {
+test('the WebGPU helpers start only when chosen, and the last choice wins', async ({ page }) => {
   await page.addInitScript(() => {
     const gpu = (navigator as any).gpu;
+    (window as any).adapterRequests = 0;
     if (gpu) {
       const request = gpu.requestAdapter.bind(gpu);
       gpu.requestAdapter = async (...args: any[]) => {
-        await new Promise(resolve => setTimeout(resolve, 1500));
+        (window as any).adapterRequests++;
+        await new Promise(resolve => setTimeout(resolve, 300));
         return request(...args);
       };
     }
   });
   await page.goto('/');
-  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true', {
-    timeout: 1000,
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'cloud.ply',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(
+      'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n1 0 0\n0 1 0\n'
+    ),
   });
-  const settled = await page.evaluate(async () => {
+  await expect
+    .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length))
+    .toBe(1);
+  const canvas = page.locator('#viewer-container canvas').first();
+  await canvas.dblclick();
+  const idle = await page.evaluate(() => {
     const v = (window as any).visualizer;
-    let done = false;
-    void v.webgpuReady.then(() => (done = true));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const before = done;
-    await v.webgpuReady;
-    return { before, after: v.webgpuPickingUnavailableReason };
+    return {
+      requests: (window as any).adapterRequests,
+      picking: v.pointPickingImplementation,
+      picker: v.selectionManager.webgpuPicker,
+      visibility: v.webgpuVisibilityRenderer,
+      canvas: !!document.getElementById('webgpu-visibility-canvas'),
+      offered: v.webgpuPickingAvailable && v.webgpuPointRenderingAvailable,
+      hasGpu: !!(navigator as any).gpu,
+    };
   });
-  expect(settled.before).toBe(false);
-  // Known by now, whether or not this machine has WebGPU.
-  expect(settled.after).not.toBe('WebGPU availability has not been checked');
-  await page.locator('[data-tab="controls"]').click();
-  const webgpuPicking = page.locator('#point-picking-webgpu');
-  const available = await page.evaluate(() => (window as any).visualizer.webgpuPickingAvailable);
-  if (available) {
-    await expect(webgpuPicking).toBeEnabled();
-    await expect(webgpuPicking).toHaveClass(/active/);
-  } else {
-    await expect(webgpuPicking).toBeDisabled();
-  }
+  expect(idle).toEqual({
+    requests: 0,
+    picking: 'cpu',
+    picker: null,
+    visibility: null,
+    canvas: false,
+    offered: idle.hasGpu,
+    hasGpu: idle.hasGpu,
+  });
+  test.skip(!idle.hasGpu, 'This browser has no navigator.gpu');
+
+  // CPU chosen again while the picker is still starting: CPU stays.
+  const raced = await page.evaluate(async () => {
+    const v = (window as any).visualizer;
+    const webgpu = v.setPointPickingImplementation('webgpu');
+    const cpu = v.setPointPickingImplementation('cpu');
+    await Promise.all([webgpu, cpu]);
+    return v.pointPickingImplementation;
+  });
+  expect(raced).toBe('cpu');
+  await page.evaluate(() => (window as any).visualizer.setPointPickingImplementation('webgpu'));
+  expect(await page.evaluate(() => (window as any).adapterRequests)).toBe(1);
 });
 
 test('an unavailable optional picker chunk keeps the WebGL viewer usable', async ({
@@ -113,9 +138,15 @@ test('an unavailable optional picker chunk keeps the WebGL viewer usable', async
   });
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
-  // The optional picker loads after the viewer is ready.
-  await page.evaluate(() => (window as any).visualizer.webgpuReady);
-  expect(blocked).toBe(true);
+  // The optional picker loads when it is chosen.
+  expect(blocked).toBe(false);
+  const offered = await page.evaluate(async () => {
+    const v = (window as any).visualizer;
+    const offered = v.webgpuPickingAvailable;
+    await v.setPointPickingImplementation('webgpu');
+    return offered;
+  });
+  expect(blocked).toBe(offered);
   expect(await page.evaluate(() => (window as any).visualizer.pointPickingImplementation)).toBe(
     'cpu'
   );

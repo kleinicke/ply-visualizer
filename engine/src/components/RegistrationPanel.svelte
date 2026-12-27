@@ -1,6 +1,8 @@
 <script lang="ts">
   import { filesState } from '../state/files.svelte';
   import { registrationState } from '../state/registration.svelte';
+  import { measurementState } from '../state/measurement.svelte';
+  import { formatDistance } from '../utils/lengthUnit';
   import * as registration from '../registrationFeature';
 
   let {
@@ -76,10 +78,10 @@
       : 0,
   );
 
-  // Scene units are metres on every scanner archive this is used with, and a
-  // three-point fit lands in the centimetre range, so millimetres are the
-  // resolution that makes one bad landmark stand out.
+  // A three-point fit of metric scans lands in the centimetre range, so
+  // millimetres are the resolution that makes one bad landmark stand out.
   function formatResidual(value: number): string {
+    if (measurementState.unit !== 'm') return formatDistance(value, measurementState.unit);
     return value < 1 ? `${(value * 1000).toFixed(0)} mm` : `${value.toFixed(3)} m`;
   }
 

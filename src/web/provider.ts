@@ -1,4 +1,5 @@
-import { MtlParser } from '../../engine/src/parsers/mtlParser';
+import { MtlParser, mtlPayload } from '../../engine/src/parsers/mtlParser';
+import { viewerDepthDefaults } from '../../engine/src/depth/savedDepthSettings';
 import {
   handleCameraParametersRequest,
   handleCameraParametersWithScaleRequest,
@@ -6,6 +7,7 @@ import {
 import { isSceneModel, isModelCompanion } from '../../engine/src/models/modelFormats';
 import * as vscode from 'vscode';
 import { renderWebviewHtml } from '../webviewHtml';
+import { viewerDefaultsSync } from '../viewerDefaults';
 import { createWebviewReadyGate } from '../providerHandlers/webviewReadyGate';
 import { readHostMessage } from '../../engine/src/hosts/hostProtocol';
 import { decodeCadInWebHost } from './cad';
@@ -16,6 +18,7 @@ interface Viewer {
   initial: Promise<void>;
   sources: Map<string, vscode.Uri>;
   sequence: Set<string>;
+  sendDefaults(message: { type: 'viewerDefaults'; defaults: object }): void;
   pending: Map<string, { resolve(value: unknown): void; reject(error: Error): void }>;
 }
 
@@ -50,9 +53,12 @@ export class WebPointCloudEditorProvider
       sources: new Map(),
       sequence: new Set(),
       pending: new Map(),
+      sendDefaults: message => {
+        void ready.wait().then(live => live && panel.webview.postMessage(message));
+      },
     };
     this.viewers.set(key, viewer);
-    const subscriptions: vscode.Disposable[] = [];
+    const subscriptions: vscode.Disposable[] = [viewerDefaultsSync.attach(viewer.sendDefaults)];
     const bootTimer = setTimeout(() => {
       ready.dispose();
       void vscode.window.showErrorMessage(
@@ -328,10 +334,7 @@ export class WebPointCloudEditorProvider
           fileIndex: message.fileIndex,
           entryId: message.entryId,
           fileName: selected[0].path.split('/').pop(),
-          data: {
-            materials: Object.fromEntries(parsed.materials),
-            materialCount: parsed.materials.size,
-          },
+          data: mtlPayload(parsed),
         });
         break;
       }
@@ -341,15 +344,13 @@ export class WebPointCloudEditorProvider
       case 'saveCameraConvention':
         await this.context.globalState.update('defaultCameraConvention', message.convention);
         break;
+      case 'saveViewerDefaults':
+        await viewerDefaultsSync.save(message.defaults, viewer.sendDefaults);
+        break;
       case 'requestDefaultDepthSettings':
         await post({
           type: 'defaultDepthSettings',
-          settings: this.context.globalState.get('defaultDepthSettings') ?? {
-            fx: 1000,
-            cameraModel: 'pinhole-ideal',
-            depthType: 'euclidean',
-            convention: 'opengl',
-          },
+          settings: viewerDepthDefaults(this.context.globalState.get('defaultDepthSettings')),
           viewConvention: this.context.globalState.get('defaultCameraConvention'),
         });
         break;

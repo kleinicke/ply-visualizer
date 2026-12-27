@@ -128,6 +128,46 @@ pub fn scalar_summary(values: &[f32]) -> String {
     serde_json::json!({"min": if finite > 0 { Some(min) } else { None }, "max": if finite > 0 { Some(max) } else { None }, "finite_count": finite, "nonfinite_count": values.len()-finite, "value_counts": categories, "values_truncated": truncated, "storage": "float32"}).to_string()
 }
 
+/// The values below which `low` and `high` (0 to 1) of the finite values lie;
+/// empty when there are none. A few outliers move these far less than the
+/// minimum and maximum.
+#[wasm_bindgen]
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)] // a rank between 0 and the length
+pub fn scalar_percentiles(values: &[f32], low: f64, high: f64) -> Vec<f32> {
+    let mut finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return Vec::new();
+    }
+    let last = finite.len() - 1;
+    [low, high]
+        .map(|share| {
+            let rank = (share.clamp(0.0, 1.0) * last as f64).round() as usize;
+            *finite.select_nth_unstable_by(rank, f32::total_cmp).1
+        })
+        .to_vec()
+}
+
+#[cfg(test)]
+mod scalar_percentile_tests {
+    use super::scalar_percentiles;
+
+    #[test]
+    fn outliers_and_missing_values_are_left_out() {
+        let mut values: Vec<f32> = (0..=100_u8).rev().map(f32::from).collect();
+        assert_eq!(scalar_percentiles(&values, 0.02, 0.98), [2.0, 98.0]);
+        assert_eq!(scalar_percentiles(&values, 0.0, 1.0), [0.0, 100.0]);
+        values.extend([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
+        assert_eq!(scalar_percentiles(&values, 0.02, 0.98), [2.0, 98.0]);
+        assert_eq!(scalar_percentiles(&[7.0], 0.02, 0.98), [7.0, 7.0]);
+        assert!(scalar_percentiles(&[f32::NAN], 0.02, 0.98).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod scalar_summary_tests {
     use super::scalar_summary;

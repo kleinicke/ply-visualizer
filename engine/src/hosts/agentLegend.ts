@@ -4,6 +4,7 @@ import type { ControlHost } from './agentControls';
 import { currentAgentSelection, agentAttributes } from './agentInspection';
 import { parseScalarColorMode } from '../utils/scalarFields';
 import { mapIntensityValue } from '../utils/intensity';
+import { classColor } from '../utils/classColors';
 import { distanceState } from './agentComparison';
 import { agentPresentation } from '../state/agentPresentation.svelte';
 import { comparisonState } from './agentComparison';
@@ -57,20 +58,32 @@ export async function updateAgentLegend(host: ControlHost) {
     if (!summary) {
       return;
     }
+    const { field, map } = mode;
+    // One colour for a value at `t` of the range, or for the class it names.
+    const colorOf = (value: number, t: number) =>
+      '#' +
+      (map === 'classes'
+        ? new THREE.Color(classColor(value))
+        : new THREE.Color(...mapIntensityValue(t, map))
+      ).getHexString();
     const values = Object.entries(summary.value_counts);
     // Match buildScalarColorArray: constant and nonfinite values map to 0.75.
     if (summary.nonfinite_count) {
       labels.push({
-        label: `${mode.field}: ${summary.nonfinite_count} unmatched/nonfinite`,
-        color: '#' + new THREE.Color(...mapIntensityValue(0.75, mode.map)).getHexString(),
+        label: `${field}: ${summary.nonfinite_count} unmatched/nonfinite`,
+        color:
+          '#' +
+          new THREE.Color(
+            ...mapIntensityValue(0.75, map === 'classes' ? 'grayscale' : map)
+          ).getHexString(),
       });
     }
-    if (summary.values_truncated || values.length > 12) {
+    if (map !== 'classes' && (summary.values_truncated || values.length > 12)) {
       for (const t of [0, 0.5, 1]) {
         const value = summary.min + t * (summary.max - summary.min);
         labels.push({
-          label: `${file.fileName}: ${mode.field} ${Number(value.toPrecision(5))}`,
-          color: '#' + new THREE.Color(...mapIntensityValue(t, mode.map)).getHexString(),
+          label: `${file.fileName}: ${field} ${Number(value.toPrecision(5))}`,
+          color: colorOf(value, t),
         });
       }
       return;
@@ -80,10 +93,9 @@ export async function updateAgentLegend(host: ControlHost) {
         summary.max > summary.min
           ? (Number(value) - summary.min) / (summary.max - summary.min)
           : 0.75;
-      const rgb = mapIntensityValue(t, mode.map);
       labels.push({
-        label: `${mode.field} ${value}: ${count.toLocaleString('en-US')} points`,
-        color: '#' + new THREE.Color(...rgb).getHexString(),
+        label: `${field} ${value}: ${count.toLocaleString('en-US')} points`,
+        color: colorOf(Number(value), t),
       });
     });
   });

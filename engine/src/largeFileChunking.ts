@@ -1,4 +1,5 @@
 import { ScalarArray, SpatialData, SpatialVertex } from './interfaces';
+import { LasAssembly, unpackLasRange } from './parsers/lasAssembly';
 import {
   allocateScalarArray,
   fillScalarBits,
@@ -50,6 +51,8 @@ export interface LargeFileChunkingHost {
       splatSource?: SpatialData['splatSource'];
       /** An X3A scan sent compactly: its rows' sines then cosines. */
       compactRowTrig?: Float64Array;
+      /** A LAS or LAZ whose decoded ranges arrive as they finish, in any order. */
+      lasAssembly?: LasAssembly;
     }
   >;
   updateWelcomeMessageVisibility(): void;
@@ -76,6 +79,9 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
 
   // Initialize chunked file state
   const useTypedArrays = !!message.useTypedArrays;
+  // Which attributes, colours and types a LAS cloud has is only known from
+  // its ranges, so its arrays are the assembly's.
+  const lasAssembly = message.lasRanges ? new LasAssembly(message.totalVertices) : undefined;
   const scalarFields = useTypedArrays
     ? Object.fromEntries(
         (message.scalarFieldNames || []).map((name: string) => [
@@ -90,7 +96,8 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
     totalChunks: message.totalChunks,
     receivedChunks: 0,
     vertices: useTypedArrays ? [] : new Array(message.totalVertices),
-    positionsArray: useTypedArrays ? new Float32Array(message.totalVertices * 3) : undefined,
+    positionsArray:
+      useTypedArrays && !lasAssembly ? new Float32Array(message.totalVertices * 3) : undefined,
     colorsArray:
       useTypedArrays && message.hasColors ? new Uint8Array(message.totalVertices * 3) : undefined,
     normalsArray:
@@ -126,6 +133,7 @@ export function handleStartLargeFile(host: LargeFileChunkingHost, message: any):
       message.compactRowTrig && scalarFields?.intensity instanceof Float32Array
         ? new Float64Array(message.compactRowTrig)
         : undefined,
+    lasAssembly,
   });
 }
 
@@ -149,7 +157,9 @@ export function handleLargeFileChunk(host: LargeFileChunkingHost, message: any):
   const chunkVertices = message.vertices || [];
 
   const copyStartTime = performance.now();
-  if (fileState.useTypedArrays && message.compactRanges && fileState.compactRowTrig) {
+  if (fileState.lasAssembly) {
+    fileState.lasAssembly.add(startIndex, unpackLasRange(message.lasRange));
+  } else if (fileState.useTypedArrays && message.compactRanges && fileState.compactRowTrig) {
     // Raw ranges, rows and pulse widths: multiplied out exactly as the decoder did.
     expandStonexChunk(
       {
@@ -252,6 +262,17 @@ export async function handleLargeFileComplete(
   • Chunk transfer time: ${transferTime.toFixed(2)}ms
   • Chunks: ${fileState.totalChunks} (${(transferTime / fileState.totalChunks).toFixed(2)}ms avg)`);
 
+  if (fileState.lasAssembly) {
+    const cloud = fileState.lasAssembly.finish();
+    fileState.positionsArray = cloud.positions;
+    fileState.colorsArray = cloud.colors ?? undefined;
+    fileState.hasColors = !!cloud.colors;
+    fileState.scalarFields = cloud.scalarFields;
+    fileState.hasIntensity = !!cloud.scalarFields.intensity;
+    fileState.positionBox = Array.from(cloud.bounds);
+    fileState.metadata = { ...fileState.metadata, colorEncoding: cloud.colorEncoding };
+  }
+
   // Create complete PLY data object
   const spatialData: SpatialData = {
     vertices: fileState.vertices,
@@ -277,7 +298,7 @@ export async function handleLargeFileComplete(
     colorsArray: fileState.colorsArray ?? null,
     normalsArray: fileState.normalsArray ?? null,
     // Intensity is never compacted (see compactScalarFields).
-    intensityArray: (fileState.scalarFields?.intensity as Float32Array | undefined) ?? null,
+    intensityArray: fileState.scalarFields?.intensity ?? null,
     scalarFields: fileState.scalarFields,
     useTypedArrays: fileState.useTypedArrays,
     sourcePointCount: fileState.sourcePointCount,

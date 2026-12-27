@@ -23,6 +23,16 @@ suite('Camera orientation policy', () => {
     assert.strictEqual(shouldApplySavedViewConvention([{ fileName: 'model.ply' }]), true);
   });
 
+  test('a 3DGS PLY defines its own up axis, unless other files are open with it', () => {
+    const splat = { fileName: 'scene.ply', isGaussianSplat: true };
+    assert.strictEqual(shouldApplySavedViewConvention([splat]), false);
+    assert.strictEqual(shouldApplySavedViewConvention([splat, { fileName: 'b.ply' }]), true);
+    assert.strictEqual(
+      shouldApplySavedViewConvention([{ fileName: 'scene.spz', isGaussianSplat: true }]),
+      true
+    );
+  });
+
   test('recognizes split container scan names', () => {
     const files = [{ fileName: 'site.x3a — scan 1' }, { fileName: 'second.ply' }];
 

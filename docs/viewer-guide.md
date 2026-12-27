@@ -29,10 +29,29 @@ meshes can additionally offer surfaces, wireframes, and normals. Native scene
 models retain their materials and offer mesh/wireframe controls. A point cloud
 with no faces cannot become a surface merely by choosing a mesh mode.
 
+**Info → Check mesh** says whether a mesh is closed, with its surface area and,
+for a closed mesh, its volume. It counts open edges, edges shared by more than
+two triangles and neighboring triangles that face opposite ways. Corners join
+only where their coordinates are identical. glTF scenes are not checked.
+
 The Color selector lists what is present in the loaded data: original RGB,
 assigned colors, intensity, or numeric scalar fields. Select an attribute and a
-color mapping to inspect its distribution. Numeric segmentation labels identify
-stored categories; the viewer does not infer their semantic names.
+color mapping to inspect its distribution. Whole-number fields named like a
+class or label also offer **(Classes)**, which gives every value its own color.
+LAS and LAZ classes show their standard names; for other files the viewer does
+not infer what a label means. A cloud with such a field but no colors or
+intensity, or with an intensity of 0 everywhere, opens in its class colors.
+
+Open **Show classes** below the selector to hide single classes. Shift-click a
+class to show it alone, for example only the ground, and again to show all.
+Hidden points stay in the file and in exports.
+
+The two numbers below the selector are the values the first and last color stand
+for. Type a range to compare clouds on the same scale, choose **2-98%** to leave
+out a few outliers, or **Full** for the smallest to largest value in the file.
+
+**Controls → Legend** shows the color ramp with its smallest and largest value,
+or the classes present in the file.
 
 Adjust point size to fill gaps or expose individual samples. Slider controls
 reset on double-click; their tooltips describe the reset value. Eye-Dome
@@ -59,14 +78,17 @@ describes transform composition and replacement.
 
 Use the selected control scheme to rotate, pan, and zoom; the **Controls** tab
 shows its bindings. Double-click geometry to put the rotation center on a
-specific feature, making close inspection easier. Use the camera controls for
-explicit camera position and rotation-center coordinates.
+specific feature, making close inspection easier. The **Info** tab then lists
+the point's coordinates in the file, its color, intensity and other fields, with
+a button to copy the coordinates. Use the camera controls for explicit camera
+position and rotation-center coordinates.
 
 Shift-double-click visible points to build measurement paths; the first point
 measures from the rotation center. **Tools → Measure points** turns picking on
 so that a plain double-click adds points instead. Use the measurement controls
-to undo points, close a path, or clear measurements. Distances are in scene
-units. Do not interpret a distance as meters unless the source scale is known.
+to undo points, close a path, or clear measurements. Each segment also shows its
+length along X, Y and Z. Distances are in scene units. Do not interpret a
+distance as meters unless the source scale is known.
 
 ## Keyboard
 
@@ -95,6 +117,10 @@ nothing to draw or was cut short.
 4. Inspect the projected cloud. Return to the parameters if the shape or scale
    is wrong; decoding an image does not establish its calibration.
 
+The depth settings show the distance the image covers ("Depth from 0.4 m to 8.2
+m"), so a wrong scale is easy to see. For PNG depth, pick how the values are
+stored from a list (millimetres, KITTI, TUM RGB-D and others) or enter a number.
+
 Depth inputs include TIFF, PNG, PFM, NPY/NPZ, and EXR. Supported camera options
 include pinhole and fisheye variants. A normal color photograph is not a depth
 map; this workflow does not estimate depth from RGB.
@@ -115,8 +141,11 @@ agent interface and its job-status behavior.
 ## Splats, volumes, and reconstruction data
 
 Gaussian splat files offer a **Splats** display mode. A 3DGS PLY can also be
-inspected as colored points. SPZ, SPLAT, KSPLAT, and SOG containers use the
-splat renderer. Point-cloud tools do not imply access to every splat parameter.
+inspected as colored points. Its Y axis points down, so the view starts turned
+over and the scene stands upright; the coordinates stay as they are in the file.
+Press **Y** if a file was already turned. SPZ, SPLAT, KSPLAT, and SOG containers
+use the splat renderer. Point-cloud tools do not imply access to every splat
+parameter.
 
 Volume inputs have their own controls for presentation and slicing. In VS Code,
 **Open DICOM Folder as Volume** opens a series from a directory. **Open COLMAP

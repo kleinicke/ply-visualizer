@@ -1,6 +1,6 @@
 <script lang="ts">
   import { measurementState } from '../state/measurement.svelte';
-  import { formatDistance } from '../MeasurementManager';
+  import { formatDistance } from '../utils/lengthUnit';
   import measureIcon from '../../media/icons/measurement/measure.svg';
   import loopIcon from '../../media/icons/measurement/loop.svg';
   import newFreeIcon from '../../media/icons/measurement/new-free.svg';
@@ -41,7 +41,7 @@
       style="display: flex; align-items: center; gap: 4px; min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis;"
     >
       <img src={measureIcon} alt="" width="16" height="16" />
-      {formatDistance(measurementState.totalLength)}
+      {formatDistance(measurementState.totalLength, measurementState.unit)}
     </span>
     <button
       id="measurement-quick-loop"

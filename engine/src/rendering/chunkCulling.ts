@@ -27,6 +27,8 @@ import { CHUNK_POINTS } from '../visualization/chunkBounds';
 const PAD_PIXELS = 2;
 /** Relative slack on each plane test, for the same reason. */
 const PLANE_EPSILON = 1e-5;
+/** Relative slack on a chunk's smallest and largest point size, likewise. */
+const SIZE_MARGIN = 0.05;
 
 export interface PointSizing {
   /** `material.size * pixelRatio`: three's `size` uniform. */
@@ -41,6 +43,12 @@ export interface PointSizing {
   /** `ALIASED_POINT_SIZE_RANGE`: the GPU clamps `gl_PointSize` into it. */
   minPointSize: number;
   maxPointSize: number;
+  /**
+   * The sizes this pass keeps (AdaptivePointRenderer): its shader moves points
+   * outside `(above, atMost]` off screen, so chunks of only those are skipped.
+   */
+  above: number;
+  atMost: number;
 }
 
 const scratchMvp = new THREE.Matrix4();
@@ -75,6 +83,7 @@ export function visibleChunkRuns(
     const y1 = boxes[o + 4];
     const z1 = boxes[o + 5];
     let pixels = sizing.size;
+    let smallest = sizing.size;
     if (attenuated) {
       // Nearest view depth over the box (largest view-space z).
       const nearest = -(
@@ -84,12 +93,24 @@ export function visibleChunkRuns(
         v[14]
       );
       pixels = nearest > 0 ? (sizing.size * sizing.scale) / nearest : Infinity;
+      const farthest = -(
+        Math.min(v[2] * x0, v[2] * x1) +
+        Math.min(v[6] * y0, v[6] * y1) +
+        Math.min(v[10] * z0, v[10] * z1) +
+        v[14]
+      );
+      // Points behind the eye are clipped, whatever size they come out at.
+      smallest = farthest > 0 ? (sizing.size * sizing.scale) / farthest : 0;
     }
+    // Before the GPU's clamp: the shader compares the size it computed.
+    const otherBand =
+      pixels * (1 + SIZE_MARGIN) <= sizing.above || smallest * (1 - SIZE_MARGIN) > sizing.atMost;
     pixels = Math.min(Math.max(pixels, sizing.minPointSize), sizing.maxPointSize);
     const radius = pixels / 2 + PAD_PIXELS;
     const kx = 1 + (2 * radius) / sizing.viewportWidth;
     const ky = 1 + (2 * radius) / sizing.viewportHeight;
     const hidden =
+      otherBand ||
       // Behind the eye: w <= 0 everywhere, which the GPU always clips.
       outside(boxes, o, m[3], m[7], m[11], m[15]) ||
       // Beyond the widened right, left, top and bottom planes.

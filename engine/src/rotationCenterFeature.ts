@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RotationCenterManager } from './RotationCenterManager';
-import type { EDLPass } from './postprocessing/EDLPass';
+import type { SceneDraw } from './rendering/sceneDepth';
 
 export interface RotationCenterFeatureHost {
   controls: { target: THREE.Vector3; update(): void } & Partial<{
@@ -55,7 +55,7 @@ function feedbackMarker(host: RotationCenterFeatureHost): THREE.Mesh {
 export function precompileRotationCenterFeedback(
   renderer: THREE.WebGLRenderer,
   host: RotationCenterFeatureHost,
-  edl: Pick<EDLPass, 'sceneRenderTarget' | 'asScene'> | null
+  draws: readonly SceneDraw[]
 ): void {
   const sphere = feedbackMarker(host);
   const previous = renderer.getRenderTarget();
@@ -64,8 +64,9 @@ export function precompileRotationCenterFeedback(
     renderer.compile(sphere, host.camera, host.scene);
   };
   try {
-    compile(null);
-    edl?.asScene(renderer, () => compile(edl.sceneRenderTarget));
+    for (const draw of draws) {
+      draw.asScene(renderer, () => compile(draw.sceneRenderTarget));
+    }
   } catch (error) {
     console.warn('Rotation centre marker precompile failed:', error);
   } finally {

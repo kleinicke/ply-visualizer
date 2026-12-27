@@ -5,7 +5,7 @@
  */
 import { E57EmbeddedImage, ScalarArray, SpatialData } from '../interfaces';
 import { takeExtraFields } from './lasAssembly';
-import { compactScalarFields, compactScalarType } from '../utils/scalarFields';
+import { compactLidarScan, compactScalarType, narrowestType } from '../utils/scalarFields';
 import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
 
 function takeField(scan: any, method: string): Float32Array | null {
@@ -193,8 +193,7 @@ export function e57PartCount(fileLength: number, workers: number): number {
 export function mergeE57Parts(parts: SpatialData[]): SpatialData {
   if (parts.length === 1) {
     // A whole scan was narrowed on its worker; this only covers a lone part.
-    compactScalarFields(parts[0].scalarFields);
-    return parts[0];
+    return compactLidarScan(parts[0]);
   }
   const [first] = parts;
   const vertexCount = parts.reduce((sum, part) => sum + part.vertexCount, 0);
@@ -213,7 +212,9 @@ export function mergeE57Parts(parts: SpatialData[]): SpatialData {
   for (const name of Object.keys(first.scalarFields ?? {})) {
     const values = parts.map(part => part.scalarFields![name]);
     // Narrowed as the one-worker decode narrows the whole scan's field.
-    const narrow = compactScalarType(name, values) as (new (length: number) => ScalarArray) | null;
+    const narrow = (
+      name === 'intensity' ? narrowestType(values) : compactScalarType(name, values)
+    ) as (new (length: number) => ScalarArray) | null;
     scalarFields[name] = concatArrays(values, narrow ?? undefined);
   }
   const invalid = parts.reduce(
@@ -228,7 +229,7 @@ export function mergeE57Parts(parts: SpatialData[]): SpatialData {
     colorsArray: first.colorsArray
       ? concatArrays(parts.map(part => part.colorsArray as Uint8Array))
       : null,
-    intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+    intensityArray: scalarFields.intensity ?? null,
     scalarFields,
     metadata: { ...first.metadata, invalidCartesianRecords: invalid },
   };

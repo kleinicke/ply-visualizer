@@ -2,6 +2,7 @@ import type { FileEntryRegistry } from '../state/fileEntries';
 import * as THREE from 'three';
 import type { SpatialData } from '../interfaces';
 import { createModelPlayback } from '../state/modelPlayback.svelte';
+import { parseLengthUnit } from '../utils/lengthUnit';
 
 export class SceneModel {
   readonly ui = createModelPlayback();
@@ -156,8 +157,14 @@ export function modelSpatialData(model: SceneModel, fileName: string, size: numb
     comments: [],
     fileName,
     fileSizeInBytes: size,
+    lengthUnit: modelLengthUnit(model.root),
     sceneModel: model,
   };
+}
+
+/** The unit `loadSceneModel` found for the model, if any. */
+function modelLengthUnit(root: THREE.Object3D): SpatialData['lengthUnit'] {
+  return parseLengthUnit(root.userData.units) ?? 'unspecified';
 }
 
 /** A lone mesh whose positions already sit in world space (identity world

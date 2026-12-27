@@ -1,6 +1,6 @@
 import type { WasmNrrdVolume } from '../../engine/src/parsers/volumeDecode';
 import { setVolumeDecoder } from '../../engine/src/visualization/volumeWasm';
-import { sharedBytes } from './parallelLidarParse';
+import { sharedBytes } from './fileRanges';
 import { runParseJobs } from './parsePool';
 import type { NrrdJob } from './parseWorker';
 

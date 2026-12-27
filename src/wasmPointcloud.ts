@@ -33,10 +33,12 @@ export interface WasmPointCloud {
   bbox: Float32Array;
 }
 
-export interface WasmLidarCloud extends WasmPointCloud {
+export interface WasmLidarCloud extends Omit<WasmPointCloud, 'intensityArray'> {
+  /** The same array as `scalarFields.intensity`. */
+  intensityArray: ScalarArray | null;
   name: string;
   sourcePointCount: number;
-  /** Float32, or exact small integers once compacted (compactScalarFields). */
+  /** Float32, or exact small integers once compacted (compactLidarScan). */
   scalarFields: Record<string, ScalarArray>;
   metadata: Record<string, unknown>;
   sourceOrigin: Float64Array;

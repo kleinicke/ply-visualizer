@@ -273,3 +273,28 @@ test('the PNG setting names its unit and shows the step it gives', async ({ page
   // Five times the steps per metre: every point a fifth as far away.
   await expect.poll(radius, { timeout: 30_000 }).toBeCloseTo(before / 5, 4);
 });
+
+test('the depth settings show the range covered and offer common PNG scales', async ({ page }) => {
+  await depthDistances(
+    page,
+    png(0, (x, y) => [y * 16 + x])
+  );
+  const extent = page.locator('.depth-extent');
+  await page.evaluate(() => {
+    (window as any).visualizer.fileEntries.require(0).state.depthPanelOpen = true;
+  });
+  const before = await extent.innerText();
+  expect(before).toMatch(/^Depth from 0\.000\d+ to 0\.2\d+ m$/);
+
+  const preset = page.locator('#png-scale-preset-0');
+  await expect(preset).toHaveValue('0');
+  await preset.selectOption({ label: 'Metres: 1' });
+  await expect(page.locator('#png-scale-factor-0')).toHaveValue('1');
+  const apply = page.locator('.apply-depth-settings');
+  if (await apply.isVisible()) {
+    await apply.click();
+  }
+  await expect(extent).toHaveText(/^Depth from 0\.\d+ to 2\d\d m$/);
+  await page.locator('#png-scale-factor-0').fill('7');
+  await expect(preset).toHaveValue('-1');
+});

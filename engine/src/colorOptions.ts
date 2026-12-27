@@ -5,7 +5,9 @@ import {
   getRecoloredColors,
   isConvertedDepthCloud,
 } from './colorMode';
-import { getExtraScalarFieldNames } from './utils/scalarFields';
+import { isClassField } from './utils/classColors';
+import { getIntensityArray } from './utils/intensity';
+import { compactScalarFields, getExtraScalarFieldNames } from './utils/scalarFields';
 
 export interface PointCloudColorOption {
   value: string;
@@ -19,6 +21,49 @@ export interface PointCloudColorOptionsHost {
 
 export function hasProjectedSourceColor(data: SpatialData): boolean {
   return !!data.metadata?.stonexRawColors || !!data.metadata?.e57PhotographicallyColoredPoints;
+}
+
+/**
+ * Whether a file's own colours are worth opening with. LAS point formats with
+ * colour fields hold them for every point, also when the scan was never
+ * coloured: then all are 0 and the cloud would open black. A mesh's black is
+ * taken as meant.
+ */
+export function hasStoredColors(data: SpatialData): boolean {
+  if (!data.hasColors) {
+    return false;
+  }
+  if (data.faceCount || data.sceneModel || hasProjectedSourceColor(data)) {
+    return true;
+  }
+  return data.colorsArray?.some(level => level !== 0) ?? true;
+}
+
+/**
+ * Whether a cloud's intensity is worth opening with. LAS and LAZ store one for
+ * every point, also when none was measured: then it is 0 throughout. A cloud
+ * with real intensity answers at one of its first points.
+ */
+export function hasMeasuredIntensity(data: SpatialData): boolean {
+  return getIntensityArray(data)?.some(value => value !== 0) ?? false;
+}
+
+/**
+ * The class colours a point cloud without colours or intensity of its own
+ * starts with, instead of one flat colour; null when no field holds two classes.
+ */
+export function defaultClassColorMode(data: SpatialData): string | null {
+  if (data.faceCount || data.sceneModel) {
+    return null;
+  }
+  // Whole-number fields are recognised by their narrow type, which they
+  // otherwise only get when the object is built.
+  compactScalarFields(data.scalarFields);
+  const field = getExtraScalarFieldNames(data).find(name => {
+    const values = data.scalarFields![name];
+    return isClassField(name, values) && values.some(value => value !== values[0]);
+  });
+  return field ? `scalar:${field}:classes` : null;
 }
 
 /** The exact choices shown by one point-cloud row. */
@@ -53,6 +98,9 @@ export function getPointCloudColorOptions(
     );
   }
   for (const fieldName of getExtraScalarFieldNames(data)) {
+    if (isClassField(fieldName, data.scalarFields?.[fieldName])) {
+      options.push({ value: `scalar:${fieldName}:classes`, label: `${fieldName} (Classes)` });
+    }
     options.push(
       { value: `scalar:${fieldName}:viridis`, label: `${fieldName} (Viridis)` },
       { value: `scalar:${fieldName}:grayscale`, label: `${fieldName} (Gray)` }

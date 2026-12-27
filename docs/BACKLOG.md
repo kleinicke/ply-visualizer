@@ -1987,6 +1987,30 @@ JavaScript `Float32Array` for the geometry attribute either way, and the scalar
 field has to be copied in, so ~4N floats cross the boundary to replace a loop
 that now costs 60ms.
 
+**Follow-up (December 2026): integer fields are coloured in the shader.** For a
+point cloud whose intensity or scalar field holds only integers (LAS intensity,
+the compacted Uint8/Uint16/Int16 fields), the loop no longer runs at all: the
+field array itself becomes the `plyScalar` vertex attribute and the point shader
+looks the colour up in a table holding, for every integer from min to max, the
+colour `buildScalarColorArray16` gives it - computed by that very function, so
+the frames are bit-identical (`gpu-colormap-identity.spec.ts`: 7 modes x
+square/round points x EDL Auto/All/Off, 0 differing bytes; PLY export too).
+Standalone page, 8M points, headless Chromium on ANGLE Metal, medians of 10
+changes after a discarded one, three runs each against dev-2026-12:
+
+| step                               | before | after |
+| ---------------------------------- | ------ | ----- |
+| colormap change, Uint16 field      | 159ms  | 12ms  |
+| colormap change, integer intensity | 123ms  | 11ms  |
+| switch intensity ↔ field           | 130ms  | 19ms  |
+| orbit frame                        | 6.2ms  | 6.1ms |
+| JS heap after the changes          | 294MB  | 183MB |
+
+The GPU process footprint moved by less than its run-to-run noise (300-380 MB
+either way). A fractional float field keeps the CPU loop: repeating its
+double-precision normalization in float32 would shift some pixels by one level.
+Meshes and the WebGPU backend keep it too.
+
 `robustPointBounds` samples to 50,000 points before sorting, so it is 10ms
 regardless of cloud size and runs once per load. Copying a 96MB position array
 into wasm to save part of 10ms is not a trade worth making.
