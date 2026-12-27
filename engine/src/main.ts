@@ -4239,6 +4239,14 @@ export class PointCloudVisualizer {
     this.depthWorkerClient.prepare(fileName);
   }
 
+  checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void> {
+    return this.depthWorkerClient.checkDecodes(depthData, fileName);
+  }
+
+  forgetDepthSource(depthData: ArrayBuffer | DepthBytes): void {
+    this.depthWorkerClient.forget(depthData);
+  }
+
   async processDepthToPointCloud(
     depthData: ArrayBuffer | DepthBytes,
     fileName: string,

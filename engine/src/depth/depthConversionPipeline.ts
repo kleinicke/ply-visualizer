@@ -1,6 +1,7 @@
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
 import { depthImageProblem } from './depthSignature';
+import { depthFailureText } from './depthDecodeError';
 import { emptyFileMessage } from '../utils/loadMessages';
 import { PerfTimer } from '../utils/perfLog';
 import { colorsToUint8 } from './depthResultArrays';
@@ -51,6 +52,8 @@ export interface DepthConversionPipelineHost {
     colorImageData?: any
   ): Promise<DepthConversionResult>;
   triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
+  /** Rejects with a `DepthDecodeError` when the image's pixels cannot be read. */
+  checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void>;
   /** Warm the conversion path while the camera parameters are being chosen. */
   prepareDepthConversion?(fileName: string): void;
   /** Resolves when the frame showing the new file is on screen (see presentedFrame.ts). */
@@ -172,6 +175,7 @@ export async function handleDepthData(
           ? '📋 Showing local UI for dataset scene (enables auto-calibration)...'
           : '📋 Showing local camera parameter UI...'
       );
+      await host.checkDepthDecodes(message.data, message.fileName);
       showDepthConversionUI(host, message.fileName, requestId);
       return; // Exit early - UI will call processDepthWithParams when ready
     } else {
@@ -189,9 +193,7 @@ export async function handleDepthData(
         break;
       }
     }
-    host.showError(
-      `Failed to process depth data: ${error instanceof Error ? error.message : String(error)}`
-    );
+    host.showError(depthFailureText('Failed to process depth data', error));
   }
 }
 

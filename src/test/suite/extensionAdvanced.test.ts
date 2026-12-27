@@ -18,7 +18,13 @@ suite('Extension Advanced Test Suite', () => {
     const expectedCommands = [
       'plyViewer.openFile',
       'plyViewer.openMultipleFiles',
+      'plyViewer.convertDepthImageToPointCloud',
+      // Earlier ids, hidden from the menus, that existing shortcuts may use.
       'plyViewer.convertTifToPointCloud',
+      'plyViewer.convertDepthToPointCloud',
+      'plyViewer.convertNpyToPointCloud',
+      'plyViewer.convertPngToPointCloud',
+      'plyViewer.convertExrToPointCloud',
       'plyViewer.loadJsonAsPose',
     ];
 
@@ -143,9 +149,9 @@ suite('Extension Advanced Test Suite', () => {
     assert.ok(
       contextMenuItems.some((item: any) => item.submenu === 'visualizer.submenu') &&
         menus['visualizer.submenu'].some(
-          (item: any) => item.command === 'plyViewer.convertTifToPointCloud'
+          (item: any) => item.command === 'plyViewer.convertDepthImageToPointCloud'
         ),
-      'TIF conversion should be in context menu'
+      'Depth conversion should be in context menu'
     );
   });
 

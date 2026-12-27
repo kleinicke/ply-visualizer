@@ -1,5 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { CameraParams } from './interfaces';
+import { depthFailureText } from './depth/depthDecodeError';
 import DepthCameraParamsDialog from './components/DepthCameraParamsDialog.svelte';
 
 export interface DepthCameraParamsHost {
@@ -79,9 +80,7 @@ export async function handleCameraParams(host: DepthCameraParamsHost, message: a
     await host.processDepthWithParams(requestId, cameraParams);
   } catch (error) {
     console.error('Error processing Depth with camera params:', error);
-    host.showError(
-      `Depth conversion failed: ${error instanceof Error ? error.message : String(error)}`
-    );
+    host.showError(depthFailureText('Depth conversion failed', error));
   }
 }
 

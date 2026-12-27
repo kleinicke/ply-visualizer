@@ -48,6 +48,10 @@
 - Show or hide single classes of a cloud in class colors, for example only the
   ground.
 - Save a screenshot with 2 or 4 times the pixels per side.
+- One command, **Convert Depth Image to Point Cloud**, replaces the separate ones
+  for TIFF, PFM, NPY/NPZ, PNG and EXR. Shortcuts set for those keep working.
+- Say in plain words what is wrong with a cut off or damaged GLB or glTF file,
+  and report a damaged depth image before asking for camera parameters.
 
 ## [1.9.0] - 2026-10-21
 
