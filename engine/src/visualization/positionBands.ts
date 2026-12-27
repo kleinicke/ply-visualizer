@@ -15,8 +15,11 @@ export interface PositionBand {
  * (DepthWorkerClient) or as a streamed scan is put together (CopcScan).
  */
 export interface PositionBandSink {
-  /** The bands will fill `capacity` points; sent before the first of them. */
-  reserve(requestId: number, capacity: number): void;
+  /**
+   * The bands will fill `capacity` points; sent before the first of them.
+   * `positions` is the array they are slices of, if the page has it already.
+   */
+  reserve(requestId: number, capacity: number, positions?: Float32Array): void;
   band(requestId: number, band: PositionBand): void;
   /** The conversion finished with `vertices`, or failed (null). */
   finish(requestId: number, vertices: Float32Array | null): void;

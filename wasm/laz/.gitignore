@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+Cargo.lock
+
+.idea/
+.vs/
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage

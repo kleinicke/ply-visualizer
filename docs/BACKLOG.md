@@ -940,12 +940,12 @@ far a point's successors are with how far random points are. Real scan orders
 give 0.006 to 0.137, shuffled clouds 0.93 to 1.03, and the limit is 0.6. Sorting
 the whole cloud at once and shuffling within the sorted chunks were no better
 and are gone. The cost is 4 bytes a point in the page for the order. The
-graphics process also kept 118 MB more, which fits ANGLE on Metal replacing a
-buffer that is still drawn from when `bufferSubData` writes to it; the pieces
-now go through a small buffer and `copyBufferSubData`. Whether that removes the
-118 MB has not been measured on a Mac yet. The picture may differ only where two
-points share a depth and a pixel: 2 of 97,000 covered pixels in the 1.2M-point
-test. `?pointOrder=off` and `=always` exist for
+graphics process first kept 118 MB more as well, which fits ANGLE on Metal
+replacing a buffer that is still drawn from when `bufferSubData` writes to it;
+the pieces now go through a small buffer and `copyBufferSubData`. That left 35
+MB on the M1 Pro (437 against 402), with an equal peak. The picture may differ
+only where two points share a depth and a pixel: 2 of 97,000 covered pixels in
+the 1.2M-point test. `?pointOrder=off` and `=always` exist for
 `cd engine && npm run bench:point-order`.
 
 ### LingBot-Map multi-array NPZ prediction import
@@ -1009,16 +1009,13 @@ short compressed-format note to the README when the next format work ships.
 `wasm/pointcloud-parser/src/copc.rs`). Scans above `MAX_WHOLE_POINTS` stream the
 octree nodes the view needs, up to 20 million points (`copcMillionPoints`);
 smaller ones open whole unless the `streamCopc` default is on (off by default,
-from 20 million points). Still open:
+from 20 million points). On an M1 Pro (358 million points) frames take about 19
+ms at 20 million points and 34 ms at 40 million; the longest pause when detail
+appears is 59 ms and about 250 ms. Still open:
 
 1. HTTP `Range` sources, for scans that stay on a server. `RangeSource` is the
    place for it.
-2. The point limit was measured on an M1 Pro (358 million points): about 11, 20
-   and 35 ms per frame at 10, 20 and 40 million. The clouds are since put
-   together in slices between frames, which took the longest pause on a cloud
-   machine at 20 million from 0.6 s to 0.05 s; the Mac figure is still to be
-   measured.
-3. Hosts that hand the page all bytes at once (JetBrains, the Python package)
+2. Hosts that hand the page all bytes at once (JetBrains, the Python package)
    stream the picture, but still transfer the whole file first.
 
 **Priority 2 — Draco.** [Draco](https://google.github.io/draco/) defines

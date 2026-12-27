@@ -281,6 +281,41 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
   const good = build(false);
   const bad = build(true);
 
+  test('the early header probe stops at the records and rejects a misplaced range', async ({
+    page,
+  }) => {
+    const starts: number[] = [];
+    await page.route('**/shifted.ply', async route => {
+      const match = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range)!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      if (start === 0) {
+        starts.push(end + 1);
+      }
+      const shift = start === header.length ? 1 : 0;
+      await route.fulfill({
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start + shift}-${end + shift}/${good.length}` },
+        body: good.subarray(start + shift, end + shift + 1),
+      });
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => (window as any).__plyParsePly !== undefined);
+    const reason = await page.evaluate(
+      async ({ size, text }) => {
+        try {
+          await (window as any).__plyParsePly.parsePlyFromRanges('/shifted.ply', size, 4, text);
+          return '';
+        } catch (error) {
+          return String(error);
+        }
+      },
+      { size: good.length, text: header.toString('latin1') }
+    );
+    expect(reason).toContain('PLY range does not match');
+    expect(starts).toEqual([header.length]);
+  });
+
   test('ranges decode to the whole-file result, NaN vertices included', async ({ page }) => {
     // The webview's resource service answers ranges with 206; the test server
     // does not, so the ranged routes are served here.

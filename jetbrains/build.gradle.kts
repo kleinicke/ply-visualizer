@@ -5,7 +5,7 @@ plugins {
     id("org.jetbrains.intellij.platform") version "2.7.2"
 }
 group = "de.kleinicke"
-version = "0.1.6"
+version = "0.2.0"
 repositories {
     mavenCentral()
     intellijPlatform { defaultRepositories() }

@@ -47,10 +47,17 @@ export function trackLoad<T>(load: Promise<T>): Promise<T> {
 export function readUntilStopped(
   body: ReadableStream<Uint8Array>
 ): ReadableStreamDefaultReader<Uint8Array> {
+  const signal = loadSignal();
+  if (signal.aborted) {
+    void body.cancel().catch(() => undefined);
+    signal.throwIfAborted();
+  }
   const reader = body.getReader();
-  loadSignal().addEventListener('abort', () => void reader.cancel().catch(() => undefined), {
-    once: true,
-  });
+  const cancel = () => void reader.cancel().catch(() => undefined);
+  const release = () => signal.removeEventListener('abort', cancel);
+  signal.addEventListener('abort', cancel, { once: true });
+  // This signal survives successful loads. Don't retain every past reader.
+  void reader.closed.then(release, release);
   return reader;
 }
 
