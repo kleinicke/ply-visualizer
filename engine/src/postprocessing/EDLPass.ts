@@ -44,8 +44,9 @@ const EDLFragmentShader = /* glsl */ `
 
 uniform sampler2D tDiffuse;     // Color buffer from scene render
 uniform sampler2D tDepth;       // Depth buffer from scene render
-uniform sampler2D tEdlDepth;    // Visible depth of Auto-mode eligible point clouds
+uniform sampler2D tEdlDepth;    // Visible depth of the objects drawn into the Auto-mode mask
 uniform bool selective;
+uniform bool maskExcludes;      // The mask holds what must not be shaded, not what must
 uniform bool reversedDepth;
 uniform float screenWidth;
 uniform float screenHeight;
@@ -144,6 +145,7 @@ void main() {
       shadePixel = reversedDepth
         ? edlDepth > 0.0 && abs(edlDepth - rawDepth) <= max(abs(edlDepth), abs(rawDepth)) * 0.000001
         : edlDepth < 1.0 && abs(edlDepth - rawDepth) <= 0.000001;
+      if (maskExcludes) shadePixel = !shadePixel;
     }
     if (shadePixel) {
       float response = edlResponse(depth);
@@ -161,6 +163,17 @@ void main() {
   #include <colorspace_fragment>
 }
 `;
+
+/** Vertices the objects draw, as a measure of what drawing them costs. */
+function vertexCount(objects: THREE.Object3D[]): number {
+  let count = 0;
+  for (const object of objects) {
+    const { geometry, count: instances } = object as Partial<THREE.InstancedMesh>;
+    count +=
+      (geometry?.index?.count ?? geometry?.attributes.position?.count ?? 4) * (instances ?? 1);
+  }
+  return count;
+}
 
 export interface EDLPassOptions {
   strength?: number;
@@ -192,6 +205,7 @@ export class EDLPass extends Pass implements SceneDraw {
   private selective = false;
   private eligibleObjects = new Set<THREE.Object3D>();
   private eligibleRoots = 0;
+  private maskExcludes = false;
   private _width: number;
   private _height: number;
 
@@ -244,6 +258,7 @@ export class EDLPass extends Pass implements SceneDraw {
         tDepth: { value: null },
         tEdlDepth: { value: null },
         selective: { value: false },
+        maskExcludes: { value: false },
         reversedDepth: { value: false },
         screenWidth: { value: width },
         screenHeight: { value: height },
@@ -327,6 +342,7 @@ export class EDLPass extends Pass implements SceneDraw {
     // drawing it twice cost ~45% of the frame.
     let selective = this.selective;
     if (selective) {
+      const eligible: THREE.Object3D[] = [];
       const ineligible: THREE.Object3D[] = [];
       this.scene.traverseVisible(object => {
         const renderable =
@@ -334,22 +350,28 @@ export class EDLPass extends Pass implements SceneDraw {
           object instanceof THREE.Mesh ||
           object instanceof THREE.Line ||
           object instanceof THREE.Sprite;
-        if (renderable && !this.eligibleObjects.has(object)) {
-          ineligible.push(object);
+        if (renderable) {
+          (this.eligibleObjects.has(object) ? eligible : ineligible).push(object);
         }
       });
       selective = ineligible.length > 0;
       if (selective) {
-        for (const object of ineligible) {
-          object.visible = false;
+        // Either side of the scene tells the two apart, so draw the smaller:
+        // the axes shown during a drag instead of the whole cloud again.
+        this.maskExcludes = vertexCount(ineligible) < vertexCount(eligible);
+        // Layers rather than `visible`, which would also hide the children.
+        const hidden = this.maskExcludes ? eligible : ineligible;
+        const layers = hidden.map(object => object.layers.mask);
+        for (const object of hidden) {
+          object.layers.disableAll();
         }
         try {
           renderer.setRenderTarget(this.edlDepthTarget);
           renderer.render(this.scene, this.camera);
         } finally {
-          for (const object of ineligible) {
-            object.visible = true;
-          }
+          hidden.forEach((object, index) => {
+            object.layers.mask = layers[index];
+          });
         }
       }
     }
@@ -360,6 +382,7 @@ export class EDLPass extends Pass implements SceneDraw {
     this.edlMaterial.uniforms.tDepth.value = this.renderTarget.depthTexture;
     this.edlMaterial.uniforms.tEdlDepth.value = this.edlDepthTarget.depthTexture;
     this.edlMaterial.uniforms.selective.value = selective;
+    this.edlMaterial.uniforms.maskExcludes.value = this.maskExcludes;
     this.edlMaterial.uniforms.edlStrength.value = this.edlStrength;
     this.edlMaterial.uniforms.radius.value = this.edlRadius;
     this.edlMaterial.uniforms.responseScale.value = 300.0;

@@ -143,6 +143,7 @@ function runJob<T>(
       error?: string;
       progress?: unknown;
       wasmBytes?: number;
+      crashed?: boolean;
     }) => {
       if (value.id !== id) {
         return;
@@ -152,7 +153,11 @@ function runJob<T>(
         return;
       }
       cleanup();
-      if ((retire || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) && !entry.retired) {
+      // A trapped instance must not decode the next file.
+      if (
+        (retire || value.crashed || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) &&
+        !entry.retired
+      ) {
         entry.retired = true;
         pool = pool.filter(candidate => candidate !== entry);
       }

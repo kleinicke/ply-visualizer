@@ -77,7 +77,6 @@ test('a size starred on a file row is used by clouds opened later', async ({ pag
 test('a size in pixels looks the same on clouds of any scale', async ({ page }) => {
   await start(page);
   await info(page);
-  await page.locator('#default-point-size-mode').selectOption('pixels');
   await page.locator('#default-point-size').fill('4');
   await page.locator('#default-point-size').press('Enter');
 
@@ -102,10 +101,62 @@ test('changing the default resizes only clouds nobody has sized', async ({ page 
   await page.locator('#size-input-1').fill('0.3');
   await page.locator('#size-input-1').press('Enter');
   await info(page);
-  await page.locator('#default-point-size-mode').selectOption('scene');
+  await page.locator('#default-point-size-slider').fill('5');
+  await page.locator('#default-point-size-unit').selectOption('scene');
   await page.locator('#default-point-size').fill('0.04');
   await page.locator('#default-point-size').press('Enter');
   expect((await sizes(page)).map((s: any) => s.drawn)).toEqual([0.04, 0.3]);
+  // The other cloud says so, and can follow.
+  await expect(page.locator('#own-point-sizes')).toContainText('1 open cloud keeps its own size');
+  await page.locator('#own-point-sizes button').click();
+  expect((await sizes(page)).map((s: any) => s.drawn)).toEqual([0.04, 0.04]);
+  await expect(page.locator('#own-point-sizes')).toHaveCount(0);
+});
+
+test('the slider resizes the open cloud, keeps its look across units and returns to automatic', async ({
+  page,
+}) => {
+  await start(page);
+  await open(page, cloud('cloud.ply', 1));
+  await info(page);
+  const slider = page.locator('#default-point-size-slider');
+  const value = page.locator('#default-point-size');
+  await expect(value).toHaveValue('Auto');
+  await slider.fill('6');
+  await expect(value).toHaveValue('6');
+  const inPixels = (await sizes(page))[0].drawn;
+  expect(inPixels).toBeGreaterThan(0.001);
+
+  await page.locator('#default-point-size-unit').selectOption('scene');
+  expect((await sizes(page))[0].drawn / inPixels).toBeCloseTo(1, 1);
+  // The same number as the file row, whose star shows it is the default.
+  await expect(page.locator('#size-input-0')).toHaveValue(await value.inputValue());
+  await expect(page.locator('.default-size-button')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#default-point-size-unit').selectOption('pixels');
+  await expect(value).toHaveValue('6');
+
+  await page.locator('#default-point-size-automatic').click();
+  await expect(value).toHaveValue('Auto');
+  expect((await sizes(page))[0].drawn).toBe(0.001);
+  await slider.fill('9');
+  await slider.dblclick();
+  await expect(value).toHaveValue('Auto');
+  await reload(page);
+  await expect(value).toHaveValue('Auto');
+});
+
+test('dragging is stored once, on release', async ({ page }) => {
+  await start(page);
+  await info(page);
+  const stored = () => page.evaluate(() => localStorage.getItem('ply-visualizer-viewer-defaults'));
+  await page.locator('#default-point-size-slider').evaluate((input: HTMLInputElement) => {
+    input.value = '7';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('#default-point-size')).toHaveValue('7');
+  expect(await stored()).toBeNull();
+  await page.locator('#default-point-size-slider').dispatchEvent('change');
+  expect(JSON.parse((await stored())!)).toMatchObject({ pointSizeMode: 'pixels', pointSize: 7 });
 });
 
 test('view defaults apply at once, survive a reload and can be reset', async ({ page }) => {

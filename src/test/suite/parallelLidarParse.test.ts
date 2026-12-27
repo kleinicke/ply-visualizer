@@ -1,6 +1,8 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import { localFile, type DecodeSource } from '../../providerHandlers/fileRanges';
 import {
   decodeInWorker,
   decodeLidar,
@@ -9,10 +11,10 @@ import {
 } from '../../providerHandlers/parallelLidarParse';
 import { parseOffWasm, parseStlWasm } from '../../../engine/src/parsers/pointcloudWasm';
 import { associateE57Images, marshalLidarScan, takeE57Images } from '../../wasmPointcloud';
-import { localFile, type DecodeSource } from '../../providerHandlers/fileRanges';
 import { sendStreamedLas } from '../../providerHandlers/lasStream';
 import { LasAssembly, unpackLasRange } from '../../../engine/src/parsers/lasAssembly';
-import { releaseParseWorkers } from '../../providerHandlers/parsePool';
+import { reportFallback, setFallbackLog } from '../../providerHandlers/decodeFallback';
+import { releaseParseWorkers, runParseJobs } from '../../providerHandlers/parsePool';
 import { loadRegistrationWasm } from '../../../engine/src/registration/wasmLoader';
 
 type StreamMessage = { type: string; transferId: string; [key: string]: any };
@@ -201,7 +203,7 @@ suite('Parallel LAS decode', function () {
         );
       }
       assert.ok(parsed.scalarFields.classification instanceof Uint8Array);
-      assert.ok(parsed.scalarFields.intensity instanceof Float32Array);
+      assert.ok(parsed.scalarFields.intensity instanceof Uint16Array);
     }
   });
 
@@ -245,6 +247,40 @@ suite('Parallel LAS decode', function () {
     );
   });
 
+  test('a decoder that traps is reported and replaced', async () => {
+    const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar/multi-scan.e57');
+    const lines: string[] = [];
+    setFallbackLog(line => lines.push(line));
+    // More rows than the memory can hold: the crate panics while reserving,
+    // before it reads any of this (sparse) file.
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ply-trap-'));
+    const huge = path.join(folder, 'huge.xyz');
+    fs.writeFileSync(huge, '');
+    fs.truncateSync(huge, 2 ** 32);
+    const trap = {
+      kind: 'text',
+      file: huge,
+      start: 0,
+      end: 2 ** 32,
+      layout: [0, 1, 2],
+      color: 0,
+      rowBytes: 1,
+    };
+    await assert.rejects(runParseJobs([{ message: trap }]), /decoder stopped|out of memory/);
+    fs.rmSync(folder, { recursive: true });
+    const scans = await parallelParseE57(fs.readFileSync(file), 'multi-scan.e57', {
+      workers: 2,
+      minPoints: 0,
+    });
+    assert.strictEqual(scans?.length, 2, 'the next file decodes in parallel');
+    assert.deepStrictEqual(lines, []);
+    reportFallback('Parallel parse', 'one worker', new Error('bad row'), '/data/scan.xyz');
+    assert.deepStrictEqual(lines, [
+      '⚠️ Parallel parse failed for scan.xyz, using one worker: bad row',
+    ]);
+    setFallbackLog(() => undefined);
+  });
+
   test('a multi-scan E57 decodes scan by scan exactly as the whole file does', async () => {
     const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar/multi-scan.e57');
     const bytes = fs.readFileSync(file);
@@ -271,6 +307,14 @@ suite('Parallel LAS decode', function () {
       }));
     assert.strictEqual(scans.length, 2);
     assert.deepStrictEqual(shape(scans), shape(expected));
+
+    // From the path: the workers read only the parts they need.
+    const fromPath = await parallelParseE57(await localFile(file), 'multi-scan.e57', {
+      workers: 2,
+      minPoints: 0,
+    });
+    assert.ok(fromPath, 'the parallel decoder accepted the path');
+    assert.deepStrictEqual(shape(fromPath), shape(expected));
   });
 
   test('one large E57 scan split across workers decodes exactly as a whole', async function () {

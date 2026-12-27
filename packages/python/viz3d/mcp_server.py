@@ -378,7 +378,7 @@ def create_server(roots, *, extensions=None, transport="stdio", task_store=None,
         opacity: Annotated[float, Field(ge=0, le=1)] | None = None,
         visible: bool | None = None, mode: Literal["points", "mesh"] | None = None,
         color: Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None,
-        color_mode: Annotated[str, Field(pattern=r"^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors))$")] | None = None, detail: Literal["summary", "full"] = "summary") -> dict[str, Any]:
+        color_mode: Annotated[str, Field(pattern=r"^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors|classes))$")] | None = None, detail: Literal["summary", "full"] = "summary") -> dict[str, Any]:
         """Set overlay opacity (0..1), visibility, world-unit point size (or point_size_mode=adaptive for a camera-dependent 2/4/8 pixel target; point_size_pixels=1..64 explicitly sets that target and enables adaptive sizing), points/mesh representation, fixed RGB color or original/intensity/scalar coloring. Get object_index, scalar_fields and available_color_modes from inspection; these include palette indices and projected colors when available. Mesh requires faces. Fixed color and color_mode are mutually exclusive."""
         if point_size is not None and (point_size_mode == "adaptive" or point_size_pixels is not None): raise ValueError("Choose point_size or adaptive sizing")
         if point_size_pixels is not None and point_size_mode == "fixed": raise ValueError("point_size_pixels enables adaptive mode; do not combine with fixed")

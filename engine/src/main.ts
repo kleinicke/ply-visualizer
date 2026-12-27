@@ -1,3 +1,4 @@
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -25,6 +26,7 @@ import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { EDLPass } from './postprocessing/EDLPass';
+import { GPU_MEMORY_MESSAGE, ranOutOfGpuMemory } from './rendering/gpuMemoryCheck';
 import { SceneDepthPass, type SceneDraw } from './rendering/sceneDepth';
 import {
   SpatialVertex,
@@ -33,6 +35,7 @@ import {
   CameraParams,
   DepthBytes,
   DepthConversionResult,
+  ScalarArray,
 } from './interfaces';
 import { CustomArcballControls, TurntableControls, VirtualBallControls } from './controls';
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
@@ -40,6 +43,8 @@ import { RotationCenterManager, RotationCenterMode } from './RotationCenterManag
 import { MeasurementManager } from './MeasurementManager';
 import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
 import { computePositionBounds } from './visualization/fastBounds';
+import { pickedPointState } from './state/pickedPoint.svelte';
+import { describeCloudPoint, describePosition } from './utils/pickedPoint';
 import { measurementState } from './state/measurement.svelte';
 import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
@@ -53,6 +58,7 @@ import {
   SelectionManager,
   SelectionContext,
   type PointPickingImplementation,
+  type SelectionResult,
 } from './SelectionManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -87,7 +93,7 @@ import {
   robustPointBounds,
   robustPointExtents,
 } from './visualization/robustBounds';
-import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
+import { DEFAULT_POINT_SIZE, minPointPixels } from './visualization/PointCloudRenderer';
 import { emptyFileNotice } from './visualization/emptyFileNotice';
 import { loadingErrorMessage } from './utils/loadMessages';
 import * as containerPerf from './utils/containerPerf';
@@ -130,7 +136,9 @@ import * as stationPipelineFeature from './stationPipelineFeature';
 import * as rotationCenterFeature from './rotationCenterFeature';
 import {
   applyScannerStartView,
+  applyYDownOrientation,
   applyZUpOrientation,
+  shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
   shouldOrientZUp,
@@ -1793,7 +1801,8 @@ export class PointCloudVisualizer {
     // Dense distant clouds are drawn spread over the GPU's tiles, only in the
     // frame the user sees; picking and captures keep the ordinary draw.
     const spread = this.adaptivePointRenderer.spread;
-    spread.active = this.rendererBackend === 'webgl';
+    // It draws one-pixel points only, and an enlarged screenshot asks for more.
+    spread.active = this.rendererBackend === 'webgl' && minPointPixels.value === 0;
     try {
       if (useEDL && this.effectComposer) {
         this.effectComposer.render();
@@ -1889,6 +1898,13 @@ export class PointCloudVisualizer {
     if (this.loopSleep.tick(active, !filmState.recording) && this.animationId !== null) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
+      if (
+        !uiState.fileLoading &&
+        this.webglRenderer &&
+        ranOutOfGpuMemory(this.webglRenderer.getContext())
+      ) {
+        this.showError(GPU_MEMORY_MESSAGE);
+      }
     }
   }
 
@@ -2175,6 +2191,7 @@ export class PointCloudVisualizer {
       } else {
         console.log(`⚫ Selected point cloud: ${info}`);
       }
+      this.showPickedPoint(result);
 
       // Correspondence picking is on Cmd/Ctrl + double-click, not on the plain
       // one. Claiming the plain gesture meant that while picking was armed the
@@ -2228,6 +2245,20 @@ export class PointCloudVisualizer {
     );
   }
 
+  /** The Info tab's description of a double-clicked point. */
+  private showPickedPoint({ point, objectIndex, pointIndex }: SelectionResult): void {
+    const data = objectIndex === undefined ? null : this.spatialFiles[objectIndex];
+    const positions = this.meshes[objectIndex ?? -1]?.geometry.getAttribute('position');
+    pickedPointState.current =
+      data && positions && pointIndex !== undefined
+        ? describeCloudPoint(
+            data,
+            pointIndex,
+            new THREE.Vector3().fromBufferAttribute(positions, pointIndex).toArray()
+          )
+        : describePosition(point.toArray(), this.measurementSceneOrigin());
+  }
+
   private setRotationCenter(point: THREE.Vector3): void {
     rotationCenterFeature.setRotationCenter(this, point);
   }
@@ -2236,7 +2267,7 @@ export class PointCloudVisualizer {
     rotationCenterFeature.showRotationCenterFeedback(this, point);
   }
 
-  private getIntensityArray(data: SpatialData): Float32Array | null {
+  private getIntensityArray(data: SpatialData): ScalarArray | null {
     return intensity.getIntensityArray(data);
   }
 
@@ -2245,17 +2276,14 @@ export class PointCloudVisualizer {
   }
 
   private buildIntensityColorArrayForMode(
-    values: Float32Array,
+    values: ScalarArray,
     pointCount: number,
     colorMode: string
   ): Float32Array {
     return intensity.buildIntensityColorArrayForMode(values, pointCount, colorMode);
   }
 
-  private mapIntensityValue(
-    value: number,
-    mapName: 'grayscale' | 'viridis' | 'colors'
-  ): [number, number, number] {
+  private mapIntensityValue(value: number, mapName: intensity.RampName): [number, number, number] {
     return intensity.mapIntensityValue(value, mapName);
   }
 
@@ -3405,6 +3433,8 @@ export class PointCloudVisualizer {
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
       if (shouldOrientZUp(this.spatialFiles) || viewerDefaultsState.orientation === 'z-up') {
         applyZUpOrientation(this);
+      } else if (shouldOrientYDown(this.spatialFiles)) {
+        applyYDownOrientation(this);
       }
       this.fitCameraToAllObjects();
     }
@@ -3807,11 +3837,11 @@ export class PointCloudVisualizer {
               data.metadata?.volumeRenderMode === 'voxels') &&
             data.hasColors
           ? 'original'
-          : this.useOriginalColors && data.hasColors
+          : this.useOriginalColors && hasStoredColors(data)
             ? 'original'
-            : this.hasIntensityData(data)
+            : hasMeasuredIntensity(data)
               ? 'intensity'
-              : 'assigned';
+              : (defaultClassColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;
 
       console.log(

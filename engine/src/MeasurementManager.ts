@@ -499,6 +499,10 @@ export class MeasurementManager {
     measurementState.pathStartMode = this.pendingStartMode;
     measurementState.pathCount = this.getPathCount();
     measurementState.segmentLengths = lengths;
+    measurementState.segmentOffsets = lengths.map((_, i) => {
+      const points = path!.points;
+      return points[(i + 1) % points.length].clone().sub(points[i]).toArray();
+    });
     measurementState.totalLength = lengths.reduce((a, b) => a + b, 0);
   }
 

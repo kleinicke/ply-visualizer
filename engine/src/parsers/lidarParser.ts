@@ -3,7 +3,7 @@ import initWasm, {
   parse_las,
 } from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { E57EmbeddedImage, SpatialData } from '../interfaces';
-import { compactScalarFields } from '../utils/scalarFields';
+import { compactLidarScan } from '../utils/scalarFields';
 import { takeExtraFields } from './lasAssembly';
 
 let initPromise: Promise<unknown> | null = null;
@@ -311,7 +311,7 @@ export async function parseLidarFile(
     const scans: SpatialData[] = [];
     for (let i = 0; i < collection.scan_count; i++) {
       const scan = marshalScan(collection.take_scan(i), fileName);
-      compactScalarFields(scan.scalarFields);
+      compactLidarScan(scan);
       scans.push(scan);
     }
     associateE57Images(scans, takeE57Images(collection));

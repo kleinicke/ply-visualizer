@@ -2,6 +2,8 @@
   import { filesState } from '../state/files.svelte';
   import { formatFileSize } from '../utils/format';
   import { formatDimensions, knownLengthUnit } from '../utils/lengthUnit';
+  import MeshCheck from './MeshCheck.svelte';
+  import PickedPoint from './PickedPoint.svelte';
   import { objectSummary } from '../visualization/objectSummary';
 
   let { host }: { host: any } = $props();
@@ -71,3 +73,6 @@
     {/key}
   {/if}
 </div>
+
+<MeshCheck {host} />
+<PickedPoint {host} />

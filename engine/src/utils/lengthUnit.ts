@@ -59,7 +59,7 @@ export function measurementUnit(files: readonly SpatialData[]): LengthUnit | nul
 }
 
 /** Six significant digits without trailing zeros. */
-function plainNumber(value: number): string {
+export function plainNumber(value: number): string {
   return String(Number(value.toPrecision(6)));
 }
 

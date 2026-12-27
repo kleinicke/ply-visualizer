@@ -1,3 +1,4 @@
+import { setFallbackLog } from './providerHandlers/decodeFallback';
 import { renderWebviewHtml } from './webviewHtml';
 import { viewerDefaultsSync } from './viewerDefaults';
 import { pushablePly } from './providerHandlers/plyPush';
@@ -88,6 +89,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     this.datasetManager = new DatasetManager(context);
     this.perfChannel = vscode.window.createOutputChannel('3D Visualizer');
     context.subscriptions.push(this.perfChannel);
+    setFallbackLog(line => this.logPerf(line));
     PointCloudEditorProvider.timingChannel = this.perfChannel;
   }
 

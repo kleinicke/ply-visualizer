@@ -1671,8 +1671,12 @@ mod tests {
         // 30 and 200 million points are fine there, a billion is not.
         assert!(validate_joined_size(30_000_000).is_ok());
         assert!(validate_joined_size(200_000_000).is_ok());
-        assert!(validate_joined_size(1_000_000_000).unwrap_err().contains("8 GiB"));
-        assert!(validate_joined_size(u64::MAX).unwrap_err().contains("overflow"));
+        assert!(validate_joined_size(1_000_000_000)
+            .unwrap_err()
+            .contains("8 GiB"));
+        assert!(validate_joined_size(u64::MAX)
+            .unwrap_err()
+            .contains("overflow"));
     }
 
     #[test]
@@ -2244,28 +2248,129 @@ impl<R: AsRef<[(u64, Vec<u8>)]>> std::io::Read for SparseFile<R> {
 
 impl<R> std::io::Seek for SparseFile<R> {
     fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
-        let target = match to {
-            std::io::SeekFrom::Start(at) => i128::from(at),
-            std::io::SeekFrom::End(delta) => i128::from(self.len) + i128::from(delta),
-            std::io::SeekFrom::Current(delta) => i128::from(self.pos) + i128::from(delta),
-        };
-        self.pos = u64::try_from(target).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "seek before the file start",
-            )
-        })?;
+        self.pos = seek_target(self.pos, self.len, to)?;
         Ok(self.pos)
     }
 }
 
 impl crate::e57_fast::E57Pages for Vec<(u64, Vec<u8>)> {
-    fn bytes(&self, start: u64, len: usize) -> Option<&[u8]> {
+    fn bytes(&self, start: u64, len: usize) -> Option<std::borrow::Cow<'_, [u8]>> {
         self.iter().find_map(|(at, bytes)| {
             let offset = usize::try_from(start.checked_sub(*at)?).ok()?;
-            bytes.get(offset..offset.checked_add(len)?)
+            bytes
+                .get(offset..offset.checked_add(len)?)
+                .map(std::borrow::Cow::Borrowed)
         })
     }
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// A file the caller reads ranges of on demand: `read(start, end)` returns
+    /// the bytes `[start, end)`, synchronously.
+    pub type FileRanges;
+
+    #[wasm_bindgen(structural, method, catch)]
+    fn read(this: &FileRanges, start: f64, end: f64) -> Result<Vec<u8>, JsValue>;
+}
+
+/// The least that is read at once: sequential reads arrive in small pieces.
+const RANGE_WINDOW_BYTES: u64 = 64 * 1024;
+
+/// `Read + Seek` over a file of which only the ranges asked for are read, so
+/// the file itself is never in wasm memory, which could not shrink again.
+struct RangeReader<F> {
+    read: F,
+    len: u64,
+    pos: u64,
+    window_start: u64,
+    window: Vec<u8>,
+}
+
+impl<F: Fn(u64, u64) -> Option<Vec<u8>>> RangeReader<F> {
+    fn new(read: F, len: u64) -> Self {
+        Self {
+            read,
+            len,
+            pos: 0,
+            window_start: 0,
+            window: Vec::new(),
+        }
+    }
+}
+
+impl<F: Fn(u64, u64) -> Option<Vec<u8>>> std::io::Read for RangeReader<F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.len || buf.is_empty() {
+            return Ok(0);
+        }
+        let window_end = self.window_start + self.window.len() as u64;
+        if self.pos < self.window_start || self.pos >= window_end {
+            let wanted = RANGE_WINDOW_BYTES.max(buf.len() as u64);
+            let end = self.pos.saturating_add(wanted).min(self.len);
+            self.window = (self.read)(self.pos, end)
+                .filter(|bytes| !bytes.is_empty())
+                .ok_or_else(|| std::io::Error::other("the file could not be read"))?;
+            self.window_start = self.pos;
+        }
+        let offset = usize::try_from(self.pos - self.window_start).unwrap_or(usize::MAX);
+        let n = buf.len().min(self.window.len() - offset);
+        buf[..n].copy_from_slice(&self.window[offset..offset + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<F> std::io::Seek for RangeReader<F> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = seek_target(self.pos, self.len, to)?;
+        Ok(self.pos)
+    }
+}
+
+/// Single pages of the same file, each read as it is asked for. The last one
+/// is kept: a packet header is read in several small pieces.
+struct RangePages<F> {
+    read: F,
+    last: std::cell::RefCell<(u64, Vec<u8>)>,
+}
+
+impl<F: Fn(u64, u64) -> Option<Vec<u8>>> RangePages<F> {
+    fn new(read: F) -> Self {
+        Self {
+            read,
+            last: std::cell::RefCell::default(),
+        }
+    }
+}
+
+impl<F: Fn(u64, u64) -> Option<Vec<u8>>> crate::e57_fast::E57Pages for RangePages<F> {
+    fn bytes(&self, start: u64, len: usize) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let mut last = self.last.borrow_mut();
+        if last.0 != start || last.1.len() != len {
+            let bytes = (self.read)(start, start.checked_add(len as u64)?)?;
+            if bytes.len() != len {
+                return None;
+            }
+            *last = (start, bytes);
+        }
+        Some(std::borrow::Cow::Owned(last.1.clone()))
+    }
+}
+
+/// The offset a seek leads to, in a file of `len` bytes read up to `pos`.
+fn seek_target(pos: u64, len: u64, to: std::io::SeekFrom) -> std::io::Result<u64> {
+    let target = match to {
+        std::io::SeekFrom::Start(at) => i128::from(at),
+        std::io::SeekFrom::End(delta) => i128::from(len) + i128::from(delta),
+        std::io::SeekFrom::Current(delta) => i128::from(pos) + i128::from(delta),
+    };
+    u64::try_from(target).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "seek before the file start",
+        )
+    })
 }
 
 /// One worker's share of a LAS/LAZ file: points `[first, first + count)`,
@@ -3653,9 +3758,52 @@ pub fn e57_scan_plan(data: &[u8], workers: u32) -> Result<String, JsValue> {
     e57_scan_plan_inner(data, workers as usize).map_err(|e| JsValue::from_str(&e))
 }
 
+/// `e57_scan_plan` for a file read on demand: the plan needs the XML, the
+/// packet headers and the first points, not the rest.
+///
+/// # Errors
+/// Fails on a file the whole-file decoder would also reject, or when a range
+/// cannot be read.
+#[wasm_bindgen]
+pub fn e57_scan_plan_from(
+    file: &FileRanges,
+    file_len: f64,
+    workers: u32,
+) -> Result<String, JsValue> {
+    let (read, file_len) = file_ranges(file, file_len);
+    e57_scan_plan_of(
+        RangeReader::new(&read, file_len),
+        &RangePages::new(&read),
+        file_len,
+        workers as usize,
+    )
+    .map_err(|e| JsValue::from_str(&e))
+}
+
+/// File lengths and offsets are whole numbers below 2^53.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn file_ranges(file: &FileRanges, len: f64) -> (impl Fn(u64, u64) -> Option<Vec<u8>> + '_, u64) {
+    (
+        |start, end| file.read(start as f64, end as f64).ok(),
+        len as u64,
+    )
+}
+
 fn e57_scan_plan_inner(data: &[u8], workers: usize) -> Result<String, String> {
-    let file_len = data.len() as u64;
-    let mut reader = e57::E57Reader::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    e57_scan_plan_of(Cursor::new(data), &data, data.len() as u64, workers)
+}
+
+fn e57_scan_plan_of<T: std::io::Read + std::io::Seek>(
+    source: T,
+    pages: &dyn crate::e57_fast::E57Pages,
+    file_len: u64,
+    workers: usize,
+) -> Result<String, String> {
+    let mut reader = e57::E57Reader::new(source).map_err(|e| e.to_string())?;
     let header = reader.header();
     let page = header.page_size.max(1);
     let floor = |at: u64| at / page * page;
@@ -3684,7 +3832,7 @@ fn e57_scan_plan_inner(data: &[u8], workers: usize) -> Result<String, String> {
                 start: floor(pc.file_offset),
                 end: ceil(next).min(file_len),
                 records: pc.records,
-                parts: crate::e57_fast::split(&data, page, file_len, pc, parts).unwrap_or_default(),
+                parts: crate::e57_fast::split(pages, page, file_len, pc, parts).unwrap_or_default(),
             }
         })
         .collect();
@@ -3828,13 +3976,35 @@ pub fn e57_images_only(
     origin_z: f64,
     has_origin: bool,
 ) -> Result<LidarCollectionResult, JsValue> {
-    let mut reader =
-        e57::E57Reader::new(Cursor::new(data)).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let origin = if has_origin {
-        [origin_x, origin_y, origin_z]
-    } else {
-        [0.0; 3]
-    };
+    let origin = has_origin.then_some([origin_x, origin_y, origin_z]);
+    e57_images_of(Cursor::new(data), origin).map_err(|e| JsValue::from_str(&e))
+}
+
+/// `e57_images_only` for a file read on demand.
+///
+/// # Errors
+/// Fails on a file the whole-file decoder would also reject, or when a range
+/// cannot be read.
+#[wasm_bindgen]
+pub fn e57_images_from(
+    file: &FileRanges,
+    file_len: f64,
+    origin_x: f64,
+    origin_y: f64,
+    origin_z: f64,
+    has_origin: bool,
+) -> Result<LidarCollectionResult, JsValue> {
+    let (read, file_len) = file_ranges(file, file_len);
+    let origin = has_origin.then_some([origin_x, origin_y, origin_z]);
+    e57_images_of(RangeReader::new(read, file_len), origin).map_err(|e| JsValue::from_str(&e))
+}
+
+fn e57_images_of<T: std::io::Read + std::io::Seek>(
+    source: T,
+    origin: Option<[f64; 3]>,
+) -> Result<LidarCollectionResult, String> {
+    let mut reader = e57::E57Reader::new(source).map_err(|e| e.to_string())?;
+    let origin = origin.unwrap_or_default();
     let mut errors = Vec::new();
     let images = e57_images(&mut reader, origin, &mut errors);
     Ok(LidarCollectionResult {
@@ -3988,5 +4158,64 @@ mod e57_scan_tests {
             assert_eq!(a.metadata_json, b.metadata_json);
             assert_eq!(a.data, b.data);
         }
+    }
+
+    #[test]
+    fn a_file_read_on_demand_plans_like_the_whole_file() {
+        let mut large = Vec::new();
+        {
+            let mut writer = E57Writer::new(Cursor::new(&mut large), "large").unwrap();
+            let prototype = vec![
+                Record::CARTESIAN_X_F64,
+                Record::CARTESIAN_Y_F64,
+                Record::CARTESIAN_Z_F64,
+            ];
+            let mut scan = writer.add_pointcloud("scan", prototype).unwrap();
+            for i in 0..u32::try_from(MIN_E57_PART_RECORDS).unwrap() * 3 {
+                let f = f64::from(i);
+                scan.add_point(vec![
+                    RecordValue::Double(f),
+                    RecordValue::Double(-f),
+                    RecordValue::Double(0.5 * f),
+                ])
+                .unwrap();
+            }
+            scan.finalize().unwrap();
+            writer.finalize().unwrap();
+        }
+        for (data, split) in [(fixture(), false), (large, true)] {
+            let bytes_read = std::cell::Cell::new(0);
+            let read = |start: u64, end: u64| {
+                bytes_read.set(bytes_read.get() + end - start);
+                Some(part(&data, start, end))
+            };
+            let len = data.len() as u64;
+            let planned =
+                e57_scan_plan_of(RangeReader::new(read, len), &RangePages::new(read), len, 3)
+                    .unwrap();
+            assert_eq!(planned, e57_scan_plan_inner(&data, 3).unwrap());
+            assert_eq!(planned.contains("firstRecord"), split);
+            assert!(
+                !split || bytes_read.get() * 20 < len,
+                "{bytes_read:?} of {len}"
+            );
+
+            let images = e57_images_of(RangeReader::new(read, len), Some([1.0, 2.0, 3.0])).unwrap();
+            let whole = e57_images_only(&data, 1.0, 2.0, 3.0, true).unwrap();
+            assert_eq!(images.images.len(), whole.images.len());
+            for (a, b) in images.images.iter().zip(&whole.images) {
+                let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
+                assert_eq!((&a.metadata_json, &a.data), (&b.metadata_json, &b.data));
+            }
+        }
+        // A range that cannot be read is an error, not an empty plan.
+        let none = |_: u64, _: u64| None;
+        assert!(e57_scan_plan_of(
+            RangeReader::new(none, 4096),
+            &RangePages::new(none),
+            4096,
+            2
+        )
+        .is_err());
     }
 }

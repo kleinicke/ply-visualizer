@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import type { ScalarArray, SpatialData } from '../interfaces';
-import { buildScalarColorArray16, getIntensityArray, intensityMapName } from '../utils/intensity';
+import {
+  buildScalarColorArray16,
+  getIntensityArray,
+  intensityMapName,
+  type ScalarMapName,
+} from '../utils/intensity';
 import { parseScalarColorMode } from '../utils/scalarFields';
+import { hiddenClasses } from '../utils/hiddenClasses';
+import { scalarRange } from '../utils/scalarRange';
 
 /**
  * Intensity and scalar-field colour modes of point clouds, coloured on the GPU.
@@ -37,8 +44,6 @@ const LUT_WIDTH = 2048;
 const MAX_LUT_ENTRIES = 1 << 17;
 /** Integers float32 holds exactly, so `value - min` is exact on the GPU too. */
 const EXACT_INTEGER_LIMIT = 1 << 24;
-
-export type ScalarMapName = 'grayscale' | 'viridis' | 'colors';
 
 export interface GpuColormapHost {
   /** False forces the CPU route (tests, A/B measurements). */
@@ -146,30 +151,34 @@ export function gpuColormapFor(
 
 /**
  * The table's 16-bit colours: entry k is the CPU route's colour for the value
- * min + k - the same function, given the same min/max, since the keys span
- * exactly the field's range.
+ * min + k - the same function, given the same min/max: the range set for the
+ * field, or else its own, which the keys span exactly.
  */
 export function gpuColormapLevels(colormap: GpuColormap): Uint16Array {
-  const { entries, min, map } = colormap;
+  const { entries, min, map, values } = colormap;
   const keys = new Float32Array(entries);
   for (let k = 0; k < entries; k++) {
     keys[k] = min + k;
   }
-  return buildScalarColorArray16(keys, entries, map);
+  return buildScalarColorArray16(keys, entries, map, scalarRange(values));
 }
 
-/** The table as a float texture of the levels the 16-bit attribute stands for. */
+/**
+ * The table as a float texture of the levels the 16-bit attribute stands for;
+ * alpha 0 takes a hidden class out of the view.
+ */
 function buildLut(colormap: GpuColormap): THREE.DataTexture {
   const { entries } = colormap;
   const levels = gpuColormapLevels(colormap);
   const width = Math.min(LUT_WIDTH, entries);
   const height = Math.ceil(entries / width);
   const texels = new Float32Array(width * height * 4);
+  const hidden = colormap.map === 'classes' ? hiddenClasses(colormap.values) : null;
   for (let k = 0; k < entries; k++) {
     texels[k * 4] = levels[k * 3] / 65535;
     texels[k * 4 + 1] = levels[k * 3 + 1] / 65535;
     texels[k * 4 + 2] = levels[k * 3 + 2] / 65535;
-    texels[k * 4 + 3] = 1;
+    texels[k * 4 + 3] = hidden?.has(colormap.min + k) ? 0 : 1;
   }
   const texture = new THREE.DataTexture(texels, width, height, THREE.RGBAFormat, THREE.FloatType);
   texture.minFilter = THREE.NearestFilter;
@@ -250,6 +259,7 @@ export function injectGpuColormap(
       `#include <common>
 uniform highp sampler2D plyScalarLut;
 uniform float plyScalarMin;
+bool plyScalarHidden = false;
 attribute float ${SCALAR_ATTRIBUTE};`
     )
     .replace(
@@ -257,8 +267,15 @@ attribute float ${SCALAR_ATTRIBUTE};`
       `#include <color_vertex>
 {
 int plyScalarKey = int( ${SCALAR_ATTRIBUTE} - plyScalarMin );
-vColor.rgb = texelFetch( plyScalarLut, ivec2( plyScalarKey % ${LUT_WIDTH}, plyScalarKey / ${LUT_WIDTH} ), 0 ).rgb;
+vec4 plyScalarColor = texelFetch( plyScalarLut, ivec2( plyScalarKey % ${LUT_WIDTH}, plyScalarKey / ${LUT_WIDTH} ), 0 );
+vColor.rgb = plyScalarColor.rgb;
+plyScalarHidden = plyScalarColor.a == 0.0;
 }`
+    )
+    .replace(
+      '#include <logdepthbuf_vertex>',
+      `if ( plyScalarHidden ) gl_Position = vec4( 2.0, 2.0, 2.0, 1.0 );
+#include <logdepthbuf_vertex>`
     );
 }
 

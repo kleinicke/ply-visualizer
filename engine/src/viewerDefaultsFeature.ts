@@ -78,10 +78,16 @@ export function defaultViewConvention(
   }
 }
 
-/** World size at which one point covers `pixels` with the whole cloud in view. */
-function sizeForPixels(host: ViewerDefaultsHost, entry: FileEntry, pixels: number): number {
+/** Measured once: a slider asks for every step, and sampling a huge cloud takes a while. */
+const extents = new WeakMap<THREE.BufferGeometry, number>();
+
+function cloudExtent(entry: FileEntry): number {
   const { data, object } = entry.spatial!;
   const geometry = object.geometry as THREE.BufferGeometry;
+  const known = extents.get(geometry);
+  if (known !== undefined) {
+    return known;
+  }
   if (!geometry.boundingBox) {
     geometry.computeBoundingBox();
   }
@@ -92,17 +98,56 @@ function sizeForPixels(host: ViewerDefaultsHost, entry: FileEntry, pixels: numbe
     box = robust;
   }
   const extent = fitExtent(box.getSize(new THREE.Vector3()), box.getCenter(new THREE.Vector3()));
+  extents.set(geometry, extent);
+  return extent;
+}
+
+/** World size at which one point covers `pixels` with the whole cloud in view. */
+function sizeForPixels(host: ViewerDefaultsHost, entry: FileEntry, pixels: number): number {
   host.screenAnchor?.refreshAutomatic();
   const safeFraction = host.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
   // An editor opened in the background has no height yet.
   const height = host.renderer.domElement.clientHeight || 800;
-  return (2 * pixels * fitDistance(host.camera, extent, safeFraction)) / height;
+  return (2 * pixels * fitDistance(host.camera, cloudExtent(entry), safeFraction)) / height;
+}
+
+function isPointCloud(entry: FileEntry): boolean {
+  return entry.spatial!.object instanceof THREE.Points && !entry.spatial!.data.sceneModel;
+}
+
+/** Open clouds whose own size differs from the one they would open with now. */
+export function cloudsWithOwnSize(host: ViewerDefaultsHost): FileEntry[] {
+  return host.fileEntries
+    .ofKind('spatial')
+    .filter(entry => isPointCloud(entry) && entry.state.pointSize !== entry.state.openingPointSize);
+}
+
+export function useDefaultSizeEverywhere(host: ViewerDefaultsHost): void {
+  for (const entry of cloudsWithOwnSize(host)) {
+    host.updatePointSize(host.fileEntries.indexOf(entry.id), entry.state.openingPointSize);
+  }
+  host.requestRender();
+}
+
+/**
+ * The default in the other unit, looking the same on the first open cloud, or
+ * null when no cloud is open to compare with.
+ */
+export function defaultSizeIn(host: ViewerDefaultsHost, unit: 'pixels' | 'scene'): number | null {
+  const entry = host.fileEntries.ofKind('spatial').find(isPointCloud);
+  if (!entry) {
+    return null;
+  }
+  const onePixel = sizeForPixels(host, entry, 1);
+  const { pointSizeMode, pointSize } = viewerDefaultsState;
+  const sceneSize = pointSizeMode === 'pixels' ? pointSize * onePixel : pointSize;
+  return unit === 'scene' ? sceneSize : sceneSize / onePixel;
 }
 
 function openingPointSize(host: ViewerDefaultsHost, entry: FileEntry): number {
-  const { data, object } = entry.spatial!;
+  const { data } = entry.spatial!;
   const { pointSizeMode, pointSize } = viewerDefaultsState;
-  const isCloud = object instanceof THREE.Points && !data.sceneModel;
+  const isCloud = isPointCloud(entry);
   if (isCloud && pointSizeMode === 'scene') {
     return pointSize;
   }
@@ -151,16 +196,20 @@ export function receiveViewerDefaults(host: ViewerDefaultsHost, raw: unknown): v
 export function changeViewerDefaults(
   host: ViewerDefaultsHost,
   changes: Partial<ViewerDefaults>,
-  applyToView = true
+  applyToView = true,
+  /** False while a slider is being dragged: shown, but stored only on release. */
+  save = true
 ): void {
   Object.assign(
     viewerDefaultsState,
     normalizeViewerDefaults({ ...viewerDefaultsState, ...changes })
   );
-  host.vscode.postMessage({
-    type: 'saveViewerDefaults',
-    defaults: { ...viewerDefaultsState },
-  });
+  if (save) {
+    host.vscode.postMessage({
+      type: 'saveViewerDefaults',
+      defaults: { ...viewerDefaultsState },
+    });
+  }
   if ('pointSize' in changes || 'pointSizeMode' in changes) {
     refreshOpeningPointSizes(host, applyToView);
   }

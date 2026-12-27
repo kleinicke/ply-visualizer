@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ViewerRenderer } from '../rendering/viewerRenderer';
 import { exportWithStatus } from '../hosts/exportFile';
+import { minPointPixels, ROUND_POINT_THRESHOLD_PIXELS } from '../visualization/PointCloudRenderer';
 import { getBackgroundCssColor } from '../sceneBrightness';
 
 declare const acquireVsCodeApi: () => any;
@@ -8,6 +9,9 @@ const isVSCode = typeof acquireVsCodeApi !== 'undefined';
 
 export interface ViewCaptureHost {
   renderer: ViewerRenderer;
+  /** Draws the frame instead of the renderer while Eye Dome Lighting is on. */
+  effectComposer?: { setPixelRatio(value: number): void } | null;
+  edlPass?: { edlRadius: number } | null;
   camera: THREE.PerspectiveCamera;
   controls: { target: THREE.Vector3 };
   vscode: { postMessage(message: any): void };
@@ -28,10 +32,11 @@ export interface ViewCaptureHost {
  * The WebGL canvas is transparent and the background the user sees is CSS, so
  * the frame is composited onto that colour, as film recording does. Otherwise
  * the PNG has a transparent background that viewers show as white or a checker.
+ *
+ * `scale` draws the same view with that many times the pixels per side.
  */
-export function captureScreenshot(host: ViewCaptureHost): void {
-  host.performRender();
-  const dataUrl = opaqueFrameDataUrl(host);
+export function captureScreenshot(host: ViewCaptureHost, scale = 1): void {
+  const dataUrl = scale > 1 ? enlargedFrameDataUrl(host, scale) : frameDataUrl(host);
 
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\..+/, '');
   const fileName = `pointcloud-${stamp}.png`;
@@ -51,6 +56,44 @@ export function captureScreenshot(host: ViewCaptureHost): void {
   exportWithStatus(fileName, new Blob([bytes], { type: 'image/png' }), message =>
     host.showStatus(message)
   );
+}
+
+function frameDataUrl(host: ViewCaptureHost): string {
+  host.performRender();
+  return opaqueFrameDataUrl(host);
+}
+
+/** Longest side that every WebGL2 device and browser canvas can hold. */
+const MAX_CAPTURE_SIDE = 8192;
+
+function enlargedFrameDataUrl(host: ViewCaptureHost, scale: number): string {
+  const { renderer, effectComposer, edlPass } = host;
+  const canvas = renderer.domElement;
+  const pixelRatio = renderer.getPixelRatio();
+  const factor = Math.max(
+    1,
+    Math.min(scale, MAX_CAPTURE_SIDE / Math.max(canvas.width, canvas.height))
+  );
+  const setRatio = (ratio: number, radiusFactor: number) => {
+    renderer.setPixelRatio(ratio);
+    effectComposer?.setPixelRatio(ratio);
+    // One-pixel points stay as strong as in the window, up to the size from
+    // which points are drawn as discs.
+    minPointPixels.value =
+      radiusFactor > 1 ? Math.min(radiusFactor, ROUND_POINT_THRESHOLD_PIXELS) : 0;
+    if (edlPass) {
+      // Given in pixels, so the outlines keep their width in the picture.
+      edlPass.edlRadius *= radiusFactor;
+    }
+  };
+  setRatio(pixelRatio * factor, factor);
+  try {
+    return frameDataUrl(host);
+  } finally {
+    setRatio(pixelRatio, 1 / factor);
+    // Resizing the canvas cleared it.
+    host.performRender();
+  }
 }
 
 function opaqueFrameDataUrl(host: ViewCaptureHost): string {

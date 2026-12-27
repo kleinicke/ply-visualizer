@@ -2,10 +2,15 @@
   import { BUILT_IN_DEFAULTS, VIEWER_DEFAULT_KEYS } from '../hosts/viewerDefaults';
   import type { ViewerDefaults } from '../hosts/viewerDefaults';
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
+  import { filesState } from '../state/files.svelte';
+  import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import {
     changeViewerDefaults,
+    cloudsWithOwnSize,
+    defaultSizeIn,
     resetViewerDefaults,
+    useDefaultSizeEverywhere,
     type ViewerDefaultsHost,
   } from '../viewerDefaultsFeature';
 
@@ -25,26 +30,70 @@
       changeViewerDefaults(host, { [key]: (event.target as HTMLSelectElement).value });
   }
 
-  /** The two units differ by orders of magnitude, so a number never carries over. */
-  function onPointSizeMode(event: Event) {
-    const pointSizeMode = (event.target as HTMLSelectElement)
-      .value as ViewerDefaults['pointSizeMode'];
-    const firstCloud = host.fileEntries
-      .ofKind('spatial')
-      .find(entry => entry.spatial?.data.faceCount === 0);
-    const pointSize =
-      pointSizeMode === 'scene' ? (firstCloud?.state.pointSize ?? 0.01) : BUILT_IN_DEFAULTS.pointSize;
-    changeViewerDefaults(host, { pointSizeMode, pointSize: Number(pointSize.toPrecision(3)) });
+  // Sizes in the file's units span clouds from millimetres to kilometres, so
+  // that slider is logarithmic: its position is the power of ten.
+  const SCENE_MIN = -4;
+  const SCENE_MAX = 1;
+  const mode = $derived(viewerDefaultsState.pointSizeMode);
+  const automatic = $derived(mode === 'automatic');
+  const inScene = $derived(mode === 'scene');
+  const position = $derived(
+    automatic
+      ? 1
+      : inScene
+        ? Math.log10(viewerDefaultsState.pointSize)
+        : viewerDefaultsState.pointSize,
+  );
+  const sizeText = $derived(
+    automatic
+      ? 'Auto'
+      : inScene
+        ? pointSizeText(viewerDefaultsState.pointSize)
+        : String(Number(viewerDefaultsState.pointSize.toFixed(1))),
+  );
+  const ownSizes = $derived((filesState.entries, cloudsWithOwnSize(host).length));
+
+  /** Moving the slider away from automatic starts in pixels, which suit clouds of any scale. */
+  function movePointSize(event: Event, save: boolean) {
+    const value = parseFloat((event.target as HTMLInputElement).value);
+    changeViewerDefaults(
+      host,
+      inScene
+        ? { pointSize: Number((10 ** value).toPrecision(2)) }
+        : { pointSizeMode: 'pixels', pointSize: value },
+      true,
+      save,
+    );
   }
 
-  function onPointSize(event: Event) {
+  function typePointSize(event: Event) {
     const input = event.target as HTMLInputElement;
     const pointSize = parseUserNumber(input.value);
     if (pointSize > 0) {
-      changeViewerDefaults(host, { pointSize });
+      changeViewerDefaults(host, { pointSizeMode: inScene ? 'scene' : 'pixels', pointSize });
     } else {
-      input.value = String(viewerDefaultsState.pointSize);
+      input.value = sizeText;
     }
+  }
+
+  function changeUnit(event: Event) {
+    const unit = (event.target as HTMLSelectElement).value as 'pixels' | 'scene';
+    const same = defaultSizeIn(host, unit);
+    changeViewerDefaults(host, {
+      pointSizeMode: unit,
+      pointSize:
+        unit === 'scene'
+          ? Number((same ?? 0.01).toPrecision(3))
+          : Math.min(20, Math.max(1, Math.round((same ?? BUILT_IN_DEFAULTS.pointSize) * 2) / 2)),
+    });
+  }
+
+  function backToAutomatic(event: MouseEvent) {
+    event.preventDefault();
+    changeViewerDefaults(host, {
+      pointSizeMode: 'automatic',
+      pointSize: BUILT_IN_DEFAULTS.pointSize,
+    });
   }
 
   function onBackground(event: Event) {
@@ -61,39 +110,67 @@
 
 <div id="viewer-defaults" class="viewer-defaults">
   <p class="setting-description">
-    Every file you open starts with these. Changes also show in the current view.
+    Every file you open from now on starts with these. You also see each change right away in the
+    file that is open.
   </p>
   <div class="default-row">
-    <label for="default-point-size-mode">Point size</label>
-    <select
-      id="default-point-size-mode"
-      class="control-input"
-      value={viewerDefaultsState.pointSizeMode}
-      onchange={onPointSizeMode}
-    >
-      <option value="automatic">Automatic (smallest)</option>
-      <option value="pixels">Pixels on screen</option>
-      <option value="scene">Units of the file</option>
-    </select>
+    <label for="default-point-size-slider">Point size</label>
+    <input
+      id="default-point-size-slider"
+      type="range"
+      min={inScene ? SCENE_MIN : 1}
+      max={inScene ? SCENE_MAX : 20}
+      step={inScene ? 0.02 : 0.5}
+      value={position}
+      aria-valuetext={automatic ? 'Automatic' : `${sizeText} ${inScene ? 'file units' : 'pixels'}`}
+      title="Double-click for the automatic size"
+      oninput={event => movePointSize(event, false)}
+      onchange={event => movePointSize(event, true)}
+      ondblclick={backToAutomatic}
+    />
+    <input
+      id="default-point-size"
+      class="control-input size-field"
+      type="text"
+      inputmode="decimal"
+      aria-label="Default point size value"
+      value={sizeText}
+      onfocus={event => (event.target as HTMLInputElement).select()}
+      onchange={typePointSize}
+    />
   </div>
-  {#if viewerDefaultsState.pointSizeMode !== 'automatic'}
+  {#if automatic}
+    <p class="setting-description size-note">
+      Automatic draws the smallest visible points. Move the slider to choose a size.
+    </p>
+  {:else}
     <div class="default-row">
-      <label for="default-point-size">
-        {viewerDefaultsState.pointSizeMode === 'pixels' ? 'Pixels' : 'Size'}
-      </label>
-      <input
-        id="default-point-size"
+      <label for="default-point-size-unit">Measured in</label>
+      <select
+        id="default-point-size-unit"
         class="control-input"
-        type="text"
-        inputmode="decimal"
-        value={viewerDefaultsState.pointSize}
-        onchange={onPointSize}
-      />
+        value={mode}
+        onchange={changeUnit}
+      >
+        <option value="pixels">Pixels on screen</option>
+        <option value="scene">Units of the file</option>
+      </select>
     </div>
-    <p class="setting-description">
-      {viewerDefaultsState.pointSizeMode === 'pixels'
-        ? 'Measured with the whole cloud in view, so small and large clouds look alike. Points grow as you zoom in.'
-        : 'The same number as the Point Size slider, for example 0.01 for 1 cm in a file in metres.'}
+    <p class="setting-description size-note">
+      {inScene
+        ? 'The same number as Point Size in the Files tab, for example 0.01 for 1 cm in a file in metres.'
+        : 'With the whole cloud in view, so small and large clouds look alike. Points grow as you zoom in.'}
+    </p>
+    <button id="default-point-size-automatic" class="control-button" onclick={backToAutomatic}>
+      Back to automatic size
+    </button>
+  {/if}
+  {#if ownSizes > 0}
+    <p id="own-point-sizes" class="setting-description size-note">
+      {ownSizes === 1 ? '1 open cloud keeps its own size.' : `${ownSizes} open clouds keep their own sizes.`}
+      <button class="inline-action" onclick={() => useDefaultSizeEverywhere(host)}>
+        Use the default there too
+      </button>
     </p>
   {/if}
   <div class="default-row">
@@ -182,7 +259,7 @@
     font-size: 11px;
   }
   .default-row label {
-    flex: 0 0 44%;
+    flex: 0 0 38%;
     color: var(--vscode-foreground);
   }
   .default-row select,
@@ -191,6 +268,26 @@
     flex: 1;
     min-width: 0;
     margin: 0;
+  }
+  .default-row input.size-field[type='text'] {
+    flex: 0 0 56px;
+    padding: 4px 6px;
+    text-align: right;
+  }
+  .size-note {
+    margin-top: 4px;
+  }
+  #default-point-size-automatic {
+    margin: 6px 0 4px;
+  }
+  .inline-action {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--vscode-textLink-foreground);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .default-row label[for='default-gamma'] {
     flex: 1;

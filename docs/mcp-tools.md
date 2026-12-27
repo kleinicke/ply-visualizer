@@ -294,7 +294,7 @@ set_3d_object(
     visible: bool | None = None,
     mode: Literal['points', 'mesh'] | None = None,
     color: Annotated[str, Field(pattern='^#[0-9a-fA-F]{6}$')] | None = None,
-    color_mode: Annotated[str, Field(pattern='^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors))$')] | None = None,
+    color_mode: Annotated[str, Field(pattern='^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors|classes))$')] | None = None,
     detail: Literal['summary', 'full'] = 'summary',
 )
 ```

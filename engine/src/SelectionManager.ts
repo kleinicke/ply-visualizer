@@ -8,7 +8,15 @@ import {
   pickPointsKernel,
   pickPointsKernelReady,
 } from './utils/pickKernel';
+import type { ScalarArray } from './interfaces';
+import { hiddenClasses, pickablePositions } from './utils/hiddenClasses';
+import { SCALAR_ATTRIBUTE } from './visualization/scalarColormapGpu';
 import { MAX_PICK_RADIUS, visitPickRuns } from './utils/pickRuns';
+
+/** The scalar field that colours a cloud on the GPU. */
+function shownField(cloud: THREE.Points): ScalarArray | undefined {
+  return cloud.geometry.getAttribute(SCALAR_ATTRIBUTE)?.array as ScalarArray | undefined;
+}
 
 /**
  * Result from a selection operation with logging information
@@ -154,7 +162,12 @@ export class SelectionManager {
     if (clouds.length === 0) {
       return null;
     }
-    if (this.pointPickingImplementation === 'webgpu' && this.webgpuPicker) {
+    // The WebGPU picker knows no hidden classes.
+    const classesHidden = clouds.some(cloud => {
+      const field = shownField(cloud);
+      return !!field && hiddenClasses(field) !== null;
+    });
+    if (this.pointPickingImplementation === 'webgpu' && this.webgpuPicker && !classesHidden) {
       try {
         const hit = await this.webgpuPicker.pick(
           mouseScreenX,
@@ -945,7 +958,7 @@ export class SelectionManager {
       const interleaved = (positionAttribute as any).isInterleavedBufferAttribute === true;
       const array: ArrayLike<number> = interleaved
         ? (positionAttribute as any).data.array
-        : (positionAttribute as THREE.BufferAttribute).array;
+        : pickablePositions((positionAttribute as THREE.BufferAttribute).array, shownField(mesh));
       const stride = interleaved ? (positionAttribute as any).data.stride : 3;
       const count = positionAttribute.count;
       const offset = interleaved ? (positionAttribute as any).offset : 0;

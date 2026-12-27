@@ -1,5 +1,8 @@
 <script lang="ts">
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
+  import ClassList from './ClassList.svelte';
+  import ColorRange from './ColorRange.svelte';
+  import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
@@ -95,6 +98,9 @@
     if (kind === 'pointcloud' && data && colorMode?.startsWith('scalar:')) {
       if (colorMode.endsWith(':grayscale')) {
         return 'background: linear-gradient(90deg, #111, #fff); border: 1px solid #666;';
+      }
+      if (colorMode.endsWith(':classes')) {
+        return 'background: linear-gradient(90deg, #b07d46 25%, #6cc04a 25% 50%, #ff8c42 50% 75%, #3fa7ff 75%); border: 1px solid #666;';
       }
       // Viridis-ish ramp for scalar-field modes.
       return 'background: linear-gradient(90deg, #440154, #31688e, #35b779, #fde725); border: 1px solid #666;';
@@ -300,7 +306,12 @@
         ? (row.entry.state.pointSize ?? 1.0)
         : row.entry.state.pointSize || openingPointSize,
   );
-  const sizePrecision = $derived(kind === 'pose' ? 3 : kind === 'camera' ? 1 : 4);
+  const sizeText = (value: number): string =>
+    kind === 'pose'
+      ? value.toFixed(3)
+      : kind === 'camera'
+        ? value.toFixed(1)
+        : pointSizeText(value);
   const pointSizeSliderMax = $derived(Math.max(0.1, openingPointSize * 4));
 
   function defaultPointSize(): number {
@@ -308,8 +319,8 @@
   }
 
   const isDefaultPointSize = $derived(
-    viewerDefaultsState.pointSizeMode === 'scene' &&
-      Math.abs(viewerDefaultsState.pointSize - pointSize) < 1e-9,
+    viewerDefaultsState.pointSizeMode !== 'automatic' &&
+      row.entry.state.pointSize === row.entry.state.openingPointSize,
   );
 
   /** Other open clouds keep their size: only files opened from now on follow. */
@@ -325,7 +336,7 @@
     const slider = document.getElementById(`size-${fileIndex}`) as HTMLInputElement | null;
     const input = document.getElementById(`size-input-${fileIndex}`) as HTMLInputElement | null;
     if (slider) slider.value = String(value);
-    if (input) input.value = value.toFixed(sizePrecision);
+    if (input) input.value = sizeText(value);
   }
 
   function setPointSize(value: number, applyToAll = false) {
@@ -371,7 +382,7 @@
       setPointSize(newSize);
     } else {
       const currentSize = row.entry.state.pointSize || defaultPointSize();
-      input.value = currentSize.toFixed(sizePrecision);
+      input.value = sizeText(currentSize);
     }
   }
 
@@ -669,7 +680,7 @@
             id={`size-input-${index}`}
             class="size-input"
             aria-label="Point size value"
-            value={pointSize.toFixed(4)}
+            value={sizeText(pointSize)}
             style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
             onblur={onSizeInputCommit}
             onkeydown={onSizeInputKeydown}
@@ -683,7 +694,7 @@
               aria-pressed={isDefaultPointSize}
               aria-label="Use this point size for new files"
               title={isDefaultPointSize
-                ? 'New point clouds open at this size (Info → Defaults for new files)'
+                ? 'This is the default point size (Info → Defaults for new files)'
                 : 'Use this point size for every point cloud opened from now on'}
               onclick={usePointSizeAsDefault}>{isDefaultPointSize ? '★' : '☆'}</button
             >
@@ -731,6 +742,8 @@
             </div>
           {/if}
         </div>
+        <ColorRange {host} {index} {data} {colorMode} />
+        <ClassList {host} {index} {data} {colorMode} />
       {/if}
     {:else if kind === 'pose' && meta}
       <div class="file-info">

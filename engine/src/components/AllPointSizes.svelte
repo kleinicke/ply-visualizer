@@ -1,5 +1,6 @@
 <script lang="ts">
   import { parseUserNumber } from '../utils/userNumber';
+  import { pointSizeText } from '../utils/pointSizeText';
   import { filesState } from '../state/files.svelte';
 
   let { host }: { host: any } = $props();
@@ -61,7 +62,7 @@
     if (size > 0) {
       applyToAll(size);
     } else {
-      input.value = inSync && shownSize ? shownSize.toFixed(4) : '';
+      input.value = inSync && shownSize ? pointSizeText(shownSize) : '';
     }
   }
 
@@ -135,7 +136,7 @@
         id="all-point-sizes-value"
         aria-label="Point size for all clouds"
         class="size-input"
-        value={inSync ? shownSize.toFixed(4) : ''}
+        value={inSync ? pointSizeText(shownSize) : ''}
         placeholder="mixed"
         style="font-size: 10px; width: 44px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
         title="Type a size, including one beyond the slider's range"

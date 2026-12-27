@@ -271,7 +271,7 @@ test('LAS ranges join into one cloud in any arrival order', async () => {
   expect(received!.hasIntensity).toBe(true);
   expect(received!.intensityArray).toBe(fields.intensity);
   expect(Array.from(fields.intensity)).toEqual([0, 700, 2, 700]);
-  expect(fields.intensity).toBeInstanceOf(Float32Array);
+  expect(fields.intensity).toBeInstanceOf(Uint16Array);
   expect(fields.classification).toEqual(Uint8Array.of(2, 2, 2, 2));
   expect(fields.pointSourceId).toEqual(Uint16Array.of(300, 300, 300, 300));
   expect(fields.gpsTime).toEqual(Float32Array.of(0, 0.5, 2, 2.5));

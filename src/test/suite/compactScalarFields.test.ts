@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { compactScalarFields } from '../../../engine/src/utils/scalarFields';
+import { compactLidarScan, compactScalarFields } from '../../../engine/src/utils/scalarFields';
 
 suite('compactScalarFields', () => {
   test('stores whole-number fields at the narrowest exact type, values unchanged', () => {
@@ -22,5 +22,19 @@ suite('compactScalarFields', () => {
     for (const name of ['gpsTime', 'big', 'withNaN', 'intensity']) {
       assert.ok(fields[name] instanceof Float32Array, name);
     }
+  });
+
+  test('narrows a lidar intensity and keeps one array for it', () => {
+    const whole = new Float32Array([0, 300, 65535]);
+    const scan = compactLidarScan({ scalarFields: { intensity: whole }, intensityArray: whole });
+    assert.ok(scan.scalarFields!.intensity instanceof Uint16Array);
+    assert.deepStrictEqual(Array.from(scan.scalarFields!.intensity), [0, 300, 65535]);
+    assert.strictEqual(scan.intensityArray, scan.scalarFields!.intensity);
+    const fractions = new Float32Array([0, 0.5]);
+    const kept = compactLidarScan({
+      scalarFields: { intensity: fractions },
+      intensityArray: fractions,
+    });
+    assert.strictEqual(kept.intensityArray, fractions);
   });
 });

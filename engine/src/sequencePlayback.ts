@@ -1,8 +1,8 @@
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import { isConvertedDepthCloud } from './colorMode';
 import { estimateSequenceBytes } from './sequenceMemory';
 import * as THREE from 'three';
 import { viewerDefaultsState } from './state/viewerDefaults.svelte';
-import { hasIntensityData } from './utils/intensity';
 import type { CameraParams, DepthConversionResult, SpatialData } from './interfaces';
 import type { FileEntry, FileEntryRegistry } from './state/fileEntries';
 import {
@@ -270,11 +270,11 @@ async function decodeFrame(
     entry = host.fileEntries.prepare('spatial');
     entry.state.colorMode = isConvertedDepthCloud(data)
       ? '0'
-      : data.hasColors
+      : hasStoredColors(data)
         ? 'original'
-        : hasIntensityData(data)
+        : hasMeasuredIntensity(data)
           ? 'intensity'
-          : 'assigned';
+          : (defaultClassColorMode(data) ?? 'assigned');
     // Frames use a fixed size in pixels, so a default in scene units does not fit.
     entry.state.pointSize =
       viewerDefaultsState.pointSizeMode === 'pixels' ? viewerDefaultsState.pointSize : 2.5;
