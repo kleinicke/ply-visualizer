@@ -1,5 +1,5 @@
 import type { PointDataPayload, SpatialData } from '../interfaces';
-import { pcdCutShortNotice } from '../utils/loadMessages';
+import { cutShortNotice } from '../utils/loadMessages';
 import { boundsFromDecoder } from '../visualization/positionBounds';
 
 /**
@@ -23,6 +23,9 @@ export type DecodedPoints = PointDataPayload & {
   detectedFormat?: string;
   bbox?: ArrayLike<number>;
 };
+
+/** Rows a PLY or PCD header declares, and those the file held, as the row parsers count them. */
+export type DecodedTextCloud = DecodedPoints & { declaredPointCount?: number; rowsRead?: number };
 
 /** What `toPcdPayload` adds: the header's facts. */
 export type DecodedPcd = DecodedPoints & {
@@ -104,12 +107,17 @@ export function pointSpatialData(points: DecodedPoints, facts: FileFacts): Spati
 }
 
 /** A text cloud: XYZ and its variants, PTS, or the ASCII form of PLY or PCD. */
-export function textCloudSpatialData(points: DecodedPoints, facts: FileFacts): SpatialData {
+export function textCloudSpatialData(
+  { declaredPointCount, rowsRead, ...points }: DecodedTextCloud,
+  facts: FileFacts
+): SpatialData {
   const variant = facts.fileName.split('.').pop()?.toLowerCase() ?? '';
   const comments = variant.startsWith('xyz')
     ? [`Converted from ${variant.toUpperCase()}: ${facts.fileName}`, `Format variant: ${variant}`]
     : points.comments;
-  return pointSpatialData({ ...points, comments }, facts);
+  const data = pointSpatialData({ ...points, comments }, facts);
+  data.loadNotice = cutShortNotice(facts.fileName, declaredPointCount, rowsRead);
+  return data;
 }
 
 export function pcdSpatialData(pcd: DecodedPcd, facts: FileFacts): SpatialData {
@@ -126,7 +134,7 @@ export function pcdSpatialData(pcd: DecodedPcd, facts: FileFacts): SpatialData {
     },
     facts
   );
-  data.loadNotice = pcdCutShortNotice(
+  data.loadNotice = cutShortNotice(
     facts.fileName,
     pcd.declaredPointCount,
     pcd.sourcePointCount ?? pcd.vertexCount

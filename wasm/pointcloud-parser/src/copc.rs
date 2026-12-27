@@ -32,7 +32,7 @@ const MAX_LEVEL: i32 = 30;
 const MAX_NODES: usize = 4_000_000;
 /// The share of a selection spent on the whole scene, in view or not, so that
 /// turning the camera never shows an empty region.
-const OVERVIEW_SHARE: u64 = 10;
+const OVERVIEW_SHARE: u64 = 20;
 
 type Key = [i32; 4];
 
@@ -42,6 +42,17 @@ struct Node {
     offset: u64,
     size: u32,
     points: u32,
+}
+
+/// One of a node's eight children: bit 0 is the upper half in x, bit 1 in y,
+/// bit 2 in z.
+fn child_key([level, x, y, z]: Key, child: i32) -> Key {
+    [
+        level + 1,
+        x * 2 + (child & 1),
+        y * 2 + (child >> 1 & 1),
+        z * 2 + (child >> 2 & 1),
+    ]
 }
 
 fn f64_at(bytes: &[u8], at: usize) -> f64 {
@@ -171,12 +182,11 @@ impl CopcTree {
             return Err("not a COPC file".into());
         }
         let info = &head[INFO_BODY..INFO_BODY + INFO_LEN];
-        let center = [f64_at(info, 0), f64_at(info, 8), f64_at(info, 16)];
         let half = f64_at(info, 24);
         let spacing = f64_at(info, 32);
         let root_page = [u64_at(info, 40), u64_at(info, 48)];
         let gps = f64_at(info, 56);
-        if !(center.iter().all(|v| v.is_finite())
+        if !((0..3).all(|axis| f64_at(info, axis * 8).is_finite())
             && half.is_finite()
             && half > 0.0
             && spacing.is_finite()
@@ -187,14 +197,16 @@ impl CopcTree {
         let head_end = u64::from(u32::from_le_bytes(
             head[96..100].try_into().expect("four bytes"),
         ));
+        let start = head.clone();
         let header = head_header(head)?;
         if !header.point_format().is_extended || !header.point_format().is_compressed {
             return Err("corrupt COPC: unexpected point format".into());
         }
         let origin = las_origin(&header);
+        let (corner, size) = root_cube(&start, origin);
         let mut tree = CopcTree {
-            corner: std::array::from_fn(|axis| center[axis] - half - origin[axis]),
-            size: half * 2.0,
+            corner,
+            size,
             spacing,
             file_len,
             nodes: Vec::new(),
@@ -358,12 +370,7 @@ impl CopcTree {
                     continue;
                 }
                 for child in 0..8 {
-                    let key = [
-                        key[0] + 1,
-                        key[1] * 2 + (child & 1),
-                        key[2] * 2 + (child >> 1 & 1),
-                        key[3] * 2 + (child >> 2 & 1),
-                    ];
+                    let key = child_key(key, child);
                     if (self.by_key.contains_key(&key) || self.unread.contains_key(&key))
                         && (overview || self.in_view(key, view))
                     {
@@ -428,6 +435,53 @@ impl CopcTree {
             .collect()
     }
 
+    /// Points of the root lie this far apart; each level halves it.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn spacing(&self) -> f64 {
+        self.spacing
+    }
+
+    /// Lower corner and size of each node's cube, four numbers each.
+    #[must_use]
+    pub fn node_cubes(&self, nodes: &[u32]) -> Vec<f64> {
+        nodes
+            .iter()
+            .flat_map(|&id| {
+                let ([x, y, z], size) = self.cube(self.nodes[id as usize].key);
+                [x, y, z, size]
+            })
+            .collect()
+    }
+
+    /// For each of the loaded `nodes` its level, then its eight children: the
+    /// child's place in `nodes`, -1 when the file has nothing there, or -2 when
+    /// it has points that are not loaded.
+    #[must_use]
+    #[allow(clippy::cast_possible_wrap)]
+    pub fn node_children(&self, nodes: &[u32]) -> Vec<i32> {
+        let places: HashMap<u32, i32> = nodes.iter().copied().zip(0..).collect();
+        let mut result = Vec::with_capacity(nodes.len() * 9);
+        for &id in nodes {
+            let parent = self.nodes[id as usize].key;
+            result.push(parent[0]);
+            for child in 0..8 {
+                let key = child_key(parent, child);
+                result.push(if self.unread.contains_key(&key) {
+                    -2
+                } else {
+                    match self.by_key.get(&key) {
+                        Some(id) if self.nodes[*id as usize].points > 0 => {
+                            places.get(id).copied().unwrap_or(-2)
+                        }
+                        _ => -1,
+                    }
+                });
+            }
+        }
+        result
+    }
+
     /// The nodes to show from `eye` through the frustum `planes` (six inward
     /// planes, four numbers each), both relative to the source origin.
     /// `pixels` is how many pixels one unit covers at distance one; detail is
@@ -480,12 +534,71 @@ fn check_layers(body: &[u8], record_len: usize, items: &[laz::LazItem]) -> Resul
     Ok(())
 }
 
+/// The root cube's lower corner, relative to `origin`, and its size.
+fn root_cube(head: &[u8], origin: [f64; 3]) -> ([f64; 3], f64) {
+    let half = f64_at(head, INFO_BODY + 24);
+    (
+        std::array::from_fn(|axis| f64_at(head, INFO_BODY + axis * 8) - half - origin[axis]),
+        half * 2.0,
+    )
+}
+
+/// The records in Morton order of the octree's cells, x varying fastest. The
+/// points of a node that lie in one of its descendants are then one run,
+/// which is how the viewer finds those whose finer neighbours are not loaded.
+/// Runs of points also lie close together, which helps culling and picking.
+fn in_octree_order(
+    records: &[u8],
+    record_len: usize,
+    transforms: &las::Vector<las::Transform>,
+    origin: [f64; 3],
+    (corner, size): ([f64; 3], f64),
+) -> Vec<u8> {
+    /// Cells per axis: 21 bits, so three axes fill 63.
+    const BITS: u32 = 21;
+    let cells = f64::from(1u32 << BITS);
+    let transforms = [&transforms.x, &transforms.y, &transforms.z];
+    // Every third bit, by the usual shift-and-mask steps.
+    let spread = |cell: u64| {
+        let mut v = cell;
+        v = (v | v << 32) & 0x001f_0000_0000_ffff;
+        v = (v | v << 16) & 0x001f_0000_ff00_00ff;
+        v = (v | v << 8) & 0x100f_00f0_0f00_f00f;
+        v = (v | v << 4) & 0x10c3_0c30_c30c_30c3;
+        (v | v << 2) & 0x1249_2492_4924_9249
+    };
+    let mut order: Vec<(u64, usize)> = records
+        .chunks_exact(record_len)
+        .enumerate()
+        .map(|(at, record)| {
+            let mut code = 0;
+            for axis in 0..3 {
+                let place = transforms[axis].direct(i32_at(record, axis * 4)) - origin[axis];
+                // As the viewer sees it: in single precision.
+                #[allow(clippy::cast_possible_truncation)]
+                let place = f64::from(place as f32);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let cell = ((place - corner[axis]) / size * cells).clamp(0.0, cells - 1.0) as u64;
+                code |= spread(cell) << axis;
+            }
+            (code, at)
+        })
+        .collect();
+    order.sort_unstable();
+    order
+        .iter()
+        .flat_map(|&(_, at)| &records[at * record_len..(at + 1) * record_len])
+        .copied()
+        .collect()
+}
+
 fn parse_node(
     head: Vec<u8>,
     body: &[u8],
     points: u32,
     gps_offset: Option<f64>,
 ) -> Result<LasPoints, String> {
+    let info = head.clone();
     let header = head_header(head)?;
     let count = validate_decoded_size(u64::from(points), las_bytes_per_point(&header))?;
     let vlr = header.laz_vlr().map_err(|e| e.to_string())?;
@@ -504,14 +617,25 @@ fn parse_node(
             .decompress_next(record)
             .map_err(|e| e.to_string())?;
     }
+    let origin = las_origin(&header);
+    let sorted = in_octree_order(
+        block.raw_bytes(),
+        record_len,
+        header.transforms(),
+        origin,
+        root_cube(&info, origin),
+    );
     let mut result = LasPoints::new(
         &header,
-        las_origin(&header),
+        origin,
         GpsOffset::Fixed(gps_offset),
         count,
         LasFields::ALL,
     );
-    result.push_records(&LasBlock::from(&block))?;
+    result.push_records(&LasBlock {
+        records: &sorted,
+        ..LasBlock::from(&block)
+    })?;
     Ok(result)
 }
 

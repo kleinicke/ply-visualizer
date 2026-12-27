@@ -1,3 +1,4 @@
+import { injectPointGaps, pointGapsCacheKey } from './visualization/pointGaps';
 import { minPointPixels } from './visualization/PointCloudRenderer';
 import type { FileEntryRegistry } from './state/fileEntries';
 import * as THREE from 'three';
@@ -59,6 +60,7 @@ export function setupPointSrgbDecode(material: THREE.PointsMaterial): void {
   material.onBeforeCompile = shader => {
     // Intensity / field colour from the table, when this material has one.
     injectGpuColormap(material, shader);
+    injectPointGaps(material, shader);
     shader.uniforms.plyMinPointPixels = minPointPixels;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float plyMinPointPixels;')
@@ -87,7 +89,9 @@ export function setupPointSrgbDecode(material: THREE.PointsMaterial): void {
   };
   // The compiled program differs by decode state, so it must be part of the key.
   material.customProgramCacheKey = () =>
-    (material.userData.srgbDecode ? 'plySrgb1' : 'plySrgb0') + gpuColormapCacheKey(material);
+    (material.userData.srgbDecode ? 'plySrgb1' : 'plySrgb0') +
+    gpuColormapCacheKey(material) +
+    pointGapsCacheKey(material);
 }
 
 export interface ColorArrayHost extends SrgbHost, GpuColormapHost {

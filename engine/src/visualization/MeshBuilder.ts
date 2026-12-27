@@ -1,3 +1,4 @@
+import { addPointGaps } from './pointGaps';
 import { compactPointNormals } from '../utils/normals';
 import { validateSpatialData } from './validateSpatialData';
 import { computePositionBounds } from './fastBounds';
@@ -59,6 +60,7 @@ export function createGeometryFromSpatialData(
         'position',
         host.takePreuploadedPositions?.(positions) ?? new THREE.BufferAttribute(positions, 3)
       );
+      addPointGaps(geometry, data);
 
       // NOTE: the 'color' attribute is intentionally NOT built here. The
       // unconditional applyColorModeToGeometry() call below fully determines the

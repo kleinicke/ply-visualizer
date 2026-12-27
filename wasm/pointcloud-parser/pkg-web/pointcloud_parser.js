@@ -102,6 +102,34 @@ export class CopcTree {
         return this;
     }
     /**
+     * For each of the loaded `nodes` its level, then its eight children: the
+     * child's place in `nodes`, -1 when the file has nothing there, or -2 when
+     * it has points that are not loaded.
+     * @param {Uint32Array | number[]} nodes
+     * @returns {Int32Array}
+     */
+    node_children(nodes) {
+        const ptr0 = passArray32ToWasm0(nodes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.copctree_node_children(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v2;
+    }
+    /**
+     * Lower corner and size of each node's cube, four numbers each.
+     * @param {Uint32Array | number[]} nodes
+     * @returns {Float64Array}
+     */
+    node_cubes(nodes) {
+        const ptr0 = passArray32ToWasm0(nodes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.copctree_node_cubes(this.__wbg_ptr, ptr0, len0);
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
      * Byte offset, byte size and point count of each of the `nodes`.
      * @param {Uint32Array | number[]} nodes
      * @returns {Float64Array}
@@ -168,6 +196,14 @@ export class CopcTree {
         }
         const ret = wasm.copctree_select(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4, val5);
         return CopcSelection.__wrap(ret);
+    }
+    /**
+     * Points of the root lie this far apart; each level halves it.
+     * @returns {number}
+     */
+    get spacing() {
+        const ret = wasm.copctree_spacing(this.__wbg_ptr);
+        return ret;
     }
 }
 if (Symbol.dispose) CopcTree.prototype[Symbol.dispose] = CopcTree.prototype.free;
@@ -3155,6 +3191,14 @@ export class StreamParser {
         wasm.__wbg_streamparser_free(ptr, 0);
     }
     /**
+     * Rows the header declares (PLY, PCD); 0 when it says nothing.
+     * @returns {number}
+     */
+    get declared_rows() {
+        const ret = wasm.streamparser_declared_rows(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * True if a parse error occurred; the caller should discard and use the JS
      * parser (the result from `finish` would be empty/partial).
      * @returns {boolean}
@@ -4432,20 +4476,36 @@ export function off_text_plan(head) {
 }
 
 /**
- * Parse an ASCII PLY: read the header to learn the vertex count + property
- * order, then parse the vertex rows. Falls back to an error string the JS side
- * can catch (and use its own parser) on anything unexpected.
- * @param {Uint8Array | number[]} data
- * @returns {PointCloudResult}
+ * Reorder `positions` (xyz triples) in place and write to `order`, for each
+ * place in the new sequence, the point drawn there. Returns the min and max
+ * xyz of each run of `chunk` points of the new sequence.
+ *
+ * Points in the same cell keep their order.
+ * @param {Float32Array} positions
+ * @param {Uint32Array} order
+ * @param {number} chunk
+ * @returns {Float32Array}
  */
-export function parse_ascii_ply(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_ascii_ply(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
+export function order_points(positions, order, chunk) {
+    const val3 = +chunk;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(order, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
     }
-    return PointCloudResult.__wrap(ret[0]);
+    const ret = wasm.order_points(ptr0, len0, positions, ptr1, len1, order, val3);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v4;
 }
 
 /**
@@ -5135,6 +5195,8 @@ export function pick_points_screen_space(positions, first_index, mvp, world, pla
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
  * is the caller's `byte`/`unit` decision for XYZRGB (ignored elsewhere).
  * Returns JSON - `{"layout":[..],"color":c,"start":offset,"expected":n}` - or
+ * plus, for a PLY, `"fields"` (the names of the layout's scalar columns) and
+ * `"header"` (its format, version and comments) - or
  * an empty string when the sample is not enough to decide (a header longer
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.
@@ -5606,6 +5668,10 @@ export function stonex_scan_trig(column_azimuths, rows) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg_Error_208446807d0d1e30: function(arg0, arg1) {
+            const ret = Error(getStringFromWasm0(arg0, arg1));
+            return ret;
+        },
         __wbg___wbindgen_copy_to_typed_array_680b191e71920dc1: function(arg0, arg1, arg2) {
             new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
         },
@@ -5764,6 +5830,11 @@ function getArrayF64FromWasm0(ptr, len) {
     return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
 }
 
+function getArrayI32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getInt32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+
 function getArrayJsValueFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     const mem = getDataViewMemory0();
@@ -5812,6 +5883,14 @@ function getFloat64ArrayMemory0() {
         cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
     }
     return cachedFloat64ArrayMemory0;
+}
+
+let cachedInt32ArrayMemory0 = null;
+function getInt32ArrayMemory0() {
+    if (cachedInt32ArrayMemory0 === null || cachedInt32ArrayMemory0.byteLength === 0) {
+        cachedInt32ArrayMemory0 = new Int32Array(wasm.memory.buffer);
+    }
+    return cachedInt32ArrayMemory0;
 }
 
 function getStringFromWasm0(ptr, len) {
@@ -5971,6 +6050,7 @@ function __wbg_finalize_init(instance, module) {
     cachedDataViewMemory0 = null;
     cachedFloat32ArrayMemory0 = null;
     cachedFloat64ArrayMemory0 = null;
+    cachedInt32ArrayMemory0 = null;
     cachedUint16ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;

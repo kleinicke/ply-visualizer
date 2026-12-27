@@ -63,6 +63,7 @@ test('extension binary transfer preserves typed LiDAR arrays and metadata', asyn
   expect(Array.from(received?.scalarFields?.gpsTime ?? [])).toEqual([0.5, 1.25]);
   expect(received?.sourceOrigin).toEqual([4_000_000, 500_000, 100]);
   expect(received?.metadata?.format).toBe('LAS');
+  expect(received?.fileSizeInBytes).toBe(100);
 });
 
 test('a host decoder box becomes the geometry bounds, also past a NaN point', async () => {

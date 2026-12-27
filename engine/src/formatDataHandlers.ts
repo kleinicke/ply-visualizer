@@ -34,11 +34,6 @@ export async function handleDecodedFile(
 ): Promise<void> {
   try {
     const data = decodedSpatialData(message);
-    if (message.type === 'stlData') {
-      // VS Code has always listed an STL as `<name>_mesh.ply`; the other
-      // hosts keep the file's own name.
-      data.fileName = message.fileName.replace(/\.stl$/i, '_mesh.ply');
-    }
     await host.displayFiles([data]);
     if (message.materials) {
       handleMtlData(host, { ...message.materials, fileIndex: data.fileIndex });

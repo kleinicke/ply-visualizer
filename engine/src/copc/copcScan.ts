@@ -12,7 +12,15 @@ import type { ScalarArray, SpatialData } from '../interfaces';
 import { lasColorsAre16Bit, type LasRangePart } from '../parsers/lasAssembly';
 import { decodeCopcNodeOnWorkers } from '../parsers/textRangePool';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
-import { positionBounds } from '../visualization/positionBounds';
+import {
+  boundsAroundBox,
+  combinePositionBoxes,
+  positionBoxPart,
+  type PositionBoxPart,
+} from '../visualization/positionBounds';
+import type { PositionBandSink } from '../visualization/positionBands';
+import { narrowestTypeOf, wholeNumbers, type WholeNumbers } from '../utils/scalarFields';
+import { markMissingDetail } from './missingDetail';
 
 /** Where the file's bytes come from: a picked file, or the extension host. */
 export interface RangeSource {
@@ -38,7 +46,10 @@ interface CopcSelection {
 interface CopcTree {
   plan_json(): string;
   add_page(offset: number, bytes: Uint8Array): void;
+  readonly spacing: number;
   node_ranges(nodes: Uint32Array): Float64Array;
+  node_children(nodes: Uint32Array): Int32Array;
+  node_cubes(nodes: Uint32Array): Float64Array;
   select(
     eye: Float64Array,
     planes: Float64Array,
@@ -99,11 +110,41 @@ const FIELDS = [
   ['pointSourceId', Uint16Array],
 ] as const;
 
+/** Longest the page may stand still while a cloud is put together. */
+const SLICE_MS = 6;
+/** Preuploads started here must not meet a depth conversion's request ids. */
+let nextUpload = -1;
+
+/** What later clouds need to know about a node's points without rereading them. */
+interface NodeSummary {
+  box: PositionBoxPart;
+  /** By field; null when some value is not a whole number. */
+  fields: Map<string, WholeNumbers | null>;
+}
+
+interface Layout {
+  nodes: Map<number, { first: number; count: number }>;
+  summaries: Map<number, NodeSummary>;
+}
+
+function summarize(part: LasRangePart): NodeSummary {
+  const fields = new Map<string, WholeNumbers | null>();
+  const note = (name: string, values: ScalarArray) => {
+    if (values instanceof Float32Array && values.length) {
+      fields.set(name, wholeNumbers(values));
+    }
+  };
+  FIELDS.forEach(([name]) => note(name, part[name]));
+  part.extra.forEach(([name, values]) => note(name, values));
+  return { box: positionBoxPart(part.positions, part.positions.length / 3), fields };
+}
+
 export class CopcScan {
   readonly pointCount: number;
   private readonly plan: CopcPlan;
   /** Node id to its place in the current arrays, in points. */
-  private loaded = new Map<number, { first: number; count: number }>();
+  private loaded: Layout['nodes'] = new Map();
+  private summaries: Layout['summaries'] = new Map();
   /** How the file means its colours; settled by the first nodes. */
   private sixteenBit: boolean | null = null;
   private closed = false;
@@ -157,6 +198,10 @@ export class CopcScan {
 
   get loadedNodes(): IterableIterator<number> {
     return this.loaded.keys();
+  }
+
+  get loadedCount(): number {
+    return this.loaded.size;
   }
 
   get loadedPoints(): number {
@@ -275,120 +320,190 @@ export class CopcScan {
       metadata: { ...this.plan.metadata, gpsTimeOffset: this.plan.gpsOffset },
       copcScan: this,
     };
-    return this.assemble(first, [], parts)!;
+    const data = await this.assemble(first, [], parts);
+    if (!data) {
+      throw new Error('The scan was closed');
+    }
+    return data;
   }
 
   /**
    * The cloud holding the `keep` nodes of `previous` and the decoded `added`
-   * ones. Call `commit` once it is displayed. Null when the new nodes
-   * show that the file's colours were read at the wrong width: everything has
-   * to be decoded again, which the caller does by selecting afresh.
+   * ones. Call `commit` once it is displayed. Copying tens of millions of
+   * points takes most of a second, so it is done in short slices between
+   * frames; `upload` receives the positions as they are placed, so that they
+   * need not all reach the GPU in the frame that first shows them.
+   *
+   * Null when the scan was closed meanwhile, or when the new nodes show that
+   * the file's colours were read at the wrong width: everything has to be
+   * decoded again, which the caller does by selecting afresh.
    */
-  assemble(
+  async assemble(
     previous: SpatialData,
     keep: readonly number[],
-    added: ReadonlyMap<number, LasRangePart>
-  ): SpatialData | null {
-    const colorsKnown = this.settleColors(added);
-    if (!colorsKnown) {
+    added: ReadonlyMap<number, LasRangePart>,
+    upload: PositionBandSink | null = null
+  ): Promise<SpatialData | null> {
+    if (this.closed || !this.settleColors(added)) {
       return null;
     }
-    const layout = new Map<number, { first: number; count: number }>();
+    let sliceEnd = performance.now() + SLICE_MS;
+    /** Lets the page draw when the slice is used up; false once the scan closed. */
+    const proceed = async () => {
+      if (performance.now() > sliceEnd) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        sliceEnd = performance.now() + SLICE_MS;
+      }
+      return !this.closed;
+    };
+    const { loaded, sixteenBit } = this;
+    const layout: Layout = { nodes: new Map(), summaries: new Map() };
     let total = 0;
-    const place = (node: number, count: number) => {
-      layout.set(node, { first: total, count });
+    const place = (node: number, count: number, summary: NodeSummary) => {
+      layout.nodes.set(node, { first: total, count });
+      layout.summaries.set(node, summary);
       total += count;
     };
     for (const node of keep) {
-      place(node, this.loaded.get(node)!.count);
+      place(node, loaded.get(node)!.count, this.summaries.get(node)!);
     }
     for (const [node, part] of added) {
-      place(node, part.positions.length / 3);
+      place(node, part.positions.length / 3, summarize(part));
+      if (!(await proceed())) {
+        return null;
+      }
     }
 
-    const join = <T extends ScalarArray>(
-      make: new (length: number) => T,
-      width: number,
-      old: ScalarArray | null | undefined,
-      of: (part: LasRangePart) => ScalarArray
-    ): T => {
-      const joined = new make(total * width);
-      for (const [node, { first, count }] of layout) {
-        const part = added.get(node);
-        const from = part
-          ? of(part)
-          : old!.subarray(
-              this.loaded.get(node)!.first * width,
-              (this.loaded.get(node)!.first + count) * width
-            );
-        if (from.length !== count * width) {
-          throw new Error('Parts of the scan disagree about their attributes');
-        }
-        joined.set(from, first * width);
-      }
-      return joined;
-    };
-
+    // One entry per array of the new cloud: where a node's values come from.
+    interface Joined {
+      values: ScalarArray;
+      width: number;
+      old: ScalarArray | null | undefined;
+      of: (part: LasRangePart) => ScalarArray;
+    }
     // Every node of a file has the same attributes; any one names them.
     const sample = added.values().next().value;
-    const has = (name: string, values?: ArrayLike<number>) =>
-      previous.scalarFields?.[name] !== undefined || !!values?.length;
-    const scalarFields: Record<string, ScalarArray> = {};
-    for (const [name, make] of FIELDS) {
-      if (has(name, sample?.[name])) {
-        scalarFields[name] = join<ScalarArray>(
-          make,
-          1,
-          previous.scalarFields?.[name],
-          part => part[name]
-        );
+    const summaries = [...layout.summaries.values()];
+    const fields = new Map<string, Joined>();
+    const field = (name: string, make: new (length: number) => ScalarArray, of: Joined['of']) => {
+      const old = previous.scalarFields?.[name];
+      if (old || (sample && of(sample).length)) {
+        // The type the geometry builder would compact the field to.
+        const narrow =
+          make === Float32Array ? narrowestTypeOf(summaries.map(s => s.fields.get(name))) : null;
+        fields.set(name, { values: new (narrow ?? make)(total), width: 1, old, of });
       }
-    }
+    };
+    FIELDS.forEach(([name, make]) => field(name, make, part => part[name]));
     const extras = new Set([
       ...Object.keys(previous.scalarFields ?? {}).filter(
-        name => !FIELDS.some(([field]) => field === name)
+        name => !FIELDS.some(([known]) => known === name)
       ),
       ...(sample?.extra ?? []).map(([name]) => name),
     ]);
     for (const name of extras) {
-      scalarFields[name] = join(
+      field(
+        name,
         Float32Array,
-        1,
-        previous.scalarFields?.[name],
         part => part.extra.find(([other]) => other === name)?.[1] ?? new Float32Array()
       );
     }
+    const positions = new Float32Array(total * 3);
     const hasColors = previous.hasColors || !!sample?.colorsHigh.length;
-    const positions = join(Float32Array, 3, previous.positionsArray, part => part.positions);
-    this.pendingLayout = layout;
-    return {
-      ...previous,
-      vertexCount: total,
-      hasColors,
-      hasIntensity: !!scalarFields.intensity,
-      positionsArray: positions,
-      positionBounds: positionBounds(positions, total),
-      colorsArray: hasColors
-        ? join(Uint8Array, 3, previous.colorsArray, part =>
-            this.sixteenBit ? part.colorsHigh : part.colorsLow
-          )
-        : null,
-      intensityArray: scalarFields.intensity ?? null,
-      scalarFields,
-      metadata: {
-        ...previous.metadata,
-        colorEncoding: hasColors ? (this.sixteenBit ? '16-bit' : '8-bit-in-16-bit') : null,
-      },
-    };
+    const colors = hasColors ? new Uint8Array(total * 3) : null;
+    const arrays: Joined[] = [
+      { values: positions, width: 3, old: previous.positionsArray, of: part => part.positions },
+      ...fields.values(),
+    ];
+    if (colors) {
+      arrays.push({
+        values: colors,
+        width: 3,
+        old: previous.colorsArray,
+        of: part => (sixteenBit ? part.colorsHigh : part.colorsLow),
+      });
+    }
+
+    const uploadId = nextUpload--;
+    upload?.reserve(uploadId, total, positions);
+    let finished = false;
+    try {
+      for (const [node, { first, count }] of layout.nodes) {
+        const part = added.get(node);
+        const before = loaded.get(node)?.first ?? 0;
+        for (const { values, width, old, of } of arrays) {
+          const from = part ? of(part) : old!.subarray(before * width, (before + count) * width);
+          if (from.length !== count * width) {
+            throw new Error('Parts of the scan disagree about their attributes');
+          }
+          values.set(from, first * width);
+        }
+        upload?.band(uploadId, {
+          capacity: total,
+          at: first,
+          vertices: positions.subarray(first * 3, (first + count) * 3),
+        });
+        if (!(await proceed())) {
+          return null;
+        }
+      }
+
+      const box = combinePositionBoxes(
+        summaries.map(summary => summary.box),
+        total
+      );
+      let radius = 0;
+      let center: [number, number, number] = [0, 0, 0];
+      const nodes = Uint32Array.from(layout.nodes.keys());
+      const around = {
+        children: this.tree.node_children(nodes),
+        cubes: this.tree.node_cubes(nodes),
+      };
+      const levels = new Uint8Array(total);
+      for (const [i, { first, count }] of [...layout.nodes.values()].entries()) {
+        const run = positions.subarray(first * 3, (first + count) * 3);
+        const bounds = boundsAroundBox(run, count, box.min, box.max);
+        center = bounds.center;
+        radius = Math.max(radius, bounds.radius);
+        markMissingDetail(around, i, positions, first, first + count, levels);
+        if (!(await proceed())) {
+          return null;
+        }
+      }
+      finished = true;
+      this.pending = layout;
+      const scalarFields = Object.fromEntries(
+        [...fields].map(([name, { values }]) => [name, values])
+      );
+      return {
+        ...previous,
+        vertexCount: total,
+        hasColors,
+        hasIntensity: !!scalarFields.intensity,
+        positionsArray: positions,
+        positionBounds: { ...box, center, radius, count: total },
+        pointGaps: { levels, spacing: this.tree.spacing },
+        colorsArray: colors,
+        intensityArray: scalarFields.intensity ?? null,
+        scalarFields,
+        metadata: {
+          ...previous.metadata,
+          colorEncoding: hasColors ? (sixteenBit ? '16-bit' : '8-bit-in-16-bit') : null,
+        },
+      };
+    } finally {
+      upload?.finish(uploadId, finished ? positions : null);
+    }
   }
 
-  private pendingLayout: Map<number, { first: number; count: number }> | null = null;
+  private pending: Layout | null = null;
 
   /** The last assembled cloud is the one displayed now. */
   commit(): void {
-    if (this.pendingLayout) {
-      this.loaded = this.pendingLayout;
-      this.pendingLayout = null;
+    if (this.pending) {
+      this.loaded = this.pending.nodes;
+      this.summaries = this.pending.summaries;
+      this.pending = null;
     }
   }
 
@@ -413,7 +528,8 @@ export class CopcScan {
       this.sixteenBit = lasColorsAre16Bit(max, above, channels);
     } else if (!this.sixteenBit && max > 4095) {
       this.sixteenBit = true;
-      this.loaded.clear();
+      this.loaded = new Map();
+      this.summaries = new Map();
       return false;
     }
     return true;

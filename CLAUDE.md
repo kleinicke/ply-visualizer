@@ -110,6 +110,7 @@ this repository.
 | Rendering helpers           | `engine/src/visualization/`                                                                                                             |
 | Webview workers             | `spawnWorker` in `engine/src/utils/webviewWorker.ts`, imported as `../utils/webviewWorker` (see its header)                             |
 | VS Code file loading        | `src/providerHandlers/loadFile.ts`, one loader per format for open, add and drop; `loadSource.ts` says where the bytes are              |
+| Splitting text and PCD      | `engine/src/parsers/textRanges.ts`: where a large file is cut and how the parts are joined, for the extension host and the page alike   |
 | Extension-host decoding     | Worker pool `src/providerHandlers/parsePool.ts` + `parseWorker.ts`; parallel splits in `parallelTextParse.ts` / `parallelLidarParse.ts` |
 | Decoded LAZ/E57 on disk     | `src/providerHandlers/decodedCache.ts` (off by default; settings and command in `src/decodedCacheSettings.ts`)                          |
 | Scan alignment / solvers    | `engine/src/registration/` (pure math, no DOM); host glue in `engine/src/registrationFeature.ts`                                        |

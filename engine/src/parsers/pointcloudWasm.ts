@@ -27,6 +27,18 @@ import {
   type RawPlyStream,
 } from './plyRecords';
 import { inspectStl } from './stlContent';
+import {
+  averageRowBytes,
+  PcdAssembly,
+  pcdRanges,
+  pcdRowsPresent,
+  rowScalarFields,
+  rowsHint,
+  type JoinedRows,
+  type PcdAsciiPlan,
+  type PcdBinaryPlan,
+  type RowPlan,
+} from './textRanges';
 import { loadSignal, readUntilStopped } from '../utils/loadStop';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
@@ -286,34 +298,14 @@ export function detectXyzColorMode(data: Uint8Array, variant: string): string {
   return 'byte';
 }
 
-/** How a text point cloud's rows are read; see `plan_rows` in the crate. */
-export interface RowPlan {
-  layout: number[];
-  color: number;
-  /** Byte offset of the first data row. */
-  start: number;
-  /** Declared point count (PLY, PCD); 0 when the format has none. */
-  expected: number;
-  /** Drop rows with a non-finite position, counting them as read. */
-  skipNonFinite?: boolean;
-}
-
-/** Rows parsed in slices and joined in file order, cut to `plan.expected`. */
-export interface RowsOutput {
-  /** Rows read before the cut to the declared count, dropped ones included. */
-  parsedRows: number;
-  positions: Float32Array;
-  colors: Uint8Array | null;
-  normals: Float32Array | null;
-  intensity: Float32Array | null;
-  bbox: Float32Array;
-}
-
-/** Parses rows elsewhere, from the bytes or from the user's file; null to parse here. */
+/**
+ * Parses rows elsewhere, from the bytes or from the user's file, and cuts them
+ * to the declared count; null to parse here.
+ */
 export type ParallelRowParser = (
   data: Uint8Array | Blob,
   plan: RowPlan
-) => Promise<RowsOutput | null>;
+) => Promise<(JoinedRows & { rows: number }) | null>;
 
 let parallelRowParser: ParallelRowParser | null = null;
 
@@ -325,19 +317,12 @@ export function setParallelRowParser(parser: ParallelRowParser | null): void {
   parallelRowParser = parser;
 }
 
-/** The layout `pcd_binary_plan` reports for a `DATA binary` PCD. */
-export interface PcdBinaryPlan {
-  dataStart: number;
-  stride: number;
-  rows: number;
-}
-
-/** Decodes `rows` records in ranges elsewhere; parts in row order, or null. */
+/** Decodes `rows` records in ranges elsewhere; null to decode here. */
 export type ParallelPcdParser = (
   data: Uint8Array,
   plan: PcdBinaryPlan,
   rows: number
-) => Promise<{ part: WasmPointCloudResult; count: number }[] | null>;
+) => Promise<WasmPointCloudResult | null>;
 
 let parallelPcdParser: ParallelPcdParser | null = null;
 
@@ -377,16 +362,14 @@ export function setPlyFileDecoder(decoder: PlyFileDecoder | null): void {
 
 /**
  * Decodes a `DATA binary` PCD's `rows` records from the user's file on other
- * threads, adding each range to `assembly` in row order; false (nothing
- * added) to read the file whole instead.
+ * threads; null to read the file whole instead.
  */
 export type PcdFileDecoder = (
   file: Blob,
   head: Uint8Array,
   plan: PcdBinaryPlan,
-  rows: number,
-  assembly: PcdAssembly
-) => Promise<boolean>;
+  rows: number
+) => Promise<WasmPointCloudResult | null>;
 
 let pcdFileDecoder: PcdFileDecoder | null = null;
 
@@ -408,22 +391,11 @@ export function setTextTableDecoder(decoder: TextTableDecoder | null): void {
   textTableDecoder = decoder;
 }
 
-/** The layout `pcd_ascii_plan` reports for a `DATA ascii` PCD. */
-export interface PcdAsciiPlan {
-  dataStart: number;
-  /** Declared rows; 0 for no limit. */
-  rows: number;
-}
-
-/**
- * Decodes a `DATA ascii` PCD's lines in slices elsewhere; parts in file
- * order, each with the rows it counted and source rows from its own first
- * row, or null.
- */
+/** Decodes a `DATA ascii` PCD's lines in slices elsewhere; null to decode here. */
 export type ParallelPcdAsciiParser = (
   data: Uint8Array,
   plan: PcdAsciiPlan
-) => Promise<WasmPointCloudResult[] | null>;
+) => Promise<WasmPointCloudResult | null>;
 
 let parallelPcdAsciiParser: ParallelPcdAsciiParser | null = null;
 
@@ -431,9 +403,6 @@ let parallelPcdAsciiParser: ParallelPcdAsciiParser | null = null;
 export function setParallelPcdAsciiParser(parser: ParallelPcdAsciiParser | null): void {
   parallelPcdAsciiParser = parser;
 }
-
-/** Column code `plan_rows` uses for a column nothing reads. */
-const SKIP_COLUMN = 11;
 
 function planRows(
   wasm: PointcloudWasm,
@@ -491,7 +460,7 @@ export async function parseTextRowsFromBlob(
   return rowsResult(await parallelRowParser(blob, plan));
 }
 
-function rowsResult(rows: RowsOutput | null): WasmPointCloudResult | null {
+function rowsResult(rows: JoinedRows | null): WasmPointCloudResult | null {
   if (!rows) {
     return null;
   }
@@ -510,46 +479,11 @@ function rowsResult(rows: RowsOutput | null): WasmPointCloudResult | null {
   };
 }
 
-const PLY_TYPES = new Set([
-  'char',
-  'int8',
-  'uchar',
-  'uint8',
-  'short',
-  'int16',
-  'ushort',
-  'uint16',
-  'int',
-  'int32',
-  'uint',
-  'uint32',
-  'float',
-  'float32',
-  'double',
-  'float64',
-]);
-/** Colour types both readers scale the same way (bytes as-is, floats x255). */
-const PLY_COLOR_TYPES = new Set([
-  'char',
-  'int8',
-  'uchar',
-  'uint8',
-  'float',
-  'float32',
-  'double',
-  'float64',
-]);
-
 /**
  * An ASCII PLY point cloud parsed on the page's row workers, or null when the
- * file is not one whose rows say everything `parse_ply` would report.
- *
- * `parse_ply` reads the header itself, so the parallel path only takes files
- * where the row parser's layout carries all of it: a single vertex element
- * (faces or other elements go to `parse_ply`), lower-case standard property
- * names (others would become scalar fields there and are dropped here), plain
- * scalar types, and byte or float colours. The parsed row count must equal
- * the declared one, which `parse_ply` also insists on.
+ * crate plans no rows for it (`ascii_row_header`: meshes, splats, colours the
+ * whole body must scale) or it holds fewer vertices than it declares, which
+ * `parse_ply` reports.
  */
 async function parseAsciiPlyInParallel(
   wasm: PointcloudWasm,
@@ -559,60 +493,11 @@ async function parseAsciiPlyInParallel(
     return null;
   }
   const plan = planRows(wasm, bytes, 'ply', '');
-  if (!plan || plan.expected <= 0) {
-    return null;
-  }
-  const head = new TextDecoder('latin1').decode(
-    bytes.subarray(0, Math.min(bytes.length, 64 * 1024))
-  );
-  const end = head.indexOf('end_header');
-  if (end < 0) {
-    return null;
-  }
-  let version = '1.0';
-  const comments: string[] = [];
-  const elements: string[] = [];
-  const names: string[] = [];
-  for (const line of head.slice(0, end).split('\n')) {
-    const tokens = line.trim().split(/\s+/).filter(Boolean);
-    switch (tokens[0]) {
-      case 'format':
-        if (tokens[1] !== 'ascii') {
-          return null;
-        }
-        version = tokens[2] ?? '1.0';
-        break;
-      case 'comment':
-        comments.push(tokens.slice(1).join(' '));
-        break;
-      case 'element':
-        elements.push(tokens[1] ?? '');
-        if (elements.length > 1) {
-          return null;
-        }
-        break;
-      case 'property': {
-        const [type, name] = [tokens[1], tokens[tokens.length - 1]];
-        if (elements.length !== 1 || tokens.length !== 3 || !PLY_TYPES.has(type)) {
-          return null;
-        }
-        if (['red', 'green', 'blue', 'r', 'g', 'b'].includes(name) && !PLY_COLOR_TYPES.has(type)) {
-          return null;
-        }
-        names.push(name);
-        break;
-      }
-    }
-  }
-  if (
-    elements[0] !== 'vertex' ||
-    names.length !== plan.layout.length ||
-    plan.layout.some((code, i) => code === SKIP_COLUMN && names[i] !== 'alpha')
-  ) {
+  if (!plan?.header || plan.expected <= 0) {
     return null;
   }
   const rows = await parallelRowParser(bytes, plan);
-  if (!rows || rows.parsedRows !== plan.expected) {
+  if (!rows || rows.rows !== plan.expected) {
     return null;
   }
   return {
@@ -622,15 +507,15 @@ async function parseAsciiPlyInParallel(
     colorsArray: rows.colors,
     normalsArray: rows.normals,
     intensityArray: rows.intensity,
-    scalarFields: rows.intensity ? { intensity: rows.intensity } : {},
+    scalarFields: rowScalarFields(plan, rows.intensity, rows.scalars),
     indicesArray: null,
     hasColors: rows.colors !== null,
     hasNormals: rows.normals !== null,
     hasIntensity: rows.intensity !== null,
     isGaussianSplat: false,
     format: 'ascii',
-    version,
-    comments,
+    version: plan.header.version,
+    comments: plan.header.comments,
     positionBox: rows.bbox,
   };
 }
@@ -673,15 +558,10 @@ function parseRowsInChunks(
   // Sized from the sample's row length, so the arrays are not grown by
   // doubling (which copies them and briefly holds both). Unused capacity is
   // never touched and costs no memory.
-  let rows = 0;
-  for (let i = 0; i < head.length; i++) {
-    rows += head[i] === 10 ? 1 : 0;
-  }
-  const rowsHint = Math.ceil((data.length / (head.length / Math.max(1, rows))) * 1.1);
   const stream = wasm.row_stream(
     Uint8Array.from(plan.layout),
     plan.color,
-    Math.min(rowsHint, 2 ** 32 - 1),
+    rowsHint(data.length, averageRowBytes(head, 0)),
     plan.skipNonFinite
   );
   let raw: RawResult;
@@ -1807,16 +1687,12 @@ export async function parsePcdFromBlob(
     return null;
   }
   const plan = JSON.parse(planJson) as PcdBinaryPlan;
-  // Whole records actually present, as `parse_pcd` clamps them.
-  const rows = Math.min(plan.rows, Math.floor((blob.size - plan.dataStart) / plan.stride));
-  if (rows <= 0) {
+  const rows = pcdRowsPresent(plan, blob.size);
+  const result =
+    rows > 0 && (await pcdFileDecoder(blob, head.slice(0, plan.dataStart), plan, rows));
+  if (!result) {
     return null;
   }
-  const assembly = new PcdAssembly(rows);
-  if (!(await pcdFileDecoder(blob, head.slice(0, plan.dataStart), plan, rows, assembly))) {
-    return null;
-  }
-  const result = assembly.finish();
   return { ...result, header: JSON.parse(result.metadataJson) as PcdHeaderInfo };
 }
 
@@ -1833,8 +1709,7 @@ function pcdBinaryRows(
     return null;
   }
   const plan = JSON.parse(planJson) as PcdBinaryPlan;
-  // Whole records actually present, as `parse_pcd` clamps them.
-  const rows = Math.min(plan.rows, Math.floor((data.length - plan.dataStart) / plan.stride));
+  const rows = pcdRowsPresent(plan, data.length);
   return rows > 0 ? { plan, rows } : null;
 }
 
@@ -1854,27 +1729,7 @@ async function parsePcdAsciiInParallel(
   if (!json) {
     return null;
   }
-  const plan = JSON.parse(json) as PcdAsciiPlan;
-  const parts = await parallelPcdAsciiParser!(data, plan);
-  if (!parts) {
-    return null;
-  }
-  let rows = 0;
-  const ranges = parts.map(part => {
-    const count = part.sourcePointCount ?? 0;
-    // Each slice counted its source rows from its own first row.
-    if (rows > 0 && part.sourcePointIndices) {
-      for (let i = 0; i < part.sourcePointIndices.length; i++) {
-        part.sourcePointIndices[i] += rows;
-      }
-    }
-    rows += count;
-    return { part, count };
-  });
-  if (plan.rows > 0 && rows > plan.rows) {
-    return null;
-  }
-  return assemblePcdParts(ranges, rows);
+  return parallelPcdAsciiParser!(data, JSON.parse(json) as PcdAsciiPlan);
 }
 
 /**
@@ -1886,11 +1741,7 @@ async function parsePcdBinaryInParallel(
   data: Uint8Array
 ): Promise<WasmPointCloudResult | null> {
   const layout = parallelPcdParser && pcdBinaryRows(wasm, data);
-  if (!layout) {
-    return null;
-  }
-  const parts = await parallelPcdParser!(data, layout.plan, layout.rows);
-  return parts ? assemblePcdParts(parts, layout.rows) : null;
+  return layout ? parallelPcdParser!(data, layout.plan, layout.rows) : null;
 }
 
 /**
@@ -1913,141 +1764,13 @@ function parsePcdBinaryInChunks(
   }
   const { plan, rows } = layout;
   const head = data.subarray(0, plan.dataStart);
-  const rowsPerChunk = Math.max(1, Math.floor(ROW_CHUNK_BYTES / plan.stride));
-  function* parts() {
-    for (let firstRow = 0; firstRow < rows; firstRow += rowsPerChunk) {
-      const count = Math.min(rowsPerChunk, rows - firstRow);
-      const bodyStart = plan.dataStart + firstRow * plan.stride;
-      yield {
-        part: marshalWasmPointCloud(
-          wasm.parse_pcd_binary_range!(
-            head,
-            data.subarray(bodyStart, bodyStart + count * plan.stride),
-            firstRow
-          )
-        ),
-        count,
-      };
-    }
-  }
-  return assemblePcdParts(parts(), rows);
-}
-
-/**
- * Join consecutive record ranges, each `count` records decoded alone, into
- * the one result `parse_pcd` gives for the whole file. Arrays are sized for
- * every row, so no second full-size copy is made unless rows were dropped
- * (non-finite positions).
- */
-function assemblePcdParts(
-  parts: Iterable<{ part: WasmPointCloudResult; count: number }>,
-  rows: number
-): WasmPointCloudResult {
   const assembly = new PcdAssembly(rows);
-  for (const { part, count } of parts) {
-    assembly.add(part, count);
+  const perChunk = Math.max(1, Math.floor(ROW_CHUNK_BYTES / plan.stride));
+  for (const { firstRow, count, start, end } of pcdRanges(plan, rows, perChunk)) {
+    const raw = wasm.parse_pcd_binary_range!(head, data.subarray(start, end), firstRow);
+    assembly.add(marshalWasmPointCloud(raw), count);
   }
   return assembly.finish();
-}
-
-/**
- * `assemblePcdParts` one range at a time, for ranges that arrive over time:
- * `add` them in row order, each as soon as it can be, then `finish`.
- */
-export class PcdAssembly {
-  private out: WasmPointCloudResult | null = null;
-  private kept = 0;
-  /** Source rows before the next part. */
-  private row = 0;
-  /** Allocated only once a row is dropped; until then the map is the identity. */
-  private indices: Uint32Array | null = null;
-  private readonly bbox = new Float32Array([
-    Infinity,
-    Infinity,
-    Infinity,
-    -Infinity,
-    -Infinity,
-    -Infinity,
-  ]);
-
-  constructor(private readonly rows: number) {}
-
-  add(part: WasmPointCloudResult, count: number): void {
-    const rows = this.rows;
-    if (!this.out) {
-      this.out = {
-        ...part,
-        positionsArray: new Float32Array(rows * 3),
-        colorsArray: part.colorsArray ? new Uint8Array(rows * 3) : null,
-        normalsArray: part.normalsArray ? new Float32Array(rows * 3) : null,
-        intensityArray: part.intensityArray ? new Float32Array(rows) : null,
-        scalarFields: Object.fromEntries(
-          Object.keys(part.scalarFields ?? {}).map(name => [name, new Float32Array(rows)])
-        ),
-      };
-    }
-    const out = this.out;
-    const kept = this.kept;
-    const n = part.vertexCount;
-    out.positionsArray.set(part.positionsArray, kept * 3);
-    if (out.colorsArray && part.colorsArray) {
-      out.colorsArray.set(part.colorsArray, kept * 3);
-    }
-    if (out.normalsArray && part.normalsArray) {
-      out.normalsArray.set(part.normalsArray, kept * 3);
-    }
-    if (out.intensityArray && part.intensityArray) {
-      out.intensityArray.set(part.intensityArray, kept);
-    }
-    for (const [name, values] of Object.entries(part.scalarFields ?? {})) {
-      out.scalarFields![name]?.set(values, kept);
-    }
-    if (n !== count && !this.indices) {
-      this.indices = new Uint32Array(rows);
-      for (let i = 0; i < kept; i++) {
-        this.indices[i] = i;
-      }
-    }
-    if (this.indices) {
-      if (part.sourcePointIndices) {
-        this.indices.set(part.sourcePointIndices, kept);
-      } else if (part.sourceRowsIdentity) {
-        // A range that kept every row says so instead of listing them.
-        for (let i = 0; i < n; i++) {
-          this.indices[kept + i] = this.row + i;
-        }
-      }
-    }
-    if (n > 0) {
-      for (let axis = 0; axis < 3; axis++) {
-        this.bbox[axis] = Math.min(this.bbox[axis], part.bbox[axis]);
-        this.bbox[axis + 3] = Math.max(this.bbox[axis + 3], part.bbox[axis + 3]);
-      }
-    }
-    this.kept += n;
-    this.row += count;
-  }
-
-  finish(): WasmPointCloudResult {
-    const { rows, kept, indices } = this;
-    const result = this.out!;
-    const trim = <T extends Float32Array | Uint8Array | Uint32Array>(a: T, width: number): T =>
-      kept === rows ? a : (a.slice(0, kept * width) as T);
-    result.vertexCount = kept;
-    result.positionsArray = trim(result.positionsArray, 3);
-    result.colorsArray = result.colorsArray && trim(result.colorsArray, 3);
-    result.normalsArray = result.normalsArray && trim(result.normalsArray, 3);
-    result.intensityArray = result.intensityArray && trim(result.intensityArray, 1);
-    for (const name of Object.keys(result.scalarFields!)) {
-      result.scalarFields![name] = trim(result.scalarFields![name], 1);
-    }
-    result.bbox = kept === 0 ? new Float32Array(6) : this.bbox;
-    result.sourcePointCount = rows;
-    // As parse_pcd: when every row was kept, say so instead of a map.
-    result.sourcePointIndices = indices && kept > 0 ? indices.slice(0, kept) : undefined;
-    result.sourceRowsIdentity = indices ? undefined : true;
-    return result;
-  }
 }
 
 /**

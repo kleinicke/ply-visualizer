@@ -273,6 +273,23 @@
         })}
     />
   </div>
+  <div class="default-row">
+    <label for="default-copc-points">Points loaded of such a scan</label>
+    <select
+      id="default-copc-points"
+      class="control-input"
+      title="The most points held at once of a COPC scan that loads only its visible detail. More points show finer detail, but need more memory and a faster graphics card."
+      value={viewerDefaultsState.copcMillionPoints}
+      onchange={event =>
+        changeViewerDefaults(host, {
+          copcMillionPoints: Number((event.target as HTMLSelectElement).value) as 10 | 20 | 40,
+        })}
+    >
+      <option value={10}>10 million</option>
+      <option value={20}>20 million</option>
+      <option value={40}>40 million</option>
+    </select>
+  </div>
   {#if changed}
     <button id="reset-viewer-defaults" class="control-button" onclick={() => resetViewerDefaults(host)}>
       Reset defaults

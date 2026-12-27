@@ -32,6 +32,9 @@
   how much memory they need.
 - Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
   time, classification and the other attributes load when you first use them.
+- ASCII PLY point clouds opened in VS Code keep every column (confidence, labels
+  and others) for coloring, as the website already did. Float colors stored as 0
+  to 255 are no longer shown as white, and a PLY or PCD that is cut short says so.
 - Color LAS classes and segmentation labels with one distinct color per value:
   choose **(Classes)** in the Color selector. LAS and LAZ scans without color
   open that way when they have several classes, instead of in their intensity.
@@ -70,6 +73,7 @@
 - Open COPC scans (`.copc.laz`) with more points than fit into memory: the viewer
   loads the points the current view shows, says how many that are, and loads more
   as you zoom in. A new default does the same for scans from 20 million points.
+  Another sets how many points are loaded at once: 10, 20 or 40 million.
 - Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
   **Points** button still shows them as points.
 - PCD files open with the Z axis pointing up, unless another camera orientation
@@ -87,6 +91,9 @@
   colours, and an added or dropped OBJ gets its own materials.
 - VS Code: ASCII PCD files keep extra columns such as `ring` when opened, and a
   file that cannot be added is reported in the viewer instead of a popup.
+- VS Code lists an STL file under its own name instead of `<name>_mesh.ply`.
+- Saving any file as PLY suggests a name that ends in `.ply`; a point cloud
+  opened from `scan.xyz` used to suggest `scan.xyz`.
 - JSON poses may contain `-Infinity`, which reads as a missing coordinate.
 - Website and JetBrains: a PCD file's `VIEWPOINT` now places the cloud, as it
   already did in VS Code, and JSON poses may contain `NaN` and `Infinity`.

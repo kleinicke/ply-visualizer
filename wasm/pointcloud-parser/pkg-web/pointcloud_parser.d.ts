@@ -40,6 +40,16 @@ export class CopcTree {
      */
     constructor(head: Uint8Array | number[], file_len: number);
     /**
+     * For each of the loaded `nodes` its level, then its eight children: the
+     * child's place in `nodes`, -1 when the file has nothing there, or -2 when
+     * it has points that are not loaded.
+     */
+    node_children(nodes: Uint32Array | number[]): Int32Array;
+    /**
+     * Lower corner and size of each node's cube, four numbers each.
+     */
+    node_cubes(nodes: Uint32Array | number[]): Float64Array;
+    /**
      * Byte offset, byte size and point count of each of the `nodes`.
      */
     node_ranges(nodes: Uint32Array | number[]): Float64Array;
@@ -57,6 +67,10 @@ export class CopcTree {
      * refined until points lie `min_gap` pixels apart or `budget` is reached.
      */
     select(eye: Float64Array | number[], planes: Float64Array | number[], pixels: number, min_gap: number, budget: number): CopcSelection;
+    /**
+     * Points of the root lie this far apart; each level halves it.
+     */
+    readonly spacing: number;
 }
 
 /**
@@ -856,6 +870,10 @@ export class StreamParser {
     constructor(format: string, color_mode: string);
     push(chunk: Uint8Array | number[]): void;
     /**
+     * Rows the header declares (PLY, PCD); 0 when it says nothing.
+     */
+    readonly declared_rows: number;
+    /**
      * True if a parse error occurred; the caller should discard and use the JS
      * parser (the result from `finish` would be empty/partial).
      */
@@ -1192,11 +1210,13 @@ export function off_stream(head: Uint8Array | number[], total_len: number): OffS
 export function off_text_plan(head: Uint8Array | number[]): number;
 
 /**
- * Parse an ASCII PLY: read the header to learn the vertex count + property
- * order, then parse the vertex rows. Falls back to an error string the JS side
- * can catch (and use its own parser) on anything unexpected.
+ * Reorder `positions` (xyz triples) in place and write to `order`, for each
+ * place in the new sequence, the point drawn there. Returns the min and max
+ * xyz of each run of `chunk` points of the new sequence.
+ *
+ * Points in the same cell keep their order.
  */
-export function parse_ascii_ply(data: Uint8Array | number[]): PointCloudResult;
+export function order_points(positions: Float32Array, order: Uint32Array, chunk: number): Float32Array;
 
 /**
  * Parse a buffer already sitting in WASM memory at `ptr`/`len`.
@@ -1419,6 +1439,8 @@ export function pick_points_screen_space(positions: Float32Array | number[], fir
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
  * is the caller's `byte`/`unit` decision for XYZRGB (ignored elsewhere).
  * Returns JSON - `{"layout":[..],"color":c,"start":offset,"expected":n}` - or
+ * plus, for a PLY, `"fields"` (the names of the layout's scalar columns) and
+ * `"header"` (its format, version and comments) - or
  * an empty string when the sample is not enough to decide (a header longer
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.
@@ -1635,9 +1657,12 @@ export interface InitOutput {
     readonly copcselection_take_pages: (a: number) => [number, number];
     readonly copctree_add_page: (a: number, b: number, c: number, d: number) => [number, number];
     readonly copctree_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly copctree_node_children: (a: number, b: number, c: number) => [number, number];
+    readonly copctree_node_cubes: (a: number, b: number, c: number) => [number, number];
     readonly copctree_node_ranges: (a: number, b: number, c: number) => [number, number];
     readonly copctree_plan_json: (a: number) => [number, number, number, number];
     readonly copctree_select: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
+    readonly copctree_spacing: (a: number) => number;
     readonly dealloc: (a: number, b: number) => void;
     readonly e57_images_from: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly e57_images_only: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -1776,7 +1801,7 @@ export interface InitOutput {
     readonly offpart_take_triangle_colors: (a: number) => [number, number];
     readonly offstream_finish: (a: number) => [number, number, number];
     readonly offstream_push: (a: number, b: number, c: number) => [number, number];
-    readonly parse_ascii_ply: (a: number, b: number) => [number, number, number];
+    readonly order_points: (a: number, b: number, c: any, d: number, e: number, f: any, g: number) => [number, number, number, number];
     readonly parse_at: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly parse_colmap_cameras: (a: number, b: number) => [number, number, number, number];
     readonly parse_colmap_images: (a: number, b: number) => [number, number, number, number];
@@ -1915,6 +1940,7 @@ export interface InitOutput {
     readonly stonexstationsession_take_coloured: (a: number) => [number, number];
     readonly stonexstationsession_take_colours: (a: number) => [number, number];
     readonly stonexstationsession_take_frame_indices: (a: number) => [number, number];
+    readonly streamparser_declared_rows: (a: number) => number;
     readonly streamparser_failed: (a: number) => number;
     readonly streamparser_finish: (a: number) => number;
     readonly streamparser_new: (a: number, b: number, c: number, d: number) => number;

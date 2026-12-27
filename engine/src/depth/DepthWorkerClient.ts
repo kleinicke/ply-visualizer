@@ -5,7 +5,7 @@ import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { initTiffWasm, tiffWasmModule } from './readers/tiffWasm';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { bandWorkerScript } from './depthProjectionPool';
-import type { PositionBand, PositionBandSink } from '../visualization/positionPreupload';
+import type { PositionBand, PositionBandSink } from '../visualization/positionBands';
 import { rememberRobustExtents } from '../visualization/robustBounds';
 
 interface PendingRequest {

@@ -1,6 +1,6 @@
 # Our copy of the laz crate
 
-This is laz 0.14.0 from crates.io (<https://github.com/tmontaigu/laz-rs>,
+This is laz 0.14.0 from crates.io (<https://github.com/laz-rs/laz-rs>,
 Apache-2.0, see `LICENSE.txt` and `COPYING`) with a faster decoder. The points
 it decodes are identical. `wasm/pointcloud-parser/Cargo.toml` selects it with
 `[patch.crates-io]`; removing those lines goes back to the published crate.

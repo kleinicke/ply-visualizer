@@ -70,6 +70,12 @@ export interface SpatialData {
    * read from as the view needs it (copc/copcStreaming.ts). Owned by the viewer.
    */
   copcScan?: import('./copc/copcScan').CopcScan;
+  /**
+   * With `copcScan`: per point, 1 + the octree level whose spacing it has to
+   * cover because finer points there are not loaded, or 0. Level 0 is
+   * `spacing` units wide, each further one half as much.
+   */
+  pointGaps?: { levels: Uint8Array; spacing: number };
   vertices: SpatialVertex[];
   faces: SpatialFace[];
   format: 'ascii' | 'binary_little_endian' | 'binary_big_endian';

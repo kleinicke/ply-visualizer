@@ -59,37 +59,143 @@ fn view<'a>(eye: [f64; 3], planes: &'a [f64]) -> View<'a> {
     }
 }
 
+/// One point with all its attributes, to compare clouds in any order.
+type Row = ([u32; 3], [u8; 3], u32, u32, u32);
+
+fn rows(
+    positions: &[f32],
+    colors: &[u8],
+    intensity: &[f32],
+    classes: &[f32],
+    gps: &[f32],
+) -> Vec<Row> {
+    let mut rows: Vec<Row> = positions
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(i, p)| {
+            (
+                [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()],
+                colors
+                    .get(i * 3..i * 3 + 3)
+                    .map_or([0; 3], |c| [c[0], c[1], c[2]]),
+                intensity[i].to_bits(),
+                classes[i].to_bits(),
+                gps.get(i).map_or(0, |v| v.to_bits()),
+            )
+        })
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
 /// Every node decoded alone holds exactly the points the whole-file decoder
 /// reads, with every attribute.
-#[test]
-fn nodes_together_are_the_whole_file() {
-    let data = file(4, 24, 2);
-    let mut tree = open(&data);
-    read_all(&mut tree, &data);
-    let whole = crate::lidar::parse_las(data.clone(), "f").unwrap();
+fn assert_nodes_are_the_whole(data: &[u8]) {
+    let mut tree = open(data);
+    read_all(&mut tree, data);
+    let whole = crate::lidar::parse_las(data.to_vec(), "f").unwrap();
     let scan = whole.scans[0].as_ref().unwrap();
     let mut order: Vec<u32> = (0..tree.nodes.len() as u32).collect();
     order.sort_by_key(|&id| tree.nodes[id as usize].offset);
-    let mut positions = Vec::new();
-    let mut intensity = Vec::new();
-    let mut classes = Vec::new();
-    let mut colors = Vec::new();
-    let mut gps = Vec::new();
+    let mut at = 0;
     for id in order {
-        let mut points = decode(&tree, &data, id);
-        positions.append(&mut points.positions);
-        intensity.append(&mut points.intensity);
-        classes.append(&mut points.classification);
-        colors.append(&mut points.colors_high);
-        gps.append(&mut points.gps_time);
+        let points = decode(&tree, data, id);
+        let next = at + points.positions.len() / 3;
+        let gps = if scan.gps_time.is_empty() || std::env::var("COPC_FILE").is_ok() {
+            // The whole file subtracts its first time, a node the smallest.
+            (&[] as &[f32], &[] as &[f32])
+        } else {
+            (&points.gps_time[..], &scan.gps_time[at..next])
+        };
+        let colors = scan.colors.get(at * 3..next * 3).unwrap_or(&[]);
+        assert!(
+            rows(
+                &points.positions,
+                if colors.is_empty() {
+                    &[]
+                } else {
+                    &points.colors_high
+                },
+                &super::super::widen(points.intensity),
+                &super::super::widen(points.classification),
+                gps.0,
+            ) == rows(
+                &scan.positions[at * 3..next * 3],
+                colors,
+                &scan.intensity[at..next],
+                &scan.classification[at..next],
+                gps.1,
+            )
+        );
+        at = next;
     }
-    assert_eq!(positions.len() as u64, tree.plan.point_count * 3);
-    assert_eq!(positions, scan.positions);
-    assert_eq!(colors, scan.colors);
-    assert_eq!(super::super::widen(intensity), scan.intensity);
-    assert_eq!(super::super::widen(classes), scan.classification);
-    // The file's first time is the info record's smallest one here.
-    assert_eq!(gps, scan.gps_time);
+    assert_eq!(at as u64, tree.plan.point_count);
+}
+
+#[test]
+fn nodes_together_are_the_whole_file() {
+    assert_nodes_are_the_whole(&file(4, 24, 2));
+}
+
+/// A node's points inside any descendant cell are one run, in child order.
+#[test]
+fn points_of_a_cell_are_one_run() {
+    let data = file(3, 24, 9);
+    let tree = open(&data);
+    for id in 0..tree.nodes.len() as u32 {
+        let key = tree.nodes[id as usize].key;
+        let points = decode(&tree, &data, id).positions;
+        for level in 1..4 {
+            let (low, size) = tree.cube(key);
+            let cells = f64::from(1u32 << level);
+            let order: Vec<u32> = points
+                .chunks_exact(3)
+                .map(|p| {
+                    let cell: [u32; 3] = std::array::from_fn(|axis| {
+                        ((f64::from(p[axis]) - low[axis]) / size * cells).clamp(0.0, cells - 1.0)
+                            as u32
+                    });
+                    (0..level).fold(0, |code, bit| {
+                        (0..3).fold(code, |code, axis| {
+                            code | (cell[axis] >> bit & 1) << (bit * 3 + axis as u32)
+                        })
+                    })
+                })
+                .collect();
+            assert!(order.is_sorted());
+        }
+    }
+}
+
+#[test]
+fn missing_children_are_told_from_absent_ones() {
+    let data = file(3, 16, 2);
+    let mut tree = open(&data);
+    // Level 2 lies in pages not read yet.
+    let all: Vec<u32> = (0..tree.nodes.len() as u32)
+        .filter(|&id| tree.nodes[id as usize].points > 0)
+        .collect();
+    let states = |tree: &CopcTree, nodes: &[u32]| tree.node_children(nodes);
+    let before = states(&tree, &all);
+    assert!(before.contains(&-2));
+    read_all(&mut tree, &data);
+    let all: Vec<u32> = (0..tree.nodes.len() as u32)
+        .filter(|&id| tree.nodes[id as usize].points > 0)
+        .collect();
+    let complete = states(&tree, &all);
+    assert!(!complete.contains(&-2) && complete.contains(&-1));
+    for (place, row) in complete.chunks_exact(9).enumerate() {
+        let parent = tree.nodes[all[place] as usize].key;
+        assert_eq!(row[0], parent[0]);
+        for (child, &state) in (0..).zip(&row[1..]) {
+            if state >= 0 {
+                let key = tree.nodes[all[state as usize] as usize].key;
+                assert_eq!(key, child_key(parent, child));
+            }
+        }
+    }
+    let root = tree.by_key[&[0; 4]];
+    assert!(states(&tree, &[root])[1..].iter().all(|&state| state < 0));
 }
 
 #[test]
@@ -240,25 +346,5 @@ fn a_real_file_decodes_node_by_node() {
     let Ok(path) = std::env::var("COPC_FILE") else {
         return;
     };
-    let data = std::fs::read(path).unwrap();
-    let mut tree = open(&data);
-    read_all(&mut tree, &data);
-    let total: u64 = tree.nodes.iter().map(|node| u64::from(node.points)).sum();
-    assert_eq!(total, tree.plan.point_count);
-    let whole = crate::lidar::parse_las(data.clone(), "f").unwrap();
-    let scan = whole.scans[0].as_ref().unwrap();
-    let mut order: Vec<u32> = (0..tree.nodes.len() as u32).collect();
-    order.sort_by_key(|&id| tree.nodes[id as usize].offset);
-    let mut at = 0;
-    for id in order {
-        let points = decode(&tree, &data, id);
-        let next = at + points.positions.len();
-        assert_eq!(points.positions, scan.positions[at..next]);
-        assert_eq!(
-            super::super::widen(points.classification),
-            scan.classification[at / 3..next / 3]
-        );
-        at = next;
-    }
-    assert_eq!(at, scan.positions.len());
+    assert_nodes_are_the_whole(&std::fs::read(path).unwrap());
 }

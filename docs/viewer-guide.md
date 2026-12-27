@@ -73,6 +73,11 @@ Smaller scans open whole. To load only the visible detail of COPC scans from 20
 million points too, which shows them sooner, tick **Load only visible detail of
 large COPC scans** under **Info → Defaults for new files**.
 
+Up to 20 million points are loaded at once. **Points loaded of such a scan**, in
+the same place, changes that to 10 or 40 million; more points show finer detail
+but need more memory and a faster graphics card. Where the limit leaves out
+detail, the points there are drawn up to 3 pixels wide to close the gaps.
+
 ## Multiple objects and transforms
 
 Add the files you want to inspect together. Toggle individual visibility, or

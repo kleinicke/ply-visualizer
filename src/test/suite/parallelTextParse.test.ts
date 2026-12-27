@@ -8,6 +8,9 @@ import {
   parallelStreamTextFile,
 } from '../../providerHandlers/parallelTextParse';
 import { addPointStreamPart, finishPointStream } from '../../../engine/src/hosts/pointStream';
+import { PlyParser } from '../../../engine/src/parsers/plyParser';
+import { textCloudSpatialData } from '../../../engine/src/formats/pointSpatialData';
+import { streamParseFile } from '../../wasmPointcloud';
 import { releaseParseWorkers } from '../../providerHandlers/parsePool';
 import { loadRegistrationWasm } from '../../../engine/src/registration/wasmLoader';
 
@@ -190,6 +193,54 @@ suite('Parallel text point-cloud parse', function () {
       }
     });
   }
+
+  test('an ASCII PLY keeps its further columns, comments and row count on every path', async () => {
+    const file = path.join(dir, 'fields.ply');
+    const text =
+      'ply\nformat ascii 1.0\ncomment scanned "outside"\nelement vertex 6000\nproperty float x\n' +
+      'property float confidence\nproperty float y\nproperty float z\nproperty float intensity\n' +
+      'property int Label\nend_header\n' +
+      rows(5_000, i => `${i} 0.${i % 10} ${-i} 1 ${i % 50} ${i % 3}`);
+    fs.writeFileSync(file, text);
+    const complete = text.replace('vertex 6000', 'vertex 5000');
+    const expected = await new PlyParser().parse(Buffer.from(complete), () => undefined);
+    const names = ['intensity', 'confidence', 'Label'];
+    assert.deepStrictEqual(Object.keys(expected.scalarFields!), names);
+    const options = { workers: 3, minParallelBytes: 0, minSliceBytes: 1 };
+    const summary = (await parallelStreamTextFile(
+      file,
+      'ply',
+      'auto',
+      async part => addPointStreamPart('fields', part),
+      options
+    ))!;
+    const streamed = finishPointStream('fields', summary.scalarNames)!;
+    const split = (await parallelParseTextFile(file, 'ply', 'auto', options))!;
+    const sequential = (await streamParseFile(file, 'ply'))!;
+    for (const parsed of [split, sequential, { ...summary, ...streamed }]) {
+      assert.deepStrictEqual(Object.keys(parsed.scalarFields), names);
+      for (const name of names) {
+        assert.deepStrictEqual(parsed.scalarFields[name], expected.scalarFields![name], name);
+      }
+      assert.deepStrictEqual(parsed.comments, ['scanned "outside"']);
+      assert.strictEqual(parsed.declaredPointCount, 6000);
+      assert.strictEqual(parsed.rowsRead, 5000);
+      const shown = textCloudSpatialData(parsed, { fileName: 'fields.ply' });
+      assert.match(shown.loadNotice!, /cut short.*6,000.*5,000/);
+    }
+  });
+
+  test('an ASCII PLY that declares far more rows than it holds shows those it has', async () => {
+    const file = path.join(dir, 'huge.ply');
+    fs.writeFileSync(
+      file,
+      'ply\nformat ascii 1.0\nelement vertex 2000000000\nproperty float x\nproperty float y\n' +
+        'property float z\nend_header\n1 2 3\n4 5 6\n'
+    );
+    const parsed = (await streamParseFile(file, 'ply'))!;
+    assert.deepStrictEqual(Array.from(parsed.positionsArray), [1, 2, 3, 4, 5, 6]);
+    assert.strictEqual(parsed.declaredPointCount, 2_000_000_000);
+  });
 
   test('dropped NaN rows in a slice past the declared count fall back', async () => {
     // Which of the slice's rows were dropped is unknown, so it cannot be cut

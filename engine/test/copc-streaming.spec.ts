@@ -295,3 +295,130 @@ test('a stopped open leaves no scan behind in the extension host', async ({ page
   expect(await page.evaluate(() => (window as any).visualizer.spatialFiles.length)).toBe(0);
   await expect(page.locator('body')).not.toContainText('Failed');
 });
+
+/** Points in front of the background, as drawn. */
+const litPixels = async (page: Page) => {
+  const clip = { x: 100, y: 60, width: 600, height: 600 };
+  const png = (await page.screenshot({ clip })).toString('base64');
+  return page.evaluate(async png => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    let lit = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      lit += Number(Math.max(data[i], data[i + 1], data[i + 2]) > 60);
+    }
+    return lit;
+  }, png);
+};
+
+test('only points standing in for missing detail are drawn larger', async ({ page }) => {
+  await openViewer(page, 20_000);
+  await stream(page, 5_000);
+  await expect(status(page)).toContainText('Zoom in');
+  const check = () =>
+    page.evaluate(() => {
+      const data = (window as any).visualizer.spatialFiles[0];
+      const { tree, loaded } = data.copcScan;
+      const nodes = Uint32Array.from(loaded.keys());
+      const cubes = tree.node_cubes(nodes);
+      const children = tree.node_children(nodes);
+      const { levels } = data.pointGaps;
+      let wrong = 0;
+      for (let i = 0; i < data.vertexCount; i++) {
+        const point = data.positionsArray.subarray(i * 3, i * 3 + 3);
+        // The finest loaded node around the point, and its child there.
+        let deepest = -1;
+        for (let n = 0; n < nodes.length; n++) {
+          const inside = [0, 1, 2].every(
+            a => point[a] >= cubes[n * 4 + a] && point[a] < cubes[n * 4 + a] + cubes[n * 4 + 3]
+          );
+          if (inside && (deepest < 0 || children[n * 9] > children[deepest * 9])) {
+            deepest = n;
+          }
+        }
+        if (deepest < 0) {
+          continue; // on the outer face of the scan
+        }
+        const child = [0, 1, 2].reduce(
+          (sum, a) =>
+            sum + (point[a] >= cubes[deepest * 4 + a] + cubes[deepest * 4 + 3] / 2 ? 1 << a : 0),
+          0
+        );
+        const missing = children[deepest * 9 + 1 + child] === -2;
+        wrong += Number(levels[i] !== (missing ? children[deepest * 9] + 1 : 0));
+      }
+      return { wrong, marked: levels.filter((level: number) => level > 0).length };
+    });
+  const partly = await check();
+  expect(partly.wrong).toBe(0);
+  expect(partly.marked).toBeGreaterThan(1_000);
+
+  const covered = await litPixels(page);
+  await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    viewer.scene.traverse((object: any) => {
+      const gaps = object.geometry?.attributes.plyGap;
+      if (gaps) {
+        gaps.array.fill(0);
+        gaps.needsUpdate = true;
+      }
+    });
+    viewer.requestRender();
+  });
+  await page.waitForTimeout(300);
+  expect(covered).toBeGreaterThan((await litPixels(page)) * 1.5);
+
+  await page.evaluate(() => {
+    (window as any).visualizer.copcStreaming.pointBudget = 1_000_000;
+  });
+  await expect.poll(() => shown(page)).toBe(POINTS);
+  expect(await check()).toEqual({ wrong: 0, marked: 0 });
+});
+
+test('the limit follows the setting, and a lower one drops points at once', async ({ page }) => {
+  await openViewer(page);
+  const budget = () => page.evaluate(() => (window as any).visualizer.copcStreaming.pointBudget);
+  expect(await budget()).toBe(20_000_000);
+  await page.locator('[data-tab="info"]').click();
+  await page.locator('#default-copc-points').selectOption('40');
+  expect(await budget()).toBe(40_000_000);
+
+  await stream(page, 5_000);
+  await expect.poll(() => shown(page)).toBeGreaterThan(30_000);
+  await page.evaluate(() => {
+    (window as any).visualizer.copcStreaming.pointBudget = 10_000;
+  });
+  await expect.poll(() => shown(page)).toBeLessThanOrEqual(10_000);
+});
+
+test('a scan removed while its cloud is put together leaves nothing behind', async ({ page }) => {
+  await openViewer(page, 5_000);
+  await stream(page, 5_000);
+  await expect(status(page)).toContainText('Zoom in');
+  const left = await page.evaluate(async () => {
+    const viewer = (window as any).visualizer;
+    const { copcScan } = viewer.spatialFiles[0];
+    const assemble = copcScan.assemble.bind(copcScan);
+    let result: Promise<unknown> | undefined;
+    copcScan.assemble = (...args: unknown[]) => {
+      result = assemble(...args);
+      viewer.removeFileByIndex(0);
+      copcScan.close();
+      return result;
+    };
+    viewer.copcStreaming.pointBudget = 100_000;
+    while (!result) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    await result;
+    await new Promise(resolve => setTimeout(resolve, 400));
+    return [viewer.spatialFiles.length, viewer.copcStreaming.streams.size];
+  });
+  expect(left).toEqual([0, 0]);
+  await expect(page.locator('body')).not.toContainText('could not be read');
+});

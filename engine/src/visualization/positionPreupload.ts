@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { rememberPointBuffer } from './pointOrder';
+import type { PositionBand, PositionBandSink } from './positionBands';
 
 /**
  * Uploads a depth image's positions to the GPU while the image is still being
@@ -25,24 +27,6 @@ import * as THREE from 'three';
  * disposing that stand-in (abandoned or never claimed) or, once claimed, by
  * disposing the cloud's own geometry, exactly like any other attribute.
  */
-
-/** Positions handed over per band, as the depth worker posts them. */
-export interface PositionBand {
-  /** Points the whole cloud can have (the image's valid pixels). */
-  capacity: number;
-  /** First point of the band in the joined array. */
-  at: number;
-  vertices: Float32Array;
-}
-
-/** Receives a conversion's positions as they are projected (DepthWorkerClient). */
-export interface PositionBandSink {
-  /** The bands will fill `capacity` points; sent before the first of them. */
-  reserve(requestId: number, capacity: number): void;
-  band(requestId: number, band: PositionBand): void;
-  /** The conversion finished with `vertices`, or failed (null). */
-  finish(requestId: number, vertices: Float32Array | null): void;
-}
 
 interface Upload {
   attribute: THREE.BufferAttribute;
@@ -108,8 +92,8 @@ export class PositionPreupload implements PositionBandSink {
     };
   }
 
-  reserve(requestId: number, capacity: number): void {
-    this.uploadFor(requestId, capacity);
+  reserve(requestId: number, capacity: number, positions?: Float32Array): void {
+    this.uploadFor(requestId, capacity, positions);
   }
 
   band(requestId: number, band: PositionBand): void {
@@ -184,6 +168,7 @@ export class PositionPreupload implements PositionBandSink {
     // The stand-in array was never written; the attribute now describes the
     // array its buffer was filled from. Same length, so three.js keeps it.
     upload.attribute.array = positions;
+    rememberPointBuffer(upload.attribute, upload.buffer);
     // Let the stand-in go without deleting the buffer the cloud now uses.
     upload.geometry.deleteAttribute('position');
     upload.geometry.dispose();
@@ -205,10 +190,10 @@ export class PositionPreupload implements PositionBandSink {
     this.material.dispose();
   }
 
-  private uploadFor(requestId: number, capacity: number): Upload | null {
+  private uploadFor(requestId: number, capacity: number, positions?: Float32Array): Upload | null {
     let upload = this.uploads.get(requestId) ?? null;
     if (!upload && !this.disposed && capacity >= MIN_POINTS && this.usable()) {
-      upload = this.allocate(capacity);
+      upload = this.allocate(capacity, positions);
       if (upload) {
         this.uploads.set(requestId, upload);
       }
@@ -220,9 +205,10 @@ export class PositionPreupload implements PositionBandSink {
    * A GPU buffer of `capacity` points that three.js counts as the stand-in
    * attribute's, created by rendering the stand-in, invisible, into 1x1.
    */
-  private allocate(capacity: number): Upload | null {
-    // Never written: allocation is lazy, so the stand-in costs no memory.
-    const placeholder = new Float32Array(capacity * 3);
+  private allocate(capacity: number, positions?: Float32Array): Upload | null {
+    // Never written: allocation is lazy, so a stand-in costs no memory. It
+    // does count towards the page's heap, hence `positions` where they exist.
+    const placeholder = positions ?? new Float32Array(capacity * 3);
     const attribute = new THREE.BufferAttribute(placeholder, 3);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', attribute);

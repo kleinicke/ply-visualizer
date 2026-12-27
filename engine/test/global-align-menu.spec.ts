@@ -114,15 +114,9 @@ test.describe('Global align menu', () => {
       .poll(() => page.evaluate(() => (window as any).visualizer.controls.target.toArray()))
       .toEqual([0, 0, 0]);
 
-    await expect(page.locator('#tools-edl')).toHaveAttribute(
-      'aria-label',
-      'Eye Dome Lighting: auto'
-    );
+    await expect(page.locator('#tools-edl')).toContainText('Auto');
     await page.locator('#tools-edl').click();
-    await expect(page.locator('#tools-edl')).toHaveAttribute(
-      'aria-label',
-      'Eye Dome Lighting: all'
-    );
+    await expect(page.locator('#tools-edl')).toContainText('All');
   });
 
   test('aligns every other cloud onto the selected anchor', async ({ page }) => {

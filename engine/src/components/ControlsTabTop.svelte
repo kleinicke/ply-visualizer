@@ -341,7 +341,7 @@
         id="toggle-edl"
         class="control-button"
         class:active={viewerState.edlMode !== 'off'}
-        aria-label={`Eye Dome Lighting: ${viewerState.edlMode}`}
+        aria-keyshortcuts="E"
         onclick={onToggleEdl}
       >
         Eye Dome Lighting: {viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} <span class="button-shortcut">E</span>
