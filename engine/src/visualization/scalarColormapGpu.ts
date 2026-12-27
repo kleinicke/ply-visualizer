@@ -7,6 +7,7 @@ import {
   type ScalarMapName,
 } from '../utils/intensity';
 import { parseScalarColorMode } from '../utils/scalarFields';
+import { hiddenClasses } from '../utils/hiddenClasses';
 import { scalarRange } from '../utils/scalarRange';
 
 /**
@@ -162,18 +163,22 @@ export function gpuColormapLevels(colormap: GpuColormap): Uint16Array {
   return buildScalarColorArray16(keys, entries, map, scalarRange(values));
 }
 
-/** The table as a float texture of the levels the 16-bit attribute stands for. */
+/**
+ * The table as a float texture of the levels the 16-bit attribute stands for;
+ * alpha 0 takes a hidden class out of the view.
+ */
 function buildLut(colormap: GpuColormap): THREE.DataTexture {
   const { entries } = colormap;
   const levels = gpuColormapLevels(colormap);
   const width = Math.min(LUT_WIDTH, entries);
   const height = Math.ceil(entries / width);
   const texels = new Float32Array(width * height * 4);
+  const hidden = colormap.map === 'classes' ? hiddenClasses(colormap.values) : null;
   for (let k = 0; k < entries; k++) {
     texels[k * 4] = levels[k * 3] / 65535;
     texels[k * 4 + 1] = levels[k * 3 + 1] / 65535;
     texels[k * 4 + 2] = levels[k * 3 + 2] / 65535;
-    texels[k * 4 + 3] = 1;
+    texels[k * 4 + 3] = hidden?.has(colormap.min + k) ? 0 : 1;
   }
   const texture = new THREE.DataTexture(texels, width, height, THREE.RGBAFormat, THREE.FloatType);
   texture.minFilter = THREE.NearestFilter;
@@ -254,6 +259,7 @@ export function injectGpuColormap(
       `#include <common>
 uniform highp sampler2D plyScalarLut;
 uniform float plyScalarMin;
+bool plyScalarHidden = false;
 attribute float ${SCALAR_ATTRIBUTE};`
     )
     .replace(
@@ -261,8 +267,15 @@ attribute float ${SCALAR_ATTRIBUTE};`
       `#include <color_vertex>
 {
 int plyScalarKey = int( ${SCALAR_ATTRIBUTE} - plyScalarMin );
-vColor.rgb = texelFetch( plyScalarLut, ivec2( plyScalarKey % ${LUT_WIDTH}, plyScalarKey / ${LUT_WIDTH} ), 0 ).rgb;
+vec4 plyScalarColor = texelFetch( plyScalarLut, ivec2( plyScalarKey % ${LUT_WIDTH}, plyScalarKey / ${LUT_WIDTH} ), 0 );
+vColor.rgb = plyScalarColor.rgb;
+plyScalarHidden = plyScalarColor.a == 0.0;
 }`
+    )
+    .replace(
+      '#include <logdepthbuf_vertex>',
+      `if ( plyScalarHidden ) gl_Position = vec4( 2.0, 2.0, 2.0, 1.0 );
+#include <logdepthbuf_vertex>`
     );
 }
 

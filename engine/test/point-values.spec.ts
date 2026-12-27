@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
 import { classColor, isClassField } from '../src/utils/classColors';
 import { formatPosition } from '../src/utils/pickedPoint';
 
@@ -226,4 +228,107 @@ test('only whole-number fields named like a class are offered as classes', () =>
   expect(isClassField('label_confidence', new Float32Array(1))).toBe(false);
   expect(isClassField('scan_angle', new Int16Array(1))).toBe(false);
   expect(new Set(Array.from({ length: 200 }, (_, i) => classColor(i))).size).toBe(200);
+});
+
+test('single classes can be hidden, and then cannot be picked either', async ({ page }) => {
+  await openCloud(page, false);
+  const at = await faceCloud(page, 30, 10);
+  const drawn = () =>
+    page.evaluate(at => {
+      const v = (window as any).visualizer;
+      v.performRender();
+      const gl = v.renderer.getContext();
+      const rect = v.renderer.domElement.getBoundingClientRect();
+      const ratio = gl.drawingBufferWidth / rect.width;
+      const out = new Uint8Array(4);
+      const [x, y] = [(at.x - rect.left) * ratio, (rect.bottom - at.y) * ratio];
+      gl.readPixels(Math.round(x), Math.round(y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      return out[3] > 0;
+    }, at);
+  expect(await drawn()).toBe(true);
+
+  await page.locator('.class-list summary').click();
+  const box = (value: number) => page.locator('.class-list label', { hasText: `${value}` });
+  await box(5).click();
+  await expect(page.locator('.class-list summary')).toHaveText('Show classes: 3 of 4');
+  expect(await drawn()).toBe(false);
+  await page.mouse.dblclick(at.x, at.y);
+  await page.locator('[data-tab="info"]').click();
+  await expect(page.locator('#picked-point')).toHaveCount(0);
+
+  // Shift-click shows one class alone, and again all of them.
+  await page.locator('[data-tab="files"]').click();
+  await box(5).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.class-list summary')).toHaveText('Show classes: 1 of 4');
+  expect(await drawn()).toBe(true);
+  await expect(page.locator('.class-list input:checked')).toHaveCount(1);
+  await box(5).click({ modifiers: ['Shift'] });
+  await expect(page.locator('.class-list input:checked')).toHaveCount(4);
+  await page.mouse.dblclick(at.x, at.y);
+  await page.locator('[data-tab="info"]').click();
+  await expect(page.locator('#picked-point')).toContainText('classification: 5');
+});
+
+test('a LAS file whose intensity is 0 everywhere starts in class colours', async ({ page }) => {
+  const las = fs.readFileSync(path.join(__dirname, 'fixtures/lidar/attributes.las'));
+  // Point format 1 is the file's format 3 without its colours.
+  las.writeUInt8(1, 104);
+  const start = las.readUInt32LE(96);
+  const record = las.readUInt16LE(105);
+  const count = Math.floor((las.length - start) / record);
+  for (let i = 0; i < count; i++) {
+    las.writeUInt8(i % 2 ? 2 : 6, start + i * record + 15);
+  }
+  const open = async (bytes: Buffer) => {
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+    await page
+      .locator('#hiddenFileInput')
+      .setInputFiles({ name: 'scan.las', mimeType: 'application/octet-stream', buffer: bytes });
+    await expect(page.locator('#color-0')).toBeVisible({ timeout: 30_000 });
+    return page.evaluate(() => {
+      const v = (window as any).visualizer;
+      return { mode: v.fileEntries.all[0].state.colorMode, rgb: v.spatialFiles[0].hasColors };
+    });
+  };
+  las.writeUInt16LE(7, start + 12);
+  expect(await open(las)).toEqual({ mode: 'intensity', rgb: false });
+  for (let i = 0; i < count; i++) {
+    las.writeUInt16LE(0, start + i * record + 12);
+  }
+  expect(await open(las)).toEqual({ mode: 'scalar:classification:classes', rgb: false });
+});
+
+test('a LAS file that was never coloured does not open black', async ({ page }) => {
+  const las = fs.readFileSync(path.join(__dirname, 'fixtures/lidar/attributes.las'));
+  const start = las.readUInt32LE(96);
+  const record = las.readUInt16LE(105);
+  const count = Math.floor((las.length - start) / record);
+  const open = async () => {
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+    await page
+      .locator('#hiddenFileInput')
+      .setInputFiles({ name: 'scan.las', mimeType: 'application/octet-stream', buffer: las });
+    await expect(page.locator('#color-0')).toBeVisible({ timeout: 30_000 });
+  };
+  await open();
+  await expect(page.locator('#color-0')).toHaveValue('original');
+
+  for (let i = 0; i < count; i++) {
+    // Point format 3 keeps its colours in the last three 16-bit fields.
+    las.fill(0, start + i * record + 28, start + i * record + 34);
+    las.writeUInt16LE(100 + i, start + i * record + 12);
+    las.writeUInt8(i % 2 ? 2 : 6, start + i * record + 15);
+  }
+  await open();
+  await expect(page.locator('#color-0')).toHaveValue('intensity');
+  await page.locator('#color-0').selectOption('original');
+  await expect(page.locator('#color-0')).toHaveValue('original');
+
+  for (let i = 0; i < count; i++) {
+    las.writeUInt16LE(0, start + i * record + 12);
+  }
+  await open();
+  await expect(page.locator('#color-0')).toHaveValue('scalar:classification:classes');
 });

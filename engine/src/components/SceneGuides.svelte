@@ -6,7 +6,8 @@
   import { filesState } from '../state/files.svelte';
   import { getPointCloudColorOptions } from '../colorOptions';
   import { assignedColorIndex } from '../colorMode';
-  import { colorScale, formatScaleValue } from '../visualization/colorScale';
+  import { hiddenClasses } from '../utils/hiddenClasses';
+  import { colorScale, colorScaleValues, formatScaleValue } from '../visualization/colorScale';
   import {
     projectCoordinateGrid,
     registerSceneGuides,
@@ -47,6 +48,10 @@
         mode;
       // An agent's own labels already explain the colours.
       const scale = flat || agentPresentation.labels.length ? null : colorScale(data, mode);
+      if (scale?.kind === 'classes') {
+        const hidden = hiddenClasses(colorScaleValues(data, mode)!);
+        scale.classes = scale.classes.filter(item => !hidden?.has(item.value));
+      }
       return [{ name: data.fileName ?? `Object ${index + 1}`, label, color: hex, scale }];
     });
   });

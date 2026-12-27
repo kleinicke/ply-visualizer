@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
@@ -710,7 +711,6 @@
             <option value={option.value}>{option.label}</option>
           {/each}
           </select>
-          <ColorRange {host} {index} {data} {colorMode} />
           {#if photoColoredPoints}
             <div
               style="font-size:10px;opacity:0.75;margin-top:2px;"
@@ -720,6 +720,8 @@
             </div>
           {/if}
         </div>
+        <ColorRange {host} {index} {data} {colorMode} />
+        <ClassList {host} {index} {data} {colorMode} />
       {/if}
     {:else if kind === 'pose' && meta}
       <div class="file-info">

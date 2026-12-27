@@ -1,8 +1,7 @@
-import { defaultClassColorMode } from './colorOptions';
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import { isConvertedDepthCloud } from './colorMode';
 import { estimateSequenceBytes } from './sequenceMemory';
 import * as THREE from 'three';
-import { hasIntensityData } from './utils/intensity';
 import type { CameraParams, DepthConversionResult, SpatialData } from './interfaces';
 import type { FileEntry, FileEntryRegistry } from './state/fileEntries';
 import {
@@ -270,9 +269,9 @@ async function decodeFrame(
     entry = host.fileEntries.prepare('spatial');
     entry.state.colorMode = isConvertedDepthCloud(data)
       ? '0'
-      : data.hasColors
+      : hasStoredColors(data)
         ? 'original'
-        : hasIntensityData(data)
+        : hasMeasuredIntensity(data)
           ? 'intensity'
           : (defaultClassColorMode(data) ?? 'assigned');
     entry.state.pointSize = 2.5;

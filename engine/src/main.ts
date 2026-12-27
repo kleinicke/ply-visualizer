@@ -1,4 +1,4 @@
-import { defaultClassColorMode } from './colorOptions';
+import { defaultClassColorMode, hasMeasuredIntensity, hasStoredColors } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -93,7 +93,7 @@ import {
   robustPointBounds,
   robustPointExtents,
 } from './visualization/robustBounds';
-import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
+import { DEFAULT_POINT_SIZE, minPointPixels } from './visualization/PointCloudRenderer';
 import { emptyFileNotice } from './visualization/emptyFileNotice';
 import { loadingErrorMessage } from './utils/loadMessages';
 import * as containerPerf from './utils/containerPerf';
@@ -1803,7 +1803,8 @@ export class PointCloudVisualizer {
     // Dense distant clouds are drawn spread over the GPU's tiles, only in the
     // frame the user sees; picking and captures keep the ordinary draw.
     const spread = this.adaptivePointRenderer.spread;
-    spread.active = this.rendererBackend === 'webgl';
+    // It draws one-pixel points only, and an enlarged screenshot asks for more.
+    spread.active = this.rendererBackend === 'webgl' && minPointPixels.value === 0;
     try {
       if (useEDL && this.effectComposer) {
         this.effectComposer.render();
@@ -3857,9 +3858,9 @@ export class PointCloudVisualizer {
               data.metadata?.volumeRenderMode === 'voxels') &&
             data.hasColors
           ? 'original'
-          : this.useOriginalColors && data.hasColors
+          : this.useOriginalColors && hasStoredColors(data)
             ? 'original'
-            : this.hasIntensityData(data)
+            : hasMeasuredIntensity(data)
               ? 'intensity'
               : (defaultClassColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;

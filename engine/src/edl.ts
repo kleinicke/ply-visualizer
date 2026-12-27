@@ -85,24 +85,48 @@ export function toggleEDL(host: EDLHost): void {
 }
 
 /**
- * Visible point clouds whose active colour mode is a single material colour.
- * Per-point RGB, projected/recoloured, intensity and scalar colour modes are
- * deliberately excluded even if the source file also offers a flat mode.
+ * Visible point clouds whose active colour mode is a single colour. This is
+ * the one rule for every format that Auto applies; a user's mode choice (All
+ * or Off) overrides it. Per-point RGB, projected/recoloured, intensity and
+ * scalar colour modes are deliberately excluded even if the source file also
+ * offers a flat mode. Meshes are never shaded in Auto.
  */
-export function getAutoEDLPointClouds(host: EDLHost): THREE.Points[] {
-  const eligible: THREE.Points[] = [];
+export function getAutoEDLPointClouds(host: EDLHost): THREE.Object3D[] {
+  const eligible: THREE.Object3D[] = [];
   for (const entry of host.fileEntries.ofKind('spatial')) {
     const { object, data } = entry.spatial!;
-    if (
-      object instanceof THREE.Points &&
-      entry.state.visible !== false &&
-      object.visible &&
-      !shouldUseVertexColors(data, entry.state.colorMode ?? 'assigned')
-    ) {
-      eligible.push(object);
+    if (entry.state.visible === false || !object.visible) {
+      continue;
     }
+    const colorMode = entry.state.colorMode ?? 'assigned';
+    if (object instanceof THREE.Points) {
+      if (hasUniformPointColor(data, colorMode)) {
+        eligible.push(object);
+      }
+      continue;
+    }
+    // Scene models (glTF/GLB) may hold point primitives beside their meshes.
+    // Those without per-vertex colours are shaded like an uncoloured PLY.
+    object.traverse(child => {
+      if (child instanceof THREE.Points && child.visible && !child.geometry.getAttribute('color')) {
+        eligible.push(child);
+      }
+    });
   }
   return eligible;
+}
+
+/**
+ * Whether a point cloud's active colours are one colour. Files of bare
+ * positions that a reader fills with one grey per point (an OBJ of `v` lines
+ * keeps `uniformColor`) count as uniform, so they get the same shading as an
+ * uncoloured PLY.
+ */
+function hasUniformPointColor(data: SpatialData, colorMode: string): boolean {
+  if (!shouldUseVertexColors(data, colorMode)) {
+    return true;
+  }
+  return colorMode === 'original' && !!data.uniformColor && !((data.faceCount || 0) > 0);
 }
 
 /** Prepare the pass for this frame and report whether it should run at all. */

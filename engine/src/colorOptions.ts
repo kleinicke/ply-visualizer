@@ -6,6 +6,7 @@ import {
   isConvertedDepthCloud,
 } from './colorMode';
 import { isClassField } from './utils/classColors';
+import { getIntensityArray } from './utils/intensity';
 import { compactScalarFields, getExtraScalarFieldNames } from './utils/scalarFields';
 
 export interface PointCloudColorOption {
@@ -20,6 +21,31 @@ export interface PointCloudColorOptionsHost {
 
 export function hasProjectedSourceColor(data: SpatialData): boolean {
   return !!data.metadata?.stonexRawColors || !!data.metadata?.e57PhotographicallyColoredPoints;
+}
+
+/**
+ * Whether a file's own colours are worth opening with. LAS point formats with
+ * colour fields hold them for every point, also when the scan was never
+ * coloured: then all are 0 and the cloud would open black. A mesh's black is
+ * taken as meant.
+ */
+export function hasStoredColors(data: SpatialData): boolean {
+  if (!data.hasColors) {
+    return false;
+  }
+  if (data.faceCount || data.sceneModel || hasProjectedSourceColor(data)) {
+    return true;
+  }
+  return data.colorsArray?.some(level => level !== 0) ?? true;
+}
+
+/**
+ * Whether a cloud's intensity is worth opening with. LAS and LAZ store one for
+ * every point, also when none was measured: then it is 0 throughout. A cloud
+ * with real intensity answers at one of its first points.
+ */
+export function hasMeasuredIntensity(data: SpatialData): boolean {
+  return getIntensityArray(data)?.some(value => value !== 0) ?? false;
 }
 
 /**

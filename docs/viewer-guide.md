@@ -40,7 +40,11 @@ color mapping to inspect its distribution. Whole-number fields named like a
 class or label also offer **(Classes)**, which gives every value its own color.
 LAS and LAZ classes show their standard names; for other files the viewer does
 not infer what a label means. A cloud with such a field but no colors or
-intensity opens in its class colors.
+intensity, or with an intensity of 0 everywhere, opens in its class colors.
+
+Open **Show classes** below the selector to hide single classes. Shift-click a
+class to show it alone, for example only the ground, and again to show all.
+Hidden points stay in the file and in exports.
 
 The two numbers below the selector are the values the first and last color stand
 for. Type a range to compare clouds on the same scale, choose **2-98%** to leave
@@ -112,6 +116,10 @@ nothing to draw or was cut short.
    scale or bias for the source data.
 4. Inspect the projected cloud. Return to the parameters if the shape or scale
    is wrong; decoding an image does not establish its calibration.
+
+The depth settings show the distance the image covers ("Depth from 0.4 m to 8.2
+m"), so a wrong scale is easy to see. For PNG depth, pick how the values are
+stored from a list (millimetres, KITTI, TUM RGB-D and others) or enter a number.
 
 Depth inputs include TIFF, PNG, PFM, NPY/NPZ, and EXR. Supported camera options
 include pinhole and fisheye variants. A normal color photograph is not a depth

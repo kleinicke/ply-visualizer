@@ -57,7 +57,7 @@ function finiteRange(values: ScalarArray): [number, number] | null {
   return range;
 }
 
-function presentClasses(values: ScalarArray): number[] {
+export function presentClasses(values: ScalarArray): number[] {
   let list = classLists.get(values);
   if (!list) {
     const seen = new Set<number>();
