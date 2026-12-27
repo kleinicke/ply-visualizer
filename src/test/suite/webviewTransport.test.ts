@@ -181,6 +181,41 @@ suite('Webview transport', () => {
     assert.strictEqual(sent[sent.length - 1].data, data);
   });
 
+  test('frees each posted piece, and an owned buffer once its pieces are out', async () => {
+    const pieces: ArrayBuffer[] = [];
+    const panel = {
+      webview: {
+        postMessage: async (message: { type: string; data?: ArrayBuffer }) => {
+          if (message.type === 'transportPiece') {
+            assert.strictEqual(message.data!.byteLength, PIECE_BYTES);
+            pieces.push(message.data!);
+          }
+          await new Promise(resolve => setTimeout(resolve, 0));
+          return true;
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    const ready = createWebviewReadyGate();
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    const kept = new Float32Array(2 << 20);
+    const owned = new Float32Array(2 << 20);
+    assert.strictEqual(await sendToWebview(panel, { type: 'pcdData', positions: kept }), true);
+    assert.strictEqual(
+      await sendToWebview(
+        panel,
+        // The same buffer twice is freed once, after both have been posted.
+        { type: 'pcdData', positions: owned, again: owned },
+        { owned: true }
+      ),
+      true
+    );
+    assert.strictEqual(pieces.length, 24);
+    assert.ok(pieces.every(piece => piece.byteLength === 0));
+    assert.strictEqual(kept.length, 2 << 20);
+    assert.strictEqual(owned.length, 0);
+  });
+
   test('stops posting pieces once the page is gone', async () => {
     let posts = 0;
     const panel = {
