@@ -114,20 +114,7 @@
     file that is open.
   </p>
   <div class="default-row">
-    <label for="default-point-size-slider">Point size</label>
-    <input
-      id="default-point-size-slider"
-      type="range"
-      min={inScene ? SCENE_MIN : 1}
-      max={inScene ? SCENE_MAX : 20}
-      step={inScene ? 0.02 : 0.5}
-      value={position}
-      aria-valuetext={automatic ? 'Automatic' : `${sizeText} ${inScene ? 'file units' : 'pixels'}`}
-      title="Double-click for the automatic size"
-      oninput={event => movePointSize(event, false)}
-      onchange={event => movePointSize(event, true)}
-      ondblclick={backToAutomatic}
-    />
+    <label for="default-point-size">Point size</label>
     <input
       id="default-point-size"
       class="control-input size-field"
@@ -137,6 +124,22 @@
       value={sizeText}
       onfocus={event => (event.target as HTMLInputElement).select()}
       onchange={typePointSize}
+    />
+  </div>
+  <div class="default-row slider-row">
+    <input
+      id="default-point-size-slider"
+      type="range"
+      aria-label="Default point size"
+      min={inScene ? SCENE_MIN : 1}
+      max={inScene ? SCENE_MAX : 20}
+      step={inScene ? 0.02 : 0.5}
+      value={position}
+      aria-valuetext={automatic ? 'Automatic' : `${sizeText} ${inScene ? 'file units' : 'pixels'}`}
+      title="Double-click for the automatic size"
+      oninput={event => movePointSize(event, false)}
+      onchange={event => movePointSize(event, true)}
+      ondblclick={backToAutomatic}
     />
   </div>
   {#if automatic}
@@ -273,6 +276,12 @@
     flex: 0 0 56px;
     padding: 4px 6px;
     text-align: right;
+  }
+  .slider-row {
+    margin-top: 0;
+  }
+  .default-row label[for='default-point-size'] {
+    flex: 1;
   }
   .size-note {
     margin-top: 4px;
