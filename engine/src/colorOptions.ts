@@ -5,7 +5,7 @@ import {
   getRecoloredColors,
   isConvertedDepthCloud,
 } from './colorMode';
-import { isClassField } from './utils/classColors';
+import { isClassField, isLasCloud } from './utils/classColors';
 import { getIntensityArray } from './utils/intensity';
 import { compactScalarFields, getExtraScalarFieldNames } from './utils/scalarFields';
 
@@ -66,6 +66,29 @@ export function defaultClassColorMode(data: SpatialData): string | null {
   return field ? `scalar:${field}:classes` : null;
 }
 
+/**
+ * Whether a LAS scan was classified. 0 and 1 both say that a point was not, so
+ * a file with only those has no classes to show.
+ */
+function isClassified(data: SpatialData): boolean {
+  const first = (value: number) => Math.max(value, 1);
+  const values = data.scalarFields?.classification;
+  return values?.some(value => first(value) !== first(values[0])) ?? false;
+}
+
+/**
+ * What a cloud without colours of its own opens in: a classified LAS or LAZ
+ * in its class colours, then intensity, then any other field of classes. Null
+ * leaves one flat colour.
+ */
+export function openingColorMode(data: SpatialData): string | null {
+  const measured = hasMeasuredIntensity(data);
+  if (measured && !(isLasCloud(data) && isClassified(data))) {
+    return 'intensity';
+  }
+  return defaultClassColorMode(data);
+}
+
 /** The exact choices shown by one point-cloud row. */
 export function getPointCloudColorOptions(
   host: PointCloudColorOptionsHost,
@@ -98,7 +121,10 @@ export function getPointCloudColorOptions(
     );
   }
   for (const fieldName of getExtraScalarFieldNames(data)) {
-    if (isClassField(fieldName, data.scalarFields?.[fieldName])) {
+    // A LAS classification is a byte, known before its values are decoded; the
+    // host decodes other class fields when it opens a file (`lasStream.ts`).
+    const values = data.scalarFields?.[fieldName];
+    if (values ? isClassField(fieldName, values) : fieldName === 'classification') {
       options.push({ value: `scalar:${fieldName}:classes`, label: `${fieldName} (Classes)` });
     }
     options.push(

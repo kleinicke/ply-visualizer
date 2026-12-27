@@ -1,6 +1,7 @@
 import { loadFailureMessage } from './utils/loadMessages';
 import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
+import { loadSignal, loadsStopping } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
@@ -18,7 +19,6 @@ export interface BinaryDataHandlersHost {
   vscode: { postMessage(message: any): void };
   lastAbsoluteMs: number;
   showError(message: string): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
   handleUltimateRawBinaryData(message: any, preparsed?: PlyParseResult): Promise<void>;
 }
@@ -78,7 +78,7 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
   // Optimise the parser while the bytes are still in flight (see the helper).
   void warmUpPlyParser().catch(() => undefined);
   const whole = () =>
-    fetch(uri).then(response => {
+    fetch(uri, { signal: loadSignal() }).then(response => {
       if (!response.ok) {
         throw new Error(`fetch failed: ${response.status}`);
       }
@@ -91,6 +91,7 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
         // the single decoding thread keep up with.
         parsePlyFromRanges(uri, size, 4, typeof header === 'string' ? header : undefined).catch(
           error => {
+            loadSignal().throwIfAborted();
             console.warn('[PLY] ranged fetch declined, fetching in one request:', error);
             return whole();
           }
@@ -246,11 +247,14 @@ export async function handleUltimateRawBinaryUri(
     // timer's `transfer` is just the URI crossing and the fetch is its own
     // phase (no double counting).
     message.uriReceivedAt = Date.now();
-    response = await fetch(message.fileUri);
+    response = await fetch(message.fileUri, { signal: loadSignal() });
     if (!response.ok) {
       throw new Error(`fetch failed: ${response.status}`);
     }
   } catch (error) {
+    if (loadsStopping()) {
+      return;
+    }
     console.warn('[PLY] fetch path failed, requesting postMessage fallback:', error);
     host.vscode.postMessage({
       type: 'plyFetchFailed',
@@ -356,11 +360,7 @@ export async function handleUltimateRawBinaryData(
 
   // Process as normal
   const displayStartTime = performance.now();
-  if (message.messageType === 'multiSpatialData') {
-    await host.displayFiles([spatialData]);
-  } else if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
   perf.mark('build');
 
   // Normals visualizer will be created on-demand when user clicks normals button
@@ -424,6 +424,7 @@ export async function handleDirectTypedArrayData(
     hasIntensity: message.hasIntensity,
     fileName: message.fileName,
     shortPath: message.shortPath,
+    fileSizeInBytes: message.fileSizeInBytes,
     sourcePointCount: message.sourcePointCount,
     sourceOrigin: message.sourceOrigin,
     metadata: message.metadata,
@@ -443,11 +444,7 @@ export async function handleDirectTypedArrayData(
   console.log(`Load: typedarray ${(performance.now() - startTime).toFixed(1)}ms`);
 
   // Process as normal - but now with TypedArrays!
-  if (message.messageType === 'multiSpatialData') {
-    await host.displayFiles([spatialData]);
-  } else if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
 
   // Normals visualizer will be created on-demand when user clicks normals button
 }
@@ -481,6 +478,7 @@ export async function handleBinarySpatialData(
     splatSource: message.splatSource,
     fileName: message.fileName,
     shortPath: message.shortPath,
+    fileSizeInBytes: message.fileSizeInBytes,
     sourcePointCount: message.sourcePointCount,
     sourceOrigin: message.sourceOrigin,
     metadata: message.metadata,
@@ -534,12 +532,7 @@ export async function handleBinarySpatialData(
   const conversionTime = performance.now() - startTime;
   console.log(`Load: convert ${conversionTime.toFixed(1)}ms`);
 
-  // Handle based on message type
-  if (message.messageType === 'addFiles') {
-    host.addNewFiles([spatialData]);
-  } else {
-    await host.displayFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
 
   // Normals visualizer will be created on-demand when user clicks normals button
 

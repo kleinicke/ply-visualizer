@@ -640,13 +640,13 @@ Parsing is NOT the bottleneck — IO is. Per-path IO behavior:
 
 **Fixed (July 2026):** the initial binary-PLY open used to read the full file in
 the extension host only to parse a few-KB header, then the webview fetched all
-bytes again — two full disk passes. `documentLoader` now reads a 64 KB header
-prefix (`readFileHead`, same pattern as the PCD gate) and falls back to a full
-read only for ascii files or over-long headers. Expected: `read+parse` drops
-from ~200 ms to single-digit ms on large clouds; the webview fetch may gain a
-little (it no longer starts with an OS cache pre-warmed by the extension read),
-net win expected clearly positive on SSDs — verify by comparing PERF lines
-before/after.
+bytes again — two full disk passes. The loader (now `plyLoad.ts`) reads a 64 KB
+header prefix (now `LoadSource.head`, same pattern as the PCD gate) and falls
+back to a full read only for ascii files or over-long headers. Expected:
+`read+parse` drops from ~200 ms to single-digit ms on large clouds; the webview
+fetch may gain a little (it no longer starts with an OS cache pre-warmed by the
+extension read), net win expected clearly positive on SSDs — verify by comparing
+PERF lines before/after.
 
 Remaining ideas, roughly by expected value:
 
@@ -925,6 +925,29 @@ each span the whole floor plan, so from most views every chunk is on screen;
 culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
 process 476-508 MB either way).
 
+**Sorting points for faster drawing: only clouds in random order (December
+2026).** `visualization/pointOrder.ts` puts such a cloud's vertex buffers in
+Morton order once it is on screen, 512K points at a time: a worker sorts a piece
+(`order_points` in the point cloud crate), and the page rewrites that range of
+each buffer in one task, so every frame is complete and no second copy is
+needed. The CPU arrays keep the file's order, so point numbers, picking and
+exports do not change.
+
+M1 Pro, 8M points in random order: 24.0 to 4.9 ms a frame for the whole cloud,
+28.5 to 8.5 close up, load time unchanged. Scans (8M generated, J5, Abschnitt_A)
+ran at 0.94x to 1.17x, so they are left alone: `pointScatter.ts` compares how
+far a point's successors are with how far random points are. Real scan orders
+give 0.006 to 0.137, shuffled clouds 0.93 to 1.03, and the limit is 0.6. Sorting
+the whole cloud at once and shuffling within the sorted chunks were no better
+and are gone. The cost is 4 bytes a point in the page for the order. The
+graphics process also kept 118 MB more, which fits ANGLE on Metal replacing a
+buffer that is still drawn from when `bufferSubData` writes to it; the pieces
+now go through a small buffer and `copyBufferSubData`. Whether that removes the
+118 MB has not been measured on a Mac yet. The picture may differ only where two
+points share a depth and a pixel: 2 of 97,000 covered pixels in the 1.2M-point
+test. `?pointOrder=off` and `=always` exist for
+`cd engine && npm run bench:point-order`.
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —
@@ -982,34 +1005,21 @@ LAS; E57 point data uses compressed vectors; PCD `DATA binary_compressed` uses
 LZF; and SPZ/SOG/other splat containers are compact delivery formats. Add a
 short compressed-format note to the README when the next format work ships.
 
-**Priority 1 — COPC (`.copc.laz`).** [COPC 1.0](https://copc.io/) is LAZ 1.4
-whose independently compressed chunks are arranged in an octree and addressable
-by byte range. The current `.laz` path will likely decode a COPC file as
-ordinary LAZ, but it reads the whole file and therefore discards COPC's central
-benefit. Treat this as a progressive rendering feature, not another filename
-alias:
+**COPC (`.copc.laz`): done for local files** (`engine/src/copc/`,
+`wasm/pointcloud-parser/src/copc.rs`). Scans above `MAX_WHOLE_POINTS` stream the
+octree nodes the view needs, up to 20 million points (`copcMillionPoints`);
+smaller ones open whole unless the `streamCopc` default is on (off by default,
+from 20 million points). Still open:
 
-1. Detect the COPC info/hierarchy VLR while retaining ordinary full-file LAZ as
-   the compatibility fallback.
-2. Introduce a range source usable by local files (`File.slice` in the browser;
-   explicit offset reads in the extension host) and HTTP `Range` sources. Do not
-   require a complete `ArrayBuffer` before parsing the hierarchy.
-3. Select nodes from camera frustum plus screen-space error, request coarse
-   nodes first, and put the first meaningful cloud on screen before deeper
-   levels arrive.
-4. Decode independent LAZ chunks through a bounded worker pool. Limit both
-   in-flight compressed bytes and decoded point bytes; cancellation and
-   generation IDs must prevent stale nodes attaching after another file opens.
-5. Let the renderer add/remove node geometries incrementally and evict least
-   useful nodes under a configurable CPU/GPU memory budget. Preserve scalar
-   attributes consistently when a node is replaced by its children.
-6. Benchmark `first visible`, `settled current view`, bytes fetched and peak
-   memory, not only full decode. Verify a fixed camera path at 1/2/4/8 workers
-   against a full-LAZ reference cloud.
-
-This is the best place to transfer the image-viewer's strip/block architecture:
-COPC nodes are independent work units, but unlike image strips they need not all
-be decoded at all.
+1. HTTP `Range` sources, for scans that stay on a server. `RangeSource` is the
+   place for it.
+2. The point limit was measured on an M1 Pro (358 million points): about 11, 20
+   and 35 ms per frame at 10, 20 and 40 million. The clouds are since put
+   together in slices between frames, which took the longest pause on a cloud
+   machine at 20 million from 0.6 s to 0.05 s; the Mac figure is still to be
+   measured.
+3. Hosts that hand the page all bytes at once (JetBrains, the Python package)
+   stream the picture, but still transfer the whole file first.
 
 **Priority 2 — Draco.** [Draco](https://google.github.io/draco/) defines
 compressed point-cloud and mesh bitstreams. Support both forms that users will

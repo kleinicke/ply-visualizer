@@ -10,6 +10,7 @@ import {
 import { loadBrowserViewerDefaults } from './hosts/browserPreferences';
 import type { ScreenAnchorController } from './screenAnchor';
 import type { FileEntry, FileEntryRegistry } from './state/fileEntries';
+import { measurementState } from './state/measurement.svelte';
 import { viewerState } from './state/viewer.svelte';
 import { viewerDefaultsState } from './state/viewerDefaults.svelte';
 import { fitExtent } from './utils/fitExtent';
@@ -37,6 +38,7 @@ export interface ViewerDefaultsHost {
   setUpVector(up: THREE.Vector3): void;
   updatePointSize(fileIndex: number, size: number): void;
   requestRender(): void;
+  setLengthUnit(choice: ViewerDefaults['lengthUnit']): void;
 }
 
 /**
@@ -60,6 +62,7 @@ export function initViewerDefaults(host: ViewerDefaultsHost, inVSCode: boolean):
   viewerState.backgroundBrightness = saved.background;
   host.convertSrgbToLinear = !saved.gammaCorrection;
   host.useLinearColorSpace = saved.gammaCorrection;
+  measurementState.unitChoice = saved.lengthUnit;
 }
 
 /** A chosen Y convention, unless the files define their own vertical axis. */
@@ -231,6 +234,9 @@ export function changeViewerDefaults(
   }
   if ('gammaCorrection' in changes && host.convertSrgbToLinear === now.gammaCorrection) {
     host.toggleGammaCorrection();
+  }
+  if ('lengthUnit' in changes) {
+    host.setLengthUnit(now.lengthUnit);
   }
   if ('orientation' in changes) {
     if (now.orientation === 'y-up') {

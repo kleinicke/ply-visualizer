@@ -2,6 +2,7 @@ import { randomUUID } from '../utils/randomUUID';
 import { loadSceneModel, type ModelResource } from './loadSceneModel';
 import type { SpatialData } from '../interfaces';
 import type { CadResult } from './cadTypes';
+import { loadSignal } from '../utils/loadStop';
 
 export async function handleSceneModelMessage(
   host: {
@@ -15,6 +16,7 @@ export async function handleSceneModelMessage(
   const readResource = (relative: string) =>
     new Promise<ModelResource>((resolve, reject) => {
       const requestId = randomUUID();
+      loadSignal().addEventListener('abort', () => reject(loadSignal().reason), { once: true });
       const timer = window.setTimeout(() => {
         window.removeEventListener('message', listener);
         reject(new Error(`Timed out reading ${relative}`));
@@ -50,6 +52,7 @@ export async function handleSceneModelMessage(
       decodeCad: (bytes, format) =>
         new Promise<CadResult>((resolve, reject) => {
           const requestId = randomUUID();
+          loadSignal().addEventListener('abort', () => reject(loadSignal().reason), { once: true });
           const timer = window.setTimeout(() => {
             window.removeEventListener('message', listener);
             reject(new Error('CAD conversion timed out.'));

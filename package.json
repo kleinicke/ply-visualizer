@@ -85,6 +85,13 @@
           "default": false,
           "description": "Render with WebGPU instead of WebGL. Experimental and slower on large point clouds; points are drawn at 1 pixel, and Eye Dome Lighting and gaussian splat rendering are unavailable. Falls back to WebGL when WebGPU cannot start. Reopen the viewer to apply."
         },
+        "plyViewer.decodedCache.maxSizeGB": {
+          "type": "number",
+          "scope": "machine",
+          "minimum": 0,
+          "default": 0,
+          "markdownDescription": "Disk space in GB for keeping decoded LAZ and E57 files, so that they reopen faster. 0 keeps nothing. A decoded file can take several times the space of the original. The files opened longest ago are deleted first, and any not opened for 30 days. The copies lie in VS Code's own storage folder and stay there when an original is deleted. Run **Clear Decoded File Cache** to delete them all. Not available in VS Code for the Web."
+        },
         "plyViewer.defaults.pointSizeMode": {
           "type": "string",
           "order": 1,
@@ -124,7 +131,7 @@
             "Z up."
           ],
           "default": "last-used",
-          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up."
+          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up, PCD files unless this is set to another orientation."
         },
         "plyViewer.defaults.controls": {
           "type": "string",
@@ -167,6 +174,49 @@
           "order": 7,
           "default": false,
           "description": "Open files with gamma correction on, which makes point cloud colors brighter."
+        },
+        "plyViewer.defaults.lengthUnit": {
+          "type": "string",
+          "order": 8,
+          "enum": [
+            "automatic",
+            "m",
+            "cm",
+            "mm",
+            "ft",
+            "us-ft",
+            "in",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Metres for scans, plain numbers for mesh formats.",
+            "Metres.",
+            "Centimetres.",
+            "Millimetres.",
+            "Feet (international).",
+            "US survey feet.",
+            "Inches.",
+            "Plain numbers without a unit."
+          ],
+          "default": "automatic",
+          "description": "Unit shown for distances in files that do not name one. It only labels the numbers and converts nothing."
+        },
+        "plyViewer.defaults.streamCopc": {
+          "type": "boolean",
+          "order": 9,
+          "default": false,
+          "description": "Load only the visible detail of COPC scans above 20 million points. They open faster and use less memory, but show fewer points until you zoom in. Scans too large to open whole always load this way."
+        },
+        "plyViewer.defaults.copcMillionPoints": {
+          "type": "number",
+          "order": 10,
+          "enum": [
+            10,
+            20,
+            40
+          ],
+          "default": 20,
+          "description": "The most points held at once, in millions, of a COPC scan that loads only its visible detail. More points show finer detail, but need more memory and a faster graphics card."
         }
       }
     },
@@ -344,6 +394,11 @@
         "category": "3D Visualizer"
       },
       {
+        "command": "plyViewer.convertDepthImageToPointCloud",
+        "title": "Convert Depth Image to Point Cloud",
+        "category": "3D Visualizer"
+      },
+      {
         "command": "plyViewer.convertTifToPointCloud",
         "title": "Convert TIFF to Point Cloud",
         "category": "3D Visualizer"
@@ -389,6 +444,12 @@
         "enablement": "!plyViewer.webHost",
         "title": "Clear Dataset Cache",
         "category": "3D Visualizer"
+      },
+      {
+        "command": "plyViewer.clearDecodedCache",
+        "enablement": "!plyViewer.webHost",
+        "title": "Clear Decoded File Cache",
+        "category": "3D Visualizer"
       }
     ],
     "keybindings": [
@@ -429,29 +490,31 @@
           "group": "2_3d@2"
         },
         {
-          "command": "plyViewer.convertTifToPointCloud",
-          "when": "resourceExtname == .tif || resourceExtname == .tiff",
+          "command": "plyViewer.convertDepthImageToPointCloud",
+          "when": "resourceExtname == .tif || resourceExtname == .tiff || resourceExtname == .pfm || resourceExtname == .npy || resourceExtname == .npz || resourceExtname == .png || resourceExtname == .exr",
           "group": "2_3d@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "plyViewer.convertTifToPointCloud",
+          "when": "false"
         },
         {
           "command": "plyViewer.convertDepthToPointCloud",
-          "when": "resourceExtname == .pfm",
-          "group": "2_3d@4"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertNpyToPointCloud",
-          "when": "resourceExtname == .npy || resourceExtname == .npz",
-          "group": "2_3d@5"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertPngToPointCloud",
-          "when": "resourceExtname == .png",
-          "group": "2_3d@6"
+          "when": "false"
         },
         {
           "command": "plyViewer.convertExrToPointCloud",
-          "when": "resourceExtname == .exr",
-          "group": "2_3d@7"
+          "when": "false"
         }
       ]
     },
@@ -2966,7 +3029,7 @@
     "test:python:damaged": "cd engine && VIZ3D_PYTHON=${VIZ3D_PYTHON:-python3} playwright test truncated-files damaged-headers --project=chromium",
     "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
     "test:jetbrains:damaged": "node jetbrains/scripts/format-matrix.mjs --specs=truncated-files,damaged-headers",
-    "test:node": "node --test scripts/prune-vscode-test-cache.test.cjs && npm run compile:tests && mocha --ui tdd \"out/src/test/suite/**/*.test.js\" --ignore \"out/src/test/suite/extension.test.js\" --ignore \"out/src/test/suite/extensionAdvanced.test.js\" --ignore \"out/src/test/suite/integration.test.js\" --ignore \"out/src/test/suite/pointCloudEditorProviderAdvanced.test.js\" --ignore \"out/src/test/suite/nativeAgent.test.js\" --ignore \"out/src/test/suite/formatMatrix.test.js\"",
+    "test:node": "node --test scripts/prune-vscode-test-cache.test.cjs && npm run compile:tests && mocha --ui tdd \"out/src/test/suite/**/*.test.js\" --ignore \"out/src/test/suite/extension.test.js\" --ignore \"out/src/test/suite/extensionAdvanced.test.js\" --ignore \"out/src/test/suite/integration.test.js\" --ignore \"out/src/test/suite/pointCloudEditorProviderAdvanced.test.js\" --ignore \"out/src/test/suite/nativeAgent.test.js\" --ignore \"out/src/test/suite/formatMatrix.test.js\" --ignore \"out/src/test/suite/loadFile.test.js\"",
     "test:coverage": "npm run pretest && c8 node ./out/src/test/runTest.js",
     "coverage": "npm run test:coverage && npm run coverage:report",
     "coverage:report": "c8 report && node ./analyze-coverage.mjs",

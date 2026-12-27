@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/naming-convention -- Agent wire format. */
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
@@ -154,6 +155,44 @@ suite('Format matrix in the VS Code extension', function () {
       fs.rmSync(copy, { force: true });
     });
   }
+});
+
+/**
+ * A COPC scan that declares more points than can be opened whole: the webview
+ * asks the extension host for parts of the file (providerHandlers/copcSource.ts).
+ */
+suite('COPC scans larger than memory', function () {
+  this.timeout(180_000);
+
+  test('the extension host serves the parts the view needs', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'copc-host-'));
+    const file = path.join(folder, 'octree.copc.laz');
+    const bytes = fs.readFileSync(path.join(repo, 'engine/test/fixtures/lidar/octree.copc.laz'));
+    bytes.writeBigUInt64LE(300_000_000n, 247);
+    fs.writeFileSync(file, bytes);
+    try {
+      const uri = vscode.Uri.file(file);
+      await vscode.commands.executeCommand('vscode.openWith', uri, 'plyViewer.plyEditor');
+      let objects: { vertices: number; streamed_from_points?: number }[] = [];
+      const deadline = Date.now() + 120_000;
+      while (!objects.length && Date.now() < deadline) {
+        const scene = (await call('list_3d_scenes')).data.scenes.find(
+          (candidate: { source: string }) => candidate.source === uri.toString()
+        );
+        if (scene) {
+          objects = (await call('inspect_3d_scene', { scene_id: scene.scene_id })).data.objects;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.deepStrictEqual(
+        objects.map(object => [object.vertices, object.streamed_from_points]),
+        [[48_960, 300_000_000]]
+      );
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
 });
 
 /**

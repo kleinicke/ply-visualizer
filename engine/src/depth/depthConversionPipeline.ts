@@ -1,6 +1,7 @@
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
 import { depthImageProblem } from './depthSignature';
+import { depthFailureText } from './depthDecodeError';
 import { emptyFileMessage } from '../utils/loadMessages';
 import { PerfTimer } from '../utils/perfLog';
 import { colorsToUint8 } from './depthResultArrays';
@@ -21,7 +22,6 @@ export interface DepthConversionPipelineHost {
       data: ArrayBuffer | DepthBytes;
       fileName: string;
       shortPath?: string;
-      isAddFile: boolean;
       requestId: string;
       sceneMetadata?: any;
       /** Load epochs carried from the extension for the single PERF line. */
@@ -42,7 +42,6 @@ export interface DepthConversionPipelineHost {
   currentCameraParams: CameraParams | null;
   showStatus(message: string): void;
   showError(message: string): void;
-  addNewFiles(newFiles: SpatialData[]): void;
   displayFiles(dataArray: SpatialData[]): Promise<void>;
   processDepthToPointCloud(
     depthData: ArrayBuffer | DepthBytes,
@@ -51,6 +50,8 @@ export interface DepthConversionPipelineHost {
     colorImageData?: any
   ): Promise<DepthConversionResult>;
   triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
+  /** Rejects with a `DepthDecodeError` when the image's pixels cannot be read. */
+  checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void>;
   /** Warm the conversion path while the camera parameters are being chosen. */
   prepareDepthConversion?(fileName: string): void;
   /** Resolves when the frame showing the new file is on screen (see presentedFrame.ts). */
@@ -127,7 +128,6 @@ export async function handleDepthData(
       data: message.data,
       fileName: message.fileName,
       shortPath: message.shortPath,
-      isAddFile: message.isAddFile || false,
       requestId: requestId,
       loadStartedAt: message.loadStartedAt,
       postedAt: message.postedAt,
@@ -172,6 +172,7 @@ export async function handleDepthData(
           ? '📋 Showing local UI for dataset scene (enables auto-calibration)...'
           : '📋 Showing local camera parameter UI...'
       );
+      await host.checkDepthDecodes(message.data, message.fileName);
       showDepthConversionUI(host, message.fileName, requestId);
       return; // Exit early - UI will call processDepthWithParams when ready
     } else {
@@ -189,9 +190,7 @@ export async function handleDepthData(
         break;
       }
     }
-    host.showError(
-      `Failed to process depth data: ${error instanceof Error ? error.message : String(error)}`
-    );
+    host.showError(depthFailureText('Failed to process depth data', error));
   }
 }
 
@@ -392,7 +391,6 @@ export async function processDepthWithParams(
     faceCount: 0,
     fileName: depthFileData.fileName,
     shortPath: depthFileData.shortPath,
-    fileIndex: depthFileData.isAddFile ? host.spatialFiles.length : 0,
     format: 'binary_little_endian',
     version: '1.0',
     comments: [
@@ -448,11 +446,7 @@ export async function processDepthWithParams(
     cameraParams,
     depthDimensions: dimensions,
   };
-  if (depthFileData.isAddFile) {
-    host.addNewFiles([spatialData]);
-  } else {
-    await host.displayFiles([spatialData]);
-  }
+  await host.displayFiles([spatialData]);
   const assignedIndex = spatialData.fileIndex!;
   perf.mark('geometry+display');
   perf.note('verts', result.pointCount);

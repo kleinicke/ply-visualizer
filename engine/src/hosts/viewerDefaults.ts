@@ -1,3 +1,5 @@
+import type { LengthUnitChoice } from '../utils/lengthUnit';
+
 /**
  * The settings every newly opened file starts with, editable in the Info tab.
  *
@@ -17,6 +19,12 @@ export interface ViewerDefaults {
   eyeDomeLighting: 'auto' | 'all' | 'off';
   background: number;
   gammaCorrection: boolean;
+  /** For files that name no unit. `automatic`: metres for scans, none for meshes. */
+  lengthUnit: LengthUnitChoice;
+  /** Large COPC scans that would open whole load only the visible detail instead. */
+  streamCopc: boolean;
+  /** Most points such a scan holds at once, in millions. */
+  copcMillionPoints: 10 | 20 | 40;
 }
 
 export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
@@ -27,6 +35,9 @@ export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
   eyeDomeLighting: 'auto',
   background: 13,
   gammaCorrection: false,
+  lengthUnit: 'automatic',
+  streamCopc: false,
+  copcMillionPoints: 20,
 };
 
 export const VIEWER_DEFAULT_KEYS = Object.keys(BUILT_IN_DEFAULTS) as (keyof ViewerDefaults)[];
@@ -36,6 +47,8 @@ const CHOICES = {
   orientation: ['last-used', 'y-up', 'y-down', 'z-up'],
   controls: ['legacy-trackball', 'trackball', 'orbit', 'arcball'],
   eyeDomeLighting: ['auto', 'all', 'off'],
+  lengthUnit: ['automatic', 'm', 'cm', 'mm', 'ft', 'us-ft', 'in', 'none'],
+  copcMillionPoints: [10, 20, 40],
 } as const;
 
 /** Stored values are hand-editable: anything unusable falls back to the built-in value. */
@@ -47,7 +60,7 @@ export function normalizeViewerDefaults(raw: unknown): ViewerDefaults {
       result[key] = stored[key];
     }
   }
-  const { pointSize, background, gammaCorrection } = stored;
+  const { pointSize, background, gammaCorrection, streamCopc } = stored;
   if (typeof pointSize === 'number' && Number.isFinite(pointSize) && pointSize > 0) {
     result.pointSize = pointSize;
   }
@@ -56,6 +69,9 @@ export function normalizeViewerDefaults(raw: unknown): ViewerDefaults {
   }
   if (typeof gammaCorrection === 'boolean') {
     result.gammaCorrection = gammaCorrection;
+  }
+  if (typeof streamCopc === 'boolean') {
+    result.streamCopc = streamCopc;
   }
   return result as unknown as ViewerDefaults;
 }

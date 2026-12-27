@@ -58,6 +58,12 @@
       start(controller) {
         body = controller;
       },
+      // A PLY decoder stops at its last record: the rest, even just the end of
+      // the file, must not reach a stream that is no longer read.
+      cancel() {
+        worker.onmessage = null;
+        worker.terminate();
+      },
     });
     const fail = message => {
       worker.terminate();

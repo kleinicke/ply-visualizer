@@ -11,7 +11,23 @@ import {
 } from '../../providerHandlers/parallelLidarParse';
 import { parseOffWasm, parseStlWasm } from '../../../engine/src/parsers/pointcloudWasm';
 import { associateE57Images, marshalLidarScan, takeE57Images } from '../../wasmPointcloud';
-import { sendStreamedLas } from '../../providerHandlers/lasStream';
+import { sendScalarFields, sendStreamedLas } from '../../providerHandlers/lasStream';
+import {
+  configureDeferredFields,
+  handleScalarFieldRange,
+  handleScalarFieldsDone,
+  loadForColorMode,
+  loadScalarFields,
+} from '../../../engine/src/deferredFields';
+import type { SpatialData } from '../../../engine/src/interfaces';
+import {
+  defaultClassColorMode,
+  getPointCloudColorOptions,
+  openingColorMode,
+} from '../../../engine/src/colorOptions';
+import { isClassField } from '../../../engine/src/utils/classColors';
+import { hasIntensityData } from '../../../engine/src/utils/intensity';
+import { getExtraScalarFieldNames } from '../../../engine/src/utils/scalarFields';
 import { LasAssembly, unpackLasRange } from '../../../engine/src/parsers/lasAssembly';
 import { reportFallback, setFallbackLog } from '../../providerHandlers/decodeFallback';
 import { releaseParseWorkers, runParseJobs } from '../../providerHandlers/parsePool';
@@ -230,6 +246,195 @@ suite('Parallel LAS decode', function () {
     assert.strictEqual(cloud.vertexCount, 120_000);
   });
 
+  suite('LAZ attributes decoded on demand', () => {
+    const name = 'layers.laz';
+    // Point format 7, 120,000 points, two Extra Bytes dimensions.
+    const fixture = path.join(__dirname, '../../../../engine/test/fixtures/lidar', name);
+    const order = [
+      'intensity',
+      'classification',
+      'returnNumber',
+      'numberOfReturns',
+      'scanAngle',
+      'gpsTime',
+      'userData',
+      'pointSourceId',
+      'height',
+      'intensity (extra)',
+    ];
+
+    /** The file as the viewer holds it, its requests answered by the extension host. */
+    async function open(file: string) {
+      const requested: string[][] = [];
+      const messages: StreamMessage[] = [];
+      const postMessage = async (value: StreamMessage) => {
+        const message = structuredClone(value);
+        if (message.type === 'scalarFieldRange') {
+          handleScalarFieldRange(message as never);
+        } else if (message.type === 'scalarFieldsDone') {
+          handleScalarFieldsDone(message as never);
+        } else {
+          messages.push(message);
+        }
+        return true;
+      };
+      const panel = { webview: { postMessage } } as unknown as Parameters<
+        typeof sendStreamedLas
+      >[0];
+      configureDeferredFields(message => {
+        requested.push(message.fields);
+        void sendScalarFields(panel, message);
+      });
+      const source = await localFile(file);
+      const options = { workers: 2, minPoints: 0 };
+      await sendStreamedLas(panel, source, { fileName: name, shortPath: name }, options);
+      const [header, ...rest] = messages;
+      const assembly = new LasAssembly(header.totalVertices);
+      for (const chunk of rest.slice(0, -1)) {
+        assembly.add(chunk.startIndex, unpackLasRange(chunk.lasRange));
+      }
+      const cloud = assembly.finish();
+      const data = {
+        fileName: name,
+        vertexCount: cloud.vertexCount,
+        hasColors: !!cloud.colors,
+        colorsArray: cloud.colors,
+        scalarFields: cloud.scalarFields,
+        deferredScalarFields: header.deferredScalarFields,
+      } as unknown as SpatialData;
+      return { cloud, data, requested };
+    }
+
+    test('each attribute equals the complete decode, in the same order', async () => {
+      // From bytes in memory every attribute is decoded at once, as before.
+      const options = { workers: 2, minPoints: 0 };
+      const complete = await parallelParseLas(fs.readFileSync(fixture), name, options);
+      assert.ok(complete);
+      assert.deepStrictEqual(Object.keys(complete.scalarFields), order);
+
+      const { cloud, data, requested } = await open(fixture);
+      assert.deepStrictEqual(cloud.positions, complete.positionsArray);
+      assert.deepStrictEqual(cloud.colors, complete.colorsArray);
+      assert.deepStrictEqual(cloud.bounds, complete.bbox);
+      assert.deepStrictEqual(Object.keys(data.scalarFields!), ['intensity']);
+      assert.deepStrictEqual(data.deferredScalarFields!.names, order);
+      assert.deepStrictEqual(getExtraScalarFieldNames(data), order.slice(1));
+
+      // Two callers at once share one decode of a field.
+      await Promise.all([
+        loadScalarFields(data, ['gpsTime']),
+        loadScalarFields(data, ['height', 'gpsTime']),
+      ]);
+      assert.deepStrictEqual(requested, [['gpsTime'], ['height']]);
+      assert.deepStrictEqual(Object.keys(data.scalarFields!), ['intensity', 'gpsTime', 'height']);
+      await loadScalarFields(data);
+      await loadScalarFields(data);
+      assert.strictEqual(requested.length, 3);
+      assert.deepStrictEqual(Object.keys(data.scalarFields!), order);
+      assert.deepStrictEqual(data.scalarFields, complete.scalarFields);
+    });
+
+    test('the colour menu is that of a complete decode from the start', async () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'layers-'));
+      try {
+        // The two Extra Bytes dimensions, renamed to class fields of the same
+        // length: one holds fractions and so has no class colours to offer.
+        const bytes = fs.readFileSync(fixture);
+        for (const [from, to] of [
+          ['height', 'labels'],
+          ['intensity', 'segmentid'],
+        ]) {
+          bytes.write(to, bytes.indexOf(from), 'latin1');
+        }
+        const copy = path.join(directory, name);
+        fs.writeFileSync(copy, bytes);
+        const menu = (data: SpatialData) =>
+          getPointCloudColorOptions({ fileColors: [], hasIntensityData }, data, 0);
+
+        for (const file of [fixture, copy]) {
+          const { data } = await open(file);
+          const before = menu(data);
+          const loaded = Object.keys(data.scalarFields!);
+          assert.deepStrictEqual(
+            loaded,
+            file === copy ? ['intensity', 'labels', 'segmentid'] : ['intensity']
+          );
+          assert.ok(before.some(option => option.label === 'classification (Classes)'));
+          await loadScalarFields(data);
+          assert.deepStrictEqual(menu(data), before);
+          assert.strictEqual(
+            before.filter(option => option.value.endsWith(':classes')).length,
+            Object.entries(data.scalarFields!).filter(([field, values]) =>
+              isClassField(field, values)
+            ).length
+          );
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    test('a LAZ never coloured nor measured is decoded completely at once', async () => {
+      const options = { workers: 2, minPoints: 0 };
+      for (const [file, hasColors] of [
+        ['unmeasured.laz', false],
+        ['uncolored.laz', true],
+      ] as const) {
+        const location = path.join(path.dirname(fixture), file);
+        const { data } = await open(location);
+        const complete = await parallelParseLas(fs.readFileSync(location), file, options);
+        assert.strictEqual(data.hasColors, hasColors);
+        assert.strictEqual(data.deferredScalarFields, undefined);
+        assert.deepStrictEqual(data.scalarFields, complete!.scalarFields);
+        assert.strictEqual(defaultClassColorMode(data), 'scalar:classification:classes');
+      }
+    });
+
+    test('a LAZ without colours opens with its classification and in class colours', async () => {
+      const { data } = await open(path.join(path.dirname(fixture), 'classified.laz'));
+      assert.strictEqual(data.hasColors, false);
+      assert.deepStrictEqual(Object.keys(data.scalarFields!), ['intensity', 'classification']);
+      assert.ok(data.deferredScalarFields!.names.includes('gpsTime'));
+      assert.strictEqual(openingColorMode(data), 'scalar:classification:classes');
+      // 0 and 1 both mean "not classified".
+      data.scalarFields!.classification = Uint8Array.from({ length: data.vertexCount }, (_, i) =>
+        i % 2 ? 1 : 0
+      );
+      assert.strictEqual(openingColorMode(data), 'intensity');
+    });
+
+    test('only the colour mode asked for last is applied', async () => {
+      const { data } = await open(fixture);
+      const first = loadForColorMode(data, 'scalar:gpsTime:viridis');
+      const second = loadForColorMode(data, 'scalar:classification:viridis');
+      assert.deepStrictEqual(await Promise.all([first, second]), [false, true]);
+      assert.strictEqual(loadForColorMode(data, 'scalar:gpsTime:grayscale'), null);
+      const third = loadForColorMode(data, 'scalar:userData:viridis');
+      assert.strictEqual(loadForColorMode(data, 'original'), null);
+      assert.strictEqual(await third, false);
+    });
+
+    test('a file changed or gone since gives no attributes, and says so', async () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'layers-'));
+      try {
+        const copy = path.join(directory, name);
+        for (const alter of [() => fs.utimesSync(copy, 1, 1), () => fs.rmSync(copy)]) {
+          fs.copyFileSync(fixture, copy);
+          const { data } = await open(copy);
+          alter();
+          await assert.rejects(
+            loadScalarFields(data, ['gpsTime']),
+            /Could not load classification, .* of layers\.laz: .*(changed|ENOENT).*Open the file again/s
+          );
+          assert.deepStrictEqual(getExtraScalarFieldNames(data), []);
+          await loadScalarFields(data);
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  });
+
   test('a stream that fails is withdrawn, one the webview refuses is reported', async () => {
     const name = 'chunks.laz';
     const file = path.join(__dirname, '../../../../engine/test/fixtures/lidar', name);
@@ -259,12 +464,12 @@ suite('Parallel LAS decode', function () {
     fs.truncateSync(huge, 2 ** 32);
     const trap = {
       kind: 'text',
-      file: huge,
+      source: await localFile(huge),
       start: 0,
       end: 2 ** 32,
       layout: [0, 1, 2],
       color: 0,
-      rowBytes: 1,
+      rowsHint: 2 ** 32 - 1,
     };
     await assert.rejects(runParseJobs([{ message: trap }]), /decoder stopped|out of memory/);
     fs.rmSync(folder, { recursive: true });

@@ -25,6 +25,7 @@ html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script =>
 );
 html = html.replace(/<link\b[^>]*rel="(?:manifest|canonical)"[^>]*>/gi, '');
 html = html.replace(/<div class="bottom-right-nav">[\s\S]*?<\/div>/, '');
+html = html.replace(/<nav class="panel-section site-links"[\s\S]*?<\/nav>/, '');
 // The standalone build prerenders the welcome inside the mount (see
 // engine/scripts/prerender-welcome.cjs); drop the mount with its contents.
 html = html.replace(

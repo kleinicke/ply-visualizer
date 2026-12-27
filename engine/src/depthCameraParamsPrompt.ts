@@ -1,5 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { CameraParams } from './interfaces';
+import { loadSignal, loadsStopping } from './utils/loadStop';
+import { depthFailureText } from './depth/depthDecodeError';
 import DepthCameraParamsDialog from './components/DepthCameraParamsDialog.svelte';
 
 export interface DepthCameraParamsHost {
@@ -9,7 +11,6 @@ export interface DepthCameraParamsHost {
       data: ArrayBuffer;
       fileName: string;
       shortPath?: string;
-      isAddFile: boolean;
       requestId: string;
       sceneMetadata?: any;
     }
@@ -19,6 +20,9 @@ export interface DepthCameraParamsHost {
 }
 
 export async function promptForCameraParameters(fileName: string): Promise<CameraParams | null> {
+  if (loadsStopping()) {
+    return null;
+  }
   return new Promise(resolve => {
     const target = document.createElement('div');
     document.body.appendChild(target);
@@ -27,18 +31,18 @@ export async function promptForCameraParameters(fileName: string): Promise<Camer
       target,
       props: {
         fileName,
-        onSubmit: (params: CameraParams) => {
-          unmount(component);
-          target.remove();
-          resolve(params);
-        },
-        onCancel: () => {
-          unmount(component);
-          target.remove();
-          resolve(null);
-        },
+        onSubmit: (params: CameraParams) => close(params),
+        onCancel: () => close(null),
       },
     });
+    const cancel = () => close(null);
+    loadSignal().addEventListener('abort', cancel);
+    function close(params: CameraParams | null): void {
+      loadSignal().removeEventListener('abort', cancel);
+      unmount(component);
+      target.remove();
+      resolve(params);
+    }
   });
 }
 
@@ -79,9 +83,7 @@ export async function handleCameraParams(host: DepthCameraParamsHost, message: a
     await host.processDepthWithParams(requestId, cameraParams);
   } catch (error) {
     console.error('Error processing Depth with camera params:', error);
-    host.showError(
-      `Depth conversion failed: ${error instanceof Error ? error.message : String(error)}`
-    );
+    host.showError(depthFailureText('Depth conversion failed', error));
   }
 }
 

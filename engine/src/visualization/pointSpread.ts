@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { SceneDraw } from '../rendering/sceneDepth';
-import { denseCore, lowerBound, type DenseCore } from './denseCore';
+import { denseCore, lowerBound, type DenseCore, type PointPlaces } from './denseCore';
 
 /**
  * Exact spreading of a dense, zoomed-out point cloud over the GPU's tiles.
@@ -355,7 +355,11 @@ export class PointSpreadPass {
   private readonly compositeCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
   /** `requestRender` is asked for a frame once a cloud's dense core is known. */
-  constructor(private readonly requestRender: () => void = () => {}) {
+  constructor(
+    private readonly requestRender: () => void = () => {},
+    /** Which point the GPU's buffers hold at each place, if not the array's (`PointOrder`). */
+    private readonly places: (position: THREE.BufferAttribute) => PointPlaces | null = () => null
+  ) {
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMaterial);
     quad.frustumCulled = false;
     this.compositeScene.add(quad);
@@ -673,7 +677,7 @@ export class PointSpreadPass {
     if (geometry.index || !(position instanceof THREE.BufferAttribute) || end <= start) {
       return null;
     }
-    return denseCore(position, this.requestRender);
+    return denseCore(position, this.requestRender, this.places(position));
   }
 
   /** The draw around the rectangle, kept in step with the cloud's own material. */

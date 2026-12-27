@@ -4,11 +4,14 @@
  */
 
 import type { DepthConversionResult } from './interfaces';
+import { loadSignal } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
 import { describePngScale } from './depth/pngScale';
 import { exportWithStatus } from './hosts/exportFile';
 import { formats } from './formats/formatRegistry';
 import { registerBuiltinFormats, createStonexParser } from './formats/builtinFormats';
+
+export { convertToUnifiedFormat } from './formats/pointSpatialData';
 
 // Shared constants for consistent behavior across extension and website
 export const DEFAULT_COLORS = {
@@ -39,7 +42,7 @@ export const DEPTH_UI_BEHAVIOR = {
 
 // Supported file extensions, derived from the format registry so the lists and
 // the parse dispatch cannot drift apart. See formats/formatRegistry.ts.
-registerBuiltinFormats(formats, (data, fileName) => convertToUnifiedFormat(data as any, fileName));
+registerBuiltinFormats(formats);
 
 export const SUPPORTED_EXTENSIONS = {
   pointClouds: formats.extensionsFor('pointCloud'),
@@ -171,50 +174,6 @@ export async function parseFileData(
 }
 
 /**
- * Convert parser-specific data format to unified format
- */
-export function convertToUnifiedFormat(data: any, fileName: string): UnifiedFileData {
-  const vertices = data.vertices || [];
-  const faces = data.faces || [];
-
-  const unified: UnifiedFileData = {
-    ...data,
-    vertices: vertices,
-    faces: faces,
-    format:
-      data.format === 'binary' || data.format === 'binary_compressed' || data.format === 'kitti-bin'
-        ? 'binary_little_endian'
-        : data.format === 'pts'
-          ? 'ascii'
-          : data.format || 'ascii',
-    version: data.version || '1.0',
-    comments: data.comments || [],
-    vertexCount: data.vertexCount ?? vertices.length,
-    faceCount: data.indicesArray ? data.indicesArray.length / 3 : faces.length,
-    hasColors: data.hasColors || false,
-    // OBJ normals use face-corner indices, not the unified vertex indices.
-    // No per-vertex normal array is produced here; mesh construction computes it.
-    hasNormals: /\.obj$/i.test(fileName) ? false : (data.hasNormals ?? false),
-    hasIntensity: data.hasIntensity || false,
-    fileName: fileName,
-  };
-
-  if (data.useTypedArrays) {
-    unified.useTypedArrays = true;
-    unified.positionsArray = data.positionsArray;
-    unified.colorsArray = data.colorsArray ?? null;
-    unified.normalsArray = data.normalsArray ?? null;
-    unified.intensityArray = data.intensityArray ?? null;
-    unified.scalarFields = data.scalarFields ?? {};
-    unified.sourcePointCount = data.sourcePointCount;
-    unified.sourcePointIndices = data.sourcePointIndices;
-    unified.sourceRowsIdentity = data.sourceRowsIdentity;
-  }
-
-  return unified;
-}
-
-/**
  * Generate appropriate error message based on file type and error
  */
 export function generateErrorMessage(fileName: string, extension: string, error: any): string {
@@ -241,7 +200,9 @@ export async function processFiles(
   const results: ParseResult[] = [];
   const { timingCallback, progressCallback, errorCallback } = options || {};
 
+  const stop = loadSignal();
   for (let i = 0; i < files.length; i++) {
+    stop.throwIfAborted();
     const file = files[i];
     // Content decides NPY: an (..., 3) array is a point cloud, anything else a depth image.
     const fileType = await detectFileTypeWithContent(file.name, file.data);

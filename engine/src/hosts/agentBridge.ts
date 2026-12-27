@@ -1,3 +1,4 @@
+import { loadScalarFields } from '../deferredFields';
 import { validateAgentCommand } from './agentValidation';
 import { localSessionState } from '../state/localSession.svelte';
 import { agentBuild } from './agentBuild';
@@ -72,6 +73,8 @@ export async function executeAgentCommand(
     // A hidden tab or editor may have handed its WebGL context back; captures
     // and readbacks need it live.
     await host.gpuResidency?.ensureResident();
+    // Agents list, query and export every attribute, so none may be left undecoded.
+    await Promise.all(host.spatialFiles.map(file => loadScalarFields(file)));
     if (requireLocalSession && document.documentElement.dataset.localSession !== 'loaded') {
       throw new Error(
         localSessionState.error
@@ -123,7 +126,11 @@ export async function executeAgentCommand(
         name: file.fileName,
         source_points: file.sourcePointCount ?? null,
         filtered_points:
-          file.sourcePointCount === undefined ? null : file.sourcePointCount - file.vertexCount,
+          file.sourcePointCount === undefined || file.copcScan
+            ? null
+            : file.sourcePointCount - file.vertexCount,
+        // `vertices` are then only the points loaded for the current view.
+        streamed_from_points: file.copcScan?.pointCount,
         scalar_fields: Object.keys(file.scalarFields ?? {}),
         attributes: attributes[host.spatialFiles.indexOf(file)],
         vertices: file.vertexCount,
