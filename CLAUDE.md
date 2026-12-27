@@ -100,21 +100,22 @@ this repository.
 
 ## Where code goes
 
-| What                        | Where                                                                                                                                                 |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| New format parser           | `engine/src/parsers/` (follow an existing parser)                                                                                                     |
-| Depth reader / camera model | `engine/src/depth/` (`readers/` for formats)                                                                                                          |
-| Camera controls             | `engine/src/controls.ts`                                                                                                                              |
-| File detection/handling     | `engine/src/fileHandler.ts`                                                                                                                           |
-| Webview UI                  | Svelte 5 component in `engine/src/components/` reading `engine/src/state/*.svelte.js` — never new HTML-string generators                              |
-| Rendering helpers           | `engine/src/visualization/`                                                                                                                           |
-| Webview workers             | `spawnWorker` in `engine/src/utils/webviewWorker.ts`, imported as `../utils/webviewWorker` (see its header)                                           |
-| VS Code file loading        | `src/providerHandlers/loadFile.ts`: one loader per format for opening, adding, adding by path and dropping; `loadSource.ts` hides where the bytes are |
-| Extension-host decoding     | Worker pool `src/providerHandlers/parsePool.ts` + `parseWorker.ts`; parallel splits in `parallelTextParse.ts` / `parallelLidarParse.ts`               |
-| Scan alignment / solvers    | `engine/src/registration/` (pure math, no DOM); host glue in `engine/src/registrationFeature.ts`                                                      |
-| Themes                      | `engine/src/themes/`                                                                                                                                  |
-| Utilities                   | `engine/src/utils/`                                                                                                                                   |
-| `engine/src/main.ts`        | Last resort — core Three.js scene logic only                                                                                                          |
+| What                        | Where                                                                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| New format parser           | `engine/src/parsers/` (follow an existing parser)                                                                                       |
+| Depth reader / camera model | `engine/src/depth/` (`readers/` for formats)                                                                                            |
+| Camera controls             | `engine/src/controls.ts`                                                                                                                |
+| File detection/handling     | `engine/src/fileHandler.ts`                                                                                                             |
+| Webview UI                  | Svelte 5 component in `engine/src/components/` reading `engine/src/state/*.svelte.js` — never new HTML-string generators                |
+| Rendering helpers           | `engine/src/visualization/`                                                                                                             |
+| Webview workers             | `spawnWorker` in `engine/src/utils/webviewWorker.ts`, imported as `../utils/webviewWorker` (see its header)                             |
+| VS Code file loading        | `src/providerHandlers/loadFile.ts`, one loader per format for open, add and drop; `loadSource.ts` says where the bytes are              |
+| Extension-host decoding     | Worker pool `src/providerHandlers/parsePool.ts` + `parseWorker.ts`; parallel splits in `parallelTextParse.ts` / `parallelLidarParse.ts` |
+| Decoded LAZ/E57 on disk     | `src/providerHandlers/decodedCache.ts` (off by default; settings and command in `src/decodedCacheSettings.ts`)                          |
+| Scan alignment / solvers    | `engine/src/registration/` (pure math, no DOM); host glue in `engine/src/registrationFeature.ts`                                        |
+| Themes                      | `engine/src/themes/`                                                                                                                    |
+| Utilities                   | `engine/src/utils/`                                                                                                                     |
+| `engine/src/main.ts`        | Last resort — core Three.js scene logic only                                                                                            |
 
 Keep `main.ts` focused on scene composition. Put feature implementation in the
 modules above. Shared file presentation state and transforms belong to stable

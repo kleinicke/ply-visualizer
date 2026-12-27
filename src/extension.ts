@@ -1,3 +1,4 @@
+import { registerDecodedCache } from './decodedCacheSettings';
 import { requiresImportOptions } from '../engine/src/fileHandler';
 import { resetStoredSettings } from './viewerDefaults';
 import { registerNativeAgentTools } from './agent/tools';
@@ -240,6 +241,8 @@ export function activate(context: vscode.ExtensionContext) {
       await datasetManager.clearAllCache();
     })
   );
+
+  context.subscriptions.push(registerDecodedCache(context, line => provider.logPerf(line)));
 
   console.log('3D Visualizer extension is now active!');
   provider.logActivation(activateStartedAt);

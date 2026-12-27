@@ -154,6 +154,10 @@
 
         <!-- Info Tab -->
         <div id="info-tab" class="tab-panel">
+          <nav class="panel-section site-links" aria-label="Help and about">
+            <a href="https://3d.f-kleinicke.de/guide.html" target="_blank" rel="noreferrer">Help</a>
+            <a href="https://f-kleinicke.de/" target="_blank" rel="noreferrer">About</a>
+          </nav>
           <div class="panel-section">
             <h4>Defaults for new files</h4>
             <!-- ViewerDefaults Svelte component mounts here -->
@@ -276,10 +280,8 @@
     </div>
     <div id="viewer-container" role="main" aria-label="3D view">
       <canvas id="three-canvas"></canvas>
-      <!-- Navigation buttons at bottom right -->
+      <!-- Legal links at bottom right: always on the page, never only in a menu -->
       <div class="bottom-right-nav">
-        <a href="https://3d.f-kleinicke.de/guide.html" class="nav-button">Help</a>
-        <a href="https://f-kleinicke.de/" class="nav-button">About</a>
         <a href="https://f-kleinicke.de/impressum.html" class="nav-button">Impressum</a>
         <a href="https://f-kleinicke.de/datenschutz.html" class="nav-button">Datenschutz</a>
       </div>

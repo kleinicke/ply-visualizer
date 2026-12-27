@@ -74,6 +74,9 @@
 - VS Code: ASCII PCD files keep extra columns such as `ring` when opened, and a
   file that cannot be added is reported in the viewer instead of a popup.
 - JSON poses may contain `-Infinity`, which reads as a missing coordinate.
+- Reopen LAZ files in about half the time, and E57 files a little faster, from
+  decoded copies on disk. Off by default: set **Decoded Cache: Max Size GB** to
+  the disk space it may use. **Clear Decoded File Cache** deletes the copies.
 
 ## [1.9.0] - 2026-10-21
 

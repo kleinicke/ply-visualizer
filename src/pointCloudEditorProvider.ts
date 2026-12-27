@@ -118,7 +118,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
   }
 
   /** Append a timestamped line to the "3D Visualizer" Output channel. */
-  private logPerf(line: string): void {
+  logPerf(line: string): void {
     // The webview emits the single authoritative end-to-end timing line per load
     // (read+parse · transfer · build · total). The extension's intermediate
     // `…/ext` measurements stay console-only so the Output channel isn't doubled.
