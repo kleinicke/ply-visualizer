@@ -37,10 +37,11 @@
   the lowest and highest 2%.
 - Gaussian splat PLY files open upright instead of upside down. Their
   coordinates are unchanged.
-- Point clouds with a class or label field but no colors or intensity open in
+- Point clouds with a class or label field but no colors or intensity (or an intensity of 0 everywhere, as in many LAZ files) open in
   class colors instead of one flat color.
 - Depth images show the distance they cover, so that a wrong scale is easy to
   see. PNG depth offers the scales of KITTI, TUM RGB-D and other common sources.
+- Show or hide single classes of a cloud in class colors, for example only the ground.
 - Save a screenshot with 2 or 4 times the pixels per side.
 
 ## [1.9.0] - 2026-10-21
