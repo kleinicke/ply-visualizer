@@ -13,6 +13,10 @@
 - Color LAS classes and segmentation labels with one distinct color per value: choose **(Classes)** in the Color selector.
 - The legend shows a color ramp with the smallest and largest value, or the classes in the file with their names for LAS and LAZ.
 - Measurements list each segment's length along X, Y and Z.
+- **Check mesh** in the Info tab says whether a mesh is closed, with its surface area and volume, and counts what keeps it from being closed.
+- Set the value range that intensity and other scalar colors span, or leave out the lowest and highest 2%.
+- Gaussian splat PLY files open upright instead of upside down. Their coordinates are unchanged.
+- Point clouds with a class or label field but no colors or intensity open in class colors instead of one flat color.
 
 ## [1.9.0] - 2026-10-21
 

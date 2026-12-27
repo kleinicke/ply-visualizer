@@ -7,6 +7,7 @@ import {
   type ScalarMapName,
 } from '../utils/intensity';
 import { parseScalarColorMode } from '../utils/scalarFields';
+import { scalarRange } from '../utils/scalarRange';
 
 /**
  * Intensity and scalar-field colour modes of point clouds, coloured on the GPU.
@@ -149,16 +150,16 @@ export function gpuColormapFor(
 
 /**
  * The table's 16-bit colours: entry k is the CPU route's colour for the value
- * min + k - the same function, given the same min/max, since the keys span
- * exactly the field's range.
+ * min + k - the same function, given the same min/max: the range set for the
+ * field, or else its own, which the keys span exactly.
  */
 export function gpuColormapLevels(colormap: GpuColormap): Uint16Array {
-  const { entries, min, map } = colormap;
+  const { entries, min, map, values } = colormap;
   const keys = new Float32Array(entries);
   for (let k = 0; k < entries; k++) {
     keys[k] = min + k;
   }
-  return buildScalarColorArray16(keys, entries, map);
+  return buildScalarColorArray16(keys, entries, map, scalarRange(values));
 }
 
 /** The table as a float texture of the levels the 16-bit attribute stands for. */

@@ -137,6 +137,34 @@ export class LidarScanResult {
     readonly vertex_count: number;
 }
 
+export class MeshCheck {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    closed: boolean;
+    /**
+     * Triangles with two equal corners, or a corner that is not a number; they are left out.
+     */
+    degenerate_triangles: number;
+    /**
+     * Edges whose two triangles face opposite sides.
+     */
+    flipped_edges: number;
+    /**
+     * Edges with a triangle on one side only.
+     */
+    open_edges: number;
+    /**
+     * Edges shared by three or more triangles.
+     */
+    shared_edges: number;
+    /**
+     * Negative when the triangles face inwards; meaningful only for a closed mesh.
+     */
+    signed_volume: number;
+    surface_area: number;
+}
+
 /**
  * A parsed triangle mesh. Buffers are moved out with the `take_*` methods.
  */
@@ -877,6 +905,11 @@ export function build_volume_voxels(samples: Float32Array | number[], sizes: Uin
 export function camera_project_points_indexed(camera_model: string, fx: number, fy: number, cx: number, cy: number, coefficients: Float64Array | number[], positions: Float32Array | number[], indices: Uint32Array | number[], transform: Float64Array | number[], max_normalized_x: number, max_normalized_y: number): Float32Array;
 
 /**
+ * `indices` empty means that every three vertices are a triangle.
+ */
+export function check_mesh(positions: Float32Array | number[], indices: Uint32Array | number[]): MeshCheck;
+
+/**
  * Smallest eigenvalue of a cloud's normalized normal-covariance, in [0, 1/3].
  *
  * A caller ordering a multi-cloud alignment uses this to tell which clouds can
@@ -1365,6 +1398,13 @@ export function register_pair(source: Float32Array | number[], target: Float32Ar
  * which never shrinks.
  */
 export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number, skip_non_finite?: boolean | null): StreamParser;
+
+/**
+ * The values below which `low` and `high` (0 to 1) of the finite values lie;
+ * empty when there are none. A few outliers move these far less than the
+ * minimum and maximum.
+ */
+export function scalar_percentiles(values: Float32Array | number[], low: number, high: number): Float32Array;
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.

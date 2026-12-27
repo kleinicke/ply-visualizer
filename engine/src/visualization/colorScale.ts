@@ -7,6 +7,7 @@ import {
   type ScalarMapName,
 } from '../utils/intensity';
 import { parseScalarColorMode } from '../utils/scalarFields';
+import { scalarRange } from '../utils/scalarRange';
 
 /** What the colours of a scalar colour mode stand for, for the legend. */
 export type ColorScale =
@@ -73,12 +74,18 @@ function presentClasses(values: ScalarArray): number[] {
   return list;
 }
 
+/** The field a colour mode shows; null for a flat or photographic colour. */
+export function colorScaleValues(data: SpatialData, colorMode: string): ScalarArray | null {
+  const scalar = parseScalarColorMode(colorMode);
+  return colorMode.startsWith('intensity')
+    ? getIntensityArray(data)
+    : ((scalar && data.scalarFields?.[scalar.field]) ?? null);
+}
+
 /** Null when `colorMode` is a flat or photographic colour. */
 export function colorScale(data: SpatialData, colorMode: string): ColorScale | null {
   const scalar = parseScalarColorMode(colorMode);
-  const values = colorMode.startsWith('intensity')
-    ? getIntensityArray(data)
-    : scalar && data.scalarFields?.[scalar.field];
+  const values = colorScaleValues(data, colorMode);
   if (!values) {
     return null;
   }
@@ -98,7 +105,7 @@ export function colorScale(data: SpatialData, colorMode: string): ColorScale | n
       more: Math.max(0, present.length - MAX_CLASSES),
     };
   }
-  const range = finiteRange(values);
+  const range = scalarRange(values) ?? finiteRange(values);
   return range && { kind: 'range', min: range[0], max: range[1], gradient: gradient(map) };
 }
 

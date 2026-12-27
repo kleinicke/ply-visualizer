@@ -29,12 +29,22 @@ meshes can additionally offer surfaces, wireframes, and normals. Native scene
 models retain their materials and offer mesh/wireframe controls. A point cloud
 with no faces cannot become a surface merely by choosing a mesh mode.
 
+**Info → Check mesh** says whether a mesh is closed, with its surface area and,
+for a closed mesh, its volume. It counts open edges, edges shared by more than
+two triangles and neighboring triangles that face opposite ways. Corners join
+only where their coordinates are identical. glTF scenes are not checked.
+
 The Color selector lists what is present in the loaded data: original RGB,
 assigned colors, intensity, or numeric scalar fields. Select an attribute and a
 color mapping to inspect its distribution. Whole-number fields named like a
 class or label also offer **(Classes)**, which gives every value its own color.
 LAS and LAZ classes show their standard names; for other files the viewer does
-not infer what a label means.
+not infer what a label means. A cloud with such a field but no colors or
+intensity opens in its class colors.
+
+The two numbers below the selector are the values the first and last color stand
+for. Type a range to compare clouds on the same scale, choose **2-98%** to leave
+out a few outliers, or **Full** for the smallest to largest value in the file.
 
 **Controls → Legend** shows the color ramp with its smallest and largest value,
 or the classes present in the file.
@@ -123,8 +133,11 @@ agent interface and its job-status behavior.
 ## Splats, volumes, and reconstruction data
 
 Gaussian splat files offer a **Splats** display mode. A 3DGS PLY can also be
-inspected as colored points. SPZ, SPLAT, KSPLAT, and SOG containers use the
-splat renderer. Point-cloud tools do not imply access to every splat parameter.
+inspected as colored points. Its Y axis points down, so the view starts turned
+over and the scene stands upright; the coordinates stay as they are in the file.
+Press **Y** if a file was already turned. SPZ, SPLAT, KSPLAT, and SOG containers
+use the splat renderer. Point-cloud tools do not imply access to every splat
+parameter.
 
 Volume inputs have their own controls for presentation and slicing. In VS Code,
 **Open DICOM Folder as Volume** opens a series from a directory. **Open COLMAP

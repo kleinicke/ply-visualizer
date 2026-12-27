@@ -6,7 +6,7 @@ import {
   isConvertedDepthCloud,
 } from './colorMode';
 import { isClassField } from './utils/classColors';
-import { getExtraScalarFieldNames } from './utils/scalarFields';
+import { compactScalarFields, getExtraScalarFieldNames } from './utils/scalarFields';
 
 export interface PointCloudColorOption {
   value: string;
@@ -20,6 +20,24 @@ export interface PointCloudColorOptionsHost {
 
 export function hasProjectedSourceColor(data: SpatialData): boolean {
   return !!data.metadata?.stonexRawColors || !!data.metadata?.e57PhotographicallyColoredPoints;
+}
+
+/**
+ * The class colours a point cloud without colours or intensity of its own
+ * starts with, instead of one flat colour; null when no field holds two classes.
+ */
+export function defaultClassColorMode(data: SpatialData): string | null {
+  if (data.faceCount || data.sceneModel) {
+    return null;
+  }
+  // Whole-number fields are recognised by their narrow type, which they
+  // otherwise only get when the object is built.
+  compactScalarFields(data.scalarFields);
+  const field = getExtraScalarFieldNames(data).find(name => {
+    const values = data.scalarFields![name];
+    return isClassField(name, values) && values.some(value => value !== values[0]);
+  });
+  return field ? `scalar:${field}:classes` : null;
 }
 
 /** The exact choices shown by one point-cloud row. */

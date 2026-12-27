@@ -137,6 +137,34 @@ export class LidarScanResult {
     readonly vertex_count: number;
 }
 
+export class MeshCheck {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    closed: boolean;
+    /**
+     * Triangles with two equal corners, or a corner that is not a number; they are left out.
+     */
+    degenerate_triangles: number;
+    /**
+     * Edges whose two triangles face opposite sides.
+     */
+    flipped_edges: number;
+    /**
+     * Edges with a triangle on one side only.
+     */
+    open_edges: number;
+    /**
+     * Edges shared by three or more triangles.
+     */
+    shared_edges: number;
+    /**
+     * Negative when the triangles face inwards; meaningful only for a closed mesh.
+     */
+    signed_volume: number;
+    surface_area: number;
+}
+
 /**
  * A parsed triangle mesh. Buffers are moved out with the `take_*` methods.
  */
@@ -877,6 +905,11 @@ export function build_volume_voxels(samples: Float32Array | number[], sizes: Uin
 export function camera_project_points_indexed(camera_model: string, fx: number, fy: number, cx: number, cy: number, coefficients: Float64Array | number[], positions: Float32Array | number[], indices: Uint32Array | number[], transform: Float64Array | number[], max_normalized_x: number, max_normalized_y: number): Float32Array;
 
 /**
+ * `indices` empty means that every three vertices are a triangle.
+ */
+export function check_mesh(positions: Float32Array | number[], indices: Uint32Array | number[]): MeshCheck;
+
+/**
  * Smallest eigenvalue of a cloud's normalized normal-covariance, in [0, 1/3].
  *
  * A caller ordering a multi-cloud alignment uses this to tell which clouds can
@@ -1367,6 +1400,13 @@ export function register_pair(source: Float32Array | number[], target: Float32Ar
 export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number, skip_non_finite?: boolean | null): StreamParser;
 
 /**
+ * The values below which `low` and `high` (0 to 1) of the finite values lie;
+ * empty when there are none. A few outliers move these far less than the
+ * minimum and maximum.
+ */
+export function scalar_percentiles(values: Float32Array | number[], low: number, high: number): Float32Array;
+
+/**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
  *
  * Categories are keyed on the float's bits. For finite `f32`, `to_string` is
@@ -1463,12 +1503,20 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_e57imageresult_free: (a: number, b: number) => void;
     readonly __wbg_e57scanjobresult_free: (a: number, b: number) => void;
+    readonly __wbg_get_meshcheck_closed: (a: number) => number;
+    readonly __wbg_get_meshcheck_degenerate_triangles: (a: number) => number;
+    readonly __wbg_get_meshcheck_flipped_edges: (a: number) => number;
+    readonly __wbg_get_meshcheck_open_edges: (a: number) => number;
+    readonly __wbg_get_meshcheck_shared_edges: (a: number) => number;
+    readonly __wbg_get_meshcheck_signed_volume: (a: number) => number;
+    readonly __wbg_get_meshcheck_surface_area: (a: number) => number;
     readonly __wbg_get_npycolorrgba_height: (a: number) => number;
     readonly __wbg_get_npycolorrgba_width: (a: number) => number;
     readonly __wbg_isosurfacemesh_free: (a: number, b: number) => void;
     readonly __wbg_lasrangeresult_free: (a: number, b: number) => void;
     readonly __wbg_lidarcollectionresult_free: (a: number, b: number) => void;
     readonly __wbg_lidarscanresult_free: (a: number, b: number) => void;
+    readonly __wbg_meshcheck_free: (a: number, b: number) => void;
     readonly __wbg_meshresult_free: (a: number, b: number) => void;
     readonly __wbg_npyarrayresult_free: (a: number, b: number) => void;
     readonly __wbg_npycolorrgba_free: (a: number, b: number) => void;
@@ -1483,6 +1531,13 @@ export interface InitOutput {
     readonly __wbg_plyvertexstream_free: (a: number, b: number) => void;
     readonly __wbg_pointcloudresult_free: (a: number, b: number) => void;
     readonly __wbg_registrationresult_free: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_closed: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_degenerate_triangles: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_flipped_edges: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_open_edges: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_shared_edges: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_signed_volume: (a: number, b: number) => void;
+    readonly __wbg_set_meshcheck_surface_area: (a: number, b: number) => void;
     readonly __wbg_set_npycolorrgba_height: (a: number, b: number) => void;
     readonly __wbg_set_npycolorrgba_width: (a: number, b: number) => void;
     readonly __wbg_stlfirstsmerge_free: (a: number, b: number) => void;
@@ -1502,6 +1557,7 @@ export interface InitOutput {
     readonly build_volume_points_slab: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => [number, number, number];
     readonly build_volume_voxels: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number) => [number, number, number];
     readonly camera_project_points_indexed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
+    readonly check_mesh: (a: number, b: number, c: number, d: number) => number;
     readonly cloud_position_conditioning: (a: number, b: number, c: number) => number;
     readonly coarse_align: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly combine_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
@@ -1731,6 +1787,7 @@ export interface InitOutput {
     readonly registrationresult_matrix: (a: number) => [number, number];
     readonly registrationresult_stats: (a: number) => [number, number];
     readonly row_stream: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly scalar_percentiles: (a: number, b: number, c: number, d: number) => [number, number];
     readonly scalar_summary: (a: number, b: number) => [number, number];
     readonly select_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
     readonly stl_firsts_merge: (a: number, b: number, c: number, d: number, e: number) => number;

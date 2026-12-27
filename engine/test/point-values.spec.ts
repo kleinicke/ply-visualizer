@@ -8,12 +8,12 @@ const CLASSES = [2, 5, 6, 9];
 const SIDE = 40;
 
 /** Four squares, one class each, with intensity 10 to 1609. */
-function classCloud(): Buffer {
+function classCloud(intensity = true): Buffer {
   const count = SIDE * SIDE;
   const header = Buffer.from(
     `ply\nformat binary_little_endian 1.0\nelement vertex ${count}\n` +
       'property float x\nproperty float y\nproperty float z\n' +
-      'property uchar classification\nproperty float intensity\nend_header\n'
+      `property uchar classification\nproperty float ${intensity ? 'intensity' : 'height'}\nend_header\n`
   );
   const body = Buffer.alloc(count * 17);
   for (let i = 0; i < count; i++) {
@@ -28,13 +28,13 @@ function classCloud(): Buffer {
   return Buffer.concat([header, body]);
 }
 
-async function openCloud(page: Page) {
+async function openCloud(page: Page, intensity = true) {
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
   await page.locator('#hiddenFileInput').setInputFiles({
     name: 'classes.ply',
     mimeType: 'application/octet-stream',
-    buffer: classCloud(),
+    buffer: classCloud(intensity),
   });
   await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
 }
@@ -102,6 +102,15 @@ test('classes are drawn in the colours the legend names', async ({ page }) => {
   }
 });
 
+test('a cloud with classes but no colours or intensity starts in class colours', async ({
+  page,
+}) => {
+  await openCloud(page, false);
+  await expect(page.locator('#color-0')).toHaveValue('scalar:classification:classes');
+  await openCloud(page, true);
+  await expect(page.locator('#color-0')).toHaveValue('intensity');
+});
+
 test('the legend shows the range of a colour ramp', async ({ page }) => {
   await openCloud(page);
   await page.locator('#color-0').selectOption('intensity-viridis');
@@ -112,6 +121,60 @@ test('the legend shows the range of a colour ramp', async ({ page }) => {
   await page.locator('[data-tab="files"]').click();
   await page.locator('#color-0').selectOption('1');
   await expect(page.locator('.scene-legend .ramp')).toHaveCount(0);
+});
+
+test('the value range of a colour ramp can be set, on the GPU as on the CPU', async ({ page }) => {
+  await openCloud(page);
+  await page.locator('#color-0').selectOption('intensity');
+  const low = page.getByLabel('Smallest value on the color scale');
+  const high = page.getByLabel('Largest value on the color scale');
+  await expect(low).toHaveValue('10');
+  await expect(high).toHaveValue('1609');
+  const at = await faceCloud(page, 8, 12);
+  const grey = (gpu: boolean) =>
+    page.evaluate(
+      ({ at, gpu }) => {
+        const v = (window as any).visualizer;
+        v.gpuColormaps = gpu;
+        v.onFileColorModeChange(0, 'intensity');
+        v.performRender();
+        const gl = v.renderer.getContext();
+        const rect = v.renderer.domElement.getBoundingClientRect();
+        const ratio = gl.drawingBufferWidth / rect.width;
+        const out = new Uint8Array(4);
+        gl.readPixels(
+          Math.round((at.x - rect.left) * ratio),
+          Math.round((rect.bottom - at.y) * ratio),
+          1,
+          1,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          out
+        );
+        return out[0];
+      },
+      { at, gpu }
+    );
+  const before = await grey(true);
+  // The point under test holds 498; with the range ending there it is white.
+  await high.fill('498');
+  await high.press('Enter');
+  await expect(high).toHaveValue('498');
+  expect(before).toBeLessThan(200);
+  expect(await grey(true)).toBe(255);
+  expect(await grey(false)).toBe(255);
+
+  // An impossible range is refused and the field shows the old value again.
+  await low.fill('600');
+  await low.press('Enter');
+  await expect(low).toHaveValue('10');
+
+  await page.getByRole('button', { name: '2-98%' }).click();
+  await expect(low).toHaveValue('42');
+  await expect(high).toHaveValue('1577');
+  await page.getByRole('button', { name: 'Full' }).click();
+  await expect(high).toHaveValue('1609');
+  expect(await grey(true)).toBe(before);
 });
 
 test('double-clicking a point lists what the file stores for it', async ({ page }) => {

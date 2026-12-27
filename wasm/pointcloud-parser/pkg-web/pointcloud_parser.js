@@ -664,6 +664,127 @@ export class LidarScanResult {
 }
 if (Symbol.dispose) LidarScanResult.prototype[Symbol.dispose] = LidarScanResult.prototype.free;
 
+export class MeshCheck {
+    static __wrap(ptr) {
+        const obj = Object.create(MeshCheck.prototype);
+        obj.__wbg_ptr = ptr;
+        MeshCheckFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        MeshCheckFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_meshcheck_free(ptr, 0);
+    }
+    /**
+     * @returns {boolean}
+     */
+    get closed() {
+        const ret = wasm.__wbg_get_meshcheck_closed(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Triangles with two equal corners, or a corner that is not a number; they are left out.
+     * @returns {number}
+     */
+    get degenerate_triangles() {
+        const ret = wasm.__wbg_get_meshcheck_degenerate_triangles(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Edges whose two triangles face opposite sides.
+     * @returns {number}
+     */
+    get flipped_edges() {
+        const ret = wasm.__wbg_get_meshcheck_flipped_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Edges with a triangle on one side only.
+     * @returns {number}
+     */
+    get open_edges() {
+        const ret = wasm.__wbg_get_meshcheck_open_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Edges shared by three or more triangles.
+     * @returns {number}
+     */
+    get shared_edges() {
+        const ret = wasm.__wbg_get_meshcheck_shared_edges(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Negative when the triangles face inwards; meaningful only for a closed mesh.
+     * @returns {number}
+     */
+    get signed_volume() {
+        const ret = wasm.__wbg_get_meshcheck_signed_volume(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get surface_area() {
+        const ret = wasm.__wbg_get_meshcheck_surface_area(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {boolean} arg0
+     */
+    set closed(arg0) {
+        wasm.__wbg_set_meshcheck_closed(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Triangles with two equal corners, or a corner that is not a number; they are left out.
+     * @param {number} arg0
+     */
+    set degenerate_triangles(arg0) {
+        wasm.__wbg_set_meshcheck_degenerate_triangles(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Edges whose two triangles face opposite sides.
+     * @param {number} arg0
+     */
+    set flipped_edges(arg0) {
+        wasm.__wbg_set_meshcheck_flipped_edges(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Edges with a triangle on one side only.
+     * @param {number} arg0
+     */
+    set open_edges(arg0) {
+        wasm.__wbg_set_meshcheck_open_edges(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Edges shared by three or more triangles.
+     * @param {number} arg0
+     */
+    set shared_edges(arg0) {
+        wasm.__wbg_set_meshcheck_shared_edges(this.__wbg_ptr, arg0);
+    }
+    /**
+     * Negative when the triangles face inwards; meaningful only for a closed mesh.
+     * @param {number} arg0
+     */
+    set signed_volume(arg0) {
+        wasm.__wbg_set_meshcheck_signed_volume(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set surface_area(arg0) {
+        wasm.__wbg_set_meshcheck_surface_area(this.__wbg_ptr, arg0);
+    }
+}
+if (Symbol.dispose) MeshCheck.prototype[Symbol.dispose] = MeshCheck.prototype.free;
+
 /**
  * A parsed triangle mesh. Buffers are moved out with the `take_*` methods.
  */
@@ -3316,6 +3437,28 @@ export function camera_project_points_indexed(camera_model, fx, fy, cx, cy, coef
 }
 
 /**
+ * `indices` empty means that every three vertices are a triangle.
+ * @param {Float32Array | number[]} positions
+ * @param {Uint32Array | number[]} indices
+ * @returns {MeshCheck}
+ */
+export function check_mesh(positions, indices) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.check_mesh(ptr0, len0, ptr1, len1);
+    return MeshCheck.__wrap(ret);
+}
+
+/**
  * Smallest eigenvalue of a cloud's normalized normal-covariance, in [0, 1/3].
  *
  * A caller ordering a multi-cloud alignment uses this to tell which clouds can
@@ -4989,6 +5132,26 @@ export function row_stream(layout, color, rows_hint, skip_non_finite) {
 }
 
 /**
+ * The values below which `low` and `high` (0 to 1) of the finite values lie;
+ * empty when there are none. A few outliers move these far less than the
+ * minimum and maximum.
+ * @param {Float32Array | number[]} values
+ * @param {number} low
+ * @param {number} high
+ * @returns {Float32Array}
+ */
+export function scalar_percentiles(values, low, high) {
+    const val2 = +low;
+    const val3 = +high;
+    const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.scalar_percentiles(ptr0, len0, val2, val3);
+    var v4 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v4;
+}
+
+/**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
  *
  * Categories are keyed on the float's bits. For finite `f32`, `to_string` is
@@ -5289,6 +5452,9 @@ const LidarCollectionResultFinalization = (typeof FinalizationRegistry === 'unde
 const LidarScanResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lidarscanresult_free(ptr, 1));
+const MeshCheckFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_meshcheck_free(ptr, 1));
 const MeshResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_meshresult_free(ptr, 1));

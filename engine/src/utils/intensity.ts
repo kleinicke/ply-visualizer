@@ -1,5 +1,6 @@
 import { SpatialData, type ScalarArray } from '../interfaces';
 import { classColorLinear } from './classColors';
+import { scalarRange } from './scalarRange';
 
 /** `classes` gives every whole number its own colour; the others are ramps over the range. */
 export type ScalarMapName = 'grayscale' | 'viridis' | 'colors' | 'classes';
@@ -89,8 +90,8 @@ export function buildIntensityColorArrayForMode(
 }
 
 /**
- * Map any scalar field to vertex colors, auto-normalized to the field's
- * finite min/max (non-finite values render at 0.75 like missing intensity).
+ * Map any scalar field to vertex colors, over the range set for it (see
+ * scalarRange.ts) or else its finite min/max (non-finite values render at 0.75 like missing intensity).
  */
 export function buildScalarColorArray(
   values: ScalarArray,
@@ -98,7 +99,7 @@ export function buildScalarColorArray(
   mapName: ScalarMapName
 ): Float32Array {
   const colors = new Float32Array(pointCount * 3);
-  writeScalarColors(values, pointCount, mapName, colors, 1, 0);
+  writeScalarColors(values, pointCount, mapName, colors, 1, 0, scalarRange(values));
   return colors;
 }
 
@@ -113,10 +114,11 @@ export function buildScalarColorArray(
 export function buildScalarColorArray16(
   values: ScalarArray,
   pointCount: number,
-  mapName: ScalarMapName
+  mapName: ScalarMapName,
+  range = scalarRange(values)
 ): Uint16Array {
   const colors = new Uint16Array(pointCount * 3);
-  writeScalarColors(values, pointCount, mapName, colors, 65535, 0.5);
+  writeScalarColors(values, pointCount, mapName, colors, 65535, 0.5, range);
   return colors;
 }
 
@@ -143,16 +145,16 @@ function writeScalarColors(
   mapName: ScalarMapName,
   colors: Float32Array | Uint16Array,
   scale: number,
-  round: number
+  round: number,
+  range: readonly [number, number] | null
 ): void {
   if (mapName === 'classes') {
     writeClassColors(values, pointCount, colors, scale, round);
     return;
   }
-  let min = Infinity;
-  let max = -Infinity;
+  let [min, max] = range ?? [Infinity, -Infinity];
 
-  for (let i = 0; i < pointCount && i < values.length; i++) {
+  for (let i = 0; !range && i < pointCount && i < values.length; i++) {
     const value = values[i];
     if (Number.isFinite(value)) {
       if (value < min) {

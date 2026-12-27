@@ -1,3 +1,4 @@
+import { defaultClassColorMode } from './colorOptions';
 import { isConvertedDepthCloud } from './colorMode';
 import { estimateSequenceBytes } from './sequenceMemory';
 import * as THREE from 'three';
@@ -273,7 +274,7 @@ async function decodeFrame(
         ? 'original'
         : hasIntensityData(data)
           ? 'intensity'
-          : 'assigned';
+          : (defaultClassColorMode(data) ?? 'assigned');
     entry.state.pointSize = 2.5;
     const object = buildFileObject(host, data, message.index, entry);
     entry.spatial = { data, object };

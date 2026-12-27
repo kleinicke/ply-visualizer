@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ColorRange from './ColorRange.svelte';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
@@ -707,6 +708,7 @@
             <option value={option.value}>{option.label}</option>
           {/each}
           </select>
+          <ColorRange {host} {index} {data} {colorMode} />
           {#if photoColoredPoints}
             <div
               style="font-size:10px;opacity:0.75;margin-top:2px;"

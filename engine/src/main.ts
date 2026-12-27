@@ -1,3 +1,4 @@
+import { defaultClassColorMode } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -135,7 +136,9 @@ import * as stationPipelineFeature from './stationPipelineFeature';
 import * as rotationCenterFeature from './rotationCenterFeature';
 import {
   applyScannerStartView,
+  applyYDownOrientation,
   applyZUpOrientation,
+  shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
   shouldOrientZUp,
@@ -3420,6 +3423,8 @@ export class PointCloudVisualizer {
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
       if (shouldOrientZUp(this.spatialFiles)) {
         applyZUpOrientation(this);
+      } else if (shouldOrientYDown(this.spatialFiles)) {
+        applyYDownOrientation(this);
       }
       this.fitCameraToAllObjects();
     }
@@ -3826,7 +3831,7 @@ export class PointCloudVisualizer {
             ? 'original'
             : this.hasIntensityData(data)
               ? 'intensity'
-              : 'assigned';
+              : (defaultClassColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;
 
       console.log(
