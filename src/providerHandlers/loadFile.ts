@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
+import { emptyFileMessage, loadFailureMessage } from '../../engine/src/utils/loadMessages';
 import { decodesInViewer, detectFileTypeWithContent } from '../../engine/src/fileHandler';
 import { parsePoseJson } from '../../engine/src/formats/poseJson';
 import { isSceneModel } from '../../engine/src/models/modelFormats';
@@ -93,6 +93,22 @@ export async function loadFile(
   options: LoadOptions
 ): Promise<void> {
   const { fileName } = source;
+  const context = new LoadContext(host, panel, source, options);
+  // The viewer's "ready" only means it can receive data. Keep quick opens
+  // quiet, but identify a slow file even if no decoder ever answers.
+  const slow = setTimeout(() => {
+    if (loadSignal()?.aborted) {
+      return;
+    }
+    const sent = context.pointsSent;
+    const progress =
+      sent === undefined
+        ? ''
+        : sent === 0
+          ? ' (waiting for the first point batch)'
+          : ` (${sent.toLocaleString('en-US')} points sent to the viewer)`;
+    host.logPerf(`Still loading ${fileName}${progress}`);
+  }, 2500);
   try {
     // Several files loaded one after another are stopped together.
     throwIfLoadStopped();
@@ -101,11 +117,14 @@ export async function loadFile(
     // before any of them runs, with the wording every host uses. A file whose
     // size cannot be read fails in its loader with the real reason.
     if ((await source.size().catch(() => null)) === 0) {
+      throwIfLoadStopped();
+      const error = emptyFileMessage([fileName]);
+      host.logPerf(error);
       void sendToWebview(panel, {
         type: 'loadingError',
         fileName,
         empty: true,
-        error: emptyFileMessage([fileName]),
+        error,
       });
       return;
     }
@@ -122,19 +141,23 @@ export async function loadFile(
               'out of step: update or rebuild the 3D Visualizer.'
       );
     }
-    await load(new LoadContext(host, panel, source, options));
+    await load(context);
   } catch (error) {
     if (loadSignal()?.aborted) {
       // A consequence of stopping, not something to report.
       return;
     }
     console.error(`Loading ${fileName} failed:`, error);
+    const detail = error instanceof Error ? error.message : String(error);
+    host.logPerf(loadFailureMessage(fileName, detail));
     void sendToWebview(panel, {
       type: 'loadingError',
       fileName,
       fileType: source.extension.toUpperCase() || 'file',
-      error: error instanceof Error ? error.message : String(error),
+      error: detail,
     });
+  } finally {
+    clearTimeout(slow);
   }
 }
 

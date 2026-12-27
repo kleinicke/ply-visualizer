@@ -84,7 +84,7 @@ import {
 
 // Depth processing modules
 import { ColorImageLoader } from './colorImageLoader';
-import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
+import { PerfTimer, perfLog, setPerfSink, textCloudKind } from './utils/perfLog';
 import { presentedFrame } from './utils/presentedFrame';
 import { configurePointGaps } from './visualization/pointGaps';
 import { PositionPreupload } from './visualization/positionPreupload';
@@ -3065,7 +3065,7 @@ export class PointCloudVisualizer {
           );
         },
         xyzVariantData: async message => {
-          await this.loadWithPerf('xyz', message, () =>
+          await this.loadWithPerf(textCloudKind(message.variant), message, () =>
             formatDataHandlers.handleDecodedFile(this, message)
           );
         },
@@ -3093,9 +3093,7 @@ export class PointCloudVisualizer {
             type: 'xyzVariantData',
             data: { ...closing.data, ...arrays },
           }) as MessageOf<'xyzVariantData'>;
-          // The PERF tag names the format; PTS streams through the same route.
-          const kind = (closing as { variant?: string }).variant === 'pts' ? 'pts' : 'xyz';
-          await this.loadWithPerf(kind, whole, () =>
+          await this.loadWithPerf(textCloudKind(whole.variant), whole, () =>
             formatDataHandlers.handleDecodedFile(this, whole)
           );
         },

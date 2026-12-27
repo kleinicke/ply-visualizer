@@ -139,7 +139,7 @@ const schemas = {
   colmapImages: { files: array },
   npyData: { data: points, fileName: string },
   fileData: { data: binary, fileName: string },
-  xyzVariantData: { data: points, fileName: string },
+  xyzVariantData: { data: points, fileName: string, variant: optional(string) },
   // A text cloud sent in parts while it is still being parsed (pointStream.ts).
   pointStreamPart: { streamId: string, positions: float32 },
   pointStreamCancel: { streamId: string },

@@ -28,6 +28,8 @@ export class LoadContext {
   readonly startedAt = performance.now();
   readonly adding: boolean;
   readonly loadStartedAt: number;
+  /** Progress of a text cloud sent in slices, for the slow-load diagnostic. */
+  pointsSent?: number;
 
   constructor(
     readonly host: LoadHost,

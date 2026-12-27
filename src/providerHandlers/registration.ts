@@ -122,6 +122,8 @@ export function cancelRegistrationRequest(panel: vscode.WebviewPanel, id?: strin
 
 function startWorker(pool: PanelPool): HostWorker {
   const worker = new Worker(join(__dirname, 'registrationWorker.js'), {
+    // Keep the extension host's --inspect-brk out of the worker (see parsePool).
+    execArgv: [],
     workerData: { wasmModule: sharedModule() },
   });
   const state: HostWorker = { worker };

@@ -16,9 +16,10 @@ import { clearVolume } from '../../providerHandlers/volumeSessions';
 suite('One loader for every way a file arrives', () => {
   let folder: string;
   const volumes: string[] = [];
+  const output: string[] = [];
   const host: LoadHost = {
     getShortPath: value => path.basename(value),
-    logPerf: () => undefined,
+    logPerf: line => void output.push(line),
     retainVolumeSession: (_panel, key) => void volumes.push(key),
   };
 
@@ -179,17 +180,23 @@ suite('One loader for every way a file arrives', () => {
     }
   });
 
-  test('A file that cannot be loaded is reported in the viewer, by name', async () => {
+  test('A file that cannot be loaded is reported by name in the viewer and Output', async () => {
     for (const [name, content] of [
       ['notes.foo', 'hello'],
       ['broken.json', '{'],
       ['empty.xyz', ''],
     ]) {
+      output.length = 0;
       for (const { way, message } of await everyWay(write(name, content))) {
         assert.strictEqual(message.type, 'loadingError', `${name} ${way}`);
         assert.strictEqual(message.fileName, name, way);
         assert.ok(message.error, way);
+        assert.ok(
+          output.some(line => line.includes(name) && line.includes(message.error)),
+          way
+        );
       }
+      assert.strictEqual(output.length, 3, name);
     }
   });
 });

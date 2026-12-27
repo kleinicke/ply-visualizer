@@ -23,6 +23,11 @@ type PerfSink = (line: string) => void;
 
 let sink: PerfSink | null = null;
 
+/** ASCII PLY, PCD and PTS can all travel in the same messages as XYZ. */
+export function textCloudKind(variant?: string): string {
+  return variant === 'ply' || variant === 'pcd' || variant === 'pts' ? variant : 'xyz';
+}
+
 /**
  * Register a destination for PERF lines (in addition to the devtools console).
  * The webview wires this to a postMessage that the extension writes into its
