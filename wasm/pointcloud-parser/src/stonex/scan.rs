@@ -125,6 +125,46 @@ pub fn read_layout(record: &[u8]) -> Result<ScanLayout, String> {
     })
 }
 
+/// Appends one column's valid returns.
+///
+/// Never inlined so that V8 can switch a fresh page from baseline to optimised
+/// wasm between columns: a call already running keeps the code it started
+/// with, and a whole record decoded in one call stayed at baseline speed.
+#[inline(never)]
+fn decode_column(
+    record: &[u8],
+    first_sample: usize,
+    azimuth_degrees: f64,
+    vertical_sin: &[f64],
+    vertical_cos: &[f64],
+    positions: &mut Vec<f32>,
+    intensity: &mut Vec<f32>,
+) {
+    let azimuth = azimuth_degrees.to_radians();
+    let (sin_azimuth, cos_azimuth) = (azimuth.sin(), azimuth.cos());
+
+    let mut sample = first_sample;
+    for (&row_sin, &row_cos) in vertical_sin.iter().zip(vertical_cos) {
+        let raw = read_i32(record, sample).unwrap_or(0);
+        if raw > 0 && raw < INVALID_RANGE_MAX {
+            let range = raw as f64 * RANGE_SCALE_METRES;
+            let horizontal = range * row_cos;
+            let model_x = horizontal * sin_azimuth;
+            let model_y = horizontal * cos_azimuth;
+            let model_z = range * row_sin;
+            // Viewer axes, preserving the X300 model convention for the
+            // calibration maths: viewer X is the model's Y and vice versa.
+            positions.push(model_y as f32);
+            positions.push(model_x as f32);
+            positions.push(model_z as f32);
+
+            let pulse = read_u32(record, sample + 4).unwrap_or(0) as f64;
+            intensity.push((pulse / PULSE_WIDTH_MAX).min(1.0) as f32);
+        }
+        sample += 8;
+    }
+}
+
 /// Turns a record's ranges into points.
 ///
 /// Elevation is derived from the row index: the sweep runs from its upper limit
@@ -152,29 +192,15 @@ pub fn decode_points(record: &[u8], layout: &ScanLayout) -> ScanPoints {
         let azimuth_degrees = read_i32(record, block + 20).unwrap_or(0) as f64 * 1e-6;
         column_azimuths.push(azimuth_degrees);
         let before = intensity.len();
-        let azimuth = azimuth_degrees.to_radians();
-        let (sin_azimuth, cos_azimuth) = (azimuth.sin(), azimuth.cos());
-
-        let mut sample = block + COLUMN_HEADER_BYTES;
-        for row in 0..layout.rows {
-            let raw = read_i32(record, sample).unwrap_or(0);
-            if raw > 0 && raw < INVALID_RANGE_MAX {
-                let range = raw as f64 * RANGE_SCALE_METRES;
-                let horizontal = range * vertical_cos[row];
-                let model_x = horizontal * sin_azimuth;
-                let model_y = horizontal * cos_azimuth;
-                let model_z = range * vertical_sin[row];
-                // Viewer axes, preserving the X300 model convention for the
-                // calibration maths: viewer X is the model's Y and vice versa.
-                positions.push(model_y as f32);
-                positions.push(model_x as f32);
-                positions.push(model_z as f32);
-
-                let pulse = read_u32(record, sample + 4).unwrap_or(0) as f64;
-                intensity.push((pulse / PULSE_WIDTH_MAX).min(1.0) as f32);
-            }
-            sample += 8;
-        }
+        decode_column(
+            record,
+            block + COLUMN_HEADER_BYTES,
+            azimuth_degrees,
+            &vertical_sin,
+            &vertical_cos,
+            &mut positions,
+            &mut intensity,
+        );
         points_per_column.push((intensity.len() - before) as u32);
     }
 

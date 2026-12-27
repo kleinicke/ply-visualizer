@@ -6,8 +6,13 @@ import type { FileEntryRegistry } from './state/fileEntries';
 import { decodeFileMessage, readFileDataMessage } from './formats/fileMessage';
 import * as THREE from 'three';
 import { SpatialData, SpatialVertex } from './interfaces';
-import type { ObjMesh, OffMesh, StlMesh } from './parsers/pointcloudWasm';
-import { objSpatialData, offSpatialData, stlSpatialData } from './formats/meshSpatialData';
+import type { GltfMesh, ObjMesh, OffMesh, StlMesh } from './parsers/pointcloudWasm';
+import {
+  gltfSpatialData,
+  objSpatialData,
+  offSpatialData,
+  stlSpatialData,
+} from './formats/meshSpatialData';
 
 export interface FormatDataHandlersHost extends GeometryReplacementHost {
   scene: THREE.Scene;
@@ -227,31 +232,8 @@ export async function handleGltfData(host: FormatDataHandlersHost, message: any)
     console.log(`Load: recv GLTF/GLB ${message.fileName}`);
     host.showStatus(`GLTF: processing ${message.fileName}`);
 
-    const gltfData = message.data;
-    console.log(
-      `GLTF: ${gltfData.vertexCount} vertices, ${gltfData.faceCount} faces, ${gltfData.meshCount} meshes, ${gltfData.materialCount} materials, colors=${gltfData.hasColors}, normals=${gltfData.hasNormals}`
-    );
-
-    // Convert GLTF data to PLY format for rendering
-    const spatialData: SpatialData = {
-      vertices: gltfData.vertices,
-      faces: gltfData.faces,
-      format: 'ascii',
-      version: '1.0',
-      comments: [
-        `Converted from GLTF/GLB: ${message.fileName}`,
-        `Format: ${gltfData.format}`,
-        `Meshes: ${gltfData.meshCount}, Materials: ${gltfData.materialCount}`,
-        ...gltfData.comments,
-      ],
-      vertexCount: gltfData.vertexCount,
-      faceCount: gltfData.faceCount,
-      hasColors: gltfData.hasColors,
-      hasNormals: gltfData.hasNormals,
-      fileName: message.fileName,
-      shortPath: message.shortPath,
-      fileSizeInBytes: message.fileSizeInBytes,
-    };
+    const gltfData = message.data as GltfMesh;
+    const spatialData = gltfSpatialData(gltfData, message);
 
     if (message.isAddFile) {
       host.addNewFiles([spatialData]);
@@ -259,9 +241,9 @@ export async function handleGltfData(host: FormatDataHandlersHost, message: any)
       await host.displayFiles([spatialData]);
     }
 
-    const meshType = gltfData.faceCount > 0 ? 'mesh' : 'point cloud';
+    const meshType = gltfData.triangleCount > 0 ? 'mesh' : 'point cloud';
     host.showStatus(
-      `GLTF: loaded ${gltfData.vertexCount} vertices, ${gltfData.faceCount} faces as ${meshType} from ${message.fileName}`
+      `GLTF: loaded ${gltfData.vertexCount} vertices, ${gltfData.triangleCount} faces as ${meshType} from ${message.fileName}`
     );
   } catch (error) {
     console.error('Error handling GLTF data:', error);

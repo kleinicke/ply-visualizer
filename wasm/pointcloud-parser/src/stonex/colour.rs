@@ -105,6 +105,115 @@ fn transform(matrix: &[f64; 16], point: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+struct PreparedFrame<'a> {
+    index: usize,
+    frame: &'a ColourFrame<'a>,
+    intrinsics: Intrinsics,
+    distortion: OpenCvPinhole,
+    azimuth_window_degrees: f64,
+}
+
+/// Colours one organised column's points; returns how many were coloured and
+/// how many candidate projections landed inside a frame.
+///
+/// Its own function, never inlined, for V8's sake rather than the code's: a
+/// fresh page runs wasm on baseline code and swaps in optimised code only at
+/// the next call. A whole scan coloured in one call therefore ran entirely at
+/// baseline speed - about twice as slow - on every file open, while a call per
+/// column picks up the optimised code within the first few milliseconds.
+#[inline(never)]
+fn colour_column(
+    positions: &[f32],
+    points: std::ops::Range<usize>,
+    candidates: &[&PreparedFrame],
+    frames: &[ColourFrame],
+    decoded: &mut [Option<super::bayer::RgbImage>],
+    colours: &mut [u8],
+    frame_indices: &mut [u16],
+) -> (usize, usize) {
+    let mut coloured_points = 0usize;
+    let mut pixels_in_frame = 0usize;
+    for point_index in points {
+        let offset = point_index * 3;
+        let point = [
+            f64::from(positions[offset]),
+            f64::from(positions[offset + 1]),
+            f64::from(positions[offset + 2]),
+        ];
+        let mut best: Option<(usize, f64, f64)> = None;
+        let mut best_weight = 0.0f64;
+
+        for candidate in candidates {
+            let frame = candidate.frame;
+            let camera = transform(&frame.viewer_to_camera, point);
+
+            // The calibration's field of view bounds the domain before the
+            // distortion polynomial runs, so a strong polynomial cannot
+            // fold an invalid ray into a plausible-looking pixel.
+            if camera[2] <= 0.0 {
+                continue;
+            }
+            let normalized_x = camera[0] / camera[2];
+            let normalized_y = camera[1] / camera[2];
+            if normalized_x.abs() > frame.max_normalized_x
+                || normalized_y.abs() > frame.max_normalized_y
+            {
+                continue;
+            }
+
+            // `project` reports convergence rather than failing: a ray the
+            // iterative inverse could not settle on is not a pixel, and
+            // taking its last iterate would paint a point from whatever the
+            // solver happened to be looking at when it gave up.
+            let projected =
+                project_opencv_pinhole(candidate.intrinsics, &candidate.distortion, camera);
+            if !projected.converged {
+                continue;
+            }
+            let (pixel_x, pixel_y) = (projected.value[0], projected.value[1]);
+            if !pixel_x.is_finite()
+                || !pixel_y.is_finite()
+                || pixel_x < 1.0
+                || pixel_y < 1.0
+                || pixel_x >= frame.image_width as f64 - 1.0
+                || pixel_y >= frame.image_height as f64 - 1.0
+            {
+                continue;
+            }
+            pixels_in_frame += 1;
+
+            let weight = view_score(frame, pixel_x, pixel_y);
+            if weight <= best_weight {
+                continue;
+            }
+            best_weight = weight;
+            best = Some((candidate.index, pixel_x, pixel_y));
+        }
+
+        if let Some((frame_index, pixel_x, pixel_y)) = best {
+            let frame = &frames[frame_index];
+            // Decoded lazily and kept across scans: a frame no point uses
+            // is never unpacked at all.
+            let image = decoded[frame_index].get_or_insert_with(|| {
+                super::bayer::decode_rgb(&BayerFrame {
+                    pixels: frame.pixels,
+                    raw_width: frame.raw_width,
+                    raw_height: frame.raw_height,
+                    image_width: frame.image_width,
+                    image_height: frame.image_height,
+                })
+            });
+            let colour = sample_image(image, frame, pixel_x, pixel_y);
+            coloured_points += 1;
+            frame_indices[point_index] = frame_index as u16;
+            colours[offset] = colour[0].round().clamp(0.0, 255.0) as u8;
+            colours[offset + 1] = colour[1].round().clamp(0.0, 255.0) as u8;
+            colours[offset + 2] = colour[2].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    (coloured_points, pixels_in_frame)
+}
+
 /// Colours a decoded scan from the frames that can see it.
 ///
 /// `column_azimuths` is one azimuth per column, in degrees, and
@@ -132,13 +241,6 @@ pub fn colour_scan(
     let mut candidate_total = 0usize;
     let mut pixels_in_frame = 0usize;
 
-    struct PreparedFrame<'a> {
-        index: usize,
-        frame: &'a ColourFrame<'a>,
-        intrinsics: Intrinsics,
-        distortion: OpenCvPinhole,
-        azimuth_window_degrees: f64,
-    }
     let prepared: Vec<_> = active
         .iter()
         .filter_map(|&index| {
@@ -174,86 +276,18 @@ pub fn colour_scan(
             })
             .collect();
         candidate_total += candidates.len() * in_column;
-
-        for _ in 0..in_column {
-            let offset = point_index * 3;
-            let point = [
-                positions[offset] as f64,
-                positions[offset + 1] as f64,
-                positions[offset + 2] as f64,
-            ];
-            let mut best: Option<(usize, f64, f64)> = None;
-            let mut best_weight = 0.0f64;
-
-            for candidate in &candidates {
-                let frame = candidate.frame;
-                let camera = transform(&frame.viewer_to_camera, point);
-
-                // The calibration's field of view bounds the domain before the
-                // distortion polynomial runs, so a strong polynomial cannot
-                // fold an invalid ray into a plausible-looking pixel.
-                if camera[2] <= 0.0 {
-                    continue;
-                }
-                let normalized_x = camera[0] / camera[2];
-                let normalized_y = camera[1] / camera[2];
-                if normalized_x.abs() > frame.max_normalized_x
-                    || normalized_y.abs() > frame.max_normalized_y
-                {
-                    continue;
-                }
-
-                // `project` reports convergence rather than failing: a ray the
-                // iterative inverse could not settle on is not a pixel, and
-                // taking its last iterate would paint a point from whatever the
-                // solver happened to be looking at when it gave up.
-                let projected =
-                    project_opencv_pinhole(candidate.intrinsics, &candidate.distortion, camera);
-                if !projected.converged {
-                    continue;
-                }
-                let (pixel_x, pixel_y) = (projected.value[0], projected.value[1]);
-                if !pixel_x.is_finite()
-                    || !pixel_y.is_finite()
-                    || pixel_x < 1.0
-                    || pixel_y < 1.0
-                    || pixel_x >= frame.image_width as f64 - 1.0
-                    || pixel_y >= frame.image_height as f64 - 1.0
-                {
-                    continue;
-                }
-                pixels_in_frame += 1;
-
-                let weight = view_score(frame, pixel_x, pixel_y);
-                if weight <= best_weight {
-                    continue;
-                }
-                best_weight = weight;
-                best = Some((candidate.index, pixel_x, pixel_y));
-            }
-
-            if let Some((frame_index, pixel_x, pixel_y)) = best {
-                let frame = &frames[frame_index];
-                // Decoded lazily and kept across scans: a frame no point uses
-                // is never unpacked at all.
-                let image = decoded[frame_index].get_or_insert_with(|| {
-                    super::bayer::decode_rgb(&BayerFrame {
-                        pixels: frame.pixels,
-                        raw_width: frame.raw_width,
-                        raw_height: frame.raw_height,
-                        image_width: frame.image_width,
-                        image_height: frame.image_height,
-                    })
-                });
-                let colour = sample_image(image, frame, pixel_x, pixel_y);
-                coloured_points += 1;
-                frame_indices[point_index] = frame_index as u16;
-                colours[offset] = colour[0].round().clamp(0.0, 255.0) as u8;
-                colours[offset + 1] = colour[1].round().clamp(0.0, 255.0) as u8;
-                colours[offset + 2] = colour[2].round().clamp(0.0, 255.0) as u8;
-            }
-            point_index += 1;
-        }
+        let (coloured, in_frame) = colour_column(
+            positions,
+            point_index..point_index + in_column,
+            &candidates,
+            frames,
+            decoded,
+            &mut colours,
+            &mut frame_indices,
+        );
+        coloured_points += coloured;
+        pixels_in_frame += in_frame;
+        point_index += in_column;
     }
 
     ColourResult {

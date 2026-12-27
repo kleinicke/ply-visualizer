@@ -559,6 +559,10 @@ fn las_colors_to_u8(colors16: Vec<u16>, color_is_16_bit: bool) -> Vec<u8> {
 /// decode within the wasm memory limit.
 #[wasm_bindgen]
 pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult, JsValue> {
+    // The layout check rejects a corrupt LAZ chunk count before the reader
+    // reserves memory for it.
+    let layout = las_layout(&data).map_err(|e| JsValue::from_str(&e))?;
+    let body_limit = layout.max_points();
     let cursor = Cursor::new(data);
     let mut reader = LasReader::new(cursor).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let header = reader.header().clone();
@@ -568,7 +572,10 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
         .map_err(|error| JsValue::from_str(&error))?;
     let origin = las_origin(&header);
     let mut metadata = las_header_metadata(&header, origin);
-    let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, count);
+    // Reserve for the points the body can hold, not the header's claim, so a
+    // corrupt count does not leave a huge reservation behind in wasm memory.
+    let reserve = usize::try_from(body_limit).map_or(count, |limit| count.min(limit));
+    let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, reserve);
     for point in reader.points() {
         let p = point.map_err(|e| JsValue::from_str(&e.to_string()))?;
         points.push(&p);
@@ -642,8 +649,11 @@ fn e57_pose(transform: Option<&e57::Transform>) -> [f64; 7] {
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
+#[allow(clippy::too_many_arguments)] // per-scan context shared by both E57 entry points
 fn decode_e57_scan<T: std::io::Read + std::io::Seek>(
     reader: &mut e57::E57Reader<T>,
+    pages: Option<(&dyn crate::e57_fast::E57Pages, u64)>,
+    part: Option<&crate::e57_fast::E57Part>,
     pc: &e57::PointCloud,
     scan_index: usize,
     scan_count: usize,
@@ -655,7 +665,10 @@ fn decode_e57_scan<T: std::io::Read + std::io::Seek>(
         + if pc.has_color() { 3 } else { 0 }
         + if pc.has_intensity() { 4 } else { 0 }
         + if pc.has_row_column() { 8 } else { 0 };
-    let capacity = match validate_decoded_size(pc.records, bytes_per_point) {
+    let records = part.map_or(pc.records, |part| {
+        part.end_record.saturating_sub(part.first_record)
+    });
+    let capacity = match validate_decoded_size(records, bytes_per_point) {
         Ok(capacity) => capacity,
         Err(error) => {
             errors.push(format!("scan {}: {}", scan_index + 1, error));
@@ -686,60 +699,104 @@ fn decode_e57_scan<T: std::io::Read + std::io::Seek>(
     let mut invalid = 0u64;
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
-    let mut points = match reader.pointcloud_simple(pc) {
-        Ok(points) => points,
-        Err(error) => {
-            errors.push(format!("scan {}: {error}", scan_index + 1));
-            return None;
+    let fast = pages.and_then(|(pages, file_len)| {
+        let origin_before = *common_origin;
+        let done = crate::e57_fast::decode(
+            pages,
+            reader.header().page_size,
+            file_len,
+            pc,
+            &mut crate::e57_fast::E57Output {
+                positions: &mut positions,
+                colors: &mut colors,
+                intensity: &mut intensity,
+                row_index: &mut row_index,
+                column_index: &mut column_index,
+                invalid: &mut invalid,
+                min: &mut min,
+                max: &mut max,
+                common_origin,
+            },
+            part,
+        );
+        if done.is_none() {
+            // Start over with the crate's reader.
+            positions.clear();
+            colors.clear();
+            intensity.clear();
+            row_index.clear();
+            column_index.clear();
+            invalid = 0;
+            min = [f32::INFINITY; 3];
+            max = [f32::NEG_INFINITY; 3];
+            *common_origin = origin_before;
         }
-    };
-    points.intensity_to_color(false);
-    for point in points {
-        let record = match point {
-            Ok(point) => point,
+        done
+    });
+    if fast.is_none() && part.is_some() {
+        // The crate can only decode the whole scan; the caller does that.
+        errors.push(format!(
+            "scan {}: part could not be decoded",
+            scan_index + 1
+        ));
+        return None;
+    }
+    if fast.is_none() {
+        let mut points = match reader.pointcloud_simple(pc) {
+            Ok(points) => points,
             Err(error) => {
-                invalid += 1;
-                if errors.len() < 20 {
-                    errors.push(format!("scan {} record error: {error}", scan_index + 1));
-                }
-                continue;
+                errors.push(format!("scan {}: {error}", scan_index + 1));
+                return None;
             }
         };
-        let e57::CartesianCoordinate::Valid {
-            x: wx,
-            y: wy,
-            z: wz,
-        } = record.cartesian
-        else {
-            invalid += 1;
-            continue;
-        };
-        let origin = *common_origin.get_or_insert([wx, wy, wz]);
-        let xyz = [
-            (wx - origin[0]) as f32,
-            (wy - origin[1]) as f32,
-            (wz - origin[2]) as f32,
-        ];
-        positions.extend_from_slice(&xyz);
-        update_bounds(&mut min, &mut max, xyz[0], xyz[1], xyz[2]);
-        if pc.has_color() {
-            let color = record.color.unwrap_or(e57::Color {
-                red: 1.0,
-                green: 1.0,
-                blue: 1.0,
-            });
-            colors.extend_from_slice(&[
-                (color.red.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (color.green.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (color.blue.clamp(0.0, 1.0) * 255.0).round() as u8,
-            ]);
-        }
-        if pc.has_intensity() {
-            intensity.push(record.intensity.unwrap_or(f32::NAN));
-        }
-        if pc.has_row_column() {
-            row_index.push(record.row as f32);
-            column_index.push(record.column as f32);
+        points.intensity_to_color(false);
+        for point in points {
+            let record = match point {
+                Ok(point) => point,
+                Err(error) => {
+                    invalid += 1;
+                    if errors.len() < 20 {
+                        errors.push(format!("scan {} record error: {error}", scan_index + 1));
+                    }
+                    continue;
+                }
+            };
+            let e57::CartesianCoordinate::Valid {
+                x: wx,
+                y: wy,
+                z: wz,
+            } = record.cartesian
+            else {
+                invalid += 1;
+                continue;
+            };
+            let origin = *common_origin.get_or_insert([wx, wy, wz]);
+            let xyz = [
+                (wx - origin[0]) as f32,
+                (wy - origin[1]) as f32,
+                (wz - origin[2]) as f32,
+            ];
+            positions.extend_from_slice(&xyz);
+            update_bounds(&mut min, &mut max, xyz[0], xyz[1], xyz[2]);
+            if pc.has_color() {
+                let color = record.color.unwrap_or(e57::Color {
+                    red: 1.0,
+                    green: 1.0,
+                    blue: 1.0,
+                });
+                colors.extend_from_slice(&[
+                    (color.red.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (color.green.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (color.blue.clamp(0.0, 1.0) * 255.0).round() as u8,
+                ]);
+            }
+            if pc.has_intensity() {
+                intensity.push(record.intensity.unwrap_or(f32::NAN));
+            }
+            if pc.has_row_column() {
+                row_index.push(record.row as f32);
+                column_index.push(record.column as f32);
+            }
         }
     }
     finish_bounds(&mut min, &mut max);
@@ -962,7 +1019,7 @@ fn e57_images<T: std::io::Read + std::io::Seek>(
 /// # Errors
 /// Fails when the file is not a readable E57 or none of its scans decode.
 #[wasm_bindgen]
-pub fn parse_e57(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult, JsValue> {
+pub fn parse_e57(data: &[u8], file_name: &str) -> Result<LidarCollectionResult, JsValue> {
     let cursor = Cursor::new(data);
     let mut reader = e57::E57Reader::new(cursor).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let descriptors = reader.pointclouds();
@@ -975,6 +1032,8 @@ pub fn parse_e57(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     for (scan_index, pc) in descriptors.iter().enumerate() {
         if let Some(scan) = decode_e57_scan(
             &mut reader,
+            Some((&data, data.len() as u64)),
+            None,
             pc,
             scan_index,
             scan_count,
@@ -1003,6 +1062,26 @@ pub fn parse_e57(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_a_laz_chunk_count_the_file_cannot_hold() {
+        let mut laz = las_fixture(true);
+        let layout = las_layout(&laz).unwrap();
+        let table = usize::try_from(layout.table_start.unwrap()).unwrap();
+        laz[table + 4..table + 8].copy_from_slice(&0xff00_0001u32.to_le_bytes());
+        let error = las_layout(&laz).err().unwrap();
+        assert!(error.contains("chunk table lists"), "{error}");
+        // The uncorrupted file still has a plausible count.
+        assert!(las_layout(&las_fixture(true)).is_ok());
+    }
+
+    #[test]
+    fn bounds_reservation_by_the_body_not_the_header_count() {
+        let las = las_fixture(false);
+        let layout = las_layout(&las).unwrap();
+        let records = (las.len() as u64 - layout.data_start) / layout.record_len;
+        assert_eq!(layout.max_points(), records);
+    }
     use las::{Builder, Color, Point, Writer};
 
     fn las_fixture(compressed: bool) -> Vec<u8> {
@@ -1170,7 +1249,7 @@ mod tests {
 
     #[test]
     fn decodes_all_e57_scans_and_applies_scan_poses() {
-        let collection = parse_e57(e57_fixture(), "fixture.e57").unwrap();
+        let collection = parse_e57(&e57_fixture(), "fixture.e57").unwrap();
         assert_eq!(2, collection.scans.len());
         let first = collection.scans[0].as_ref().unwrap();
         let second = collection.scans[1].as_ref().unwrap();
@@ -1190,6 +1269,368 @@ mod tests {
         assert_eq!(400.0 / std::f64::consts::TAU, metadata["fx"]);
     }
 
+    /// A scan in every field type the direct decoder handles: scaled-integer
+    /// and float coordinates under a rotated pose, colour with limits, scaled
+    /// intensity, row/column, and all three Cartesian invalid states, over
+    /// enough points to span many data packets.
+    #[allow(clippy::too_many_lines)] // one fixture: its prototype, header and points
+    fn e57_layout_fixture(float_coordinates: bool) -> Vec<u8> {
+        use e57::{
+            ColorLimits, E57Writer, IntensityLimits, Quaternion, Record, RecordDataType,
+            RecordName, RecordValue, Transform, Translation,
+        };
+        let mut bytes = Vec::new();
+        let mut writer = E57Writer::new(Cursor::new(&mut bytes), "layout-guid").unwrap();
+        let coordinate = |name| Record {
+            name,
+            data_type: if float_coordinates {
+                RecordDataType::Single {
+                    min: None,
+                    max: None,
+                }
+            } else {
+                RecordDataType::ScaledInteger {
+                    min: -536_870_912,
+                    max: 536_870_911,
+                    scale: 1e-6,
+                    offset: 12.5,
+                }
+            },
+        };
+        let integer = |name, min, max| Record {
+            name,
+            data_type: RecordDataType::Integer { min, max },
+        };
+        let prototype = vec![
+            coordinate(RecordName::CartesianX),
+            coordinate(RecordName::CartesianY),
+            coordinate(RecordName::CartesianZ),
+            Record {
+                name: RecordName::Intensity,
+                data_type: RecordDataType::ScaledInteger {
+                    min: 0,
+                    max: 32767,
+                    scale: 3.051_850_947_599_719e-5,
+                    offset: 0.0,
+                },
+            },
+            integer(RecordName::ColorRed, 0, 255),
+            integer(RecordName::ColorGreen, 0, 255),
+            integer(RecordName::ColorBlue, 0, 255),
+            integer(RecordName::RowIndex, 0, 2047),
+            integer(RecordName::ColumnIndex, 0, 8191),
+            integer(RecordName::CartesianInvalidState, 0, 2),
+        ];
+        let mut scan = writer.add_pointcloud("layout-scan", prototype).unwrap();
+        scan.set_transform(Some(Transform {
+            rotation: Quaternion {
+                w: 0.9,
+                x: 0.1,
+                y: -0.3,
+                z: 0.2,
+            },
+            translation: Translation {
+                x: 1000.25,
+                y: -20.5,
+                z: 3.0,
+            },
+        }));
+        scan.set_color_limits(Some(ColorLimits {
+            red_min: Some(RecordValue::Integer(10)),
+            red_max: Some(RecordValue::Integer(200)),
+            green_min: Some(RecordValue::Integer(0)),
+            green_max: Some(RecordValue::Integer(255)),
+            blue_min: Some(RecordValue::Integer(0)),
+            blue_max: Some(RecordValue::Integer(255)),
+        }));
+        scan.set_intensity_limits(Some(IntensityLimits {
+            intensity_min: Some(RecordValue::Double(0.0)),
+            intensity_max: Some(RecordValue::Double(0.75)),
+        }));
+        let mut state = 0x2545_f491_u64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let coordinate = |raw: u64| {
+            let raw = i64::try_from(raw).unwrap() - 500_000_000;
+            if float_coordinates {
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                RecordValue::Single(raw as f32 * 1e-6)
+            } else {
+                RecordValue::ScaledInteger(raw)
+            }
+        };
+        let int = |raw: u64| RecordValue::Integer(i64::try_from(raw).unwrap());
+        for _ in 0..40_000 {
+            let (x, y, z) = (
+                coordinate(next(1_000_000_000)),
+                coordinate(next(1_000_000_000)),
+                coordinate(next(1_000_000_000)),
+            );
+            let invalid = match next(20) {
+                0 => 1,
+                1 => 2,
+                _ => 0,
+            };
+            scan.add_point(vec![
+                x,
+                y,
+                z,
+                RecordValue::ScaledInteger(i64::try_from(next(32768)).unwrap()),
+                int(next(256)),
+                int(next(256)),
+                int(next(256)),
+                int(next(2048)),
+                int(next(8192)),
+                RecordValue::Integer(invalid),
+            ])
+            .unwrap();
+        }
+        scan.finalize().unwrap();
+        writer.finalize().unwrap();
+        drop(writer);
+        bytes
+    }
+
+    /// Decode every scan through the direct decoder and through the crate's
+    /// reader, and require identical bits.
+    fn assert_direct_e57_decode_matches_the_crate(bytes: &[u8]) {
+        let mut reader = e57::E57Reader::new(Cursor::new(bytes)).unwrap();
+        let descriptors = reader.pointclouds();
+        let len = bytes.len() as u64;
+        let (mut fast_origin, mut crate_origin) = (None, None);
+        for (index, pc) in descriptors.iter().enumerate() {
+            let (mut fast_errors, mut crate_errors) = (Vec::new(), Vec::new());
+            let fast = decode_e57_scan(
+                &mut reader,
+                Some((&bytes, len)),
+                None,
+                pc,
+                index,
+                descriptors.len(),
+                "f",
+                &mut fast_origin,
+                &mut fast_errors,
+            )
+            .unwrap();
+            let via_crate = decode_e57_scan(
+                &mut reader,
+                None,
+                None,
+                pc,
+                index,
+                descriptors.len(),
+                "f",
+                &mut crate_origin,
+                &mut crate_errors,
+            )
+            .unwrap();
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&fast.positions), bits(&via_crate.positions));
+            assert_eq!(fast.colors, via_crate.colors);
+            assert_eq!(bits(&fast.intensity), bits(&via_crate.intensity));
+            assert_eq!(bits(&fast.row_index), bits(&via_crate.row_index));
+            assert_eq!(bits(&fast.column_index), bits(&via_crate.column_index));
+            assert_eq!(bits(&fast.min), bits(&via_crate.min));
+            assert_eq!(bits(&fast.max), bits(&via_crate.max));
+            assert_eq!(fast.metadata_json, via_crate.metadata_json);
+            assert_eq!(fast_errors, crate_errors);
+            assert_eq!(
+                fast_origin.map(|o| o.map(f64::to_bits)),
+                crate_origin.map(|o| o.map(f64::to_bits))
+            );
+
+            // And the direct decoder really handled it.
+            assert!(direct_e57_decode(bytes, reader.header().page_size, pc).is_some());
+        }
+    }
+
+    #[test]
+    fn direct_e57_decode_matches_the_crate_reader() {
+        assert_direct_e57_decode_matches_the_crate(&e57_fixture());
+        assert_direct_e57_decode_matches_the_crate(&e57_layout_fixture(false));
+        assert_direct_e57_decode_matches_the_crate(&e57_layout_fixture(true));
+    }
+
+    /// Split every scan into record ranges, decode each on its own, and
+    /// require the concatenation to equal the whole-scan decode.
+    fn assert_split_e57_decode_matches_whole(bytes: &[u8], parts: usize) -> bool {
+        let mut reader = e57::E57Reader::new(Cursor::new(bytes)).unwrap();
+        let page = reader.header().page_size;
+        let descriptors = reader.pointclouds();
+        let len = bytes.len() as u64;
+        let mut split_any = false;
+        for (index, pc) in descriptors.iter().enumerate() {
+            // The plan supplies the common origin to every part.
+            let decode = |reader: &mut e57::E57Reader<_>, part, mut origin| {
+                let mut errors = Vec::new();
+                let scan = decode_e57_scan(
+                    reader,
+                    Some((&bytes, len)),
+                    part,
+                    pc,
+                    index,
+                    descriptors.len(),
+                    "f",
+                    &mut origin,
+                    &mut errors,
+                );
+                (scan.unwrap(), origin, errors)
+            };
+            let (whole, whole_origin, _) = decode(&mut reader, None, None);
+            let Some(plan) = crate::e57_fast::split(&bytes, page, len, pc, parts) else {
+                continue;
+            };
+            split_any = true;
+            assert!(plan.len() >= 2);
+            assert_eq!(plan[0].first_record, 0);
+            assert_eq!(plan.last().unwrap().end_record, pc.records);
+            let (mut positions, mut colors, mut intensity) = (vec![], vec![], vec![]);
+            let (mut rows, mut columns, mut count) = (vec![], vec![], 0);
+            for (at, part) in plan.iter().enumerate() {
+                if at > 0 {
+                    assert_eq!(plan[at - 1].end_record, part.first_record);
+                }
+                // A worker sees only the part's pages.
+                let start = usize::try_from(part.start).unwrap();
+                let end = usize::try_from(part.end).unwrap();
+                let view: Vec<(u64, Vec<u8>)> = vec![(part.start, bytes[start..end].to_vec())];
+                let (scan, origin, errors) = decode(&mut reader, Some(part), whole_origin);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(origin, whole_origin);
+                assert!(
+                    crate::e57_fast::decode(
+                        &view,
+                        page,
+                        len,
+                        pc,
+                        &mut crate::e57_fast::E57Output {
+                            positions: &mut vec![],
+                            colors: &mut vec![],
+                            intensity: &mut vec![],
+                            row_index: &mut vec![],
+                            column_index: &mut vec![],
+                            invalid: &mut 0,
+                            min: &mut [0.0; 3],
+                            max: &mut [0.0; 3],
+                            common_origin: &mut whole_origin.clone(),
+                        },
+                        Some(part),
+                    )
+                    .is_some(),
+                    "part {at} reads outside its pages"
+                );
+                positions.extend(scan.positions);
+                colors.extend(scan.colors);
+                intensity.extend(scan.intensity);
+                rows.extend(scan.row_index);
+                columns.extend(scan.column_index);
+                assert_eq!(scan.source_count, whole.source_count);
+                let invalid = |json: &str| {
+                    serde_json::from_str::<serde_json::Value>(json).unwrap()
+                        ["invalidCartesianRecords"]
+                        .as_u64()
+                        .unwrap()
+                };
+                count += invalid(&scan.metadata_json);
+            }
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&positions), bits(&whole.positions));
+            assert_eq!(colors, whole.colors);
+            assert_eq!(bits(&intensity), bits(&whole.intensity));
+            assert_eq!(bits(&rows), bits(&whole.row_index));
+            assert_eq!(bits(&columns), bits(&whole.column_index));
+            let whole_invalid: serde_json::Value =
+                serde_json::from_str(&whole.metadata_json).unwrap();
+            assert_eq!(
+                Some(count),
+                whole_invalid["invalidCartesianRecords"].as_u64()
+            );
+        }
+        split_any
+    }
+
+    #[test]
+    fn split_e57_decode_matches_the_whole_scan() {
+        for fixture in [e57_layout_fixture(false), e57_layout_fixture(true)] {
+            for parts in 2..=7 {
+                assert!(assert_split_e57_decode_matches_whole(&fixture, parts));
+            }
+        }
+    }
+
+    #[test]
+    fn direct_e57_decode_leaves_a_corrupt_page_to_the_crate() {
+        let mut bytes = e57_layout_fixture(false);
+        // A flipped bit inside the point data breaks that page's checksum.
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0x10;
+        let reader = e57::E57Reader::new(Cursor::new(&bytes[..])).unwrap();
+        let pc = &reader.pointclouds()[0];
+        assert!(direct_e57_decode(&bytes, reader.header().page_size, pc).is_none());
+    }
+
+    fn direct_e57_decode(bytes: &[u8], page_size: u64, pc: &e57::PointCloud) -> Option<()> {
+        let (mut positions, mut colors, mut intensity) = (vec![], vec![], vec![]);
+        let (mut row_index, mut column_index) = (vec![], vec![]);
+        let (mut invalid, mut min, mut max, mut common_origin) = (0, [0.0; 3], [0.0; 3], None);
+        crate::e57_fast::decode(
+            &bytes,
+            page_size,
+            bytes.len() as u64,
+            pc,
+            &mut crate::e57_fast::E57Output {
+                positions: &mut positions,
+                colors: &mut colors,
+                intensity: &mut intensity,
+                row_index: &mut row_index,
+                column_index: &mut column_index,
+                invalid: &mut invalid,
+                min: &mut min,
+                max: &mut max,
+                common_origin: &mut common_origin,
+            },
+            None,
+        )
+    }
+
+    #[test]
+    #[ignore = "scratch: needs testfiles/lidar/e57"]
+    fn time_e57_scratch() {
+        for f in std::fs::read_dir("../../testfiles/lidar/e57")
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+        {
+            let data = std::fs::read(format!("../../testfiles/lidar/e57/{f}")).unwrap();
+            let r = std::panic::catch_unwind(|| assert_direct_e57_decode_matches_the_crate(&data));
+            let split =
+                std::panic::catch_unwind(|| assert_split_e57_decode_matches_whole(&data, 5));
+            println!(
+                "{f}: {} MB equal+fast={} split={split:?}",
+                data.len() >> 20,
+                r.is_ok()
+            );
+        }
+        for f in ["Station018.e57", "pump.e57"] {
+            let data = std::fs::read(format!("../../testfiles/lidar/e57/{f}")).unwrap();
+            assert_direct_e57_decode_matches_the_crate(&data);
+            for parts in [2, 3, 8] {
+                println!(
+                    "{f}: split {parts} -> {}",
+                    assert_split_e57_decode_matches_whole(&data, parts)
+                );
+            }
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                parse_e57(&data, f).ok().unwrap();
+                println!("{f}: parse_e57 {:?}", t.elapsed());
+            }
+        }
+    }
+
     #[test]
     #[ignore = "regenerates checked-in browser/extension fixtures"]
     fn generate_test_fixtures() {
@@ -1205,18 +1646,18 @@ mod tests {
 /// read the header and VLRs, the LAZ chunk table and EVLRs, and one worker's
 /// share of the points. Reading anywhere else is an error rather than zeros,
 /// so a plan that misjudged a range fails loudly instead of decoding garbage.
-struct SparseFile {
-    regions: Vec<(u64, Vec<u8>)>,
+struct SparseFile<R = Vec<(u64, Vec<u8>)>> {
+    regions: R,
     len: u64,
     pos: u64,
 }
 
-impl std::io::Read for SparseFile {
+impl<R: AsRef<[(u64, Vec<u8>)]>> std::io::Read for SparseFile<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.pos >= self.len || buf.is_empty() {
             return Ok(0);
         }
-        for (start, bytes) in &self.regions {
+        for (start, bytes) in self.regions.as_ref() {
             let end = start + bytes.len() as u64;
             if self.pos >= *start && self.pos < end {
                 let offset = usize::try_from(self.pos - start).unwrap_or(usize::MAX);
@@ -1236,7 +1677,7 @@ impl std::io::Read for SparseFile {
     }
 }
 
-impl std::io::Seek for SparseFile {
+impl<R> std::io::Seek for SparseFile<R> {
     fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
         let target = match to {
             std::io::SeekFrom::Start(at) => i128::from(at),
@@ -1250,6 +1691,15 @@ impl std::io::Seek for SparseFile {
             )
         })?;
         Ok(self.pos)
+    }
+}
+
+impl crate::e57_fast::E57Pages for Vec<(u64, Vec<u8>)> {
+    fn bytes(&self, start: u64, len: usize) -> Option<&[u8]> {
+        self.iter().find_map(|(at, bytes)| {
+            let offset = usize::try_from(start.checked_sub(*at)?).ok()?;
+            bytes.get(offset..offset.checked_add(len)?)
+        })
     }
 }
 
@@ -1335,6 +1785,46 @@ struct LasLayout {
     tail_start: u64,
 }
 
+/// Refuse a LAZ chunk table that claims more chunks than its file could hold.
+///
+/// The `laz` crate reserves a table entry per declared chunk before decoding
+/// any of them, so one corrupt count asks for up to 64 GiB and aborts the
+/// WebAssembly instance. Every chunk occupies at least one byte between the
+/// chunk-table pointer and the table itself.
+fn check_laz_chunk_count(data: &[u8], data_start: u64, table: u64) -> Result<(), String> {
+    let Some(compressed_bytes) = table.checked_sub(data_start + 8) else {
+        return Ok(()); // no usable table; the decompressor reports that itself
+    };
+    let count_at = table.saturating_add(4);
+    let Some(bytes) = usize::try_from(count_at)
+        .ok()
+        .and_then(|at| data.get(at..at.checked_add(4)?))
+    else {
+        return Ok(()); // truncated table; the decompressor reports that itself
+    };
+    let chunks = u32::from_le_bytes(bytes.try_into().expect("four bytes"));
+    if u64::from(chunks) > compressed_bytes {
+        return Err(format!(
+            "LAZ chunk table lists {chunks} chunks but the file holds only {compressed_bytes} bytes of compressed points; the file is corrupt"
+        ));
+    }
+    Ok(())
+}
+
+impl LasLayout {
+    /// The most point records the file body could hold. Uncompressed records
+    /// have a fixed length; a LAZ point is taken to need at least one
+    /// compressed byte, which real files exceed several times over.
+    fn max_points(&self) -> u64 {
+        let body = self.tail_start.saturating_sub(self.data_start);
+        if self.compressed {
+            body
+        } else {
+            body / self.record_len.max(1)
+        }
+    }
+}
+
 fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
     let raw = las::raw::Header::read_from(data).map_err(|e| e.to_string())?;
     let data_start = u64::from(raw.offset_to_point_data);
@@ -1356,7 +1846,9 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
             at = read_i64_at(data, file_len.saturating_sub(8))
                 .ok_or("missing chunk table offset")?;
         }
-        Some(u64::try_from(at).map_err(|_| "invalid chunk table offset")?)
+        let table = u64::try_from(at).map_err(|_| "invalid chunk table offset")?;
+        check_laz_chunk_count(data, data_start, table)?;
+        Some(table)
     } else {
         None
     };
@@ -1802,7 +2294,12 @@ struct E57ScanSpan {
     start: u64,
     end: u64,
     records: u64,
+    /// Record ranges to decode on separate workers; empty for one job.
+    parts: Vec<crate::e57_fast::E57Part>,
 }
+
+/// The fewest records worth a worker of their own.
+const MIN_E57_PART_RECORDS: u64 = 250_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1826,16 +2323,17 @@ fn e57_bytes_per_point(pc: &e57::PointCloud) -> u64 {
         + if pc.has_row_column() { 8 } else { 0 }
 }
 
-/// Plan a scan-per-worker decode of a multi-scan E57.
+/// Plan a parallel decode of an E57 across `workers`: one job per scan, and
+/// a scan larger than its share split into record ranges.
 ///
 /// # Errors
 /// Fails on a file the whole-file decoder would also reject.
 #[wasm_bindgen]
-pub fn e57_scan_plan(data: &[u8]) -> Result<String, JsValue> {
-    e57_scan_plan_inner(data).map_err(|e| JsValue::from_str(&e))
+pub fn e57_scan_plan(data: &[u8], workers: u32) -> Result<String, JsValue> {
+    e57_scan_plan_inner(data, workers as usize).map_err(|e| JsValue::from_str(&e))
 }
 
-fn e57_scan_plan_inner(data: &[u8]) -> Result<String, String> {
+fn e57_scan_plan_inner(data: &[u8], workers: usize) -> Result<String, String> {
     let file_len = data.len() as u64;
     let mut reader = e57::E57Reader::new(Cursor::new(data)).map_err(|e| e.to_string())?;
     let header = reader.header();
@@ -1843,6 +2341,8 @@ fn e57_scan_plan_inner(data: &[u8]) -> Result<String, String> {
     let floor = |at: u64| at / page * page;
     let ceil = |at: u64| at.div_ceil(page) * page;
     let descriptors = reader.pointclouds();
+    let total: u64 = descriptors.iter().map(|pc| pc.records).sum();
+    let share = (total / workers.max(1) as u64).max(MIN_E57_PART_RECORDS);
 
     // The sections do not overlap, so each one ends before the next one
     // starts - or before the XML, or at the end of the file.
@@ -1857,10 +2357,14 @@ fn e57_scan_plan_inner(data: &[u8]) -> Result<String, String> {
                 .filter(|start| *start > pc.file_offset)
                 .min()
                 .unwrap_or(file_len);
+            let parts = usize::try_from(pc.records / share)
+                .unwrap_or(usize::MAX)
+                .min(workers);
             E57ScanSpan {
                 start: floor(pc.file_offset),
                 end: ceil(next).min(file_len),
                 records: pc.records,
+                parts: crate::e57_fast::split(&data, page, file_len, pc, parts).unwrap_or_default(),
             }
         })
         .collect();
@@ -1910,6 +2414,9 @@ struct E57ScanJob {
     file_name: String,
     /// The origin itself travels as three f64 arguments, never through JSON.
     has_origin: bool,
+    /// A slice of the scan's records from the plan; the whole scan if absent.
+    #[serde(default)]
+    part: Option<crate::e57_fast::E57Part>,
 }
 
 /// One scan decoded on its own, with the errors it produced.
@@ -1959,8 +2466,9 @@ fn parse_e57_scan_inner(
     origin: [f64; 3],
 ) -> Result<E57ScanJobResult, String> {
     let job: E57ScanJob = serde_json::from_str(job_json).map_err(|e| e.to_string())?;
+    let regions = vec![(0, head), (job.body_start, body), (job.xml_start, xml)];
     let source = SparseFile {
-        regions: vec![(0, head), (job.body_start, body), (job.xml_start, xml)],
+        regions: &regions[..],
         len: job.file_len,
         pos: 0,
     };
@@ -1973,6 +2481,8 @@ fn parse_e57_scan_inner(
     let mut errors = Vec::new();
     let scan = decode_e57_scan(
         &mut reader,
+        Some((&regions, job.file_len)),
+        job.part.as_ref(),
         pc,
         job.scan_index,
         descriptors.len(),
@@ -2107,8 +2617,8 @@ mod e57_scan_tests {
     #[test]
     fn each_scan_decodes_on_its_own_exactly_as_in_the_whole_file() {
         let data = fixture();
-        let whole = parse_e57(data.clone(), "f.e57").unwrap();
-        let plan: Plan = serde_json::from_str(&e57_scan_plan_inner(&data).unwrap()).unwrap();
+        let whole = parse_e57(&data, "f.e57").unwrap();
+        let plan: Plan = serde_json::from_str(&e57_scan_plan_inner(&data, 1).unwrap()).unwrap();
         assert_eq!(plan.scans.len(), whole.scans.len());
         assert_eq!(plan.image_count, 1);
         assert_eq!(plan.origin_scan, Some(0));

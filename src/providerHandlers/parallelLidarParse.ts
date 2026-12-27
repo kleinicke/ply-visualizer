@@ -23,6 +23,7 @@ import type {
 } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { compactScalarFields } from '../../engine/src/utils/scalarFields';
+import type { ScalarArray } from '../../engine/src/interfaces';
 
 /**
  * Decode a LAS or LAZ file on several threads at once.
@@ -62,7 +63,86 @@ interface E57Plan {
   origin: [number, number, number] | null;
   originScan: number | null;
   imageCount: number;
-  scans: Array<{ start: number; end: number; records: number }>;
+  scans: Array<{ start: number; end: number; records: number; parts: E57Part[] }>;
+}
+
+/** A record range of one scan, decoded on its own worker (`e57_fast::E57Part`). */
+interface E57Part {
+  packet: number;
+  start: number;
+  end: number;
+  firstRecord: number;
+  endRecord: number;
+  bits: number[];
+  values: number[];
+}
+
+interface E57Job {
+  index: number;
+  part: E57Part | undefined;
+  start: number;
+  end: number;
+  records: number;
+}
+
+function concatAny<T extends ScalarArray>(parts: T[]): T {
+  const out = new (parts[0].constructor as new (length: number) => T)(
+    parts.reduce((sum, part) => sum + part.length, 0)
+  );
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part as never, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/**
+ * Join the parts of one E57 scan, decoded on separate workers from
+ * consecutive record ranges, into what the whole-scan decode gives: arrays in
+ * record order, invalid-record counts summed, and the box over the non-empty
+ * parts (the decoder reports an empty one as zeros).
+ */
+export function mergeE57Parts(parts: WasmLidarCloud[]): WasmLidarCloud {
+  if (parts.length === 1) {
+    return parts[0];
+  }
+  const [first] = parts;
+  const bbox = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  for (const part of parts) {
+    if (part.vertexCount === 0) {
+      continue;
+    }
+    for (let axis = 0; axis < 3; axis++) {
+      bbox[axis] = Math.min(bbox[axis], part.bbox[axis]);
+      bbox[axis + 3] = Math.max(bbox[axis + 3], part.bbox[axis + 3]);
+    }
+  }
+  if (!Number.isFinite(bbox[0])) {
+    bbox.fill(0);
+  }
+  const scalarFields: Record<string, ScalarArray> = {};
+  for (const name of Object.keys(first.scalarFields)) {
+    scalarFields[name] = concatAny(parts.map(part => part.scalarFields[name]));
+  }
+  return {
+    ...first,
+    vertexCount: parts.reduce((sum, part) => sum + part.vertexCount, 0),
+    positionsArray: concatAny(parts.map(part => part.positionsArray)),
+    colorsArray: first.colorsArray
+      ? concatAny(parts.map(part => part.colorsArray as Uint8Array))
+      : null,
+    intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+    scalarFields,
+    metadata: {
+      ...first.metadata,
+      invalidCartesianRecords: parts.reduce(
+        (sum, part) => sum + Number(part.metadata.invalidCartesianRecords ?? 0),
+        0
+      ),
+    },
+    bbox,
+  };
 }
 
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
@@ -245,44 +325,78 @@ export async function parallelParseE57(
       return null;
     }
     const shared = sharedBytes(bytes);
-    const planned = await planInWorker<E57PlanResult>('e57Plan', shared, 1);
+    const workers = options.workers ?? defaultParallelism();
+    const planned = await planInWorker<E57PlanResult>('e57Plan', shared, workers);
     const plan = JSON.parse(planned.plan) as E57Plan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
-    if (plan.scans.length < 2 || points < (options.minPoints ?? MIN_PARALLEL_POINTS)) {
+    // One job per scan, or per part of a scan the plan split.
+    const jobs = plan.scans.flatMap((span, index): E57Job[] =>
+      span.parts.length
+        ? span.parts.map(part => ({
+            index,
+            part,
+            start: part.start,
+            end: part.end,
+            records: part.endRecord - part.firstRecord,
+          }))
+        : [{ index, part: undefined, start: span.start, end: span.end, records: span.records }]
+    );
+    if (jobs.length < 2 || points < (options.minPoints ?? MIN_PARALLEL_POINTS)) {
       return null;
     }
     const origin = plan.origin ?? [0, 0, 0];
-    // Largest scans first, so the longest job does not start last.
-    const order = plan.scans.map((_, index) => index);
-    order.sort((a, b) => plan.scans[b].records - plan.scans[a].records);
+    // Largest jobs first, so the longest does not start last.
+    const order = jobs.map((_, at) => at);
+    order.sort((a, b) => jobs[b].records - jobs[a].records);
     const decoded = await runParseJobs<E57ScanResult>(
-      order.map(index => {
-        const span = plan.scans[index];
+      order.map(at => {
+        const { index, part, start, end } = jobs[at];
         const message: E57ScanJob = {
           kind: 'e57',
           bytes: shared,
           pageSize: plan.pageSize,
           xmlStart: plan.xmlStart,
-          bodyStart: span.start,
-          bodyEnd: span.end,
+          bodyStart: start,
+          bodyEnd: end,
           job: JSON.stringify({
             fileLen: bytes.byteLength,
             xmlStart: plan.xmlStart,
-            bodyStart: span.start,
+            bodyStart: start,
             scanIndex: index,
             fileName,
+            // Every part of the origin's scan too: the plan's origin is its
+            // first valid point, which a later part would not see.
             hasOrigin: plan.originScan !== null && index >= plan.originScan,
+            part,
           }),
           origin,
         };
         return { message };
       }),
-      options.workers ?? defaultParallelism()
+      workers
     );
-    const byScan: E57ScanResult[] = new Array(plan.scans.length);
-    order.forEach((index, position) => {
-      byScan[index] = decoded[position];
+    const byJob: E57ScanResult[] = new Array(jobs.length);
+    order.forEach((at, position) => {
+      byJob[at] = decoded[position];
     });
+    // Jobs are in scan order and, within a scan, in record order.
+    const grouped: Array<{ scans: Array<WasmLidarCloud | null>; errors: string[] }> = [];
+    byJob.forEach((result, at) => {
+      if (jobs[at].part && !result.scan) {
+        // The crate can only decode whole scans: let the sequential decoder.
+        throw new Error(result.errors[0] ?? 'E57 part failed');
+      }
+      if (at > 0 && jobs[at - 1].index === jobs[at].index) {
+        grouped.at(-1)!.scans.push(result.scan);
+        grouped.at(-1)!.errors.push(...result.errors);
+      } else {
+        grouped.push({ scans: [result.scan], errors: [...result.errors] });
+      }
+    });
+    const byScan: E57ScanResult[] = grouped.map(({ scans, errors }) => ({
+      scan: scans[0] ? mergeE57Parts(scans as WasmLidarCloud[]) : null,
+      errors,
+    }));
 
     const scans: WasmLidarCloud[] = [];
     const errors: string[] = [];

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isImageFile, MAX_TEXTURES } from './colmapFiles';
 
 /**
  * Photographs for COLMAP camera frames.
@@ -17,21 +18,10 @@ import * as THREE from 'three';
 /** Longest edge kept, in pixels. Enough to recognise a scene on a frustum. */
 const MAX_TEXTURE_EDGE = 512;
 
-/**
- * Cap on decoded images. Beyond this the frames stay wireframes rather than
- * spending hundreds of megabytes on previews nobody asked to see.
- */
-export const MAX_TEXTURES = 200;
-
 export interface ColmapImageSource {
   /** Path as written in the model, e.g. `P1180141.JPG` or `left/0001.png`. */
   name: string;
   data: Uint8Array;
-}
-
-/** True for files that belong in a COLMAP `images/` folder. */
-export function isImageFile(fileName: string): boolean {
-  return /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(fileName);
 }
 
 /**

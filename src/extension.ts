@@ -5,7 +5,6 @@ import * as vscode from 'vscode';
 import { isColmapModelFile } from '../engine/src/formats/colmap/colmapFiles';
 import { PointCloudEditorProvider } from './pointCloudEditorProvider';
 import { DatasetManager } from './dataset/datasetManager';
-import { glob } from 'glob';
 import {
   buildDicomSeriesNrrd,
   dicomSeriesFileName,
@@ -159,6 +158,8 @@ export function activate(context: vscode.ExtensionContext) {
             cancellable: false,
           },
           async () => {
+            // Loaded on demand: only this command scans with glob.
+            const { glob } = await import('glob');
             const files = await glob(wildcard, { nodir: true });
             files.sort((a: string, b: string) => a.localeCompare(b, undefined, { numeric: true }));
             return files;

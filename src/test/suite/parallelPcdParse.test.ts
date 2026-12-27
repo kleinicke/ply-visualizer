@@ -8,7 +8,7 @@ import { releaseParseWorkers } from '../../providerHandlers/parsePool';
  * decode produces: every array byte for byte, the extra fields, the header
  * facts, and the source-row map of a cloud with NaN rows.
  */
-function binaryPcd(rows: number, nanEvery: number): Uint8Array {
+function binaryPcd(rows: number, nanEvery: number, nanBefore = rows): Uint8Array {
   const header = Buffer.from(
     'VERSION .7\nFIELDS x y z rgb normal_x normal_y normal_z label\n' +
       'SIZE 4 4 4 4 4 4 4 4\nTYPE F F F F F F F U\nCOUNT 1 1 1 1 1 1 1 1\n' +
@@ -18,7 +18,10 @@ function binaryPcd(rows: number, nanEvery: number): Uint8Array {
   const body = Buffer.alloc(rows * 32);
   for (let row = 0; row < rows; row++) {
     const at = row * 32;
-    body.writeFloatLE(nanEvery && row % nanEvery === 5 ? Number.NaN : row * 0.25, at);
+    body.writeFloatLE(
+      nanEvery && row < nanBefore && row % nanEvery === 5 ? Number.NaN : row * 0.25,
+      at
+    );
     body.writeFloatLE(-row, at + 4);
     body.writeFloatLE(Math.sin(row), at + 8);
     body.writeUInt32LE(
@@ -51,12 +54,14 @@ suite('Parallel binary PCD decode', function () {
   this.timeout(60_000);
   suiteTeardown(() => releaseParseWorkers());
 
-  for (const [label, nanEvery] of [
-    ['every row kept', 0],
-    ['NaN rows dropped', 7],
+  for (const [label, nanEvery, nanBefore] of [
+    ['every row kept', 0, 0],
+    ['NaN rows dropped', 7, 30_001],
+    // The later ranges keep every row and report that instead of a map.
+    ['NaN rows in the first range only', 7, 5_000],
   ] as const) {
     test(`row ranges reproduce the whole-file payload (${label})`, async () => {
-      const bytes = binaryPcd(30_001, nanEvery);
+      const bytes = binaryPcd(30_001, nanEvery, nanBefore);
       const whole = await decodeInWorker<Record<string, any>>('pcd', bytes, 'cloud.pcd');
       const split = await parallelParsePcd(bytes, { workers: 3, minRows: 0 });
       assert.ok(split, 'the parallel decoder accepted the file');

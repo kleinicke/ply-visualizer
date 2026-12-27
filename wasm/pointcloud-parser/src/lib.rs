@@ -23,9 +23,14 @@ pub use inspection::{
 use std::mem;
 use wasm_bindgen::prelude::*;
 
+mod colmap;
+pub use colmap::{parse_colmap_cameras, parse_colmap_images, parse_colmap_points3d};
 mod text_table;
 pub use text_table::parse_text_table;
+mod e57_fast;
+mod gltf;
 mod lidar;
+pub use gltf::parse_gltf;
 mod mesh;
 mod npy;
 mod obj;
@@ -533,10 +538,63 @@ fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
     n
 }
 
+/// The separator of a delimited text cloud (`1,2,3` or `1;2;3`) whose first
+/// data row is not whitespace-separated, or `None` for an ordinary one.
+///
+/// Exporters such as CloudCompare offer comma and semicolon separators for
+/// `.xyz`/`.pts`; read as whitespace-separated, such a file has no rows at all.
+/// Header lines (`X,Y,Z`) and comments before the first numeric row are skipped.
+pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
+    let head = &data[..data.len().min(64 * 1024)];
+    let mut vals = [0f64; 16];
+    for line in head.split(|&b| b == b'\n').take(64) {
+        for sep in [b',', b';'] {
+            let numeric = line
+                .split(|&b| b == sep)
+                .filter(|field| {
+                    let field = String::from_utf8_lossy(field);
+                    let field = field.trim();
+                    // `;` files from comma-decimal locales write `1,5`.
+                    let field = if sep == b';' {
+                        field.replace(',', ".")
+                    } else {
+                        field.to_owned()
+                    };
+                    !field.is_empty() && field.parse::<f64>().is_ok()
+                })
+                .count();
+            if numeric >= 3 {
+                return Some(sep);
+            }
+        }
+        let mut pos = 0;
+        if parse_line(line, &mut pos, &mut vals) >= 3 {
+            return None;
+        }
+    }
+    None
+}
+
+/// `data` with `sep` turned into spaces (and, for `;`, decimal commas into
+/// points), ready for the whitespace row parser.
+fn undelimit(data: &[u8], sep: u8) -> Vec<u8> {
+    data.iter()
+        .map(|&b| match b {
+            b if b == sep => b' ',
+            b',' if sep == b';' => b'.',
+            b => b,
+        })
+        .collect()
+}
+
 /// Parse XYZ / XYZN / XYZRGB. For plain "xyz" the layout is auto-detected from
-/// the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb).
+/// the first valid row (3 = xyz, 4 = xyz+intensity, 6 = xyz+rgb). Comma- and
+/// semicolon-separated rows are accepted as well.
 #[wasm_bindgen]
 pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResult {
+    if let Some(sep) = delimited_separator(data) {
+        return parse_xyz(&undelimit(data, sep), variant, color_mode);
+    }
     let layout: Vec<Col> = match variant {
         "xyzn" => vec![Col::X, Col::Y, Col::Z, Col::Nx, Col::Ny, Col::Nz],
         "xyzrgb" => vec![Col::X, Col::Y, Col::Z, Col::R, Col::G, Col::B],
@@ -576,6 +634,9 @@ pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResu
 /// be read as 0..1 floats and turn white.
 #[wasm_bindgen]
 pub fn parse_pts(data: &[u8]) -> PointCloudResult {
+    if let Some(sep) = delimited_separator(data) {
+        return parse_pts(&undelimit(data, sep));
+    }
     let mut vals = [0f64; 16];
     let mut probe = 0usize;
     let mut n = 0usize;
@@ -798,7 +859,7 @@ impl PcdHeader {
         if self.points > 0 {
             self.points
         } else {
-            self.width * self.height
+            self.width.saturating_mul(self.height)
         }
     }
 
@@ -904,12 +965,33 @@ pub fn parse_pcd(data: &[u8]) -> Result<PointCloudResult, JsValue> {
 }
 
 fn parse_pcd_ascii_rows(data: &[u8], header: &PcdHeader) -> Result<PointCloudResult, String> {
+    pcd_ascii_rows(
+        &data[header.data_start.min(data.len())..],
+        header,
+        header.vertex_count(),
+    )
+}
+
+/// Rows of a `DATA ascii` PCD's body that starts at a line start, without the
+/// header: up to `expected` counted rows (0 for no limit). Rows are counted,
+/// not points: NaN rows are dropped but still consume one of the declared
+/// POINTS, and source indices count from the body's first row.
+fn pcd_ascii_rows(
+    data: &[u8],
+    header: &PcdHeader,
+    expected: usize,
+) -> Result<PointCloudResult, String> {
     let layout = header.ascii_layout();
-    if !layout.iter().any(|c| *c == Col::X) {
+    if !layout.contains(&Col::X) {
         return Err("no x/y/z fields".into());
     }
-    let expected = header.vertex_count();
-    let mut b = Builder::new(layout, expected.max(1024), header.color_mode());
+    let capacity = if expected > 0 {
+        expected
+    } else {
+        // About one point per 24 bytes of text; the builder grows past it.
+        data.len() / 24
+    };
+    let mut b = Builder::new(layout, capacity.max(1024), header.color_mode());
     b.skip_nan = true;
     let mut vals = vec![0f64; header.counts.iter().sum::<usize>().max(header.fields.len())];
     let mut scalar_columns = Vec::new();
@@ -933,12 +1015,10 @@ fn parse_pcd_ascii_rows(data: &[u8], header: &PcdHeader) -> Result<PointCloudRes
         .iter()
         .map(|(_, name)| (name.clone(), Vec::new()))
         .collect();
-    let mut pos = header.data_start;
+    let mut pos = 0;
     let mut rows = 0usize;
     let mut source_indices = Vec::new();
     while pos < data.len() {
-        // Rows are counted, not points: NaN rows are dropped but still consume
-        // one of the declared POINTS.
         if expected > 0 && rows >= expected {
             break;
         }
@@ -1026,10 +1106,25 @@ struct PcdFieldDesc {
 }
 
 /// Field descriptors plus the per-point record stride.
+/// The largest PCD record accepted. PCL's widest descriptors (SHOT colour,
+/// 1344 floats) stay far below it.
+const MAX_PCD_RECORD_BYTES: usize = 1 << 20;
+
 fn pcd_field_descs(header: &PcdHeader) -> Result<(Vec<PcdFieldDesc>, usize), String> {
     let nf = header.fields.len();
     if header.sizes.len() != nf || header.types.len() != nf {
         return Err("incomplete pcd header".into());
+    }
+    // SIZE and COUNT come straight from the header. Bound the record before
+    // looping over its components, so a corrupt COUNT cannot spin through
+    // billions of them or wrap the stride on 32-bit WebAssembly.
+    let mut stride = 0usize;
+    for i in 0..nf {
+        stride = header.sizes[i]
+            .checked_mul(header.count_at(i))
+            .and_then(|bytes| stride.checked_add(bytes))
+            .filter(|&total| total <= MAX_PCD_RECORD_BYTES)
+            .ok_or("PCD record is implausibly large; SIZE or COUNT is corrupt")?;
     }
     let mut descs = Vec::with_capacity(nf);
     let mut stride = 0usize;
@@ -1255,6 +1350,135 @@ impl PcdPointSink {
     }
 }
 
+/// Reads the `F 4` value of `row` in a field laid out as `(first byte, step
+/// between rows)`, or 0 for a field the file lacks.
+fn pcd_f32_at(block: &[u8], at: Option<(usize, usize)>, row: usize) -> f32 {
+    at.map_or(0.0, |(base, step)| {
+        let o = base + row * step;
+        f32::from_le_bytes([block[o], block[o + 1], block[o + 2], block[o + 3]])
+    })
+}
+
+/// `rows` points of `block` decoded as [`PcdPointSink`] decodes them, for the
+/// layout nearly every PCD has: x/y/z, normals and intensity as `F 4`, colour
+/// as one packed rgb/rgba, and no other named field. `locate` gives a field's
+/// first byte and the step to the same field of the next row, which covers
+/// both packed records (`DATA binary`) and columns (`binary_compressed`);
+/// every value must lie inside `block`. Offsets are resolved once instead of
+/// matching every field's type for every point, and the source-row map is
+/// only built once a row is dropped: with every row kept the result says so
+/// (`source_rows_identity`) instead of carrying an index per row. `None` for
+/// any other layout, which the general reader handles.
+fn pcd_binary_fast(
+    block: &[u8],
+    rows: usize,
+    descs: &[PcdFieldDesc],
+    locate: impl Fn(&PcdFieldDesc) -> (usize, usize),
+) -> Option<PointCloudResult> {
+    // x y z nx ny nz intensity; a later field of the same name wins, as it
+    // does in `PcdPointSink::push_point`.
+    let mut at = [None::<(usize, usize)>; 7];
+    let mut rgb = None;
+    for d in descs {
+        let slot = match d.col {
+            Col::X => 0,
+            Col::Y => 1,
+            Col::Z => 2,
+            Col::Nx => 3,
+            Col::Ny => 4,
+            Col::Nz => 5,
+            Col::Intensity => 6,
+            Col::PackedRgb if d.size >= 4 => {
+                rgb = Some(locate(d));
+                continue;
+            }
+            Col::Skip if d.scalar.is_none() => continue,
+            _ => return None,
+        };
+        if d.ty != b'F' || d.size != 4 {
+            return None;
+        }
+        at[slot] = Some(locate(d));
+    }
+    // Every read below stays inside the block.
+    if rows > 0 {
+        for (base, step) in at.iter().flatten().chain(rgb.iter()) {
+            if base + (rows - 1) * step + 4 > block.len() {
+                return None;
+            }
+        }
+    }
+    let source_count = u32::try_from(rows).ok()?;
+    let has_colors = rgb.is_some();
+    let has_normals = at[3].is_some() || at[4].is_some() || at[5].is_some();
+    let has_intensity = at[6].is_some();
+    let mut positions = Vec::with_capacity(rows * 3);
+    let mut colors = Vec::with_capacity(if has_colors { rows * 3 } else { 0 });
+    let mut normals = Vec::with_capacity(if has_normals { rows * 3 } else { 0 });
+    let mut intensity = Vec::with_capacity(if has_intensity { rows } else { 0 });
+    let mut source_indices: Vec<u32> = Vec::new();
+    let mut dropped = false;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for (index, row) in (0u32..).zip(0..rows) {
+        let x = pcd_f32_at(block, at[0], row);
+        let y = pcd_f32_at(block, at[1], row);
+        let z = pcd_f32_at(block, at[2], row);
+        // PCL writes an invalid range pixel as NaN coordinates.
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            if !dropped {
+                dropped = true;
+                source_indices = (0..index).collect();
+                source_indices.reserve(rows - source_indices.len());
+            }
+            continue;
+        }
+        if dropped {
+            source_indices.push(index);
+        }
+        positions.extend_from_slice(&[x, y, z]);
+        min = [min[0].min(x), min[1].min(y), min[2].min(z)];
+        max = [max[0].max(x), max[1].max(y), max[2].max(z)];
+        if let Some((base, step)) = rgb {
+            // The raw bits, as `push_point` reads them: no float round-trip.
+            let o = base + row * step;
+            colors.extend_from_slice(&[block[o + 2], block[o + 1], block[o]]);
+        }
+        if has_normals {
+            normals.extend_from_slice(&[
+                pcd_f32_at(block, at[3], row),
+                pcd_f32_at(block, at[4], row),
+                pcd_f32_at(block, at[5], row),
+            ]);
+        }
+        if has_intensity {
+            intensity.push(pcd_f32_at(block, at[6], row));
+        }
+    }
+    let vertex_count = u32::try_from(positions.len() / 3).ok()?;
+    if vertex_count == 0 {
+        min = [0.0; 3];
+        max = [0.0; 3];
+    }
+    Some(PointCloudResult {
+        source_indices,
+        source_count,
+        source_rows_identity: !dropped,
+        vertex_count,
+        positions,
+        colors,
+        normals,
+        intensity,
+        has_colors,
+        has_normals,
+        has_intensity,
+        min,
+        max,
+        metadata: String::new(),
+        scalars: Vec::new(),
+    })
+}
+
 /// `DATA binary`: records of packed fields, one after another.
 fn parse_pcd_binary_records(data: &[u8], header: &PcdHeader) -> Result<PointCloudResult, String> {
     let (descs, stride) = pcd_field_descs(header)?;
@@ -1262,6 +1486,13 @@ fn parse_pcd_binary_records(data: &[u8], header: &PcdHeader) -> Result<PointClou
     // Clamp to whole records actually present so every read stays in-bounds.
     let available = data.len().saturating_sub(start) / stride;
     let n = header.vertex_count().min(available);
+    if n > 0 {
+        if let Some(result) = pcd_binary_fast(&data[start..start + n * stride], n, &descs, |d| {
+            (d.off, stride)
+        }) {
+            return Ok(result);
+        }
+    }
 
     let mut sink = PcdPointSink::new(&descs, n);
     for i in 0..n {
@@ -1294,13 +1525,34 @@ pub fn pcd_binary_plan(head: &[u8]) -> String {
     )
 }
 
+/// Where a `DATA ascii` PCD's rows start and how many it declares, as JSON
+/// `{"dataStart","rows"}` (`rows` 0: no limit), so the caller can cut them at
+/// line starts for several workers (`parse_pcd_ascii_range`). Empty for any
+/// other encoding, a header without x/y/z, or when `head` does not hold the
+/// whole header.
+#[wasm_bindgen]
+#[must_use]
+pub fn pcd_ascii_plan(head: &[u8]) -> String {
+    let Ok(header) = parse_pcd_header(head) else {
+        return String::new();
+    };
+    if header.data_kind != "ascii" || !header.ascii_layout().contains(&Col::X) {
+        return String::new();
+    }
+    format!(
+        "{{\"dataStart\":{},\"rows\":{}}}",
+        header.data_start,
+        header.vertex_count()
+    )
+}
+
 /// `DATA binary` rows `first_row..`, decoded from those rows' bytes alone
 /// (`body`; whole records only) with the header read from `head`.
 ///
-/// Source row indices are absolute, so the ranges of a file concatenate into
-/// exactly what `parse_pcd` returns - except that this never collapses an
-/// all-rows-kept map to the identity flag: only the caller, holding every
-/// range, can tell.
+/// Source row indices are absolute. A range that kept every row reports
+/// `source_rows_identity` with no indices instead: the caller expands that to
+/// `first_row..first_row + rows` when another range dropped a row, so the
+/// ranges of a file join into exactly what `parse_pcd` returns.
 ///
 /// # Errors
 ///
@@ -1317,15 +1569,44 @@ pub fn parse_pcd_binary_range(
     }
     let (descs, stride) = pcd_field_descs(&header).map_err(|e| JsValue::from_str(&e))?;
     let rows = body.len() / stride;
-    let mut sink = PcdPointSink::new(&descs, rows);
-    for row in 0..rows {
-        let base = row * stride;
-        sink.push_point(body, &descs, |d| base + d.off);
+    let mut result = pcd_binary_fast(&body[..rows * stride], rows, &descs, |d| (d.off, stride))
+        .unwrap_or_else(|| {
+            let mut sink = PcdPointSink::new(&descs, rows);
+            for row in 0..rows {
+                let base = row * stride;
+                sink.push_point(body, &descs, |d| base + d.off);
+            }
+            sink.finish()
+        });
+    // Every row kept: say so (callers expand it to `first_row..`), as
+    // `parse_pcd` does, instead of an index per row.
+    if result.source_indices.len() == result.source_count as usize {
+        result.source_rows_identity = true;
+        result.source_indices = Vec::new();
     }
-    let mut result = sink.finish();
     for index in &mut result.source_indices {
         *index += first_row;
     }
+    result.metadata = header.metadata_json();
+    Ok(result)
+}
+
+/// Rows of a `DATA ascii` PCD from `body`, a run of whole lines of its data,
+/// decoded as [`parse_pcd`] decodes them: so a file cut at line starts parses
+/// on several threads. Every row in `body` is read (the caller trims to the
+/// declared POINTS), and source indices count from the body's first row - the
+/// caller, knowing how many rows the earlier ranges held, offsets them.
+///
+/// # Errors
+///
+/// A header that is incomplete or not `DATA ascii`, or one without x/y/z.
+#[wasm_bindgen]
+pub fn parse_pcd_ascii_range(head: &[u8], body: &[u8]) -> Result<PointCloudResult, JsValue> {
+    let header = parse_pcd_header(head).map_err(|e| JsValue::from_str(&e))?;
+    if header.data_kind != "ascii" {
+        return Err(JsValue::from_str("not a DATA ascii PCD"));
+    }
+    let mut result = pcd_ascii_rows(body, &header, 0).map_err(|e| JsValue::from_str(&e))?;
     result.metadata = header.metadata_json();
     Ok(result)
 }
@@ -1354,7 +1635,12 @@ fn parse_pcd_binary_compressed(
         data[start + 7],
     ]) as usize;
     let body_start = start + 8;
-    let body_end = (body_start + compressed_size).min(data.len());
+    let body_end = body_start.saturating_add(compressed_size).min(data.len());
+    // One LZF back-reference (3 bytes) expands to at most 264, so a larger
+    // claim is a corrupt length; refuse it before allocating the output.
+    if uncompressed_size > (body_end - body_start).saturating_mul(88).max(64) {
+        return Err("binary_compressed: declared size does not fit the compressed data".into());
+    }
     let block = lzf_decompress(&data[body_start..body_end], uncompressed_size)?;
 
     let n = header.vertex_count();
@@ -1365,12 +1651,23 @@ fn parse_pcd_binary_compressed(
     let mut offset = 0usize;
     for i in 0..header.fields.len() {
         column_start.push(offset);
-        offset += header.sizes[i] * header.count_at(i) * n;
+        offset = header.sizes[i]
+            .checked_mul(header.count_at(i))
+            .and_then(|bytes| bytes.checked_mul(n))
+            .and_then(|bytes| bytes.checked_add(offset))
+            .ok_or("binary_compressed: declared columns overflow")?;
     }
     if offset > block.len() {
         return Err("binary_compressed: block shorter than the declared columns".into());
     }
 
+    let locate = |d: &PcdFieldDesc| {
+        let step = d.size * header.count_at(d.index);
+        (column_start[d.index] + d.component, step)
+    };
+    if let Some(result) = pcd_binary_fast(&block, n, &descs, locate) {
+        return Ok(result);
+    }
     let mut sink = PcdPointSink::new(&descs, n);
     for i in 0..n {
         sink.push_point(&block, &descs, |d| {
@@ -1398,7 +1695,13 @@ fn lzf_decompress(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> 
             if ip + len > input.len() || op + len > output.len() {
                 return Err("binary_compressed: literal run runs past the buffer".into());
             }
-            output[op..op + len].copy_from_slice(&input[ip..ip + len]);
+            if ip + 32 <= input.len() && op + 32 <= output.len() {
+                // A fixed-size copy the compiler turns into two vector moves;
+                // the bytes past `len` are overwritten by what follows.
+                output[op..op + 32].copy_from_slice(&input[ip..ip + 32]);
+            } else {
+                output[op..op + len].copy_from_slice(&input[ip..ip + len]);
+            }
             ip += len;
             op += len;
         } else {
@@ -1422,12 +1725,22 @@ fn lzf_decompress(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> 
             if op + len > output.len() {
                 return Err("binary_compressed: back-reference runs past the buffer".into());
             }
-            // Byte at a time on purpose: runs may overlap the write head, which
-            // is how LZF encodes repeats.
-            for _ in 0..len {
-                output[op] = output[r];
-                op += 1;
-                r += 1;
+            if r + len <= op && len <= 16 && op + 16 <= output.len() {
+                // Fixed size as above; memmove semantics keep the first `len`
+                // bytes right even where the 16 overlap the write head.
+                output.copy_within(r..r + 16, op);
+                op += len;
+            } else if r + len <= op {
+                output.copy_within(r..r + len, op);
+                op += len;
+            } else {
+                // A run that overlaps the write head repeats its last
+                // `op - r` bytes, which is how LZF encodes runs: byte at a time.
+                for _ in 0..len {
+                    output[op] = output[r];
+                    op += 1;
+                    r += 1;
+                }
             }
         }
     }
@@ -1444,12 +1757,12 @@ fn ply_col(name: &str) -> Col {
         "x" => Col::X,
         "y" => Col::Y,
         "z" => Col::Z,
-        "red" | "r" => Col::R,
-        "green" | "g" => Col::G,
-        "blue" | "b" => Col::B,
-        "nx" => Col::Nx,
-        "ny" => Col::Ny,
-        "nz" => Col::Nz,
+        "red" | "r" | "diffuse_red" => Col::R,
+        "green" | "g" | "diffuse_green" => Col::G,
+        "blue" | "b" | "diffuse_blue" => Col::B,
+        "nx" | "normal_x" => Col::Nx,
+        "ny" | "normal_y" => Col::Ny,
+        "nz" | "normal_z" => Col::Nz,
         "intensity" | "reflectivity" | "reflectance" | "remission" => Col::Intensity,
         _ => Col::Skip,
     }
@@ -1612,6 +1925,9 @@ pub struct StreamParser {
     expected: usize,
     carry: Vec<u8>,
     error: bool,
+    /// XYZ only: the first chunk still has to be checked for comma- or
+    /// semicolon-separated rows, which the whole-file parser converts.
+    probe_delimiter: bool,
 }
 
 #[wasm_bindgen]
@@ -1645,6 +1961,7 @@ impl StreamParser {
             expected: 0,
             carry: Vec::new(),
             error: false,
+            probe_delimiter: fmt == 0,
         }
     }
 
@@ -1658,6 +1975,15 @@ impl StreamParser {
     pub fn push(&mut self, chunk: &[u8]) {
         if self.error {
             return;
+        }
+        if self.probe_delimiter {
+            self.probe_delimiter = false;
+            if delimited_separator(chunk).is_some() {
+                // Rows like `1,2,3`: report failure so the caller falls back
+                // to `parse_xyz`, which reads them.
+                self.error = true;
+                return;
+            }
         }
         if !self.header_done {
             // Accumulate header bytes in `carry` until the end-marker appears.
@@ -1705,6 +2031,7 @@ impl StreamParser {
             expected: 0,
             carry: Vec::new(),
             error: false,
+            probe_delimiter: false,
         }
     }
 
@@ -1784,6 +2111,55 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_comma_and_semicolon_separated_text_clouds() {
+        let spaced = parse_xyz(b"1 2 3\n4.5 5 6\n", "xyz", "auto").take_positions();
+        for text in [
+            &b"1,2,3\n4.5,5,6\n"[..],
+            b"X,Y,Z\n1, 2, 3\n4.5,5,6\n",
+            b"1;2;3\n4,5;5;6\n",
+            b"// exported\r\n1,2,3\r\n4.5,5,6\r\n",
+        ] {
+            let mut cloud = parse_xyz(text, "xyz", "auto");
+            assert_eq!(
+                cloud.take_positions(),
+                spaced,
+                "{}",
+                String::from_utf8_lossy(text)
+            );
+            // The row planner leaves them to the whole-file parser.
+            assert_eq!(crate::row_ranges::plan_rows(text, "xyz", "auto"), "");
+        }
+        let mut coloured = parse_pts(b"2\n1,2,3,100,10,20,30\n4,5,6,50,40,50,60\n");
+        assert_eq!(coloured.vertex_count(), 2);
+        assert_eq!(coloured.take_colors(), vec![10, 20, 30, 40, 50, 60]);
+        let mut stream = StreamParser::new("xyz", "auto");
+        stream.push(b"1,2,3\n");
+        assert!(stream.failed());
+        // An ordinary file is not mistaken for a delimited one.
+        assert_eq!(delimited_separator(b"# a, b, c\n1 2 3\n"), None);
+        assert_ne!(crate::row_ranges::plan_rows(b"1 2 3\n", "xyz", "auto"), "");
+    }
+
+    #[test]
+    fn corrupt_pcd_counts_and_compressed_lengths_are_errors() {
+        let mut data = b"FIELDS x y z extra\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 4294967295\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA binary\n".to_vec();
+        data.extend([0u8; 16]);
+        let error = parse_pcd_binary_records(&data, &parse_pcd_header(&data).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains("implausibly large"), "{error}");
+
+        let mut data = b"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA binary_compressed\n".to_vec();
+        data.extend(4u32.to_le_bytes());
+        data.extend(u32::MAX.to_le_bytes());
+        data.extend([0u8; 4]);
+        let error = parse_pcd_binary_compressed(&data, &parse_pcd_header(&data).unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains("declared size"), "{error}");
+    }
 
     /// The layouts the TypeScript PTS parser used to detect, kept here because
     /// this crate is now the only implementation of them.
@@ -1936,6 +2312,68 @@ mod tests {
 
     /// binary_compressed is column-major: every x, then every y, and so on.
     #[test]
+    fn lzf_wide_copies_match_byte_at_a_time_decoding() {
+        // Random valid streams: literal runs of 1..=32 bytes and back-references
+        // of every length class, overlapping and not, up to the buffer's end.
+        fn reference(input: &[u8], len: usize) -> Vec<u8> {
+            let mut out = Vec::with_capacity(len);
+            let mut ip = 0;
+            while ip < input.len() {
+                let ctrl = usize::from(input[ip]);
+                ip += 1;
+                if ctrl < 32 {
+                    out.extend_from_slice(&input[ip..=ip + ctrl]);
+                    ip += ctrl + 1;
+                } else {
+                    let mut run = ctrl >> 5;
+                    if run == 7 {
+                        run += usize::from(input[ip]);
+                        ip += 1;
+                    }
+                    let mut r = out.len() - (((ctrl & 0x1f) << 8) | usize::from(input[ip])) - 1;
+                    ip += 1;
+                    for _ in 0..run + 2 {
+                        out.push(out[r]);
+                        r += 1;
+                    }
+                }
+            }
+            out
+        }
+        let mut seed = 0x2545_f491_u32;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            usize::try_from(seed).unwrap() % bound
+        };
+        for _ in 0..300 {
+            let mut stream = Vec::new();
+            let mut produced = 0usize;
+            for _ in 0..=next(60) {
+                if produced == 0 || next(2) == 0 {
+                    let run = next(32) + 1;
+                    stream.push(u8::try_from(run - 1).unwrap());
+                    stream.extend((0..run).map(|_| u8::try_from(next(256)).unwrap()));
+                    produced += run;
+                } else {
+                    let run = next(262) + 3;
+                    let dist = next(produced.min(8192));
+                    let code = (run - 2).min(7);
+                    stream.push(u8::try_from((code << 5) | (dist >> 8)).unwrap());
+                    if code == 7 {
+                        stream.push(u8::try_from(run - 9).unwrap());
+                    }
+                    stream.push(u8::try_from(dist & 0xff).unwrap());
+                    produced += run;
+                }
+            }
+            let expected = reference(&stream, produced);
+            assert_eq!(lzf_decompress(&stream, produced).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn pcd_reads_a_binary_compressed_block() {
         let mut columns: Vec<u8> = Vec::new();
         for v in [0.0f32, 1.0] {
@@ -2004,6 +2442,135 @@ mod pcd_attribute_tests {
     use super::*;
 
     #[test]
+    fn ascii_pcd_ranges_concatenate_to_the_whole_file() {
+        use std::fmt::Write as _;
+        // A packed rgb, an extra scalar, a NaN every seventh row, a blank line
+        // and one row past the declared POINTS, which parse_pcd drops.
+        let rows = 500u32;
+        let mut text = format!(
+            "# .PCD v0.7\nFIELDS x y z rgb label\nSIZE 4 4 4 4 4\nTYPE F F F F U\nCOUNT 1 1 1 1 1\nWIDTH {rows}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS {rows}\nDATA ascii\n"
+        );
+        let data_start = text.len();
+        for row in 0..=rows {
+            // Small rows: every value is exact in f32.
+            let value = f32::from(u16::try_from(row).unwrap());
+            let x = if row % 7 == 3 {
+                "nan".to_string()
+            } else {
+                format!("{}", value * 0.25)
+            };
+            let rgb = f32::from_bits(0x00ff_0000 | ((row % 256) << 8) | ((row * 3) % 256));
+            writeln!(text, "{x} {} 1.5 {rgb:e} {}", -value, row * 11).unwrap();
+            if row == 100 {
+                text.push('\n');
+            }
+        }
+        let data = text.into_bytes();
+        let whole = parse_pcd(&data).unwrap();
+        assert!(
+            !whole.source_indices.is_empty(),
+            "NaN rows make a real row map"
+        );
+
+        let body = &data[data_start..];
+        let line_start = |at: usize| at + body[at..].iter().position(|&b| b == b'\n').unwrap() + 1;
+        let cuts = [
+            0,
+            line_start(body.len() / 3),
+            line_start(body.len() / 2),
+            body.len(),
+        ];
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
+        let mut labels = Vec::new();
+        let mut indices = Vec::new();
+        let mut counted = 0u32;
+        for pair in cuts.windows(2) {
+            let part = parse_pcd_ascii_range(&data[..data_start], &body[pair[0]..pair[1]]).unwrap();
+            assert_eq!(part.metadata, whole.metadata);
+            positions.extend_from_slice(&part.positions);
+            colors.extend_from_slice(&part.colors);
+            labels.extend_from_slice(&part.scalars[0].1);
+            indices.extend(part.source_indices.iter().map(|i| i + counted));
+            counted += part.source_count;
+        }
+        // The caller trims to the declared rows; here the last row is extra.
+        assert_eq!(counted, rows + 1);
+        let kept = whole.vertex_count as usize;
+        assert_eq!(&positions[..kept * 3], &whole.positions[..]);
+        assert_eq!(&colors[..kept * 3], &whole.colors[..]);
+        assert_eq!(&labels[..kept], &whole.scalars[0].1[..]);
+        assert_eq!(&indices[..kept], &whole.source_indices[..]);
+    }
+
+    #[test]
+    fn binary_pcd_fast_path_matches_the_field_reader() {
+        // Fields in an unusual order, a padding field, packed rgba as F,
+        // normals and intensity; NaN positions on some rows, NaN normals and
+        // infinite intensity on others.
+        let header = "FIELDS normal_x _ y x z rgba normal_y normal_z intensity\nSIZE 4 4 4 4 4 4 4 4 4\nTYPE F F F F F F F F F\nCOUNT 1 1 1 1 1 1 1 1 1\nWIDTH 300\nHEIGHT 1\nPOINTS 300\nDATA binary\n";
+        let parsed = parse_pcd_header(header.as_bytes()).unwrap();
+        let (descs, stride) = pcd_field_descs(&parsed).unwrap();
+        let record = |row: u16, nan_rows: bool| {
+            let v = f32::from(row);
+            let x = if nan_rows && row % 11 == 5 {
+                f32::NAN
+            } else {
+                v * 0.25 - 9.0
+            };
+            let normal = if row.is_multiple_of(13) { f32::NAN } else { -v };
+            let inten = if row.is_multiple_of(17) {
+                f32::INFINITY
+            } else {
+                v / 3.0
+            };
+            let rgba = f32::from_bits(0xff00_0000 | (u32::from(row) * 0x0001_0203 % 0x0100_0000));
+            let mut out = Vec::new();
+            for value in [normal, 7.0, -v, x, 0.5, rgba, 1.0, v * 2.0, inten] {
+                out.extend(value.to_le_bytes());
+            }
+            out
+        };
+        for nan_rows in [true, false] {
+            let body: Vec<u8> = (0..300).flat_map(|row| record(row, nan_rows)).collect();
+            let fast = pcd_binary_fast(&body, 300, &descs, |d| (d.off, stride))
+                .expect("a plain float layout");
+            let mut sink = PcdPointSink::new(&descs, 300);
+            for row in 0..300 {
+                sink.push_point(&body, &descs, |d| row * stride + d.off);
+            }
+            let slow = sink.finish();
+            assert_eq!(fast.vertex_count, slow.vertex_count);
+            assert_eq!(fast.source_count, slow.source_count);
+            let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&fast.positions), bits(&slow.positions));
+            assert_eq!(fast.colors, slow.colors);
+            assert_eq!(fast.normals.len(), slow.normals.len());
+            for (a, b) in fast.normals.iter().zip(&slow.normals) {
+                assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+            }
+            assert_eq!(bits(&fast.intensity), bits(&slow.intensity));
+            assert_eq!((fast.min, fast.max), (slow.min, slow.max));
+            assert_eq!(
+                (fast.has_colors, fast.has_normals, fast.has_intensity),
+                (true, true, true)
+            );
+            if nan_rows {
+                assert_eq!(fast.source_indices, slow.source_indices);
+                assert!(!fast.source_rows_identity);
+            } else {
+                assert!(fast.source_indices.is_empty() && fast.source_rows_identity);
+            }
+        }
+        // A named extra field or split r/g/b go to the field reader.
+        for other in ["FIELDS x y z label\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\nPOINTS 1\nDATA binary\n", "FIELDS x y z\nSIZE 8 8 8\nTYPE F F F\nCOUNT 1 1 1\nPOINTS 1\nDATA binary\n"] {
+            let parsed = parse_pcd_header(other.as_bytes()).unwrap();
+            let (descs, stride) = pcd_field_descs(&parsed).unwrap();
+            assert!(pcd_binary_fast(&vec![0; stride], 1, &descs, |d| (d.off, stride)).is_none());
+        }
+    }
+
+    #[test]
     fn binary_pcd_ranges_concatenate_to_the_whole_file() {
         // x y z, a packed rgb and an extra scalar; every seventh row NaN, so
         // the source-row map is not the identity.
@@ -2043,7 +2610,12 @@ mod pcd_attribute_tests {
             positions.extend_from_slice(&part.positions);
             colors.extend_from_slice(&part.colors);
             labels.extend_from_slice(&part.scalars[0].1);
-            indices.extend_from_slice(&part.source_indices);
+            if part.source_rows_identity {
+                assert!(part.source_indices.is_empty());
+                indices.extend(first..last);
+            } else {
+                indices.extend_from_slice(&part.source_indices);
+            }
         }
         assert_eq!(positions, whole.positions);
         assert_eq!(colors, whole.colors);

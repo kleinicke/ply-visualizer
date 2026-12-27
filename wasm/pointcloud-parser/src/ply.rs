@@ -27,6 +27,20 @@ const CONSUMED_PROPS: [&str; 10] = [
     "x", "y", "z", "red", "green", "blue", "alpha", "nx", "ny", "nz",
 ];
 
+/// Spellings writers use for the colour and normal channels: `diffuse_*` from
+/// older scanners and MeshLab, single letters, and PCL's `normal_*`.
+fn channel_alias(name: &str) -> &str {
+    match name {
+        "diffuse_red" | "r" => "red",
+        "diffuse_green" | "g" => "green",
+        "diffuse_blue" | "b" => "blue",
+        "normal_x" => "nx",
+        "normal_y" => "ny",
+        "normal_z" => "nz",
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ScalarType {
     I8,
@@ -138,6 +152,22 @@ impl Element {
             }
         }
         Some(stride)
+    }
+
+    /// The fewest bytes one record can occupy in the file: a binary list
+    /// still stores its count, and every ASCII value needs a character and a
+    /// separator.
+    fn min_record_bytes(&self, encoding: Encoding) -> usize {
+        let bytes: usize = self
+            .properties
+            .iter()
+            .map(|p| match (encoding, p) {
+                (Encoding::Ascii, _) => 2,
+                (_, Property::Scalar { ty, .. }) => ty.size(),
+                (_, Property::List { count_ty, .. }) => count_ty.size(),
+            })
+            .sum();
+        bytes.max(1)
     }
 }
 
@@ -263,6 +293,7 @@ fn is_gaussian_splat_layout(properties: &[Property]) -> bool {
     let mut dc = 0;
     for p in properties {
         let name = p.name().to_ascii_lowercase();
+        let name = channel_alias(&name);
         if name == "red" || name == "green" || name == "blue" {
             return false;
         }
@@ -289,7 +320,7 @@ fn is_extra_scalar(property: &Property, splat: bool) -> bool {
         Property::List { .. } => false,
         Property::Scalar { name, .. } => {
             let lower = name.to_ascii_lowercase();
-            let consumed = CONSUMED_PROPS.contains(&lower.as_str())
+            let consumed = CONSUMED_PROPS.contains(&channel_alias(&lower))
                 || is_intensity(&lower)
                 || (splat && is_splat_consumed(&lower));
             !consumed
@@ -373,7 +404,7 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
                 continue;
             }
         };
-        let target = match name.as_str() {
+        let target = match channel_alias(&name) {
             "x" => Target::X,
             "y" => Target::Y,
             "z" => Target::Z,
@@ -692,7 +723,12 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         .ok_or("PLY has no vertex element")?;
     let plan = plan_vertex(vertex_element)?;
     let vertex_count = vertex_element.count;
-    let mut sink = VertexSink::new(plan, vertex_count);
+    // The header's count is only a claim. Reserve no more records than the
+    // body could hold, so a corrupt count reports truncation instead of
+    // failing an allocation the size of the claim.
+    let body_bytes = data.len().saturating_sub(header.data_start);
+    let reserve = vertex_count.min(body_bytes / vertex_element.min_record_bytes(header.encoding));
+    let mut sink = VertexSink::new(plan, reserve);
     let mut face_indices: Vec<u32> = Vec::new();
     let mut face_sizes: Vec<u32> = Vec::new();
 
@@ -1652,6 +1688,24 @@ fn read_face_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_and_normal_aliases_read_as_channels() {
+        let data = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float normal_x\nproperty float normal_y\nproperty float normal_z\nproperty uchar diffuse_red\nproperty uchar diffuse_green\nproperty uchar diffuse_blue\nend_header\n1 2 3 0 0 1 10 20 30\n";
+        let result = parse_ply_inner(data).unwrap();
+        assert!(result.has_colors && result.has_normals);
+        assert_eq!(result.colors, vec![10, 20, 30]);
+        assert_eq!(result.normals, vec![0.0, 0.0, 1.0]);
+        assert!(result.scalar_names.is_empty(), "{:?}", result.scalar_names);
+    }
+
+    #[test]
+    fn a_corrupt_vertex_count_reports_truncation_without_reserving_it() {
+        let mut data = b"ply\nformat binary_little_endian 1.0\nelement vertex 2147483648\nproperty float x\nproperty float y\nproperty float z\nend_header\n".to_vec();
+        data.extend([1.0f32, 2.0, 3.0].iter().flat_map(|v| v.to_le_bytes()));
+        let error = parse_ply_inner(&data).err().unwrap();
+        assert!(error.contains("truncated"), "{error}");
+    }
 
     fn ascii_cube() -> Vec<u8> {
         b"ply\nformat ascii 1.0\ncomment made by a test\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 255 0 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 2\n".to_vec()

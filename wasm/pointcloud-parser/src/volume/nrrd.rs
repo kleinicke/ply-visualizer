@@ -386,6 +386,17 @@ pub fn parse_nrrd(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, JsValue> {
     parse_nrrd_inner(data, detached).map_err(|error| JsValue::from_str(&error))
 }
 
+/// The most voxels a volume may hold: their f32 samples alone take 2 GiB,
+/// half of the 4 GiB a 32-bit WebAssembly memory can address.
+const MAX_VOXELS: usize = 1 << 29;
+
+fn too_large(sizes: &[usize; 3]) -> String {
+    format!(
+        "NRRD volume {}x{}x{} is too large to open (at most {MAX_VOXELS} voxels)",
+        sizes[0], sizes[1], sizes[2]
+    )
+}
+
 fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> {
     let (header, data_start) = read_header(data)?;
 
@@ -446,9 +457,19 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
         sizes_field[1..].to_vec()
     };
     let sizes = [spatial[0], spatial[1], spatial[2]];
-    let voxel_count = sizes[0] * sizes[1] * sizes[2];
+    // Sizes come straight from the header, so a corrupt or hostile file can
+    // declare any count. Check the products instead of letting them wrap, and
+    // refuse a volume whose samples could not fit in WebAssembly memory before
+    // allocating for it.
+    let voxel_count = sizes
+        .iter()
+        .try_fold(1usize, |total, &size| total.checked_mul(size))
+        .ok_or_else(|| too_large(&sizes))?;
     if voxel_count == 0 {
         return Err("NRRD volume is empty".into());
+    }
+    if voxel_count > MAX_VOXELS {
+        return Err(too_large(&sizes));
     }
 
     let type_name = field(&header, "type").unwrap_or("");
@@ -483,7 +504,12 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
         &data[data_start.min(data.len())..]
     };
 
-    let sample_count = voxel_count * channels;
+    let sample_count = voxel_count
+        .checked_mul(channels)
+        .ok_or_else(|| too_large(&sizes))?;
+    let needed = sample_count
+        .checked_mul(sample_type.bytes)
+        .ok_or_else(|| too_large(&sizes))?;
     let little = field(&header, "endian")
         .unwrap_or("little")
         .trim()
@@ -493,6 +519,22 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
 
     // Every encoding ends as one f32 per sample; only channel 0 is kept, which
     // is what the isosurface uses.
+    let truncated = |got: usize| {
+        format!(
+            "NRRD data is truncated: expected {needed} bytes for {}x{}x{}{}, got {got}",
+            sizes[0],
+            sizes[1],
+            sizes[2],
+            if channels > 1 {
+                format!(" x {channels} channels")
+            } else {
+                String::new()
+            }
+        )
+    };
+    if encoding == "raw" && payload.len() < needed {
+        return Err(truncated(payload.len()));
+    }
     let mut samples = vec![0f32; voxel_count];
     let take_channel = |values: &mut Vec<f32>, read: &dyn Fn(usize) -> f32| {
         for (voxel, value) in values.iter_mut().enumerate() {
@@ -502,24 +544,7 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
 
     match encoding.as_str() {
         "raw" | "gzip" | "gz" => {
-            let needed = sample_count * sample_type.bytes;
-            let truncated = |got: usize| {
-                format!(
-                    "NRRD data is truncated: expected {needed} bytes for {}x{}x{}{}, got {got}",
-                    sizes[0],
-                    sizes[1],
-                    sizes[2],
-                    if channels > 1 {
-                        format!(" x {channels} channels")
-                    } else {
-                        String::new()
-                    }
-                )
-            };
             if encoding == "raw" {
-                if payload.len() < needed {
-                    return Err(truncated(payload.len()));
-                }
                 take_channel(&mut samples, &|index| {
                     sample_type.read(payload, index * sample_type.bytes, little)
                 });
@@ -573,6 +598,16 @@ fn parse_nrrd_inner(data: &[u8], detached: &[u8]) -> Result<NrrdVolume, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_sizes_that_overflow_or_exceed_wasm_memory() {
+        for sizes in ["18446744073709551615 9 8", "100000 100000 100"] {
+            let data =
+                format!("NRRD0004\ntype: float\ndimension: 3\nsizes: {sizes}\nencoding: raw\n\n");
+            let error = parse_nrrd_inner(data.as_bytes(), &[]).err().unwrap();
+            assert!(error.contains("too large"), "{sizes}: {error}");
+        }
+    }
 
     fn nrrd(header_lines: &[&str], body: &[u8]) -> Vec<u8> {
         let mut out = String::from("NRRD0004\n");

@@ -11,6 +11,7 @@
 // relative request itself always resolves to a real module, so a missed build
 // mapping cannot turn into an activation-time missing-module stub.
 import { loadRegistrationWasm } from '../registration/wasmLoader';
+import type { PositionBounds } from '../visualization/positionBounds';
 
 export interface StonexColourSession {
   colour_scan(
@@ -79,6 +80,8 @@ export interface StonexWasm {
     take_intensity(): Float32Array;
     take_column_azimuths(): Float64Array;
     take_points_per_column(): Uint32Array;
+    /** Box, centre and radius as `positionBounds` computes them; empty if unknown. */
+    bounds?(): Float64Array;
     free?(): void;
   };
   stonex_decode_scan_known_layout(
@@ -164,6 +167,12 @@ export interface StonexColourScanJob {
   descriptorsJson: string;
   /** Downscale for each frame's preview, made while its demosaic is at hand. */
   previewScale: number;
+  /**
+   * Preview only the frames some point was coloured from - the ones the
+   * session demosaiced anyway. A piece of a split scan sets it: previewing
+   * the rest would demosaic frames that piece never needed.
+   */
+  previewUsedOnly?: boolean;
 }
 
 export interface StonexFramePreview {
@@ -181,8 +190,10 @@ export interface StonexColourScanResult {
     candidateTotal: number;
     pixelsInFrame: number;
   }>;
-  /** One per job frame, in the job's (archive) order. */
+  /** One per job frame, in the job's (archive) order - or per `previewFrames`. */
   previews: StonexFramePreview[];
+  /** With `previewUsedOnly`: the session-local frame of each preview. */
+  previewFrames?: number[];
 }
 
 /**
@@ -190,9 +201,16 @@ export interface StonexColourScanResult {
  * colours them itself. Groups share no state: a session only caches each
  * frame's demosaic, and a group holds every frame its scans read.
  */
-export type StonexColourScans = (
+export type StonexColourScans = ((
   jobs: StonexColourScanJob[]
-) => Promise<StonexColourScanResult[] | null>;
+) => Promise<StonexColourScanResult[] | null>) & {
+  /**
+   * How many jobs the host runs at once. With it the parser also splits a
+   * scan too large for one thread into column ranges: every point is
+   * coloured independently, so the pieces' results are the whole scan's.
+   */
+  readonly parallelism?: () => number;
+};
 
 /** Run one job in a fresh session (a worker, or a test comparing paths). */
 export function runStonexColourScanJob(
@@ -221,20 +239,37 @@ export function runStonexColourScanJob(
       }
     });
     const frames = (JSON.parse(job.descriptorsJson) as unknown[]).length;
-    return { scans, previews: stonexFramePreviews(session, frames, job.previewScale) };
+    if (!job.previewUsedOnly) {
+      return { scans, previews: stonexFramePreviews(session, frames, job.previewScale) };
+    }
+    const used = new Uint8Array(frames);
+    for (const scan of scans) {
+      for (const frame of scan.frameIndices) {
+        if (frame < frames) {
+          used[frame] = 1;
+        }
+      }
+    }
+    const previewFrames = [...used.keys()].filter(frame => used[frame]);
+    return {
+      scans,
+      previews: stonexFramePreviews(session, previewFrames, job.previewScale),
+      previewFrames,
+    };
   } finally {
     session.free?.();
   }
 }
 
-/** Previews of a session's first `count` frames. */
+/** Previews of a session's first `frames` frames, or of the frames listed. */
 export function stonexFramePreviews(
   session: StonexColourSession,
-  count: number,
+  frames: number | number[],
   scale: number
 ): StonexFramePreview[] {
   const previews: StonexFramePreview[] = [];
-  for (let index = 0; index < count; index++) {
+  const indices = typeof frames === 'number' ? [...Array(frames).keys()] : frames;
+  for (const index of indices) {
     const preview = session.frame_preview(index, scale);
     previews.push({ width: preview.width, height: preview.height, rgba: preview.take_rgba() });
     preview.free?.();
@@ -267,6 +302,25 @@ export interface StonexDecodeScanResult {
   placed?: boolean;
   azimuths: Float64Array;
   counts: Uint32Array;
+  /** The decoded positions' `positionBounds`, when the decoder could promise them. */
+  bounds?: PositionBounds;
+}
+
+/** `StonexScanPoints.bounds()` as `PositionBounds`, or undefined when it has none. */
+function decodedBounds(
+  decoded: ReturnType<StonexWasm['stonex_decode_scan']>
+): PositionBounds | undefined {
+  const b = decoded.bounds?.();
+  if (!b || b.length !== 10) {
+    return undefined;
+  }
+  return {
+    min: [b[0], b[1], b[2]],
+    max: [b[3], b[4], b[5]],
+    center: [b[6], b[7], b[8]],
+    radius: b[9],
+    count: decoded.point_count,
+  };
 }
 
 /** Decodes scans concurrently, or returns null so the caller decodes them itself. */
@@ -290,6 +344,8 @@ export function runStonexDecodeScanJob(
     job.validPoints
   );
   try {
+    // Before take_positions, which leaves the decoder without them.
+    const bounds = decodedBounds(decoded);
     const positions = decoded.take_positions();
     const intensity = decoded.take_intensity();
     const azimuths = decoded.take_column_azimuths();
@@ -308,9 +364,10 @@ export function runStonexDecodeScanJob(
         placed: true,
         azimuths,
         counts,
+        bounds,
       };
     }
-    return { positions, intensity, azimuths, counts };
+    return { positions, intensity, azimuths, counts, bounds };
   } finally {
     decoded.free?.();
   }
