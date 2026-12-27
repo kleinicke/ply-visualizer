@@ -1,0 +1,23 @@
+{
+  "npm": [
+    "7z-wasm",
+    "@sparkjsdev/spark",
+    "ajv",
+    "clsx",
+    "esm-env",
+    "fast-deep-equal",
+    "fast-uri",
+    "js-yaml",
+    "json-schema-traverse",
+    "occt-import-js",
+    "svelte",
+    "three"
+  ],
+  "npmFolders": [".", "engine"],
+  "manifests": [
+    { "manifest": "wasm/pointcloud-parser/Cargo.toml" },
+    { "manifest": "wasm/tiff-decoder/Cargo.toml" }
+  ],
+  "own": ["camera-models", "pointcloud-parser", "scientific-image-decoders", "tiff-wasm"],
+  "standalone": []
+}

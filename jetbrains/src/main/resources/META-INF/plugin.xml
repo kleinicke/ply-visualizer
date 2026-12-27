@@ -4,6 +4,7 @@
   <vendor url="https://f-kleinicke.de">Florian Kleinicke</vendor>
   <!-- Description is generated from the root README.md by prepareDescription. -->
   <change-notes><![CDATA[
+    <p>0.2.0 — Open CAD files, companion files of models and large scans; stop a file while it loads; class colors, distances in the file's unit, mesh checks and defaults for new files; Gaussian splat PLY files open as splats and PCD files with Z up.</p>
     <p>0.1.6 — Add Tools → Convert Depth Image to 3D for manual image conversion; automatic editor registration remains limited to 3D formats.</p>
     <p>0.1.5 — Fix large-file transfer failures in the embedded browser and report which loading stage failed.</p>
     <p>0.1.4 — Keep website welcome screens and examples out of IDE editors from startup.</p>
