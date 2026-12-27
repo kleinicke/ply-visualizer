@@ -162,6 +162,9 @@ use `providerHandlers/webviewTransport.ts` for readiness and timing. Never
 replace `Webview.postMessage`. Native agent requests also wait until the host
 has dispatched the initial document load.
 
+`wasm/laz` is our copy of the laz crate with a faster decoder; read its
+`VENDORING.md` before updating it.
+
 `npm run build:wasm` builds both WASM packages with locked dependencies and
 records source/artifact hashes. The copied image backend and its local patches
 are documented in `docs/image-decoder-backend.md`; run

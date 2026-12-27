@@ -42,3 +42,7 @@ codegen-units = 1
 [package.metadata.wasm-pack.profile.release]
 # Skip wasm-opt so the build doesn't need the binaryen toolchain downloaded.
 wasm-opt = false
+
+# Our copy of laz 0.14.0 with a faster arithmetic decoder (see laz/VENDORING.md).
+[patch.crates-io]
+laz = { path = "../laz" }

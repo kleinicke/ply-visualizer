@@ -27,6 +27,7 @@ crates/**
 .yarnrc
 .npmrc
 .nvmrc
+rust-toolchain.toml
 .netlify/**
 netlify.toml
 package-lock.json

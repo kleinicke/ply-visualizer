@@ -2,7 +2,7 @@
   "name": "ply-visualizer",
   "displayName": "3D Point Cloud and Mesh Visualizer (PLY, ...)",
   "description": "A fast 3D visualizer for point clouds and meshes, powered by Rust/WebAssembly decoding and Three.js rendering. Supports PLY, LAS/LAZ, E57, KITTI BIN, XYZ, OBJ, STL, PCD, PTS, OFF, GLTF/GLB and depth conversion.",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "packageManager": "npm@11.21.3",
   "workspaces": [
     "engine",
@@ -3029,6 +3029,7 @@
     "test:python:damaged": "cd engine && VIZ3D_PYTHON=${VIZ3D_PYTHON:-python3} playwright test truncated-files damaged-headers --project=chromium",
     "test:jetbrains:formats": "node jetbrains/scripts/format-matrix.mjs",
     "test:jetbrains:damaged": "node jetbrains/scripts/format-matrix.mjs --specs=truncated-files,damaged-headers",
+    "licenses": "node scripts/third-party-licenses.mjs",
     "test:node": "node --test scripts/prune-vscode-test-cache.test.cjs && npm run compile:tests && mocha --ui tdd \"out/src/test/suite/**/*.test.js\" --ignore \"out/src/test/suite/extension.test.js\" --ignore \"out/src/test/suite/extensionAdvanced.test.js\" --ignore \"out/src/test/suite/integration.test.js\" --ignore \"out/src/test/suite/pointCloudEditorProviderAdvanced.test.js\" --ignore \"out/src/test/suite/nativeAgent.test.js\" --ignore \"out/src/test/suite/formatMatrix.test.js\" --ignore \"out/src/test/suite/loadFile.test.js\"",
     "test:coverage": "npm run pretest && c8 node ./out/src/test/runTest.js",
     "coverage": "npm run test:coverage && npm run coverage:report",

@@ -27,3 +27,4 @@ engine/media/wasm/
 CHANGELOG.md
 # Generated from MCP server definitions
 docs/mcp-tools.md
+wasm/laz/README.md
