@@ -4,10 +4,7 @@ import type { SpatialData } from '../../engine/src/interfaces';
 import type { VolumeData } from '../../engine/src/parsers/nrrdParser';
 import { buildVolumeMeshAsync, volumeHistogram } from '../../engine/src/visualization/isosurface';
 import { chooseStep } from '../../engine/src/visualization/marchingCubes';
-import {
-  buildVolumePoints,
-  buildVolumePointsAsync,
-} from '../../engine/src/visualization/volumePoints';
+import { buildVolumePointsAsync } from '../../engine/src/visualization/volumePoints';
 import { buildVolumeSlicesAsync } from '../../engine/src/visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from '../../engine/src/visualization/volumeVoxels';
 import {
@@ -72,16 +69,22 @@ export function retainVolume(key: string, volume: VolumeData): VolumeSession {
 }
 
 /** Build the canonical first view: one windowed-grey point per source voxel. */
-export function buildInitialVolumeData(session: VolumeSession): SpatialData {
-  return buildVolumePoints(session.volume, {
-    threshold: session.options.threshold,
-    step: [1, 1, 1],
-    windowCenter: session.options.windowCenter,
-    windowWidth: session.options.windowWidth,
-    brightnessMode: session.options.brightnessMode,
-    volumeRange: session.histogram,
-    sliceRanges: session.sliceRanges,
-  }).data;
+export async function buildInitialVolumeData(session: VolumeSession): Promise<SpatialData> {
+  const result = await buildVolumePointsAsync(
+    session.volume,
+    {
+      threshold: session.options.threshold,
+      step: [1, 1, 1],
+      windowCenter: session.options.windowCenter,
+      windowWidth: session.options.windowWidth,
+      brightnessMode: session.options.brightnessMode,
+      volumeRange: session.histogram,
+      sliceRanges: session.sliceRanges,
+    },
+    () => false
+  );
+  // Never cancelled, so always a result.
+  return result!.data;
 }
 
 export function clearVolume(key: string): void {

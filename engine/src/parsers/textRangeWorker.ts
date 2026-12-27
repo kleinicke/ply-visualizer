@@ -6,6 +6,10 @@
  * reads from the same bytes, through the same `row_stream` builder.
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
+import { decodeMesh, meshBuffers, type MeshKind, type MeshWasm } from './meshDecode';
+import { lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
+import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
+import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 
 export interface TextRangeInit {
   type: 'initialize';
@@ -21,6 +25,122 @@ export interface TextRangeRequest {
   rowsHint: number;
 }
 
+/** Rows `[firstRow, ...)` of a `DATA binary` PCD, as `parse_pcd_binary_range` reads them. */
+export interface PcdRangeRequest {
+  type: 'pcdRange';
+  id: number;
+  head: Uint8Array;
+  bytes: Uint8Array;
+  firstRow: number;
+}
+
+/** One PCD range, marshalled as `marshalWasmPointCloud` does. */
+export interface PcdRangePart {
+  vertexCount: number;
+  sourcePointCount?: number;
+  sourcePointIndices?: Uint32Array;
+  sourceRowsIdentity?: boolean;
+  hasColors: boolean;
+  hasNormals: boolean;
+  hasIntensity: boolean;
+  positionsArray: Float32Array;
+  colorsArray: Uint8Array | null;
+  normalsArray: Float32Array | null;
+  intensityArray: Float32Array | null;
+  bbox: Float32Array;
+  metadataJson: string;
+  scalarFields: Record<string, Float32Array>;
+}
+
+/** A whole STL, OFF or OBJ, decoded as `decodeMesh` does on the page. */
+export interface MeshRequest {
+  type: 'mesh';
+  id: number;
+  kind: MeshKind;
+  bytes: Uint8Array;
+}
+
+/** Plan a LAS/LAZ split, as the extension host's `lasPlan` job does. */
+export interface LasPlanRequest {
+  type: 'lasPlan';
+  id: number;
+  bytes: Uint8Array;
+  parts: number;
+}
+
+/** One chunk-aligned point range: the header, the tail and its own body bytes. */
+export interface LasRangeRequest {
+  type: 'lasRange';
+  id: number;
+  head: Uint8Array;
+  tail: Uint8Array;
+  body: Uint8Array;
+  job: string;
+  gpsOffset: number;
+}
+
+/** The whole file's 16-bit colours to bytes, decided over every range together. */
+export interface LasColorsRequest {
+  type: 'lasColors';
+  id: number;
+  colors16: Uint16Array;
+  maxColor: number;
+  aboveByte: number;
+}
+
+export interface LasRangePart {
+  positions: Float32Array;
+  colors16: Uint16Array;
+  maxColor: number;
+  colorChannelsAboveByte: number;
+  bounds: Float32Array;
+  intensity: Float32Array;
+  classification: Float32Array;
+  returnNumber: Float32Array;
+  numberOfReturns: Float32Array;
+  scanAngle: Float32Array;
+  gpsTime: Float32Array;
+  userData: Float32Array;
+  pointSourceId: Float32Array;
+}
+
+/** Plan an E57 split by scan, and read its images, as the extension host's `e57Plan` does. */
+export interface E57PlanRequest {
+  type: 'e57Plan';
+  id: number;
+  bytes: Uint8Array;
+}
+
+/** One E57 scan: the first page, the XML region to the end, and the scan's section. */
+export interface E57ScanRequest {
+  type: 'e57Scan';
+  id: number;
+  head: Uint8Array;
+  xml: Uint8Array;
+  body: Uint8Array;
+  job: string;
+  origin: [number, number, number];
+}
+
+/** A whole NRRD volume, with its detached payload when the header names one. */
+export interface NrrdRequest {
+  type: 'nrrd';
+  id: number;
+  bytes: Uint8Array;
+  detached: Uint8Array;
+}
+
+export type PoolRequest =
+  | NrrdRequest
+  | E57PlanRequest
+  | E57ScanRequest
+  | TextRangeRequest
+  | PcdRangeRequest
+  | MeshRequest
+  | LasPlanRequest
+  | LasRangeRequest
+  | LasColorsRequest;
+
 export interface TextRangeReply {
   id: number;
   ok: boolean;
@@ -30,6 +150,14 @@ export interface TextRangeReply {
   normals?: Float32Array | null;
   intensity?: Float32Array | null;
   bbox?: Float32Array;
+  part?: PcdRangePart;
+  mesh?: unknown;
+  plan?: string;
+  las?: LasRangePart;
+  lasColors?: { colors: Uint8Array; encoding: string };
+  images?: E57EmbeddedImage[];
+  e57?: { scan: SpatialData | null; errors: string[] };
+  volume?: WasmNrrdVolume;
 }
 
 const workerScope: any = self;
@@ -38,7 +166,137 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 
 let ready: Promise<unknown> | null = null;
 
-workerScope.onmessage = async (event: MessageEvent<TextRangeInit | TextRangeRequest>) => {
+function parsePcdRange(message: PcdRangeRequest): void {
+  const r = wasm.parse_pcd_binary_range(message.head, message.bytes, message.firstRow);
+  let part: PcdRangePart;
+  try {
+    const sourceIndices = r.take_source_indices();
+    part = {
+      sourcePointCount: r.source_count || undefined,
+      sourcePointIndices: sourceIndices.length ? sourceIndices : undefined,
+      sourceRowsIdentity: r.source_rows_identity || undefined,
+      vertexCount: r.vertex_count,
+      hasColors: r.has_colors,
+      hasNormals: r.has_normals,
+      hasIntensity: r.has_intensity,
+      positionsArray: r.take_positions(),
+      colorsArray: r.has_colors ? r.take_colors() : null,
+      normalsArray: r.has_normals ? r.take_normals() : null,
+      intensityArray: r.has_intensity ? r.take_intensity() : null,
+      bbox: r.bbox(),
+      metadataJson: r.metadata_json,
+      scalarFields: Object.fromEntries(
+        r.scalar_field_names.map((name: string, i: number) => [name, r.take_scalar_at(i)])
+      ),
+    };
+  } finally {
+    r.free();
+  }
+  const transfer = [
+    part.positionsArray,
+    part.colorsArray,
+    part.normalsArray,
+    part.intensityArray,
+    part.sourcePointIndices,
+    ...Object.values(part.scalarFields),
+  ]
+    .filter((array): array is Float32Array | Uint8Array | Uint32Array => !!array)
+    .map(array => array.buffer);
+  workerScope.postMessage({ id: message.id, ok: true, part } satisfies TextRangeReply, transfer);
+}
+
+function e57Plan(message: E57PlanRequest): void {
+  const plan = wasm.e57_scan_plan(message.bytes);
+  const parsed = JSON.parse(plan) as { imageCount: number; origin: number[] | null };
+  let images: E57EmbeddedImage[] = [];
+  if (parsed.imageCount > 0) {
+    const origin = parsed.origin ?? [0, 0, 0];
+    const collection = wasm.e57_images_only(
+      message.bytes,
+      origin[0],
+      origin[1],
+      origin[2],
+      parsed.origin !== null
+    );
+    try {
+      images = takeE57Images(collection);
+    } finally {
+      collection.free();
+    }
+  }
+  const transfer = new Set<ArrayBuffer>();
+  for (const image of images) {
+    transfer.add(image.data.buffer as ArrayBuffer);
+    if (image.mask) {
+      transfer.add(image.mask.buffer as ArrayBuffer);
+    }
+  }
+  workerScope.postMessage({ id: message.id, ok: true, plan, images } satisfies TextRangeReply, [
+    ...transfer,
+  ]);
+}
+
+function e57Scan(message: E57ScanRequest): void {
+  const raw = wasm.parse_e57_scan(
+    message.head,
+    message.xml,
+    message.body,
+    message.job,
+    ...message.origin
+  );
+  let scan: SpatialData | null;
+  let errors: string[];
+  try {
+    const decoded = raw.take_scan();
+    errors = JSON.parse(raw.errors_json) as string[];
+    // The name `parse_e57` gives a scan; the job carries the file's for an unnamed one.
+    scan = decoded
+      ? marshalScan(decoded, (JSON.parse(message.job) as { fileName: string }).fileName)
+      : null;
+  } finally {
+    raw.free();
+  }
+  workerScope.postMessage(
+    { id: message.id, ok: true, e57: { scan, errors } } satisfies TextRangeReply,
+    scan ? (lidarTransferables([scan]) as ArrayBuffer[]) : []
+  );
+}
+
+function lasRange(message: LasRangeRequest): void {
+  const raw = wasm.parse_las_range(
+    message.head,
+    message.tail,
+    message.body,
+    message.job,
+    message.gpsOffset
+  );
+  let las: LasRangePart;
+  try {
+    las = {
+      maxColor: raw.max_color,
+      colorChannelsAboveByte: raw.color_channels_above_byte,
+      bounds: raw.bounds(),
+      positions: raw.take_positions(),
+      colors16: raw.take_colors16(),
+      intensity: raw.take_intensity(),
+      classification: raw.take_classification(),
+      returnNumber: raw.take_return_number(),
+      numberOfReturns: raw.take_number_of_returns(),
+      scanAngle: raw.take_scan_angle(),
+      gpsTime: raw.take_gps_time(),
+      userData: raw.take_user_data(),
+      pointSourceId: raw.take_point_source_id(),
+    };
+  } finally {
+    raw.free();
+  }
+  const transfer = Object.values(las)
+    .filter((value): value is Float32Array | Uint16Array => ArrayBuffer.isView(value))
+    .map(array => array.buffer);
+  workerScope.postMessage({ id: message.id, ok: true, las } satisfies TextRangeReply, transfer);
+}
+
+workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>) => {
   const message = event.data;
   if (message.type === 'initialize') {
     ready = initWasm({ module_or_path: message.module });
@@ -49,6 +307,55 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | TextRangeRequ
       throw new Error('text range worker was not initialized');
     }
     await ready;
+    if (message.type === 'pcdRange') {
+      parsePcdRange(message);
+      return;
+    }
+    if (message.type === 'lasPlan') {
+      const plan = wasm.las_range_plan(message.bytes, message.parts);
+      workerScope.postMessage({ id: message.id, ok: true, plan } satisfies TextRangeReply);
+      return;
+    }
+    if (message.type === 'nrrd') {
+      const volume = decodeNrrd(wasm as unknown as NrrdWasm, message.bytes, message.detached, true);
+      workerScope.postMessage({ id: message.id, ok: true, volume } satisfies TextRangeReply, [
+        volume.samples.buffer,
+      ]);
+      return;
+    }
+    if (message.type === 'e57Plan') {
+      e57Plan(message);
+      return;
+    }
+    if (message.type === 'e57Scan') {
+      e57Scan(message);
+      return;
+    }
+    if (message.type === 'lasRange') {
+      lasRange(message);
+      return;
+    }
+    if (message.type === 'lasColors') {
+      const converted = wasm.las_colors_to_bytes(
+        message.colors16,
+        message.maxColor,
+        message.aboveByte
+      );
+      const lasColors = { encoding: converted.encoding, colors: converted.take_colors() };
+      converted.free();
+      workerScope.postMessage({ id: message.id, ok: true, lasColors } satisfies TextRangeReply, [
+        lasColors.colors.buffer,
+      ]);
+      return;
+    }
+    if (message.type === 'mesh') {
+      const mesh = decodeMesh(wasm as unknown as MeshWasm, message.kind, message.bytes);
+      workerScope.postMessage(
+        { id: message.id, ok: true, mesh } satisfies TextRangeReply,
+        meshBuffers(mesh)
+      );
+      return;
+    }
     const stream = wasm.row_stream(
       Uint8Array.from(message.layout),
       message.color,

@@ -2194,6 +2194,64 @@ if (Symbol.dispose) StreamParser.prototype[Symbol.dispose] = StreamParser.protot
 exports.StreamParser = StreamParser;
 
 /**
+ * Points, their greys and their original sample values.
+ */
+class VolumePoints {
+    static __wrap(ptr) {
+        const obj = Object.create(VolumePoints.prototype);
+        obj.__wbg_ptr = ptr;
+        VolumePointsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        VolumePointsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_volumepoints_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get point_count() {
+        const ret = wasm.volumepoints_point_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    take_colors() {
+        const ret = wasm.volumepoints_take_colors(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_intensity() {
+        const ret = wasm.volumepoints_take_intensity(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_positions() {
+        const ret = wasm.volumepoints_take_positions(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) VolumePoints.prototype[Symbol.dispose] = VolumePoints.prototype.free;
+exports.VolumePoints = VolumePoints;
+
+/**
  * A voxel-shell mesh, ready for a `BufferGeometry`.
  */
 class VoxelMesh {
@@ -2308,6 +2366,52 @@ function alloc(len) {
     return ret >>> 0;
 }
 exports.alloc = alloc;
+
+/**
+ * Emit one world-space point for every voxel at or above `threshold` on the
+ * `step` grid, for the layers in `samples`.
+ *
+ * `samples` holds whole k-layers of the volume (`sizes` is the whole volume)
+ * starting at layer `k_start`; only layers on the stride (`k % step[2] == 0`)
+ * are visited, and `k` stays the volume's own index for the affine and the
+ * per-slice brightness. NaN is never retained. The brightness arguments are
+ * `build_volume_voxels`'s.
+ * @param {Float32Array} samples
+ * @param {Uint32Array} sizes
+ * @param {number} k_start
+ * @param {Float64Array} ijk_to_world
+ * @param {number} threshold
+ * @param {Uint32Array} step
+ * @param {string} brightness_mode
+ * @param {number} window_center
+ * @param {number} window_width
+ * @param {Float64Array} slice_ranges
+ * @param {Float64Array} volume_range
+ * @param {boolean} monochrome1
+ * @returns {VolumePoints}
+ */
+function build_volume_points_slab(samples, sizes, k_start, ijk_to_world, threshold, step, brightness_mode, window_center, window_width, slice_ranges, volume_range, monochrome1) {
+    const ptr0 = passArrayF32ToWasm0(samples, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayF64ToWasm0(ijk_to_world, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passArray32ToWasm0(step, wasm.__wbindgen_malloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ptr4 = passStringToWasm0(brightness_mode, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len4 = WASM_VECTOR_LEN;
+    const ptr5 = passArrayF64ToWasm0(slice_ranges, wasm.__wbindgen_malloc);
+    const len5 = WASM_VECTOR_LEN;
+    const ptr6 = passArrayF64ToWasm0(volume_range, wasm.__wbindgen_malloc);
+    const len6 = WASM_VECTOR_LEN;
+    const ret = wasm.build_volume_points_slab(ptr0, len0, ptr1, len1, k_start, ptr2, len2, threshold, ptr3, len3, ptr4, len4, window_center, window_width, ptr5, len5, ptr6, len6, monochrome1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return VolumePoints.__wrap(ret[0]);
+}
+exports.build_volume_points_slab = build_volume_points_slab;
 
 /**
  * Build the exposed shell of every retained voxel.
@@ -2685,6 +2789,27 @@ function las_range_plan(data, parts) {
 exports.las_range_plan = las_range_plan;
 
 /**
+ * Convert a run of whole elements of dtype `descr` to f32.
+ * @param {string} descr
+ * @param {Uint8Array} body
+ * @returns {Float32Array}
+ */
+function npy_convert(descr, body) {
+    const ptr0 = passStringToWasm0(descr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.npy_convert(ptr0, len0, ptr1, len1);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v3;
+}
+exports.npy_convert = npy_convert;
+
+/**
  * What a `.npy` or `.npz` holds, without decoding any of it: a JSON array of
  * `{name, shape, dtype}`. Callers use it to decide whether a file is a point
  * cloud or a depth image, and which member of an archive to ask for.
@@ -2712,6 +2837,38 @@ function npy_inspect(data) {
     }
 }
 exports.npy_inspect = npy_inspect;
+
+/**
+ * A plain `.npy`'s layout from its header alone, for a caller that converts
+ * the data a chunk at a time (`npy_convert`): `npy_read` copies the whole file
+ * into wasm memory next to its decoded values, and wasm memory never shrinks.
+ * `total_len` is the file's length, for the same short-data check `npy_read`
+ * makes. JSON: `{"shape":[..],"dtype":"<f4","dataStart":128,"itemSize":4}`.
+ * @param {Uint8Array} header
+ * @param {number} total_len
+ * @returns {string}
+ */
+function npy_layout(header, total_len) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.npy_layout(ptr0, len0, total_len);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+exports.npy_layout = npy_layout;
 
 /**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
@@ -3441,6 +3598,9 @@ const StonexStationSessionFinalization = (typeof FinalizationRegistry === 'undef
 const StreamParserFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_streamparser_free(ptr, 1));
+const VolumePointsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_volumepoints_free(ptr, 1));
 const VoxelMeshFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_voxelmesh_free(ptr, 1));

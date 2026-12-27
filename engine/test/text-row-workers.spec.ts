@@ -159,3 +159,81 @@ test('ASCII PLY with a property the rows cannot carry stays on parse_ply', async
   expect(result.calls).toBe(0);
   expect(result.curvature).toEqual([0.5, 0.25]);
 });
+
+test('binary PCD: the worker ranges equal the one-thread decode', async ({ page }) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    const rows = 1_200_000;
+    const header = new TextEncoder().encode(
+      '# .PCD v0.7\nVERSION 0.7\nFIELDS x y z rgb intensity\nSIZE 4 4 4 4 4\n' +
+        'TYPE F F F U F\nCOUNT 1 1 1 1 1\n' +
+        `WIDTH ${rows}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS ${rows}\nDATA binary\n`
+    );
+    const stride = 20;
+    // Half a record of trailing junk: both paths must clamp it the same way.
+    const bytes = new Uint8Array(header.length + rows * stride + stride / 2);
+    bytes.set(header);
+    const view = new DataView(bytes.buffer, header.length);
+    for (let i = 0; i < rows; i++) {
+      const o = i * stride;
+      // Every 9973rd row has a non-finite position the decoders drop.
+      view.setFloat32(o, i % 9973 === 0 ? NaN : ((i * 7919) % 100003) / 1000 - 50, true);
+      view.setFloat32(o + 4, i % 3 === 0 ? -0 : (i % 977) * -0.0125, true);
+      view.setFloat32(o + 8, i / 13, true);
+      view.setUint32(o + 12, ((i % 256) << 16) | (((i * 3) % 256) << 8) | ((i * 7) % 256), true);
+      view.setFloat32(o + 16, (i % 1000) / 7, true);
+    }
+    let calls = 0;
+    let ranges = 0;
+    hooks.usePcd(async (data: Uint8Array, plan: unknown, n: number) => {
+      calls++;
+      // The pool is started by an earlier file; the first call only starts it.
+      const parts =
+        (await hooks.parsePcdRanges(data, plan, n)) ?? (await hooks.parsePcdRanges(data, plan, n));
+      ranges = parts?.length ?? 0;
+      return parts;
+    });
+    const split = await hooks.parsePcdWasm(bytes);
+    hooks.usePcd(null);
+    const whole = await hooks.parsePcdWasm(bytes);
+    hooks.usePcd(hooks.parsePcdRanges);
+    const same = (a: ArrayLike<number> | null, b: ArrayLike<number> | null) => {
+      if (!a || !b) {
+        return a === b;
+      }
+      if (a.length !== b.length) {
+        return false;
+      }
+      for (let i = 0; i < a.length; i++) {
+        if (!Object.is(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    };
+    return {
+      calls,
+      ranges,
+      vertexCount: [split.vertexCount, whole.vertexCount],
+      positions: same(split.positionsArray, whole.positionsArray),
+      colors: same(split.colorsArray, whole.colorsArray),
+      intensity: same(split.intensityArray, whole.intensityArray),
+      indices: same(split.sourcePointIndices ?? null, whole.sourcePointIndices ?? null),
+      sourceCount: [split.sourcePointCount, whole.sourcePointCount],
+      bbox: [Array.from(split.bbox ?? []), Array.from(whole.bbox ?? [])],
+      header: [split.header, whole.header],
+    };
+  });
+  expect(result.calls).toBe(1);
+  expect(result.ranges).toBeGreaterThan(1);
+  expect(result.vertexCount[0]).toBe(1_200_000 - Math.ceil(1_200_000 / 9973));
+  expect(result.vertexCount[0]).toBe(result.vertexCount[1]);
+  expect(result.positions).toBe(true);
+  expect(result.colors).toBe(true);
+  expect(result.intensity).toBe(true);
+  expect(result.indices).toBe(true);
+  expect(result.sourceCount[0]).toBe(result.sourceCount[1]);
+  expect(result.bbox[0]).toEqual(result.bbox[1]);
+  expect(result.header[0]).toEqual(result.header[1]);
+});

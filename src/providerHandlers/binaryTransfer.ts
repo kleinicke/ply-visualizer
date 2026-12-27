@@ -465,6 +465,8 @@ export async function sendBinaryData(
     ),
     sourcePointCount: spatialData.sourcePointCount,
     sourceOrigin: spatialData.sourceOrigin,
+    // The decoder's box (toPointCloudPayload), for boundsFromDecoder.
+    positionBox: spatialData.positionBox,
     metadata: spatialData.metadata,
     fileSizeInBytes: spatialData.fileSizeInBytes,
     isGaussianSplat: !!spatialData.isGaussianSplat,
@@ -528,6 +530,8 @@ export async function sendLargeFileInChunksOptimized(
     scalarFieldTypes: scalarArrayTypes(scalarFields),
     sourcePointCount: spatialData.sourcePointCount,
     sourceOrigin: spatialData.sourceOrigin,
+    // The decoder's box (toPointCloudPayload), for boundsFromDecoder.
+    positionBox: spatialData.positionBox,
     metadata: spatialData.metadata,
     fileSizeInBytes: spatialData.fileSizeInBytes,
     isGaussianSplat: !!spatialData.isGaussianSplat,

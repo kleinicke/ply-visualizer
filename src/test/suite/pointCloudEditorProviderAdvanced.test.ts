@@ -463,7 +463,7 @@ suite('Point Cloud Editor Provider Advanced Test Suite', () => {
       const retained = retainVolume(sessionKey, volume);
       assert.strictEqual(retained.options.brightnessMode, 'slice-auto');
       assert.strictEqual(retained.sliceRanges.length, 44);
-      const points = buildInitialVolumeData(retained);
+      const points = await buildInitialVolumeData(retained);
       assert.strictEqual(points.faceCount, 0);
       assert.strictEqual(points.vertexCount, 640 * 640 * 44);
       assert.strictEqual(points.intensityArray?.length, points.vertexCount);

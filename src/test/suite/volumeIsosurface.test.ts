@@ -12,7 +12,10 @@ import {
   otsuThreshold,
   sampleRange,
 } from '../../../engine/src/visualization/isosurface';
-import { buildVolumePoints } from '../../../engine/src/visualization/volumePoints';
+import {
+  buildVolumePoints,
+  buildVolumePointsAsync,
+} from '../../../engine/src/visualization/volumePoints';
 import { buildVolumeSlicesAsync } from '../../../engine/src/visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from '../../../engine/src/visualization/volumeVoxels';
 import {
@@ -864,5 +867,92 @@ suite('Volume to SpatialData', () => {
       maxIndex < data.vertexCount,
       `index ${maxIndex} is out of range for ${data.vertexCount} vertices`
     );
+  });
+});
+
+suite('Volume points kernel', () => {
+  /** A volume with a sloped affine, mixed values and a few NaN samples. */
+  function mixedVolume(withNaN: boolean): VolumeData {
+    const sizes: [number, number, number] = [13, 11, 7];
+    const samples = new Float32Array(sizes[0] * sizes[1] * sizes[2]);
+    for (let index = 0; index < samples.length; index++) {
+      samples[index] = ((index * 37) % 211) - 40 + (index % 3) * 0.25;
+    }
+    if (withNaN) {
+      for (let index = 5; index < samples.length; index += 17) {
+        samples[index] = Number.NaN;
+      }
+    }
+    return {
+      sizes,
+      samples,
+      ijkToWorld: [0.7, 0.1, 0, -12.5, 0, 0.9, 0.2, 3.25, 0.05, 0, 2.5, 100, 0, 0, 0, 1],
+      spaceUnits: 'mm',
+      channels: 1,
+      header: {},
+    };
+  }
+
+  const requests = (volume: VolumeData) => {
+    const sliceRanges = volumeSliceRanges(volume);
+    return {
+      'dicom window': { threshold: 10, windowCenter: 60, windowWidth: 120 },
+      'slice auto': { threshold: 0, brightnessMode: 'slice-auto' as const, sliceRanges },
+      'volume range': {
+        threshold: -5,
+        brightnessMode: 'volume-range' as const,
+        volumeRange: { min: -40, max: 170 },
+      },
+      'stride and cap': {
+        threshold: 20,
+        step: [2, 1, 1] as [number, number, number],
+        maxPoints: 150,
+      },
+    };
+  };
+
+  for (const photometric of ['MONOCHROME2', 'MONOCHROME1']) {
+    for (const withNaN of [false, true]) {
+      for (const [name, request] of Object.entries(requests(mixedVolume(withNaN)))) {
+        test(`Rust matches the TypeScript loop: ${name}, ${photometric}${withNaN ? ', NaN samples' : ''}`, async () => {
+          const volume = mixedVolume(withNaN);
+          volume.header['photometric interpretation'] = photometric;
+          const expected = buildVolumePoints(volume, request);
+          const actual = await buildVolumePointsAsync(volume, request, () => false);
+          assert.ok(actual);
+          assert.deepStrictEqual(actual.step, expected.step);
+          assert.ok(expected.data.vertexCount > 0);
+          assert.strictEqual(actual.data.vertexCount, expected.data.vertexCount);
+          assert.deepStrictEqual(actual.data.positionsArray, expected.data.positionsArray);
+          assert.deepStrictEqual(actual.data.colorsArray, expected.data.colorsArray);
+          assert.deepStrictEqual(actual.data.intensityArray, expected.data.intensityArray);
+        });
+      }
+    }
+  }
+
+  test('NaN samples are skipped rather than taking the place of real points', () => {
+    const volume = makeBall(2, 1);
+    volume.samples = new Float32Array([5, Number.NaN, 7, Number.NaN, 9, 1, 2, 3]);
+    const result = buildVolumePoints(volume, { threshold: 4, windowCenter: 5, windowWidth: 10 });
+    assert.deepStrictEqual(Array.from(result.data.intensityArray!), [5, 7, 9]);
+  });
+
+  test('voxel mode keeps building when the volume has NaN samples', async () => {
+    const volume: VolumeData = {
+      sizes: [2, 1, 1],
+      samples: new Float32Array([Number.NaN, 200]),
+      ijkToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      spaceUnits: 'mm',
+      channels: 1,
+      header: {},
+    };
+    const result = await buildVolumeVoxelsAsync(
+      volume,
+      { threshold: 0, windowCenter: 100, windowWidth: 200 },
+      () => false
+    );
+    assert.ok(result);
+    assert.strictEqual(result.data.metadata?.renderedVoxelCount, 1);
   });
 });
