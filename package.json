@@ -70,6 +70,12 @@
   "imports": {
     "#registration-wasm-loader": "./out/engine/src/registration/wasmLoader.js"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Files open and can be viewed, measured and exported. The 3D tools for AI agents need a trusted workspace."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "3D Visualizer",
@@ -78,6 +84,89 @@
           "type": "boolean",
           "default": false,
           "description": "Render with WebGPU instead of WebGL. Experimental and slower on large point clouds; points are drawn at 1 pixel, and Eye Dome Lighting and gaussian splat rendering are unavailable. Falls back to WebGL when WebGPU cannot start. Reopen the viewer to apply."
+        },
+        "plyViewer.defaults.pointSizeMode": {
+          "type": "string",
+          "order": 1,
+          "enum": [
+            "automatic",
+            "pixels",
+            "scene"
+          ],
+          "enumDescriptions": [
+            "The smallest visible size, or the size the file format recommends.",
+            "`#plyViewer.defaults.pointSize#` in pixels on screen, with the whole point cloud in view.",
+            "`#plyViewer.defaults.pointSize#` in the units of the file's coordinates, as in the viewer's Point Size slider."
+          ],
+          "default": "automatic",
+          "description": "How large the points of a newly opened point cloud are. Also under Info > Defaults for new files in the viewer."
+        },
+        "plyViewer.defaults.pointSize": {
+          "type": "number",
+          "order": 2,
+          "exclusiveMinimum": 0,
+          "default": 3,
+          "markdownDescription": "Point size for newly opened point clouds, in the unit chosen in `#plyViewer.defaults.pointSizeMode#`. Not used while that is `automatic`."
+        },
+        "plyViewer.defaults.orientation": {
+          "type": "string",
+          "order": 3,
+          "enum": [
+            "last-used",
+            "y-up",
+            "y-down",
+            "z-up"
+          ],
+          "enumDescriptions": [
+            "The convention last chosen with V or B in the viewer.",
+            "Y up (OpenGL).",
+            "Y down (OpenCV).",
+            "Z up."
+          ],
+          "default": "last-used",
+          "description": "Camera orientation for newly opened files. LAS, LAZ, E57 and Stonex files always open Z up."
+        },
+        "plyViewer.defaults.controls": {
+          "type": "string",
+          "order": 4,
+          "enum": [
+            "legacy-trackball",
+            "trackball",
+            "orbit",
+            "arcball"
+          ],
+          "default": "legacy-trackball",
+          "description": "Mouse controls for newly opened files."
+        },
+        "plyViewer.defaults.eyeDomeLighting": {
+          "type": "string",
+          "order": 5,
+          "enum": [
+            "auto",
+            "all",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Shade point clouds drawn in one color.",
+            "Shade everything.",
+            "No Eye Dome Lighting."
+          ],
+          "default": "auto",
+          "description": "Eye Dome Lighting for newly opened files."
+        },
+        "plyViewer.defaults.background": {
+          "type": "number",
+          "order": 6,
+          "minimum": 0,
+          "maximum": 100,
+          "default": 13,
+          "description": "Background brightness for newly opened files, from 0 (black) to 100 (white)."
+        },
+        "plyViewer.defaults.gammaCorrection": {
+          "type": "boolean",
+          "order": 7,
+          "default": false,
+          "description": "Open files with gamma correction on, which makes point cloud colors brighter."
         }
       }
     },
@@ -1661,7 +1750,7 @@
             "color_mode": {
               "anyOf": [
                 {
-                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors))$",
+                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors|classes))$",
                   "type": "string"
                 },
                 {
@@ -2905,7 +2994,7 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "22.20.0",
     "@types/pako": "^2.0.4",
-    "@types/three": "^0.186.0",
+    "@types/three": "^0.188.0",
     "@types/vscode": "1.106.0",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
@@ -2941,7 +3030,7 @@
     "ajv": "^8.20.0",
     "js-yaml": "^5.6.0",
     "lzma": "^2.3.2",
-    "three": "^0.186.1"
+    "three": "^0.188.0"
   },
   "vsce": {
     "dependencies": false

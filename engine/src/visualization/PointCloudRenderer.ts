@@ -65,6 +65,13 @@ export const DEFAULT_POINT_SIZE = 0.001;
 /** Minimum size a point must cover to remain visible, in device pixels. */
 export const MIN_POINT_PIXELS = 1;
 
+/**
+ * Lower bound on `gl_PointSize`, shared by every point material. 0 leaves it to
+ * the GPU's one-pixel minimum; an enlarged screenshot raises it, or one-pixel
+ * points would cover a quarter as much of a picture twice the size.
+ */
+export const minPointPixels = { value: 0 };
+
 /** Switch to circular sprites only once their shape is visually resolvable. */
 export const ROUND_POINT_THRESHOLD_PIXELS = 3;
 

@@ -8,6 +8,41 @@ const sources = new WeakMap<
   vscode.WebviewPanel,
   Map<string, { uri: vscode.Uri; remote?: string }>
 >();
+
+let downloadsFolder: vscode.Uri | undefined;
+
+/** Where "Open Remote 3D File" stores models along with the address they came from. */
+export function setDownloadsFolder(folder: vscode.Uri): void {
+  downloadsFolder = folder;
+}
+
+/**
+ * The address a downloaded model came from, for fetching its textures. Only
+ * our own downloads have one: the same file in a workspace folder could make
+ * the extension request any address as soon as a model there is opened.
+ */
+async function remoteSourceOf(uri: vscode.Uri): Promise<string | undefined> {
+  if (
+    !downloadsFolder ||
+    uri.scheme !== downloadsFolder.scheme ||
+    !uri.path.startsWith(downloadsFolder.path + '/')
+  ) {
+    return undefined;
+  }
+  try {
+    const metadata = JSON.parse(
+      new TextDecoder().decode(
+        await vscode.workspace.fs.readFile(vscode.Uri.joinPath(uri, '..', '.remote-source.json'))
+      )
+    );
+    return typeof metadata.url === 'string' && /^https?:/.test(metadata.url)
+      ? metadata.url
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function sendSceneModel(panel: vscode.WebviewPanel, uri: vscode.Uri): Promise<void> {
   let map = sources.get(panel);
   if (!map) {
@@ -15,19 +50,7 @@ export async function sendSceneModel(panel: vscode.WebviewPanel, uri: vscode.Uri
     sources.set(panel, map);
   }
   const sourceId = randomUUID();
-  let remote: string | undefined;
-  try {
-    const metadata = JSON.parse(
-      new TextDecoder().decode(
-        await vscode.workspace.fs.readFile(vscode.Uri.joinPath(uri, '..', '.remote-source.json'))
-      )
-    );
-    if (typeof metadata.url === 'string' && /^https?:/.test(metadata.url)) {
-      remote = metadata.url;
-    }
-  } catch {
-    /* Local models do not have remote metadata. */
-  }
+  const remote = await remoteSourceOf(uri);
   map.set(sourceId, { uri, remote });
   const bytes = await vscode.workspace.fs.readFile(uri);
   await sendToWebview(panel, {

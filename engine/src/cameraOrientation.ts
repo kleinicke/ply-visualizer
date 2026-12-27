@@ -43,9 +43,28 @@ export function shouldOrientZUp(
  * alone.
  */
 export function shouldApplySavedViewConvention(
-  files: ReadonlyArray<{ fileName?: string; metadata?: { format?: unknown } }>
+  files: ReadonlyArray<{
+    fileName?: string;
+    metadata?: { format?: unknown };
+    isGaussianSplat?: boolean;
+  }>
 ): boolean {
-  return !shouldOrientZUp(files);
+  return !shouldOrientZUp(files) && !shouldOrientYDown(files);
+}
+
+/**
+ * 3DGS training keeps the camera frame of the reconstruction it starts from,
+ * where Y points down, so its PLY files stand on their head in a Y-up view.
+ * Only when nothing but such files is open; the other splat containers have
+ * conventions of their own.
+ */
+export function shouldOrientYDown(
+  files: ReadonlyArray<{ fileName?: string; isGaussianSplat?: boolean }>
+): boolean {
+  return (
+    files.length > 0 &&
+    files.every(file => file.isGaussianSplat && /\.ply$/i.test(file.fileName ?? ''))
+  );
 }
 
 export interface SceneUpHost {
@@ -70,6 +89,21 @@ function applySceneUp(host: SceneUpHost): void {
  */
 export function applyZUpOrientation(host: SceneUpHost): void {
   applySceneUp(host);
+}
+
+/**
+ * Turns the starting view by 180 degrees about X. The scene appears upright,
+ * while its coordinates, and any cameras or clouds in the same frame, stay as
+ * they are in the files. Like `applyZUpOrientation`, only before the first fit.
+ */
+export function applyYDownOrientation(host: SceneUpHost): void {
+  const { camera, controls } = host;
+  const direction = camera.getWorldDirection(new THREE.Vector3());
+  camera.up.set(0, -1, 0);
+  controls?.worldUp?.copy(camera.up);
+  camera.lookAt(
+    camera.position.clone().add(new THREE.Vector3(direction.x, -direction.y, -direction.z))
+  );
 }
 
 /**

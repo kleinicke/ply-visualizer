@@ -1,3 +1,4 @@
+import { minPointPixels } from './visualization/PointCloudRenderer';
 import type { FileEntryRegistry } from './state/fileEntries';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
@@ -7,8 +8,18 @@ import {
   hasIntensityData,
   buildIntensityColorArray16ForMode,
   buildScalarColorArray16,
+  intensityMapName,
 } from './utils/intensity';
 import { parseScalarColorMode, getScalarFieldForColorMode } from './utils/scalarFields';
+import {
+  applyGpuColormapToGeometry,
+  gpuColormapCacheKey,
+  gpuColormapFor,
+  injectGpuColormap,
+  removeGpuColormapFromGeometry,
+  SCALAR_ATTRIBUTE,
+  type GpuColormapHost,
+} from './visualization/scalarColormapGpu';
 
 /** Live depth conversions retain grayscale colours as an optional view. */
 export function isConvertedDepthCloud(data: SpatialData): boolean {
@@ -46,6 +57,15 @@ export function setupPointSrgbDecode(material: THREE.PointsMaterial): void {
   }
   material.userData.srgbDecodeSetup = true;
   material.onBeforeCompile = shader => {
+    // Intensity / field colour from the table, when this material has one.
+    injectGpuColormap(material, shader);
+    shader.uniforms.plyMinPointPixels = minPointPixels;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float plyMinPointPixels;')
+      .replace(
+        '#include <logdepthbuf_vertex>',
+        'gl_PointSize = max( gl_PointSize, plyMinPointPixels );\n#include <logdepthbuf_vertex>'
+      );
     if (!material.userData.srgbDecode) {
       return; // stock shader: vertex colors used as-is (linear)
     }
@@ -66,10 +86,11 @@ export function setupPointSrgbDecode(material: THREE.PointsMaterial): void {
       );
   };
   // The compiled program differs by decode state, so it must be part of the key.
-  material.customProgramCacheKey = () => (material.userData.srgbDecode ? 'plySrgb1' : 'plySrgb0');
+  material.customProgramCacheKey = () =>
+    (material.userData.srgbDecode ? 'plySrgb1' : 'plySrgb0') + gpuColormapCacheKey(material);
 }
 
-export interface ColorArrayHost extends SrgbHost {
+export interface ColorArrayHost extends SrgbHost, GpuColormapHost {
   colorProcessor: { ensureSrgbLUT(): Float32Array };
 }
 
@@ -175,6 +196,15 @@ export function applyColorModeToGeometry(
 ): void {
   const pointCount = data.vertexCount || geometry.getAttribute('position')?.count || 0;
 
+  // Point clouds with an all-integer field are coloured in the shader; the
+  // material carries the table (see visualization/scalarColormapGpu.ts).
+  const gpuColormap = gpuColormapFor(host, data, colorMode);
+  if (gpuColormap) {
+    applyGpuColormapToGeometry(geometry, gpuColormap);
+    return;
+  }
+  removeGpuColormapFromGeometry(geometry);
+
   if (colorMode.startsWith('intensity')) {
     const intensity = getIntensityArray(data);
     if (intensity) {
@@ -234,6 +264,34 @@ export function applyColorModeToGeometry(
   if (geometry.getAttribute('color')) {
     geometry.deleteAttribute('color');
   }
+}
+
+/**
+ * The point colours as shown, for readers that need them on the CPU (export):
+ * the colour attribute, or for a cloud coloured in the shader the 16-bit
+ * colours the CPU route would have built - the same values the table holds.
+ */
+export function displayedColorAttribute(
+  data: SpatialData,
+  geometry: THREE.BufferGeometry,
+  colorMode: string
+): THREE.BufferAttribute | null {
+  const attribute = geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+  if (attribute) {
+    return attribute;
+  }
+  const values = geometry.getAttribute(SCALAR_ATTRIBUTE)?.array;
+  if (!values) {
+    return null;
+  }
+  const scalarMode = parseScalarColorMode(colorMode);
+  const map = scalarMode ? scalarMode.map : intensityMapName(colorMode);
+  const pointCount = data.vertexCount || values.length;
+  return new THREE.BufferAttribute(
+    buildScalarColorArray16(values as Float32Array, pointCount, map),
+    3,
+    true
+  );
 }
 
 /** Colour mode id for the cross-station photographic result. */

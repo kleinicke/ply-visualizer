@@ -1,8 +1,9 @@
+import { reportFallback } from './decodeFallback';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type { MeshWasm, OffMesh, OffPart } from '../../engine/src/parsers/meshDecode';
 import type { OffCountJob, OffMergeJob, OffRangeJob } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
-import { sharedBytes } from './parallelLidarParse';
+import { sharedBytes } from './fileRanges';
 
 /**
  * Parse a large text OFF on several threads at once.
@@ -115,7 +116,7 @@ export async function parallelParseOff(
     return mesh;
   } catch (error) {
     // A malformed row: the sequential decoder reports it with its line.
-    console.warn('[off] parallel decode failed, decoding in one worker:', error);
+    reportFallback('Parallel OFF decode', 'one worker', error);
     return null;
   }
 }

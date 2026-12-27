@@ -3,7 +3,7 @@ import initWasm, {
   parse_las,
 } from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
 import { SpatialData } from '../interfaces';
-import { compactScalarFields } from '../utils/scalarFields';
+import { compactLidarScan } from '../utils/scalarFields';
 import { associateE57Images, lidarTransferables, marshalScan, takeE57Images } from './lidarMarshal';
 
 interface DecodeRequest {
@@ -41,7 +41,7 @@ workerScope.onmessage = async (event: MessageEvent<DecodeRequest>) => {
       const scan = marshalScan(collection.take_scan(i), fileName);
       // Narrowed here, off the page's thread, to what the viewer stores and
       // what the ranged decode returns (`LasAssembly`).
-      compactScalarFields(scan.scalarFields);
+      compactLidarScan(scan);
       scans.push(scan);
     }
     associateE57Images(scans, takeE57Images(collection));

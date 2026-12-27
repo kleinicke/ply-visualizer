@@ -1515,14 +1515,22 @@ fn read_ascii_line(data: &[u8], pos: &mut usize, out: &mut Vec<f64>) {
 /// Only the properties that go somewhere, with their offset and type. A file
 /// may declare dozens (3DGS declares 62) of which a handful are read; walking
 /// this instead of every property is most of the difference on a large file.
+#[derive(Clone, Copy)]
 struct BinaryField {
     target: Target,
     offset: usize,
     ty: ScalarType,
 }
 
+impl BinaryField {
+    fn is_intensity(&self) -> bool {
+        self.target == Target::Intensity
+    }
+}
+
 /// The layout the overwhelming majority of binary PLYs use: float (or double)
-/// x/y/z, uint8 r/g/b, float normals, float intensity, nothing else read.
+/// x/y/z, uint8 r/g/b, float normals, float intensity. Extra scalar fields, as
+/// CloudCompare writes them, are read by a loop of their own per field.
 ///
 /// It gets its own loop for the same reason the TypeScript reader this replaces
 /// had one: the generic path pays a match and a bounds-checked read per
@@ -1534,10 +1542,12 @@ struct FastLayout {
     rgb: Option<[usize; 3]>,
     normals: Option<[usize; 3]>,
     intensity: Option<usize>,
+    /// Scalar fields, and an intensity that is not a float.
+    columns: Vec<BinaryField>,
 }
 
 fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> {
-    if plan.is_splat || plan.unit_colors || !plan.scalar_names.is_empty() {
+    if plan.is_splat || plan.unit_colors {
         return None;
     }
     let mut xyz = [usize::MAX; 3];
@@ -1545,6 +1555,7 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
     let mut rgb = [usize::MAX; 3];
     let mut normals = [usize::MAX; 3];
     let mut intensity = None;
+    let mut columns = Vec::new();
     for field in fields {
         let slot = match field.target {
             Target::X => 0,
@@ -1575,14 +1586,23 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
                 continue;
             }
             Target::Intensity => {
-                if field.ty != ScalarType::F32 {
+                // The last of several intensity properties wins, as in the
+                // generic loop, so a file with two is left to that one.
+                if intensity.is_some() || columns.iter().any(BinaryField::is_intensity) {
                     return None;
                 }
-                intensity = Some(field.offset);
+                if field.ty == ScalarType::F32 {
+                    intensity = Some(field.offset);
+                } else {
+                    columns.push(*field);
+                }
                 continue;
             }
-            // A scalar field or an ignored property has no place here.
-            _ => return None,
+            Target::Scalar(_) => {
+                columns.push(*field);
+                continue;
+            }
+            Target::Ignore => continue,
         };
         if !matches!(field.ty, ScalarType::F32 | ScalarType::F64) {
             return None;
@@ -1592,7 +1612,11 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
         }
         xyz[slot] = field.offset;
     }
-    if xyz.contains(&usize::MAX) {
+    // A file with only some channels of a colour or normal keeps those.
+    let partial = |offsets: &[usize; 3]| {
+        offsets.contains(&usize::MAX) && offsets.iter().any(|offset| *offset != usize::MAX)
+    };
+    if xyz.contains(&usize::MAX) || partial(&rgb) || partial(&normals) {
         return None;
     }
     Some(FastLayout {
@@ -1609,6 +1633,7 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
             Some(normals)
         },
         intensity,
+        columns,
     })
 }
 
@@ -1784,6 +1809,50 @@ fn read_vertices_fast(
         }
         _ => vertex_loop_dynamic(data, start, stride, n, little, layout, sink),
     }
+    let records = &data[start..start + n * stride];
+    for column in &layout.columns {
+        let out = match column.target {
+            Target::Scalar(index) => &mut sink.scalars[index],
+            _ => &mut sink.intensity,
+        };
+        read_column(records, stride, little, column, out);
+    }
+}
+
+/// One property of every record, with its type and byte order settled before
+/// the loop. Narrowing through f64 rounds exactly as `read_scalar` does.
+#[allow(clippy::cast_possible_truncation)]
+fn read_column(records: &[u8], stride: usize, little: bool, field: &BinaryField, out: &mut [f32]) {
+    macro_rules! column {
+        ($ty:ty) => {{
+            const SIZE: usize = std::mem::size_of::<$ty>();
+            let values = records.chunks_exact(stride).zip(out);
+            let at = field.offset..field.offset + SIZE;
+            if little {
+                for (record, value) in values {
+                    let mut bytes = [0u8; SIZE];
+                    bytes.copy_from_slice(&record[at.clone()]);
+                    *value = f64::from(<$ty>::from_le_bytes(bytes)) as f32;
+                }
+            } else {
+                for (record, value) in values {
+                    let mut bytes = [0u8; SIZE];
+                    bytes.copy_from_slice(&record[at.clone()]);
+                    *value = f64::from(<$ty>::from_be_bytes(bytes)) as f32;
+                }
+            }
+        }};
+    }
+    match field.ty {
+        ScalarType::I8 => column!(i8),
+        ScalarType::U8 => column!(u8),
+        ScalarType::I16 => column!(i16),
+        ScalarType::U16 => column!(u16),
+        ScalarType::I32 => column!(i32),
+        ScalarType::U32 => column!(u32),
+        ScalarType::F32 => column!(f32),
+        ScalarType::F64 => column!(f64),
+    }
 }
 
 #[inline]
@@ -1929,7 +1998,7 @@ fn vertex_loop_dynamic(
 }
 
 /// Everything the fast layout does not cover: unusual widths, float colours,
-/// splat DC terms, extra scalar fields.
+/// splat DC terms.
 fn read_vertices_generic(
     data: &[u8],
     start: usize,
@@ -2531,36 +2600,81 @@ mod tests {
         assert_eq!(result.take_scalar_at(0), vec![-2.5, 0.5]);
     }
 
-    /// The indexed binary writer and the per-row one must agree; the fast
-    /// layout covers ordinary point clouds, the generic path everything else.
+    /// Every type and byte order of the extra columns, and both position
+    /// widths, read the same through the fast layout as through the generic
+    /// loop that covers everything.
     #[test]
     fn the_fast_and_generic_binary_paths_agree() {
-        // float xyz + uchar rgb takes the fast layout; adding a scalar field
-        // forces the same file down the generic one.
-        let header_fast = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n".to_vec();
-        let header_generic = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float quality\nend_header\n".to_vec();
-
-        let mut fast = header_fast;
-        let mut generic = header_generic;
-        for (xyz, rgb, quality) in [
-            ([0.0f32, 1.0, 2.0], [10u8, 20, 30], 0.5f32),
-            ([-3.0, 4.0, 5.5], [40, 50, 60], 1.5),
-        ] {
-            for v in xyz {
-                fast.extend_from_slice(&v.to_le_bytes());
-                generic.extend_from_slice(&v.to_le_bytes());
+        let types = [
+            "char", "uchar", "short", "ushort", "int", "uint", "float", "double",
+        ];
+        let count = 257usize;
+        for little in [true, false] {
+            for position in ["float", "double"] {
+                for intensity in types {
+                    let mut header = format!(
+                        "ply\nformat binary_{}_endian 1.0\nelement vertex {count}\n",
+                        if little { "little" } else { "big" }
+                    );
+                    let mut properties = vec![(position, "x"), (position, "y"), ("uchar", "red")];
+                    properties.extend([("uchar", "green"), ("uchar", "blue"), (position, "z")]);
+                    properties.push((intensity, "intensity"));
+                    let names: Vec<String> = types.iter().map(|ty| format!("field_{ty}")).collect();
+                    properties.extend(types.iter().copied().zip(names.iter().map(String::as_str)));
+                    for (ty, name) in &properties {
+                        header.push_str(&format!("property {ty} {name}\n"));
+                    }
+                    header.push_str("end_header\n");
+                    let mut data = header.into_bytes();
+                    // Arbitrary bytes: NaN, infinities and denormals included.
+                    let mut state = 0x9e37_79b9_u32;
+                    let head = parse_header(&data).unwrap();
+                    let plan = plan_vertex(&head.elements[0]).unwrap();
+                    let stride = plan.stride.unwrap();
+                    let start = data.len();
+                    for _ in 0..count * stride {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        data.push((state >> 24) as u8);
+                    }
+                    let fields: Vec<BinaryField> = (0..plan.targets.len())
+                        .map(|i| BinaryField {
+                            target: plan.targets[i],
+                            offset: plan.offsets[i],
+                            ty: plan.types[i],
+                        })
+                        .collect();
+                    let layout = fast_layout(&fields, &plan).expect("a fast layout");
+                    let mut fast = VertexSink::new(plan, 0);
+                    read_vertices_fast(&data, start, stride, count, little, &layout, &mut fast);
+                    let plan = plan_vertex(&head.elements[0]).unwrap();
+                    let mut generic = VertexSink::new(plan, 0);
+                    read_vertices_generic(
+                        &data,
+                        start,
+                        stride,
+                        count,
+                        little,
+                        &fields,
+                        &mut generic,
+                    );
+                    // NaN payloads aside, bit for bit.
+                    let bits = |values: &[f32]| -> Vec<u32> {
+                        let bits = |v: &f32| if v.is_nan() { u32::MAX } else { v.to_bits() };
+                        values.iter().map(bits).collect()
+                    };
+                    assert_eq!(bits(&fast.positions), bits(&generic.positions));
+                    assert_eq!(fast.colors, generic.colors);
+                    assert_eq!(bits(&fast.intensity), bits(&generic.intensity));
+                    assert_eq!(fast.scalars.len(), types.len());
+                    for (a, b) in fast.scalars.iter().zip(&generic.scalars) {
+                        assert_eq!(bits(a), bits(b));
+                    }
+                    assert_eq!((fast.min, fast.max), (generic.min, generic.max));
+                }
             }
-            fast.extend_from_slice(&rgb);
-            generic.extend_from_slice(&rgb);
-            generic.extend_from_slice(&quality.to_le_bytes());
         }
-
-        let from_fast = parse_ply_inner(&fast).unwrap();
-        let mut from_generic = parse_ply_inner(&generic).unwrap();
-        assert_eq!(from_fast.positions, from_generic.positions);
-        assert_eq!(from_fast.colors, from_generic.colors);
-        assert_eq!(from_fast.bbox(), from_generic.bbox());
-        assert_eq!(from_generic.take_scalar_at(0), vec![0.5, 1.5]);
     }
 
     #[test]

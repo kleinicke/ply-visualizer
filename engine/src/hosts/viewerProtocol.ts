@@ -149,6 +149,7 @@ const schemas = {
   savePlyFileResult: { success: boolean },
   colorImageData: { fileIndex: index, fileName: string, data: binary },
   defaultDepthSettings: { settings: object },
+  viewerDefaults: { defaults: object },
   mtlData: { fileIndex: index, data: object },
   // `data` carries the raw bytes for binary calibration (COLMAP cameras.bin).
   calibrationFileSelected: {

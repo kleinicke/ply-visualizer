@@ -143,6 +143,7 @@ function runJob<T>(
       error?: string;
       progress?: unknown;
       wasmBytes?: number;
+      crashed?: boolean;
     }) => {
       if (value.id !== id) {
         return;
@@ -152,7 +153,11 @@ function runJob<T>(
         return;
       }
       cleanup();
-      if ((retire || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) && !entry.retired) {
+      // A trapped instance must not decode the next file.
+      if (
+        (retire || value.crashed || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) &&
+        !entry.retired
+      ) {
         entry.retired = true;
         pool = pool.filter(candidate => candidate !== entry);
       }
@@ -195,8 +200,12 @@ export async function runParseJobs<T>(
    */
   jobs: Array<{ message: unknown; transfer?: ArrayBuffer[]; retire?: boolean }>,
   parallelism = jobs.length,
-  /** Called as each job finishes, in completion order. */
-  onResult?: (index: number, result: T) => void,
+  /**
+   * Called as each job finishes, in completion order. A promise holds back
+   * that worker's next job until it settles, for results that are passed on
+   * more slowly than they are produced.
+   */
+  onResult?: (index: number, result: T) => void | Promise<unknown>,
   /**
    * Drop each result once `onResult` has seen it (the returned slots are
    * then empty), for callers that consume results as they arrive and should
@@ -226,10 +235,11 @@ export async function runParseJobs<T>(
               jobs[index].retire
             );
             if (!failure) {
-              onResult?.(index, results[index]);
-            }
-            if (discardResults) {
-              delete results[index];
+              const passedOn = onResult?.(index, results[index]);
+              if (discardResults) {
+                delete results[index];
+              }
+              await passedOn;
             }
           } catch (error) {
             failure ??= error;

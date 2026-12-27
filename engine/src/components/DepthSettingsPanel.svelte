@@ -1,6 +1,9 @@
 <script lang="ts">
   import { isPngDerivedFile } from '../depth/commentSettings';
+  import { depthExtent } from '../depth/depthExtent';
   import {
+    PNG_DEPTH_PRESETS,
+    PNG_DISPARITY_PRESETS,
     PNG_SCALE_LABEL,
     PNG_SCALE_LABEL_DISPARITY,
     describePngScale,
@@ -30,6 +33,11 @@
   $effect(() => host.updateSingleDefaultButtonState(fileIndex));
 
   const isDisparity = $derived(depthType === 'disparity');
+  const extent = $derived(open ? depthExtent(data) : null);
+  const scalePresets = $derived(isDisparity ? PNG_DISPARITY_PRESETS : PNG_DEPTH_PRESETS);
+  const scalePreset = $derived(
+    scalePresets.findIndex(preset => preset.steps === Number(form.pngScaleFactor)),
+  );
   const isPinholeOpencv = $derived(cameraModel === 'pinhole-opencv');
   const isFisheyeOpencv = $derived(cameraModel === 'fisheye-opencv');
   const isKb3 = $derived(cameraModel === 'fisheye-kb3');
@@ -81,6 +89,13 @@
 
   function onFieldInput() {
     host.updateSingleDefaultButtonState(fileIndex);
+  }
+
+  function onScalePresetChange(e: Event) {
+    const preset = scalePresets[Number((e.target as HTMLSelectElement).value)];
+    if (preset) {
+      form.pngScaleFactor = preset.steps;
+    }
   }
 
   function onCameraModelChange(e: Event) {
@@ -464,6 +479,11 @@
         </div>
       </div>
     </div>
+    {#if extent}
+      <div class="depth-extent" style="font-size: 10px; margin-bottom: 8px;" title="Distance along the viewing direction. If this looks wrong, check the scale and the depth type.">
+        Depth from {Number(extent[0].toPrecision(3))} to {Number(extent[1].toPrecision(3))} m
+      </div>
+    {/if}
     {#if isPngDerivedFile(data)}
       <div class="depth-group" style="margin-bottom: 8px;">
         <label for={`png-scale-factor-${fileIndex}`} style="display: block; font-size: 10px; font-weight: bold; margin-bottom: 2px;">{isDisparity ? PNG_SCALE_LABEL_DISPARITY : PNG_SCALE_LABEL} ⭐:</label>
@@ -481,6 +501,18 @@
           oninput={onFieldInput}
           onwheel={blurOnWheel}
         />
+        <select
+          id={`png-scale-preset-${fileIndex}`}
+          aria-label="Common ways to store depth in a PNG"
+          value={String(scalePreset)}
+          style="width: 100%; padding: 2px; font-size: 11px; margin-top: 2px;"
+          onchange={onScalePresetChange}
+        >
+          <option value="-1" disabled>Other scale</option>
+          {#each scalePresets as preset, i}
+            <option value={String(i)}>{preset.label}: {preset.steps}</option>
+          {/each}
+        </select>
         <div class="png-scale-resolution" style="font-size: 9px; color: var(--vscode-descriptionForeground); margin-top: 1px;">
           {describePngScale(Number(form.pngScaleFactor), isDisparity)}
         </div>

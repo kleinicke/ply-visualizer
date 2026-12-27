@@ -97,9 +97,9 @@ visibility and rotates the camera. It is intended for test instances only.
 
 Settings policy for this preview: closing/reopening an editor reloads its file;
 camera and scene state are not restored. Viewer preferences kept in browser
-storage (theme, saved default depth settings, camera convention) carry across
-editors for the IDE session through the host's `storage` endpoint
-(`ViewerSessionStorage`); they reset when the IDE restarts.
+storage (defaults for new files, theme, saved default depth settings, camera
+convention) carry across editors through the host's `storage` endpoint
+(`ViewerSessionStorage`), which keeps them in the IDE's application settings.
 
 Frame cadence: this runtime uses JCEF windowless rendering configured at 60 FPS
 before browser creation, up from the runtime's 30 FPS default. The documented

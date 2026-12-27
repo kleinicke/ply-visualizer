@@ -1,4 +1,5 @@
 import { ScalarArray, SpatialData } from '../interfaces';
+import type { ScalarMapName } from './intensity';
 
 // Properties consumed by geometry/color/normal handling — everything else
 // numeric is an "extra" scalar field the user can color by.
@@ -84,14 +85,17 @@ export function getExtraScalarFieldNames(data: SpatialData): string[] {
  */
 export function parseScalarColorMode(
   colorMode: string
-): { field: string; map: 'grayscale' | 'viridis' | 'colors' } | null {
+): { field: string; map: ScalarMapName } | null {
   if (!colorMode.startsWith('scalar:')) {
     return null;
   }
   const sep = colorMode.lastIndexOf(':');
   const field = colorMode.slice('scalar:'.length, sep);
   const map = colorMode.slice(sep + 1);
-  if (!field || (map !== 'grayscale' && map !== 'viridis' && map !== 'colors')) {
+  if (
+    !field ||
+    (map !== 'grayscale' && map !== 'viridis' && map !== 'colors' && map !== 'classes')
+  ) {
     return null;
   }
   return { field, map };
@@ -118,7 +122,8 @@ export function getScalarFieldForColorMode(
  * the positions and colours together. A field whose every value is a finite
  * integer in range becomes Uint8, Uint16 or Int16; the values are unchanged,
  * so colour modes, legends and exports read the same numbers. Intensity stays
- * Float32: the intensity modes and depth tools read it as floats.
+ * Float32: volumes and depth tools read it as floats. Lidar files keep theirs
+ * in small whole numbers too; see `compactLidarScan`.
  */
 export function compactScalarFields(
   fields: Record<string, ScalarArray> | undefined
@@ -135,6 +140,25 @@ export function compactScalarFields(
   return fields;
 }
 
+/**
+ * `compactScalarFields` for a LAS, LAZ or E57 cloud, with its intensity: LAS
+ * stores that in 16 bits, so floats doubled it. `intensityArray` is the same
+ * array as the field and must stay so, or the cloud would hold it twice.
+ */
+export function compactLidarScan<
+  T extends { scalarFields?: Record<string, ScalarArray>; intensityArray?: ScalarArray | null },
+>(scan: T): T {
+  const fields = compactScalarFields(scan.scalarFields);
+  if (fields?.intensity) {
+    const narrow = narrowestType([fields.intensity]);
+    if (narrow) {
+      fields.intensity = new narrow(fields.intensity as Float32Array);
+    }
+    scan.intensityArray = fields.intensity;
+  }
+  return scan;
+}
+
 type CompactScalarType = Uint8ArrayConstructor | Uint16ArrayConstructor | Int16ArrayConstructor;
 
 /**
@@ -147,6 +171,11 @@ export function compactScalarType(name: string, parts: ScalarArray[]): CompactSc
   if (INTENSITY_ALIASES.has(name.toLowerCase())) {
     return null;
   }
+  return narrowestType(parts);
+}
+
+/** The narrowest type that holds every value of `parts` exactly, or null for Float32. */
+export function narrowestType(parts: ScalarArray[]): CompactScalarType | null {
   let min = Infinity;
   let max = -Infinity;
   let length = 0;

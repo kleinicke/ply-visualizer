@@ -43,6 +43,7 @@ test('adaptive two-pass is the default with an exact 3 px diameter cutoff', asyn
     const round = source.children.find((child: any) => child.name === 'adaptive-round-pass');
     const shaderFor = (material: any) => {
       const shader = {
+        uniforms: {},
         vertexShader: '#include <logdepthbuf_vertex>',
         fragmentShader: '#include <common>\n#include <color_fragment>',
       };

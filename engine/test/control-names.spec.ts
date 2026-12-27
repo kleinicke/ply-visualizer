@@ -10,6 +10,9 @@ const cloud = path.resolve(__dirname, '../../testfiles/open3d/sample_pointcloud.
 const mesh = path.resolve(__dirname, '../../testfiles/open3d/sample_mesh.obj');
 
 test('the welcome text opens the file picker from the keyboard', async ({ page }) => {
+  // Listening before the page starts: the browser only begins to report the
+  // picker some time after the first listener, which Enter could overtake.
+  const chooser = new Promise(resolve => page.once('filechooser', resolve));
   await page.goto('/');
   await page.waitForSelector('#three-canvas');
   const link = page.locator('#welcome-add-cloud');
@@ -20,7 +23,6 @@ test('the welcome text opens the file picker from the keyboard', async ({ page }
   await expect(link).toBeVisible();
   await link.focus();
   await expect(link).toBeFocused();
-  const chooser = page.waitForEvent('filechooser');
   await page.keyboard.press('Enter');
   await chooser;
 });

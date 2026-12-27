@@ -72,6 +72,8 @@ export class AdaptivePointRenderer {
     viewportHeight: 1,
     minPointSize: 1,
     maxPointSize: 1,
+    above: 0,
+    atMost: Infinity,
   };
   private pointSizeRange: Float32Array | null = null;
 
@@ -316,6 +318,9 @@ export class AdaptivePointRenderer {
     sizing.viewportHeight = Math.max(1, scratchViewport.w);
     sizing.minPointSize = range[0];
     sizing.maxPointSize = range[1];
+    const round = this.views.get(object.parent as THREE.Points)?.roundPoints === object;
+    sizing.above = round ? ROUND_POINT_THRESHOLD_PIXELS : 0;
+    sizing.atMost = round ? Infinity : ROUND_POINT_THRESHOLD_PIXELS;
     const runs = visibleChunkRuns(
       boxes,
       object.modelViewMatrix,

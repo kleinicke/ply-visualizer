@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { EDLPass } from '../postprocessing/EDLPass';
+import type { SceneDraw } from '../rendering/sceneDepth';
 import { denseCore, lowerBound, type DenseCore } from './denseCore';
 
 /**
@@ -620,8 +620,8 @@ export class PointSpreadPass {
    * The first spread draw of a cloud compiled two programs (the composite and
    * the draw around the rectangle) in the middle of a zoom-out or orbit. The
    * owner calls this in an idle moment after a cloud is added; it
-   * starts those compiles for both targets the spread can draw into (the
-   * canvas, and EDL's target under EDL's depth convention). compile() draws
+   * starts those compiles for every target the spread can draw into (the
+   * scene's own and EDL's, each under its depth convention). compile() draws
    * nothing, so the image is unchanged.
    */
   prewarm(
@@ -629,7 +629,7 @@ export class PointSpreadPass {
     source: THREE.Points,
     scene: THREE.Scene,
     camera: THREE.Camera,
-    edl: Pick<EDLPass, 'sceneRenderTarget' | 'asScene'> | null
+    draws: readonly SceneDraw[]
   ): void {
     const material = source.material as THREE.PointsMaterial;
     if (!(material instanceof THREE.PointsMaterial) || !qualifies(source, material, false)) {
@@ -648,11 +648,13 @@ export class PointSpreadPass {
       renderer.compile(this.compositeScene, this.compositeCamera);
     };
     try {
-      if (!renderer.getContext().getContextAttributes()?.antialias) {
-        compile(null);
-      }
-      if (edl && plainTarget(edl.sceneRenderTarget)) {
-        edl.asScene(renderer, () => compile(edl.sceneRenderTarget));
+      for (const draw of draws) {
+        const target = draw.sceneRenderTarget;
+        if (
+          target ? plainTarget(target) : !renderer.getContext().getContextAttributes()?.antialias
+        ) {
+          draw.asScene(renderer, () => compile(target));
+        }
       }
     } catch (error) {
       // Purely an optimisation: the first spread draw compiles them as before.
@@ -773,9 +775,10 @@ if (all(greaterThanEqual(gl_FragCoord.xy, uSpreadHole.xy)) && all(lessThan(gl_Fr
   /**
    * An offscreen target that stores colour and depth exactly as the target
    * being drawn would: same size, texel type and depth precision. For the
-   * canvas, three's XR flag makes it encode colour for display (sRGB output
-   * and tone mapping) as it does for the canvas, and the explicit RGBA8 format
-   * keeps that encoding from being applied a second time on store.
+   * canvas, and for SceneDepthPass's stand-in for it, three's XR flag makes it
+   * encode colour for display (sRGB output and tone mapping) as it does for
+   * the canvas, and the explicit RGBA8 format keeps that encoding from being
+   * applied a second time on store.
    */
   private atlas(
     renderer: THREE.WebGLRenderer,
@@ -787,7 +790,8 @@ if (all(greaterThanEqual(gl_FragCoord.xy, uSpreadHole.xy)) && all(lessThan(gl_Fr
     const depthType = target?.depthTexture?.type ?? THREE.UnsignedIntType;
     const colorSpace = target ? target.texture.colorSpace : renderer.outputColorSpace;
     const internalFormat = target ? target.texture.internalFormat : 'RGBA8';
-    const key = `${width}x${height}|${colorType}|${depthType}|${colorSpace}|${internalFormat}|${target ? 'rt' : 'canvas'}`;
+    const encoded = !target || isDisplayEncoded(target);
+    const key = `${width}x${height}|${colorType}|${depthType}|${colorSpace}|${internalFormat}|${encoded ? 'canvas' : 'rt'}`;
     let atlas = this.atlases.get(key);
     if (!atlas) {
       const created = new THREE.WebGLRenderTarget(width, height, {
@@ -803,7 +807,7 @@ if (all(greaterThanEqual(gl_FragCoord.xy, uSpreadHole.xy)) && all(lessThan(gl_Fr
       created.depthTexture = new THREE.DepthTexture(width, height, depthType);
       created.depthTexture.minFilter = THREE.NearestFilter;
       created.depthTexture.magFilter = THREE.NearestFilter;
-      if (!target) {
+      if (encoded) {
         (created as THREE.WebGLRenderTarget & { isXRRenderTarget: boolean }).isXRRenderTarget =
           true;
       }
@@ -973,11 +977,17 @@ function qualifies(source: THREE.Points, material: THREE.PointsMaterial, drawn =
   );
 }
 
+/** Three's shaders write display-encoded colour into such a target. */
+function isDisplayEncoded(target: THREE.WebGLRenderTarget): boolean {
+  return (
+    (target as THREE.WebGLRenderTarget & { isXRRenderTarget?: boolean }).isXRRenderTarget === true
+  );
+}
+
 function plainTarget(target: THREE.WebGLRenderTarget): boolean {
   return (
     !(target as THREE.WebGLRenderTarget & { isWebGLCubeRenderTarget?: boolean })
       .isWebGLCubeRenderTarget &&
-    !(target as THREE.WebGLRenderTarget & { isXRRenderTarget?: boolean }).isXRRenderTarget &&
     target.samples === 0 &&
     target.textures.length === 1 &&
     target.depthBuffer &&

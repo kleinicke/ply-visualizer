@@ -1,4 +1,5 @@
-import { sendToWebview } from './webviewTransport';
+import { reportFallback } from './decodeFallback';
+import { releaseBuffer, sendToWebview } from './webviewTransport';
 import { plyHeaderText, pushablePly, pushPlyRecords } from './plyPush';
 import { narrowStonexFrames } from '../../engine/src/visualization/stonexColorCorrection';
 import { decodesInViewer } from '../../engine/src/fileHandler';
@@ -30,10 +31,13 @@ import { toPointCloudPayload } from '../../engine/src/parsers/pointcloudWasm';
 import { isPlyBinary } from '../../engine/src/fileHandler';
 import { parallelParseTextFile, parallelStreamTextFile } from './parallelTextParse';
 import { parallelParsePcd } from './parallelPcdParse';
+import { sourceSize, wholeSource } from './fileRanges';
+import { sendStreamedLas } from './lasStream';
 import { decodeInWorker, decodeLidar } from './parallelLidarParse';
 import {
   readFileFast,
   ownBuffer,
+  decodeSource,
   readFileShared,
   readFileHead,
   pcdViewpointIsIdentity,
@@ -77,6 +81,10 @@ export interface DocumentFileTypeFlags {
   isSplatContainerFile: boolean;
 }
 
+function containerInfo(kind: string, name: string, scanCount: number, startedAt: number) {
+  return { id: `${startedAt}-${name}`, kind, name, scanCount, startedAt };
+}
+
 /**
  * Stamp every scan of a container file (E57, X3A) with shared identity so the
  * webview can report one honest end-to-end total for the whole file.
@@ -87,13 +95,7 @@ export interface DocumentFileTypeFlags {
  * the webview counts the arrivals and closes the books on the last one.
  */
 function tagContainer(scans: any[], kind: string, name: string, startedAt: number): void {
-  const container = {
-    id: `${startedAt}-${name}`,
-    kind,
-    name,
-    scanCount: scans.length,
-    startedAt,
-  };
+  const container = containerInfo(kind, name, scans.length, startedAt);
   for (const scan of scans) {
     scan.container = container;
   }
@@ -280,10 +282,22 @@ export async function sendStreamedTextCloud(
 ): Promise<boolean> {
   const streamId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let parts = 0;
-  const summary = await parallelStreamTextFile(documentUri.fsPath, format, colorMode, part => {
-    parts++;
-    return sendToWebview(webviewPanel, { type: 'pointStreamPart', streamId, ...part });
-  });
+  const summary = await parallelStreamTextFile(
+    documentUri.fsPath,
+    format,
+    colorMode,
+    async part => {
+      parts++;
+      await sendToWebview(webviewPanel, { type: 'pointStreamPart', streamId, ...part });
+      // Delivered, or the panel is gone: free the slice now rather than when the
+      // collector next runs. `owned` would only free arrays sent in pieces.
+      for (const array of [part.positions, part.colors, part.normals, part.intensity]) {
+        if (array) {
+          releaseBuffer(array.buffer);
+        }
+      }
+    }
+  );
   if (!summary) {
     if (parts > 0) {
       void sendToWebview(webviewPanel, { type: 'pointStreamCancel', streamId });
@@ -450,11 +464,26 @@ export async function loadDocumentContent(
     }
 
     if (isLidarFile) {
-      const bytes = await readFileShared(documentUri);
+      // LAS and LAZ are read by the decoder workers, each its own part.
+      const source = await decodeSource(documentUri);
       const readTime = performance.now();
       const extension = path.extname(documentUri.fsPath).slice(1).toLowerCase() as
         'las' | 'laz' | 'e57';
-      const decoded = await decodeLidar(bytes, extension, path.basename(documentUri.fsPath));
+      const name = path.basename(documentUri.fsPath);
+      if (extension !== 'e57') {
+        const points = await sendStreamedLas(webviewPanel, source, {
+          fileName: name,
+          shortPath: host.getShortPath(documentUri.fsPath),
+          container: containerInfo(extension, name, 1, loadStartedAtEpoch),
+        });
+        if (points !== null) {
+          host.logPerf(
+            `⏱️ PERF[${extension}/ext] decode+send ${(performance.now() - readTime).toFixed(1)}ms (${points} pts) for ${name}`
+          );
+          return;
+        }
+      }
+      const decoded = await decodeLidar(source, extension, name);
       const parsedData = decoded.map((cloud, index) => ({
         vertices: [],
         faces: [],
@@ -470,7 +499,7 @@ export async function loadDocumentContent(
         fileName: extension === 'e57' ? cloud.name : path.basename(documentUri.fsPath),
         shortPath: host.getShortPath(documentUri.fsPath),
         fileIndex: index,
-        fileSizeInBytes: bytes.byteLength,
+        fileSizeInBytes: sourceSize(source),
         positionsArray: cloud.positionsArray,
         colorsArray: cloud.colorsArray,
         normalsArray: null,
@@ -725,7 +754,8 @@ export async function loadDocumentContent(
         }
       }
 
-      const pcdData = await readFileShared(documentUri);
+      // A binary PCD's workers read their own rows; other encodings read it whole below.
+      const pcdSource = await decodeSource(documentUri);
       const fileReadTime = performance.now();
       sendToWebview(webviewPanel, {
         type: 'timingUpdate',
@@ -736,13 +766,13 @@ export async function loadDocumentContent(
       // A large DATA binary file decodes in row ranges on several threads;
       // anything else, or any failure there, in one worker.
       const parsedData =
-        ((await parallelParsePcd(pcdData).catch(error => {
-          console.warn('[pcd] parallel decode failed, decoding in one worker:', error);
+        ((await parallelParsePcd(pcdSource).catch(error => {
+          reportFallback('Parallel PCD decode', 'one worker', error, documentUri.fsPath);
           return null;
         })) as Record<string, any> | null) ??
         (await decodeInWorker<Record<string, any>>(
           'pcd',
-          pcdData,
+          await wholeSource(pcdSource),
           path.basename(documentUri.fsPath)
         ));
       const parseTime = performance.now();
@@ -762,7 +792,7 @@ export async function loadDocumentContent(
           type: 'pcdData',
           fileName: path.basename(documentUri.fsPath),
           shortPath: host.getShortPath(documentUri.fsPath),
-          fileSizeInBytes: pcdData.byteLength,
+          fileSizeInBytes: sourceSize(pcdSource),
           data: parsedData,
         },
         { owned: true }

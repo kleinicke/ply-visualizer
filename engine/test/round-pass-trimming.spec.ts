@@ -90,12 +90,16 @@ test('the round pass draws only chunks that can reach the disc size, with identi
       v.renderRequestsForTest = (v.renderRequestsForTest ?? 0) + 1;
     };
   });
-  await frame();
-  await expect
-    .poll(() => page.evaluate(() => (window as any).visualizer.renderRequestsForTest ?? 0), {
-      timeout: 10_000,
-    })
-    .toBeGreaterThan(0);
+  // Bounds that were complete before the counting began have already asked, and
+  // then the first frame uses them.
+  const first = await frame();
+  if (first.roundCount >= first.total) {
+    await expect
+      .poll(() => page.evaluate(() => (window as any).visualizer.renderRequestsForTest ?? 0), {
+        timeout: 10_000,
+      })
+      .toBeGreaterThan(0);
+  }
   // The point-spread pass also requests frames, so a request alone does not
   // prove the bounds are complete: wait for a frame that uses them.
   let trimmed = await frame();
