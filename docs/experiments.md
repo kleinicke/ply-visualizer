@@ -20,7 +20,6 @@ the VS Code settings and the registry agree.
 
 | Switch                  | Hosts   | What changes                                                                                                                                                                                             | Where to look                                      |
 | ----------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `shortcutHints`         | all     | Tools gets a "Keyboard shortcuts · H" entry that opens the shortcut list (H already works).                                                                                                              | Load a file, open Tools.                           |
 | `pageLandmarks`         | all     | A hidden "3D Visualizer" heading; the welcome card and the loading and error overlays become named regions. Nothing visible.                                                                             | Screen reader or the accessibility tree.           |
 | `unifiedConvertCommand` | VS Code | The explorer context menu shows one "Convert Depth Image to Point Cloud" for TIFF, PFM, NPY/NPZ, PNG and EXR instead of five format-named entries.                                                       | Right-click a depth image in the explorer.         |
 | `earlyDepthCheck`       | all     | A depth image with a valid header but damaged pixels is decoded before the camera form, so the error appears first instead of after you fill in the form. Costs one extra decode for large depth images. | Open a truncated depth TIFF/PFM/NPY.               |
@@ -32,7 +31,8 @@ the VS Code settings and the registry agree.
 
 - Kept and now normal behaviour: Eye Dome Lighting Auto shades every uncoloured
   point cloud, including point-only OBJ and glTF/GLB point primitives.
-- Dropped: the light canvas in light themes and the arrow on the active tab.
+- Dropped: the light canvas in light themes the arrow on the active tab, and a
+  keyboard-shortcuts entry in Tools (H still opens the list).
 
 ## Decisions that are not switches
 

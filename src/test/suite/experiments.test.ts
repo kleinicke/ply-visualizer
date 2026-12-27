@@ -39,7 +39,7 @@ suite('Design experiments', () => {
     assert.deepStrictEqual(
       normalizeExperiments({
         zoomSafeLayout: true,
-        shortcutHints: false,
+        earlyDepthCheck: false,
         other: true,
         pageLandmarks: 1,
       }),

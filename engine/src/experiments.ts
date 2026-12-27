@@ -26,12 +26,6 @@ const ALL: readonly ExperimentHost[] = ['vscode', 'web', 'jetbrains'];
 
 export const EXPERIMENTS = [
   {
-    key: 'shortcutHints',
-    title: 'Keyboard shortcuts entry',
-    summary: 'The Tools menu gets a "Keyboard shortcuts · H" entry that opens the full list.',
-    hosts: ALL,
-  },
-  {
     key: 'pageLandmarks',
     title: 'Page heading and landmarks',
     summary:
