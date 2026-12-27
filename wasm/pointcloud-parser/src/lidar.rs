@@ -2563,6 +2563,9 @@ struct LasRangePlan {
     ranges: Vec<LasRange>,
     /// Whether decoding only some attributes saves the others' decoding.
     layered: bool,
+    /// Whether one of the first points has a colour or an intensity. Known
+    /// for layered files only; false for the others.
+    starts_measured: bool,
     has_gps_time: bool,
     /// The names of the Extra Bytes dimensions, in file order.
     extra_fields: Vec<String>,
@@ -2899,13 +2902,22 @@ fn las_layout<B: LasBytes + ?Sized>(data: &B) -> Result<LasLayout, String> {
 /// finite GPS time. It is almost always the first point's.
 const LAS_GPS_PROBE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The first finite GPS time, read through a partial view of the file (the
-/// header, the start of the point data and the tail), so the whole file is
-/// never copied again for it.
-fn las_header_and_gps_offset<B: LasBytes + ?Sized>(
-    data: &B,
-    layout: &LasLayout,
-) -> Result<(las::Header, Option<f64>), String> {
+/// How many points a plan looks at for a colour or an intensity. They lie in
+/// the first chunk, which is read for the GPS time anyway.
+const LAS_MEASURED_PROBE_POINTS: u32 = 1000;
+
+/// What a plan learns from a file's header and first points.
+struct LasStart {
+    header: las::Header,
+    /// The first finite GPS time.
+    gps_offset: Option<f64>,
+    /// See [`LasRangePlan::starts_measured`].
+    measured: bool,
+}
+
+/// Read through a partial view of the file (the header, the start of the
+/// point data and the tail), so the whole file is never copied again for it.
+fn las_start<B: LasBytes + ?Sized>(data: &B, layout: &LasLayout) -> Result<LasStart, String> {
     let file_len = data.file_len();
     let slice = |from: u64, to: u64| -> Vec<u8> {
         let count = usize::try_from(to.saturating_sub(from)).unwrap_or(0);
@@ -2928,19 +2940,36 @@ fn las_header_and_gps_offset<B: LasBytes + ?Sized>(
     let mut reader = LasReader::new(std::io::BufReader::with_capacity(64 * 1024, probe))
         .map_err(|e| e.to_string())?;
     let header = reader.header().clone();
-    let mut found = None;
+    let mut gps_offset = None;
+    let mut measured = false;
     if header.point_format().has_gps_time {
+        let mut unprobed = if las_is_layered(&header) {
+            LAS_MEASURED_PROBE_POINTS
+        } else {
+            0
+        };
         // One point per read: the probe holds only part of the file, so a
         // read must not run ahead of the point that answers the question.
         visit_las_points(&mut reader, u64::MAX, 1, |point| {
-            let value = point.gps_time.unwrap_or(f64::NAN);
-            if value.is_finite() {
-                found = Some(value);
+            gps_offset = gps_offset.or(point.gps_time.filter(|time| time.is_finite()));
+            if unprobed > 0 {
+                unprobed -= 1;
+                measured = point.intensity != 0
+                    || point
+                        .color
+                        .is_some_and(|c| c.red != 0 || c.green != 0 || c.blue != 0);
+                if measured {
+                    unprobed = 0;
+                }
             }
-            found.is_none()
+            gps_offset.is_none() || unprobed > 0
         })?;
     }
-    Ok((header, found))
+    Ok(LasStart {
+        header,
+        gps_offset,
+        measured,
+    })
 }
 
 /// About `parts` point ranges of balanced size, chunk-aligned for LAZ.
@@ -3046,7 +3075,11 @@ pub fn las_range_plan_from_ends(
 
 fn las_range_plan_inner<B: LasBytes + ?Sized>(data: &B, parts: u32) -> Result<String, String> {
     let layout = las_layout(data)?;
-    let (header, gps_offset) = las_header_and_gps_offset(data, &layout)?;
+    let LasStart {
+        header,
+        gps_offset,
+        measured,
+    } = las_start(data, &layout)?;
     let point_count = header.number_of_points();
     validate_joined_size(point_count)?;
     let origin = las_origin(&header);
@@ -3059,6 +3092,7 @@ fn las_range_plan_inner<B: LasBytes + ?Sized>(data: &B, parts: u32) -> Result<St
         metadata: las_header_metadata(&header, origin),
         ranges: las_ranges(data, &header, &layout, parts)?,
         layered: las_is_layered(&header),
+        starts_measured: measured,
         has_gps_time: header.point_format().has_gps_time,
         extra_fields: las_extra_fields(&header)
             .into_iter()
@@ -3365,6 +3399,7 @@ mod range_tests {
         metadata: serde_json::Value,
         ranges: Vec<Range>,
         layered: bool,
+        starts_measured: bool,
         extra_fields: Vec<String>,
     }
     #[derive(serde::Deserialize)]
@@ -3384,9 +3419,9 @@ mod range_tests {
     fn ranged(data: &[u8], parts: u32) -> (Vec<Vec<f32>>, Vec<u8>, serde_json::Value) {
         let plan: Plan = serde_json::from_str(&las_range_plan_inner(data, parts).unwrap()).unwrap();
         // The exact offset, as the f64 argument carries it (not via JSON).
-        let gps_offset = las_header_and_gps_offset(data, &las_layout(data).unwrap())
+        let gps_offset = las_start(data, &las_layout(data).unwrap())
             .unwrap()
-            .1;
+            .gps_offset;
         assert_eq!(plan.gps_offset.is_some(), gps_offset.is_some());
         let len = data.len() as u64;
         let mut columns: Vec<Vec<f32>> = vec![Vec::new(); 9];
@@ -3516,6 +3551,7 @@ mod range_tests {
             let plan: Plan =
                 serde_json::from_str(&las_range_plan_inner(data.as_slice(), 2).unwrap()).unwrap();
             assert_eq!(plan.layered, compressed && format >= 6);
+            assert_eq!(plan.starts_measured, plan.layered);
             assert_eq!(plan.extra_fields, names);
             let decode = |range: &Range, names: Option<&[&str]>| {
                 let job = LasRangeJob {
@@ -3819,9 +3855,9 @@ mod range_tests {
             // The ranges of the extension host and the page give the same values.
             let plan: Plan =
                 serde_json::from_str(&las_range_plan_inner(&data, 5).unwrap()).unwrap();
-            let gps_offset = las_header_and_gps_offset(&data, &las_layout(&data).unwrap())
+            let gps_offset = las_start(&data, &las_layout(&data).unwrap())
                 .unwrap()
-                .1;
+                .gps_offset;
             let mut joined: Vec<Vec<f32>> = vec![Vec::new(); names.len()];
             for range in &plan.ranges {
                 let job = LasRangeJob {
