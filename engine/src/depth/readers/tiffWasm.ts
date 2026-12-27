@@ -369,8 +369,10 @@ export interface ExrZipPlanInfo {
   displayedChannels: string[];
   counts: Uint32Array;
   yCoordinates: Int32Array;
-  /** The compressed blocks back to back, in file order. */
-  compressed: Uint8Array;
+  /** Each block starts at offsets[i] in source. Without offsets,
+   * source is the compressed blocks joined by the planner. */
+  offsets?: Uint32Array;
+  source: Uint8Array;
 }
 
 /** Null when the module is not ready or the EXR is not a ZIP16 scanline file. */
@@ -386,10 +388,23 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
   try {
     const counts = new Uint32Array(plan.counts);
     const yCoordinates = new Int32Array(plan.y_coordinates);
-    const taken: Uint8Array = plan.take_compressed();
-    const compressed =
-      taken.length || !counts.length ? taken : joinExrBlocksInFile(bytes, counts, yCoordinates);
-    if (!compressed) {
+    const positions: Uint32Array | undefined = plan.offsets;
+    const offsets = positions?.length ? positions : undefined;
+    const source: Uint8Array = offsets ? bytes : plan.take_compressed();
+    if (counts.length !== yCoordinates.length || (offsets && offsets.length !== counts.length)) {
+      return null;
+    }
+    // Validate the entire run before any transfers. An older cached
+    // adapter may provide neither offsets nor joined bytes.
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const start = offsets ? offsets[i] : total;
+      if (start + counts[i] > source.length) {
+        return null;
+      }
+      total += counts[i];
+    }
+    if (!offsets && total !== source.length) {
       return null;
     }
     return {
@@ -401,49 +416,12 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
       displayedChannels: Array.from(plan.displayed_names as string[]),
       counts,
       yCoordinates,
-      compressed,
+      offsets,
+      source,
     };
   } finally {
     plan.free?.();
   }
-}
-
-/**
- * The blocks of a plain single-part ZIP16 EXR, joined. For that layout the
- * planner leaves its joined copy empty and records only where each block lies
- * (`block_offsets_in_file`, which this adapter does not expose): after the
- * offset table, every block follows its 4-byte y and 4-byte size, one after
- * another to the end of the file. Null if the file is not laid out so.
- */
-function joinExrBlocksInFile(
-  bytes: Uint8Array,
-  counts: Uint32Array,
-  yCoordinates: Int32Array
-): Uint8Array | null {
-  let stored = 0;
-  for (const count of counts) {
-    stored += count + 8;
-  }
-  let position = bytes.length - stored;
-  if (position < counts.length * 8) {
-    return null;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const joined = new Uint8Array(stored - counts.length * 8);
-  let written = 0;
-  for (let block = 0; block < counts.length; block++) {
-    const count = counts[block];
-    if (
-      view.getInt32(position, true) !== yCoordinates[block] ||
-      view.getUint32(position + 4, true) !== count
-    ) {
-      return null;
-    }
-    joined.set(bytes.subarray(position + 8, position + 8 + count), written);
-    written += count;
-    position += 8 + count;
-  }
-  return joined;
 }
 
 /** A run of ZIP16 blocks, as the interleaved channels `decode_exr_fast` gives. */

@@ -1,3 +1,4 @@
+use super::compression::{try_inflate_exact, undo_byte_differences};
 use crate::formats::metadata::push_generic_attr_row;
 use crate::DecodeError;
 use crate::ExrResult;
@@ -183,6 +184,7 @@ pub(crate) fn zip_f32_plan_with(
     if width == 0 || height == 0 || width.checked_mul(height).is_none() {
         return Ok(None);
     }
+    check_exr_part_size(header, data.len())?;
     let data_y = header.own_attributes.layer_position.1;
     let all_tags_json = extract_exr_tags_json(&header.shared_attributes, &header.own_attributes);
     let channel_name = channel.name.to_string();
@@ -198,7 +200,14 @@ pub(crate) fn zip_f32_plan_with(
         y_coordinates,
         ..
     } = blocks;
-    if counts.is_empty() {
+    // Pool workers concatenate their runs. The header's line order
+    // alone does not ensure the stored blocks cover these rows in order.
+    if counts.len() != height.div_ceil(16)
+        || y_coordinates
+            .iter()
+            .enumerate()
+            .any(|(i, &y)| i64::from(y) != i64::from(data_y) + 16 * i as i64)
+    {
         return Ok(None);
     }
     let offsets = block_offsets_in_file(data, &counts, &y_coordinates);
@@ -381,27 +390,11 @@ fn decode_zip_blocks(
             .checked_mul(row_bytes)
             .ok_or_else(|| DecodeError::new("EXR ZIP block size overflow"))?;
         let source = &blob[input_offset..input_end];
-        let mut bytes = if source.len() == expected {
-            source.to_vec()
+        if source.len() == expected {
+            output.extend_from_slice(source);
         } else {
-            let options = zune_inflate::DeflateOptions::default()
-                .set_limit(expected)
-                .set_size_hint(expected);
-            let mut decoder = zune_inflate::DeflateDecoder::new_with_options(source, options);
-            decoder
-                .decode_zlib()
-                .map_err(|_| DecodeError::new("Malformed EXR ZIP block"))?
-        };
-        if bytes.len() != expected {
-            return Err(DecodeError::new(
-                "EXR ZIP block decompressed to the wrong size",
-            ));
+            append_zip_block(source, expected, &mut output)?;
         }
-        if source.len() != expected {
-            exr_zip_differences_to_samples(&mut bytes);
-            exr_zip_interleave_byte_blocks(&mut bytes);
-        }
-        output.extend_from_slice(&bytes);
         input_offset = input_end;
     }
     if input_offset != blob.len() {
@@ -496,28 +489,41 @@ pub(crate) fn decode_zip_f32_blocks_selected(
     Ok((output, min, max))
 }
 
-fn exr_zip_differences_to_samples(bytes: &mut [u8]) {
-    if bytes.len() < 2 {
-        return;
+/// Inflate and undo ZIP byte ordering directly into the caller's row
+/// buffer. A multi-block range allocates the destination only once.
+fn append_zip_block(stored: &[u8], size: usize, output: &mut Vec<u8>) -> Result<(), DecodeError> {
+    let mut bytes = vec![0; size];
+    if !try_inflate_exact(stored, &mut bytes) {
+        drop(bytes);
+        let options = zune_inflate::DeflateOptions::default()
+            .set_limit(size)
+            .set_size_hint(size);
+        bytes = zune_inflate::DeflateDecoder::new_with_options(stored, options)
+            .decode_zlib()
+            .map_err(|_| DecodeError::new("Malformed EXR ZIP block"))?;
+        if bytes.len() != size {
+            return Err(DecodeError::new(
+                "EXR ZIP block decompressed to the wrong size",
+            ));
+        }
     }
-    let mut previous = bytes[0] as i16;
-    for byte in &mut bytes[1..] {
-        let sample = (previous + *byte as i16 - 128) as u8;
-        *byte = sample;
-        previous = sample as i16;
-    }
+    append_rebuilt(&mut bytes, output);
+    Ok(())
 }
 
-fn exr_zip_interleave_byte_blocks(bytes: &mut [u8]) {
-    let separated = bytes.to_vec();
-    let split = separated.len().div_ceil(2);
-    let (first, second) = separated.split_at(split);
-    for index in 0..second.len() {
-        bytes[index * 2] = first[index];
-        bytes[index * 2 + 1] = second[index];
+/// EXR puts even bytes before odd bytes, then differences the entire
+/// sequence. The predictor carries across the boundary between the halves.
+fn append_rebuilt(bytes: &mut [u8], output: &mut Vec<u8>) {
+    undo_byte_differences::<true>(bytes);
+    let (even, odd) = bytes.split_at(bytes.len().div_ceil(2));
+    let start = output.len();
+    output.resize(start + bytes.len(), 0);
+    let (pairs, tail) = output[start..].as_chunks_mut::<2>();
+    for ((pair, &a), &b) in pairs.iter_mut().zip(even).zip(odd) {
+        *pair = [a, b];
     }
-    if first.len() > second.len() {
-        bytes[bytes.len() - 1] = first[first.len() - 1];
+    if let Some(last) = tail.first_mut() {
+        *last = even[odd.len()];
     }
 }
 
@@ -1219,6 +1225,29 @@ fn fill_exr_interleaved_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip_restores_both_halves_across_vector_boundaries() {
+        let mut output = vec![47, 51];
+        let mut expected = output.clone();
+        for n in 0..=513 {
+            let raw: Vec<u8> = (0..n)
+                .map(|i| u8::try_from((i * 197 + i / 5 + n) % 256).unwrap())
+                .collect();
+            let mut coded: Vec<u8> = raw
+                .iter()
+                .step_by(2)
+                .chain(raw.iter().skip(1).step_by(2))
+                .copied()
+                .collect();
+            for i in (1..coded.len()).rev() {
+                coded[i] = coded[i].wrapping_sub(coded[i - 1]).wrapping_add(128);
+            }
+            append_rebuilt(&mut coded, &mut output);
+            expected.extend_from_slice(&raw);
+            assert_eq!(output, expected, "block length {n}");
+        }
+    }
     use exr::prelude::f16;
 
     #[test]
@@ -1642,6 +1671,21 @@ mod zip_plan_tests {
             .map(|&y| 16.min(plan.height - (y - plan.data_y) as u32))
             .collect();
         decode_zip_f32_blocks(blocks, &plan.counts, &rows, plan.width).expect("blocks decode")
+    }
+
+    #[test]
+    fn zip_plan_requires_a_complete_row_sequence() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-samples/exr_zip_pool_f32.exr"
+        );
+        let mut file = std::fs::read(path).expect("sample");
+        let plan = zip_f32_plan(&file).expect("plan").expect("eligible");
+        let y = plan.offsets[1] as usize - 8;
+        for invalid in [plan.data_y, plan.data_y + 15, i32::MIN, i32::MAX] {
+            file[y..y + 4].copy_from_slice(&invalid.to_le_bytes());
+            assert!(zip_f32_plan(&file).unwrap().is_none());
+        }
     }
 
     /// The plan locates blocks in a plain file and joins them otherwise; both

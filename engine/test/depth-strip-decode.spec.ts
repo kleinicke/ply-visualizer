@@ -61,7 +61,12 @@ test('decoding a ZIP16 EXR in block runs equals decoding it in one call', async 
   const outcome = await page.evaluate(async () => {
     const { decodeExrInBlocks, decodeExrWasm } = (window as any).__plyDepthPool;
     const file = new Uint8Array(await (await fetch('/strip-decode-fixture.exr')).arrayBuffer());
-    const blocks = await decodeExrInBlocks(file);
+    // A view starting inside a buffer must use file-relative block positions.
+    // Extra trailing bytes make the planner supply joined blocks instead.
+    const backing = new Uint8Array(file.byteLength + 11 + 9);
+    backing.set(file, 11);
+    const blocks = await decodeExrInBlocks(backing.subarray(11, 11 + file.byteLength));
+    const joined = await decodeExrInBlocks(backing.subarray(11));
     const whole = await decodeExrWasm(file.slice().buffer);
     const same = (a: Float32Array, b: Float32Array) => {
       if (a.length !== b.length) {
@@ -81,10 +86,98 @@ test('decoding a ZIP16 EXR in block runs equals decoding it in one call', async 
       layout: blocks && [blocks.width, blocks.height, blocks.channels, blocks.displayedChannels],
       wholeLayout: [whole.width, whole.height, whole.channels, whole.displayedChannels],
       identical: !!blocks && same(blocks.data, whole.data),
+      joined: !!joined && same(joined.data, whole.data),
+      original: file.every((value, i) => value === backing[11 + i]),
     };
   });
 
   expect(outcome.blocks).toBe(true);
   expect(outcome.layout).toEqual(outcome.wholeLayout);
+  expect(outcome.original).toBe(true);
+  expect(outcome.joined).toBe(true);
   expect(outcome.identical).toBe(true);
+});
+
+test('finishing a TIFF keeps concurrent EXR block jobs alive', async ({ page }) => {
+  await page.route('**/parallel.exr', route =>
+    route.fulfill({ path: path.resolve('../testfiles/exr/z_00_depth_002.exr') })
+  );
+  await page.route('**/parallel.tif', route =>
+    route.fulfill({ path: path.resolve('../testfiles/tif/depth_left.tif') })
+  );
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyDepthPool !== undefined);
+
+  const result = await page.evaluate(async () => {
+    const pool = (window as any).__plyDepthPool;
+    const [tiff, exr] = await Promise.all(
+      ['tif', 'exr'].map(
+        async ext => new Uint8Array(await (await fetch('/parallel.' + ext)).arrayBuffer())
+      )
+    );
+    // Hold the EXR until the first decoder would have retired its workers.
+    // This forces the race even on hosts where the EXR normally finishes first.
+    const post = Worker.prototype.postMessage;
+    const deferred: (() => void)[] = [];
+    Worker.prototype.postMessage = function (this: Worker, message, options?: any) {
+      if (message?.exrBlocks) {
+        deferred.push(() => post.call(this, message, options));
+      } else {
+        post.call(this, message, options);
+      }
+    };
+    try {
+      const first = pool.decodeTiffInStrips(tiff);
+      const second = pool.decodeExrInBlocks(exr);
+      const image = await first;
+      for (const send of deferred) {
+        send();
+      }
+      const blocks = await second;
+      const whole = await pool.decodeExrWasm(exr.buffer);
+      const words = (a: Float32Array) => new Uint32Array(a.buffer, a.byteOffset, a.length);
+      const expected = words(whole.data);
+      return {
+        first: image?.data.length,
+        deferred: deferred.length,
+        exact:
+          blocks?.data.length === expected.length &&
+          words(blocks.data).every((sample, i) => sample === expected[i]),
+      };
+    } finally {
+      Worker.prototype.postMessage = post;
+    }
+  });
+  expect(result.first).toBe(2112 * 2112);
+  expect(result.deferred).toBeGreaterThan(1);
+  expect(result.exact).toBe(true);
+});
+
+test('a failed transfer falls back and the next image still decodes', async ({ page }) => {
+  await page.route('**/failed.tif', route =>
+    route.fulfill({ path: path.resolve('../testfiles/tif/depth_left.tif') })
+  );
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyDepthPool !== undefined);
+  const result = await page.evaluate(async () => {
+    const pool = (window as any).__plyDepthPool;
+    const tiff = new Uint8Array(await (await fetch('/failed.tif')).arrayBuffer());
+    const post = Worker.prototype.postMessage;
+    let failed = false;
+    Worker.prototype.postMessage = function (this: Worker, message, options?: any) {
+      if (message?.strips && !failed) {
+        failed = true;
+        throw new DOMException('failed to clone', 'DataCloneError');
+      }
+      post.call(this, message, options);
+    };
+    try {
+      const fallback = await pool.decodeTiffInStrips(tiff);
+      const next = await pool.decodeTiffInStrips(tiff);
+      return { failed, fallback: fallback === null, next: next?.data.length };
+    } finally {
+      Worker.prototype.postMessage = post;
+    }
+  });
+  expect(result).toEqual({ failed: true, fallback: true, next: 2112 * 2112 });
 });

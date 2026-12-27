@@ -680,6 +680,16 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
+         * Block positions in the original file, empty for joined blocks.
+         * @returns {Uint32Array}
+         */
+        get offsets() {
+            const ret = wasm.exrzipplanjs_offsets(this.__wbg_ptr);
+            var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+            return v1;
+        }
+        /**
          * The displayed channels as indices into the file's channels (-1: absent).
          * @returns {Int32Array}
          */

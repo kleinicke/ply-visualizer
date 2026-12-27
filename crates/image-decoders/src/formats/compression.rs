@@ -267,12 +267,87 @@ fn copy_lzw(out: &mut [u8], src: usize, pos: usize, n: usize) {
     }
 }
 
+/// Restore a running byte sum. TIFF Predictor 3 uses plain differences
+/// for a single component. EXR ZIP and RLE bias each difference by 128.
+#[cfg(any(feature = "tiff", feature = "exr"))]
+pub(crate) fn undo_byte_differences<const EXR: bool>(row: &mut [u8]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let start = {
+        use core::arch::wasm32::{
+            i8x16_shuffle, u16x8_splat, u8x16_add, u8x16_splat, v128, v128_load, v128_store,
+            v128_xor,
+        };
+        /// `v` moved up by N lanes, the vacated low lanes taken from `zero`.
+        #[inline]
+        fn shift_lanes_1(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
+        }
+        #[inline]
+        fn shift_lanes_2(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
+        }
+        #[inline]
+        fn shift_lanes_4(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
+        }
+        #[inline]
+        fn shift_lanes_8(zero: v128, v: v128) -> v128 {
+            i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
+        }
+
+        let zero = u8x16_splat(0);
+        let mut carry = u8x16_splat(0);
+        for chunk in row.as_chunks_mut::<16>().0 {
+            // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
+            let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
+            // Log-step inclusive scan within the vector: lane i gains lane
+            // i-1, then i-2, i-4, i-8 (lanes below the shift take `zero`'s 0).
+            v = u8x16_add(v, shift_lanes_1(zero, v));
+            v = u8x16_add(v, shift_lanes_2(zero, v));
+            v = u8x16_add(v, shift_lanes_4(zero, v));
+            v = u8x16_add(v, shift_lanes_8(zero, v));
+            v = u8x16_add(v, carry);
+            carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
+                v, v,
+            );
+            // EXR stores (difference + 128) modulo 256 after its
+            // first byte. Only odd indices need correction, and the raw
+            // carry is already right for the next group of 16 bytes.
+            if EXR {
+                v = v128_xor(v, u16x8_splat(0x8000));
+            }
+            // SAFETY: as above.
+            unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
+        }
+        (row.len() / 16 * 16).max(1)
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let start = 1;
+    let bias = if EXR { 128 } else { 0 };
+    for i in start..row.len() {
+        row[i] = row[i].wrapping_add(row[i - 1]).wrapping_sub(bias);
+    }
+}
+
+/// A checked, exact-sized zlib stream in one read. A full buffer alone
+/// does not establish that the stream ended and its checksum was valid.
+/// The caller retries every other case with its usual decoder.
+#[cfg(any(feature = "tiff", feature = "exr"))]
+pub(crate) fn try_inflate_exact(block: &[u8], target: &mut [u8]) -> bool {
+    let mut decoder = fdeflate::Decompressor::new();
+    matches!(
+        decoder.read(block, target, 0, true),
+        Ok((_, written)) if written == target.len() && decoder.is_done()
+    )
+}
+
 /// Inflate one zlib stream (a TIFF Deflate strip or tile).
 ///
 /// zune-inflate decodes the whole stream in one pass into a buffer sized from
 /// the block geometry, which is markedly faster than flate2's streaming reader
-/// (a 32 KiB window plus repeated `Vec` growth). Any error retries through
-/// flate2 so that malformed streams fail, or succeed, exactly as before.
+/// (a 32 KiB window plus repeated `Vec` growth). What it does not take goes
+/// through flate2, which stops at `expected_len`: a stream may lack its end, but
+/// a damaged one must not expand without bound. A wrong checksum is final.
 #[cfg(feature = "tiff")]
 pub(crate) fn inflate_zlib(
     block: &[u8],
@@ -281,15 +356,67 @@ pub(crate) fn inflate_zlib(
 ) -> Result<Vec<u8>, DecodeError> {
     use std::io::Read;
 
-    let options = zune_inflate::DeflateOptions::default().set_size_hint(expected_len);
-    if let Ok(out) = zune_inflate::DeflateDecoder::new_with_options(block, options).decode_zlib() {
+    // Some writers wrap the blocks as gzip files.
+    if block.starts_with(&[0x1f, 0x8b, 8]) {
+        let mut out = Vec::with_capacity(expected_len);
+        flate2::read::GzDecoder::new(block)
+            .take(expected_len as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| DecodeError::new(format!("{context}: gzip decode failed: {e}")))?;
         return Ok(out);
+    }
+    let options = zune_inflate::DeflateOptions::default()
+        .set_size_hint(expected_len)
+        .set_limit(expected_len.saturating_mul(2).saturating_add(65_536));
+    match zune_inflate::DeflateDecoder::new_with_options(block, options).decode_zlib() {
+        Ok(out) => return Ok(out),
+        Err(error) => {
+            if let zune_inflate::errors::DecodeErrorStatus::MismatchedAdler(..) = error.error {
+                return Err(DecodeError::new(format!(
+                    "{context}: the Deflate data is damaged (wrong checksum)"
+                )));
+            }
+        }
     }
     let mut buf = Vec::with_capacity(expected_len);
     flate2::read::ZlibDecoder::new(block)
+        .take(expected_len as u64)
         .read_to_end(&mut buf)
         .map_err(|e| DecodeError::new(format!("{context}: Deflate decode failed: {e}")))?;
     Ok(buf)
+}
+
+#[cfg(all(test, feature = "tiff"))]
+fn deflate(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[cfg(feature = "tiff")]
+#[test]
+fn exact_deflate_requires_the_declared_size_and_a_complete_checksum() {
+    use crate::formats::compression::{inflate_zlib, try_inflate_exact};
+
+    let pixels = b"sample row".repeat(8192);
+    let mut compressed = deflate(&pixels);
+    let mut out = vec![0x55; pixels.len() + 1];
+    let len = pixels.len();
+    assert!(try_inflate_exact(&compressed, &mut out[..len]));
+    assert_eq!(&out[..len], pixels);
+    assert_eq!(out[len], 0x55);
+    assert!(!try_inflate_exact(&compressed, &mut out));
+    assert!(!try_inflate_exact(&compressed, &mut out[..len - 1]));
+    for cut in 1..=4 {
+        assert!(!try_inflate_exact(
+            &compressed[..compressed.len() - cut],
+            &mut out[..len]
+        ));
+    }
+    *compressed.last_mut().unwrap() ^= 1;
+    assert!(!try_inflate_exact(&compressed, &mut out[..len]));
+    assert!(inflate_zlib(&compressed, len, "test").is_err());
 }
 
 /// Decode an LZ4 raw block (not an LZ4 frame) into its declared size.

@@ -631,6 +631,11 @@ impl ExrZipPlanJs {
     pub fn y_coordinates(&self) -> Vec<i32> {
         self.inner.y_coordinates.clone()
     }
+    /// Block positions in the original file, empty for joined blocks.
+    #[wasm_bindgen(getter)]
+    pub fn offsets(&self) -> Vec<u32> {
+        self.inner.offsets.clone()
+    }
     /// Move the compressed blocks out, back to back in file order.
     pub fn take_compressed(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.compressed)

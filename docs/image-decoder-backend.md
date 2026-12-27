@@ -25,6 +25,15 @@ Local patches to preserve when updating:
   rows and separate planes. Preserve the block ordering and the raw float offset
   checks in `wasm/tiff-decoder/src/decoder_bindings.rs`.
 
+- TIFF Zstandard uses a reusable zrip decoder with the ruzstd fallback from
+  `c10df50e`. The bounded Deflate path and ZIP16 EXR byte reconstruction come
+  from `3d4a9f7e`. Keep the exact-length and checksum checks, and retain the
+  older decoder for tolerated TIFF padding, gzip and short streams.
+- The 3D EXR plan checks the stored scanline coordinates before handing
+  consecutive runs to workers. In a contiguous single-part file it returns
+  source offsets, avoiding a second copy of every compressed block. Preserve the
+  joined-buffer fallback for irregular layouts and older adapters.
+
 - The TIFF-only feature combination enables the JSON metadata module needed by
   GeoTIFF metadata (`feature = "tiff"` in the `json_value` gate of
   `formats/mod.rs`). The upstream all-format build hides this dependency.

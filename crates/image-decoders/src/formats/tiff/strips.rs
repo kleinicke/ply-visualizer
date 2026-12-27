@@ -1960,19 +1960,30 @@ pub(crate) fn float_predictor_plan(
 /// history, but independent strips and tiles reuse its allocated window.
 #[derive(Default)]
 pub(crate) struct BlockScratch {
-    zstd: ruzstd::decoding::FrameDecoder,
+    zstd: ZstdDecoders,
     predicted: Vec<u8>,
+}
+
+#[derive(Default)]
+struct ZstdDecoders {
+    fast: zrip_decode::DecompressContext,
+    /// Decides about every block that `fast` does not decode exactly.
+    reference: Option<ruzstd::decoding::FrameDecoder>,
 }
 
 /// Valid blocks normally contain one exact frame. The streaming fallback
 /// also accepts encoders that pad a complete frame out to a word boundary.
 fn zstd_into(
-    decoder: &mut ruzstd::decoding::FrameDecoder,
+    decoder: &mut ZstdDecoders,
     block: &[u8],
     target: &mut [u8],
 ) -> Result<(), DecodeError> {
     let expected = target.len();
-    if matches!(decoder.decode_all(block, target), Ok(n) if n == expected) {
+    if matches!(decoder.fast.decompress_to_slice(block, target), Ok(n) if n == expected) {
+        return Ok(());
+    }
+    let reference = decoder.reference.get_or_insert_default();
+    if matches!(reference.decode_all(block, target), Ok(n) if n == expected) {
         return Ok(());
     }
     let bytes = decompress_block(block, 50000, expected, "Strip decode", None)?;
@@ -1990,7 +2001,7 @@ fn zstd_concatenation_padding_and_reset() {
     // printf ABCD | zstd -q --no-check -c and the same for EFGH.
     let a = [40, 181, 47, 253, 0, 88, 33, 0, 0, 65, 66, 67, 68];
     let b = [40, 181, 47, 253, 0, 88, 33, 0, 0, 69, 70, 71, 72];
-    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    let mut decoder = ZstdDecoders::default();
     let mut out = [0; 8];
     zstd_into(&mut decoder, &[a, b].concat(), &mut out).unwrap();
     assert_eq!(&out, b"ABCDEFGH");
@@ -2044,14 +2055,22 @@ pub(crate) fn decode_block_rows(
     }
 
     let mut owned;
-    let decompressed = if plan.compression == 50000 {
+    let decompressed = if matches!(plan.compression, 8 | 32946 | 50000) {
         let target = if plan.predictor == 1 {
             &mut out[..expected]
         } else {
             scratch.predicted.resize(expected, 0);
             &mut scratch.predicted[..]
         };
-        zstd_into(&mut scratch.zstd, block, target)?;
+        if plan.compression == 50000 {
+            zstd_into(&mut scratch.zstd, block, target)?;
+        } else if !crate::formats::compression::try_inflate_exact(block, target) {
+            // Keep compatibility with padded blocks and short last strips.
+            let bytes = crate::formats::compression::inflate_zlib(block, expected, "Strip decode")?;
+            target.copy_from_slice(bytes.get(..expected).ok_or_else(|| {
+                DecodeError::new("Strip decode: strip shorter than its declared geometry")
+            })?);
+        }
         if plan.predictor == 1 {
             return Ok(());
         }
@@ -2115,13 +2134,7 @@ fn prefix_sum_bytes(row: &mut [u8], channels: usize) {
         }
         return;
     }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    let start = simd128::prefix_sum_bytes(row);
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    let start = 1;
-    for i in start..row.len() {
-        row[i] = row[i].wrapping_add(row[i - 1]);
-    }
+    crate::formats::compression::undo_byte_differences::<false>(row);
 }
 
 /// De-planarize one predictor-3 row: `planes` holds `bytes_per_sample` planes of
@@ -2170,24 +2183,6 @@ mod simd128 {
     #[inline]
     fn zip_high_pairs(a: v128, b: v128) -> v128 {
         i8x16_shuffle::<8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31>(a, b)
-    }
-
-    /// `v` moved up by N lanes, the vacated low lanes taken from `zero`.
-    #[inline]
-    fn shift_lanes_1(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_2(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_4(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_8(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
     }
 
     /// Predictor 2. Scan interleaved components in parallel while copying
@@ -2245,36 +2240,6 @@ mod simd128 {
         // The caller guarantees a complete vector before the scalar tail.
         for i in src.len() / 16 * 16..src.len() {
             dst[i] = src[i].wrapping_add(dst[i - C]);
-        }
-    }
-
-    /// In-place running byte sum over whole vectors; returns the first index
-    /// the scalar loop must continue from (always at least 1).
-    pub(super) fn prefix_sum_bytes(row: &mut [u8]) -> usize {
-        let zero = u8x16_splat(0);
-        let mut carry = u8x16_splat(0);
-        for chunk in row.as_chunks_mut::<16>().0 {
-            // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
-            let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
-            // Log-step inclusive scan within the vector: lane i gains lane
-            // i-1, then i-2, i-4, i-8 (lanes below the shift take `zero`'s 0).
-            v = u8x16_add(v, shift_lanes_1(zero, v));
-            v = u8x16_add(v, shift_lanes_2(zero, v));
-            v = u8x16_add(v, shift_lanes_4(zero, v));
-            v = u8x16_add(v, shift_lanes_8(zero, v));
-            v = u8x16_add(v, carry);
-            carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
-                v, v,
-            );
-            // SAFETY: as above.
-            unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
-        }
-        let done = row.len() - row.len() % 16;
-        if done > 0 && done < row.len() {
-            row[done] = row[done].wrapping_add(row[done - 1]);
-            done + 1
-        } else {
-            done.max(1)
         }
     }
 
