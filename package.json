@@ -70,6 +70,12 @@
   "imports": {
     "#registration-wasm-loader": "./out/engine/src/registration/wasmLoader.js"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Files open and can be viewed, measured and exported. The 3D tools for AI agents need a trusted workspace."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "3D Visualizer",
@@ -1661,7 +1667,7 @@
             "color_mode": {
               "anyOf": [
                 {
-                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors))$",
+                  "pattern": "^(original|recolored|assigned|[0-9]+|intensity|intensity-grayscale|intensity-viridis|intensity-colors|scalar:[^:]+:(viridis|grayscale|colors|classes))$",
                   "type": "string"
                 },
                 {
@@ -2905,7 +2911,7 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "22.20.0",
     "@types/pako": "^2.0.4",
-    "@types/three": "^0.186.0",
+    "@types/three": "^0.188.0",
     "@types/vscode": "1.106.0",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
@@ -2941,7 +2947,7 @@
     "ajv": "^8.20.0",
     "js-yaml": "^5.6.0",
     "lzma": "^2.3.2",
-    "three": "^0.186.1"
+    "three": "^0.188.0"
   },
   "vsce": {
     "dependencies": false

@@ -3,6 +3,12 @@ import { getRoundPointTexture, ROUND_POINT_THRESHOLD_PIXELS } from './PointCloud
 import { CHUNK_POINTS, chunkBoxes, nearestBoxDepth, retainChunkBounds } from './chunkBounds';
 import { computePositionBounds } from './fastBounds';
 import { PointSpreadPass } from './pointSpread';
+import {
+  armPointRuns,
+  disarmPointRuns,
+  visibleChunkRuns,
+  type PointSizing,
+} from '../rendering/chunkCulling';
 
 interface AdaptivePointRendererHost {
   meshes: readonly (THREE.Mesh | THREE.Points | THREE.LineSegments)[];
@@ -37,6 +43,8 @@ const BAND_MARGIN = 0.05;
 const scratchSize = new THREE.Vector2();
 const scratchCenter = new THREE.Vector3();
 const scratchModelView = new THREE.Matrix4();
+const scratchViewport = new THREE.Vector4();
+const scratchCanvasSize = new THREE.Vector2();
 
 /**
  * Renders small points as cheap square sprites and larger points as discs.
@@ -52,6 +60,22 @@ export class AdaptivePointRenderer {
   private readonly views = new Map<THREE.Points, AdaptivePointView>();
   /** Stands in for dense, zoomed-out square passes; see pointSpread.ts. */
   readonly spread: PointSpreadPass;
+  /** Off draws every chunk; used to compare the two in tests and benchmarks. */
+  chunkCulling = true;
+  /** Both passes of every view: the objects whose draws are culled by chunk. */
+  private readonly culledObjects = new Set<THREE.Object3D>();
+  private readonly sizing: PointSizing = {
+    size: 0,
+    scale: 0,
+    attenuation: false,
+    viewportWidth: 1,
+    viewportHeight: 1,
+    minPointSize: 1,
+    maxPointSize: 1,
+    above: 0,
+    atMost: Infinity,
+  };
+  private pointSizeRange: Float32Array | null = null;
 
   constructor(private readonly host: AdaptivePointRendererHost) {
     this.spread = new PointSpreadPass(() => host.requestRender());
@@ -85,6 +109,12 @@ export class AdaptivePointRenderer {
       }
     }
     retainChunkBounds(drawn);
+    if (this.chunkCulling) {
+      // Both passes cull by chunk, so every large cloud needs its bounds.
+      for (const position of drawn) {
+        chunkBoxes(position, () => this.host.requestRender());
+      }
+    }
 
     const camera = this.host.camera;
     const perspective = (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
@@ -235,6 +265,75 @@ export class AdaptivePointRenderer {
     return true;
   }
 
+  /**
+   * Material hook of both passes, run by three right before the pass's draw,
+   * with that draw's camera, matrices and viewport: arms the runs of chunks
+   * that can reach the screen (rendering/chunkCulling.ts). Captures, picking
+   * renders and EDL targets are therefore culled for what they draw.
+   */
+  private readonly armVisibleChunks = (
+    renderer: THREE.WebGLRenderer,
+    _scene: THREE.Scene,
+    camera: THREE.Camera,
+    geometry: THREE.BufferGeometry,
+    object: THREE.Object3D
+  ): void => {
+    disarmPointRuns();
+    if (
+      !this.chunkCulling ||
+      !this.culledObjects.has(object) ||
+      geometry.index ||
+      (camera as THREE.ArrayCamera).isArrayCamera
+    ) {
+      return;
+    }
+    const position = geometry.getAttribute('position');
+    if (!(position instanceof THREE.BufferAttribute)) {
+      return;
+    }
+    // The range three is about to draw (WebGLRenderer.renderBufferDirect).
+    const start = Math.max(geometry.drawRange.start, 0);
+    const end = Math.min(geometry.drawRange.start + geometry.drawRange.count, position.count);
+    const boxes = end > start ? chunkBoxes(position) : null;
+    if (!boxes) {
+      return;
+    }
+    const material = (object as THREE.Points).material as THREE.PointsMaterial;
+    const sizing = this.sizing;
+    if (!this.pointSizeRange) {
+      const gl = renderer.getContext();
+      this.pointSizeRange = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array | null;
+    }
+    const range = this.pointSizeRange;
+    if (!range || !(range[0] > 0) || !(range[1] >= range[0])) {
+      // A lost context reports nothing; ask again on a later frame.
+      this.pointSizeRange = null;
+      return;
+    }
+    renderer.getCurrentViewport(scratchViewport);
+    sizing.size = material.size * renderer.getPixelRatio();
+    sizing.scale = renderer.getSize(scratchCanvasSize).y * 0.5;
+    sizing.attenuation = material.sizeAttenuation;
+    sizing.viewportWidth = Math.max(1, scratchViewport.z);
+    sizing.viewportHeight = Math.max(1, scratchViewport.w);
+    sizing.minPointSize = range[0];
+    sizing.maxPointSize = range[1];
+    const round = this.views.get(object.parent as THREE.Points)?.roundPoints === object;
+    sizing.above = round ? ROUND_POINT_THRESHOLD_PIXELS : 0;
+    sizing.atMost = round ? Infinity : ROUND_POINT_THRESHOLD_PIXELS;
+    const runs = visibleChunkRuns(
+      boxes,
+      object.modelViewMatrix,
+      camera.projectionMatrix,
+      sizing,
+      start,
+      end
+    );
+    if (runs) {
+      armPointRuns(start, end - start, runs);
+    }
+  };
+
   private pointClouds(): THREE.Points[] {
     return this.host.meshes.filter(
       (mesh): mesh is THREE.Points =>
@@ -266,6 +365,10 @@ export class AdaptivePointRenderer {
     roundPoints.name = 'adaptive-round-pass';
     roundPoints.frustumCulled = source.frustumCulled;
     source.add(roundPoints);
+    sourceMaterial.onBeforeRender = this.armVisibleChunks;
+    roundMaterial.onBeforeRender = this.armVisibleChunks;
+    this.culledObjects.add(source);
+    this.culledObjects.add(roundPoints);
     return {
       sourceMaterial,
       sourceMaterialVersion: sourceMaterial.version,
@@ -317,6 +420,15 @@ export class AdaptivePointRenderer {
   private removeView(source: THREE.Points, view: AdaptivePointView): void {
     this.spread.release(source);
     view.sourceMaterial.visible = true;
+    this.culledObjects.delete(source);
+    this.culledObjects.delete(view.roundPoints);
+    const shared = [...this.views].some(
+      ([other, otherView]) => other !== source && otherView.sourceMaterial === view.sourceMaterial
+    );
+    if (!shared && view.sourceMaterial.onBeforeRender === this.armVisibleChunks) {
+      // Back to the prototype's no-op.
+      delete (view.sourceMaterial as Partial<THREE.PointsMaterial>).onBeforeRender;
+    }
     source.remove(view.roundPoints);
     view.roundMaterial.dispose();
     // Disposing a geometry deletes its attributes' GL buffers, which belong

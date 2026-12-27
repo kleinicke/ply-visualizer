@@ -1,7 +1,7 @@
 import { markConsumable } from './utils/consumableBytes';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import { readJetBrainsCompanion } from './models/jetbrainsCompanions';
-import { MtlParser } from './parsers/mtlParser';
+import { MtlParser, mtlPayload } from './parsers/mtlParser';
 import {
   saveBrowserCameraConvention,
   saveBrowserDefaultDepthSettings,
@@ -153,10 +153,7 @@ async function answerFileRequest(host: BrowserFileDragDropHost, message: any): P
       reply = {
         type: 'mtlData',
         ...common,
-        data: {
-          materials: Object.fromEntries(parsed.materials),
-          materialCount: parsed.materials.size,
-        },
+        data: mtlPayload(parsed),
       };
     } else if (message.type === 'selectColorImage') {
       reply = {
@@ -867,10 +864,7 @@ async function applyBatchMaterials(
         type: 'mtlData',
         entryId: entry.id,
         fileName: source.name,
-        data: {
-          materials: Object.fromEntries(parsed.materials),
-          materialCount: parsed.materials.size,
-        },
+        data: mtlPayload(parsed),
       });
     } catch (error) {
       host.showError(`Failed to load ${source.name}: ${errorText(error)}`);

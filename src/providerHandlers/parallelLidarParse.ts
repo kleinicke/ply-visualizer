@@ -8,6 +8,7 @@ import {
   toPcdPayload,
   toPointCloudPayload,
 } from '../../engine/src/parsers/pointcloudWasm';
+import { reportFallback } from './decodeFallback';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type {
   DecodeFormat,
@@ -31,7 +32,7 @@ import {
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { parallelParseStl } from './parallelStlParse';
 import { parallelParseOff } from './parallelOffParse';
-import { compactScalarFields } from '../../engine/src/utils/scalarFields';
+import { compactLidarScan } from '../../engine/src/utils/scalarFields';
 import { e57PartCount, releaseBuffer } from '../../engine/src/parsers/lidarMarshal';
 import {
   lasHeaderPointCount,
@@ -222,7 +223,7 @@ export class E57PartJoin {
       vertexCount: this.count,
       positionsArray: shrink(this.positions!, this.count * 3),
       colorsArray: this.colors ? shrink(this.colors, this.count * 3) : null,
-      intensityArray: (scalarFields.intensity as Float32Array | undefined) ?? null,
+      intensityArray: scalarFields.intensity ?? null,
       scalarFields,
       metadata: { ...first.metadata, invalidCartesianRecords: this.invalid },
       bbox: this.bbox,
@@ -233,7 +234,7 @@ export class E57PartJoin {
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
 interface LidarWasm {
   las_range_plan?(data: Uint8Array, parts: number): string;
-  e57_scan_plan?(data: Uint8Array): string;
+  e57_scan_plan_from?(file: unknown, fileLen: number, workers: number): string;
 }
 /* eslint-enable @typescript-eslint/naming-convention */
 
@@ -321,26 +322,26 @@ export async function decodeLasRanges(
  * scans, as before.
  */
 export async function parallelParseE57(
-  bytes: Uint8Array,
+  source: DecodeSource,
   fileName: string,
   options: ParallelLidarOptions = {}
 ): Promise<WasmLidarCloud[] | null> {
   try {
     const wasm = (await loadRegistrationWasm()) as unknown as LidarWasm | null;
-    if (!wasm?.e57_scan_plan) {
+    if (!wasm?.e57_scan_plan_from) {
       return null;
     }
-    const shared = sharedBytes(bytes);
+    const shared = shareSource(source);
+    const fileLen = sourceSize(source);
     const workers = options.workers ?? defaultParallelism();
     const planJob: E57PlanJob = {
       kind: 'e57Plan',
-      bytes: shared,
-      parts: e57PartCount(bytes.byteLength, workers),
+      source: shared,
+      fileLen,
+      parts: e57PartCount(fileLen, workers),
     };
-    // The E57 plan reads the whole file through wasm memory, which never
-    // shrinks: a worker kept for the scans would hold a file-sized heap
-    // (150 MB for a 112 MB file) until the decode ended. Ending it frees that
-    // while the scans decode; its replacement starts from the shared module.
+    // Images pass through the plan worker's wasm memory, which never shrinks;
+    // ending it frees that while the scans decode.
     const [planned] = await runParseJobs<E57PlanResult>([{ message: planJob, retire: true }]);
     const plan = JSON.parse(planned.plan) as E57Plan;
     const points = plan.scans.reduce((sum, scan) => sum + scan.records, 0);
@@ -395,13 +396,14 @@ export async function parallelParseE57(
         const { index, part, start, end } = jobs[at];
         const message: E57ScanJob = {
           kind: 'e57',
-          bytes: shared,
+          source: shared,
+          fileLen,
           pageSize: plan.pageSize,
           xmlStart: plan.xmlStart,
           bodyStart: start,
           bodyEnd: end,
           job: JSON.stringify({
-            fileLen: bytes.byteLength,
+            fileLen,
             xmlStart: plan.xmlStart,
             bodyStart: start,
             scanIndex: index,
@@ -456,7 +458,7 @@ export async function parallelParseE57(
     }
     return scans;
   } catch (error) {
-    console.warn('[pointcloud-wasm] parallel E57 decode failed, using the sequential one:', error);
+    reportFallback('Parallel E57 decode', 'one worker', error, fileName);
     return null;
   }
 }
@@ -473,15 +475,9 @@ export async function decodeLidar(
   fileName: string
 ): Promise<WasmLidarCloud[]> {
   // Small whole-number attributes (classification, return numbers, ...) are
-  // stored and sent at their natural width - see compactScalarFields.
-  const compacted = (clouds: WasmLidarCloud[]) => {
-    for (const cloud of clouds) {
-      cloud.scalarFields = compactScalarFields(cloud.scalarFields) ?? {};
-    }
-    return clouds;
-  };
+  // stored and sent at their natural width - see compactLidarScan.
+  const compacted = (clouds: WasmLidarCloud[]) => clouds.map(compactLidarScan);
   if (extension === 'e57') {
-    source = await wholeSource(source);
     const scans = await parallelParseE57(source, fileName);
     if (scans) {
       return compacted(scans);
@@ -531,7 +527,7 @@ export async function decodeInWorker<T>(
       // repeat the error.
       throw error;
     }
-    console.warn('[pointcloud-wasm] decoder worker unavailable, decoding in-process:', error);
+    reportFallback('Decoder worker', 'the extension host', error, fileName);
     return (await decodeInProcess(format, bytes, fileName)) as T;
   }
 }

@@ -166,9 +166,9 @@ for (const kind of ['laz', 'las'] as const) {
     // Extra Bytes: the stored value scaled, and NaN for the no-data value.
     expect(result.extra).toEqual(kind === 'las' ? [-5.75, 2.5, NaN] : null);
     // Attributes arrive at the narrowest type that holds them exactly, which
-    // is what the viewer stores; intensity stays float for the intensity modes.
+    // is what the viewer stores.
     expect(result.scalarTypes).toMatchObject({
-      intensity: 'Float32Array',
+      intensity: 'Uint16Array',
       classification: 'Uint8Array',
       returnNumber: 'Uint8Array',
       numberOfReturns: 'Uint8Array',

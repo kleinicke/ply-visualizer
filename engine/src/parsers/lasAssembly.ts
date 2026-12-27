@@ -230,13 +230,12 @@ type FieldName =
   | 'pointSourceId';
 
 /**
- * Field order, and the type each is joined in. Intensity is read as floats by
- * the intensity modes, so it widens here; the byte fields are already what
- * compaction makes of them; the point source narrows to bytes at the end when
- * every ID fits.
+ * Field order, and the type each is joined in. The byte fields are already
+ * what compaction makes of them; intensity and the point source narrow to
+ * bytes at the end when every value fits.
  */
 const FIELDS: Array<[FieldName, new (length: number) => ScalarArray]> = [
-  ['intensity', Float32Array],
+  ['intensity', Uint16Array],
   ['classification', Uint8Array],
   ['returnNumber', Uint8Array],
   ['numberOfReturns', Uint8Array],
@@ -382,9 +381,11 @@ export class LasAssembly {
     for (const [name, values] of this.extraFields) {
       scalarFields[name] = values;
     }
-    const sources = scalarFields.pointSourceId as Uint16Array | undefined;
-    if (sources && fitsInBytes(sources)) {
-      scalarFields.pointSourceId = new Uint8Array(sources);
+    for (const name of ['intensity', 'pointSourceId']) {
+      const values = scalarFields[name] as Uint16Array | undefined;
+      if (values && fitsInBytes(values)) {
+        scalarFields[name] = new Uint8Array(values);
+      }
     }
     // Scan angles and GPS times are floats that may happen to be whole.
     compactScalarFields(scalarFields);

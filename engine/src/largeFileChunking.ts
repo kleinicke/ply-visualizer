@@ -300,7 +300,7 @@ export async function handleLargeFileComplete(
     colorsArray: fileState.colorsArray ?? null,
     normalsArray: fileState.normalsArray ?? null,
     // Intensity is never compacted (see compactScalarFields).
-    intensityArray: (fileState.scalarFields?.intensity as Float32Array | undefined) ?? null,
+    intensityArray: fileState.scalarFields?.intensity ?? null,
     scalarFields: fileState.scalarFields,
     deferredScalarFields: fileState.deferredScalarFields,
     useTypedArrays: fileState.useTypedArrays,

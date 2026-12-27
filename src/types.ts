@@ -28,7 +28,7 @@ export interface BaseParserData {
   positionsArray?: Float32Array;
   colorsArray?: Uint8Array | null;
   normalsArray?: Float32Array | null;
-  intensityArray?: Float32Array | null;
+  intensityArray?: import('../engine/src/interfaces').ScalarArray | null;
   scalarFields?: Record<string, import('../engine/src/interfaces').ScalarArray>;
   useTypedArrays?: boolean;
 }

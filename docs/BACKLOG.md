@@ -902,6 +902,29 @@ before → after: peak +901 → +438 MB, settled +350 → +311-350 MB, orbit p95
 10.2-12.9 → 9.3-11.4 ms and max 18-26 → 10-13 ms; the first-frame build stays
 ~21-22 ms. Picks are unchanged and as fast.
 
+**Only the on-screen 64K chunks are drawn (December 2026).** Clouds above 2^19
+points already had a box per 64K points, used only to narrow the round pass to
+one span. `rendering/chunkCulling.ts` now has both passes draw only the chunks
+whose box, widened by the largest disc a point there can have (three's
+`gl_PointSize` at the chunk's nearest depth, clamped to
+`ALIASED_POINT_SIZE_RANGE`, plus 2 px), touches the frustum: one plain
+`drawArrays` per run of consecutive visible chunks, in the original order (no
+multi-draw). Skipped points have no fragments and the rest keep their order, so
+every pixel is the same: canvas hashes equal dev on J5 in 4 zooms x 5 angles x
+EDL off/all/auto plus the round pass at 20x point size, and on Abschnitt_A.x3a
+in two close views; `chunk-culling.spec.ts` checks a turn, EDL, the round pass
+and discs that reach into the screen from a skipped-looking chunk (it fails with
+the padding cut to -6 px). Standalone page, M1 Pro, Metal, frames timed with a
+1-pixel `readPixels`, culling toggled frame by frame in one page (median / p95
+ms): Abschnitt_A.x3a fitted view, turning, 2.6 / 3.0 -> 1.5 / 2.9 (7.2M -> 4.1M
+vertices; its scans are stored in scan order, so a chunk covers one part of one
+scan), J5 at 10x zoom 4.5 / 4.8 -> 3.8 / 4.6, J5 whole cloud 4.2 / 6.4 both ways
+(nothing culled, no overhead). With SwiftShader, a close X3A view went from 375
+to 102 ms a frame (7.2M -> 1.8M vertices). J5 is stored in height slices that
+each span the whole floor plan, so from most views every chunk is on screen;
+culling helps scan-ordered clouds, not sorted ones. Memory unchanged (GPU
+process 476-508 MB either way).
+
 ### LingBot-Map multi-array NPZ prediction import
 
 **Reference: [Robbyant/lingbot-map](https://github.com/Robbyant/lingbot-map)** —
@@ -1963,6 +1986,30 @@ WASM port could not have done better: the colours have to be copied back into a
 JavaScript `Float32Array` for the geometry attribute either way, and the scalar
 field has to be copied in, so ~4N floats cross the boundary to replace a loop
 that now costs 60ms.
+
+**Follow-up (December 2026): integer fields are coloured in the shader.** For a
+point cloud whose intensity or scalar field holds only integers (LAS intensity,
+the compacted Uint8/Uint16/Int16 fields), the loop no longer runs at all: the
+field array itself becomes the `plyScalar` vertex attribute and the point shader
+looks the colour up in a table holding, for every integer from min to max, the
+colour `buildScalarColorArray16` gives it - computed by that very function, so
+the frames are bit-identical (`gpu-colormap-identity.spec.ts`: 7 modes x
+square/round points x EDL Auto/All/Off, 0 differing bytes; PLY export too).
+Standalone page, 8M points, headless Chromium on ANGLE Metal, medians of 10
+changes after a discarded one, three runs each against dev-2026-12:
+
+| step                               | before | after |
+| ---------------------------------- | ------ | ----- |
+| colormap change, Uint16 field      | 159ms  | 12ms  |
+| colormap change, integer intensity | 123ms  | 11ms  |
+| switch intensity ↔ field           | 130ms  | 19ms  |
+| orbit frame                        | 6.2ms  | 6.1ms |
+| JS heap after the changes          | 294MB  | 183MB |
+
+The GPU process footprint moved by less than its run-to-run noise (300-380 MB
+either way). A fractional float field keeps the CPU loop: repeating its
+double-precision normalization in float32 would shift some pixels by one level.
+Meshes and the WebGPU backend keep it too.
 
 `robustPointBounds` samples to 50,000 points before sorting, so it is 10ms
 regardless of cloud size and runs once per load. Copying a 96MB position array

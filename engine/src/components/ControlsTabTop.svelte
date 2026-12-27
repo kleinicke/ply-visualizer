@@ -2,7 +2,7 @@
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
-  import { formatDistance } from '../MeasurementManager';
+  import { formatDistance, plainNumber } from '../utils/lengthUnit';
 
   let { host }: { host: any } = $props();
 
@@ -499,10 +499,16 @@
     <div id="measurement-path-info" style="font-size: 11px; margin-top: 8px; font-family: monospace;">
       {#if measurementState.segmentLengths.length > 0}
         {#each measurementState.segmentLengths as length, i}
-          <div>Segment {i + 1}: {formatDistance(length)}</div>
+          <div>Segment {i + 1}: {formatDistance(length, measurementState.unit)}</div>
+          {#if measurementState.segmentOffsets[i]}
+            <div style="opacity: 0.75; padding-left: 8px;">
+              X {plainNumber(measurementState.segmentOffsets[i][0])}, Y {plainNumber(measurementState.segmentOffsets[i][1])},
+              Z {plainNumber(measurementState.segmentOffsets[i][2])}
+            </div>
+          {/if}
         {/each}
         <div style="margin-top: 4px; font-weight: bold;">
-          Total: {formatDistance(measurementState.totalLength)}
+          Total: {formatDistance(measurementState.totalLength, measurementState.unit)}
         </div>
       {:else}
         <div>1 point picked — double-click the next point.</div>

@@ -1,3 +1,4 @@
+import { reportFallback } from './decodeFallback';
 import * as fs from 'node:fs';
 import type { WasmPointCloud } from '../wasmPointcloud';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
@@ -253,7 +254,7 @@ export async function parallelParseTextFile(
       bbox: summaryBounds(parts, vertexCount),
     };
   } catch (error) {
-    console.warn('[pointcloud-wasm] parallel parse failed, using the sequential parser:', error);
+    reportFallback('Parallel parse', 'the sequential parser', error, filePath);
     return null;
   }
 }
@@ -305,7 +306,7 @@ export async function parallelStreamTextFile(
       bbox: vertexCount === 0 ? new Float32Array(6) : mergeBounds(boxes),
     };
   } catch (error) {
-    console.warn('[pointcloud-wasm] parallel parse failed, using the sequential parser:', error);
+    reportFallback('Parallel parse', 'the sequential parser', error, filePath);
     await sending.catch(() => undefined);
     return null;
   }

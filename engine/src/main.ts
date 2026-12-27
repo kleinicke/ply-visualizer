@@ -1,3 +1,4 @@
+import { defaultClassColorMode } from './colorOptions';
 import './utils/absoluteDecoderUrls';
 import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
@@ -25,6 +26,8 @@ import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { EDLPass } from './postprocessing/EDLPass';
+import { GPU_MEMORY_MESSAGE, ranOutOfGpuMemory } from './rendering/gpuMemoryCheck';
+import { SceneDepthPass, type SceneDraw } from './rendering/sceneDepth';
 import {
   SpatialVertex,
   SpatialFace,
@@ -32,11 +35,16 @@ import {
   CameraParams,
   DepthBytes,
   DepthConversionResult,
+  ScalarArray,
 } from './interfaces';
 import { CustomArcballControls, TurntableControls, VirtualBallControls } from './controls';
 import { initializeThemes, getThemeByName, applyTheme, getCurrentThemeName } from './themes';
 import { RotationCenterManager, RotationCenterMode } from './RotationCenterManager';
 import { MeasurementManager } from './MeasurementManager';
+import { measurementUnit, type LengthUnit } from './utils/lengthUnit';
+import { computePositionBounds } from './visualization/fastBounds';
+import { pickedPointState } from './state/pickedPoint.svelte';
+import { describeCloudPoint, describePosition } from './utils/pickedPoint';
 import { measurementState } from './state/measurement.svelte';
 import { FilmManager } from './film/FilmManager';
 import { mountFilmPanel } from './filmPanelMount';
@@ -50,6 +58,7 @@ import {
   SelectionManager,
   SelectionContext,
   type PointPickingImplementation,
+  type SelectionResult,
 } from './SelectionManager';
 
 declare const acquireVsCodeApi: () => any;
@@ -133,7 +142,9 @@ import * as stationPipelineFeature from './stationPipelineFeature';
 import * as rotationCenterFeature from './rotationCenterFeature';
 import {
   applyScannerStartView,
+  applyYDownOrientation,
   applyZUpOrientation,
+  shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
   shouldOrientZUp,
@@ -177,6 +188,7 @@ import { filesState, createEntryPresentation } from './state/files.svelte';
 import { GpuTimer, NULL_GPU_TIMER, createGpuTimer } from './rendering/gpuTimer';
 import type { ViewerRenderer } from './rendering/viewerRenderer';
 import { RendererBackend, WEBGPU_CAVEATS, createViewerRenderer } from './rendering/rendererBackend';
+import { configureGpuColormap, gpuColormapFor } from './visualization/scalarColormapGpu';
 import {
   WebGPUVisibilityRenderer,
   type PointRenderingImplementation,
@@ -350,6 +362,12 @@ export class PointCloudVisualizer {
   /** Which backend `renderer` actually is; see rendering/rendererBackend.ts. */
   rendererBackend: RendererBackend = 'webgl';
   /**
+   * Colour integer intensity / scalar fields in the point shader rather than
+   * building a colour attribute (visualization/scalarColormapGpu.ts). False
+   * forces the CPU route; tests compare the two.
+   */
+  gpuColormaps = true;
+  /**
    * The same renderer as `renderer`, typed concretely — but null on the WebGPU
    * backend. EDL and Spark splat rendering are WebGL-only and use this to tell
    * whether they can run at all.
@@ -396,6 +414,8 @@ export class PointCloudVisualizer {
   backgroundBrightness: number = 13;
   effectComposer: EffectComposer | null = null;
   edlPass: EDLPass | null = null;
+  /** Draws the scene without EDL; null on the WebGPU backend. */
+  private sceneDepthPass: SceneDepthPass | null = null;
   private readonly pendingSpreadPrewarms = new Set<THREE.Points>();
   rotationCenterManager: RotationCenterManager = new RotationCenterManager();
   private measurementManager: MeasurementManager | null = null;
@@ -913,6 +933,8 @@ export class PointCloudVisualizer {
     this.renderer = selection.renderer;
     this.rendererBackend = selection.backend;
     this.webglRenderer = selection.webglRenderer;
+    this.sceneDepthPass =
+      this.webglRenderer && new SceneDepthPass(this.webglRenderer, this.scene, this.camera);
     this.sectionPlanes.attachRenderer(this.renderer);
     if (selection.fallbackReason) {
       console.warn(`⚠️ Falling back to WebGL. ${selection.fallbackReason}`);
@@ -1331,6 +1353,9 @@ export class PointCloudVisualizer {
       this.filmManager = null;
     }
 
+    this.sceneDepthPass?.dispose();
+    this.sceneDepthPass = null;
+
     // Clean up EDL resources
     if (this.edlPass) {
       this.edlPass.dispose();
@@ -1561,6 +1586,11 @@ export class PointCloudVisualizer {
     this.needsRender = true;
   }
 
+  /** The ways a frame may be drawn, for compiling shaders ahead of it. */
+  private sceneDraws(): SceneDraw[] {
+    return [this.sceneDepthPass, this.edlPass].filter(draw => draw !== null);
+  }
+
   /**
    * Compile the drag-only axes shaders once the viewer is up: a few
    * milliseconds that do not belong on the startup path, done long before
@@ -1569,11 +1599,11 @@ export class PointCloudVisualizer {
   private precompileWhenIdle(): void {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
-        axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
+        axesFeature.precompileAxes(this.webglRenderer, this, this.sceneDraws());
         rotationCenterFeature.precompileRotationCenterFeedback(
           this.webglRenderer,
           this,
-          this.edlPass ?? null
+          this.sceneDraws()
         );
       }
     };
@@ -1660,7 +1690,7 @@ export class PointCloudVisualizer {
             cloud,
             this.scene,
             this.camera,
-            this.edlPass ?? null
+            this.sceneDraws()
           );
         }
       }
@@ -1714,8 +1744,8 @@ export class PointCloudVisualizer {
   }
 
   /**
-   * Centralized render method — routes through EDL EffectComposer when enabled,
-   * falls back to direct renderer.render() when disabled for zero overhead.
+   * Centralized render method: through the EDL EffectComposer when enabled,
+   * otherwise through SceneDepthPass, which keeps depth precise at a distance.
    */
   performRender(): void {
     if (this.lifetime.disposed) {
@@ -1777,7 +1807,10 @@ export class PointCloudVisualizer {
     try {
       if (useEDL && this.effectComposer) {
         this.effectComposer.render();
+      } else if (this.sceneDepthPass && !this.splatMode.anyActive()) {
+        this.sceneDepthPass.render();
       } else {
+        // Splats bring their own renderer, which draws to the canvas.
         this.renderer.render(this.scene, this.camera);
       }
     } finally {
@@ -1862,6 +1895,13 @@ export class PointCloudVisualizer {
     if (this.loopSleep.tick(active, !filmState.recording) && this.animationId !== null) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
+      if (
+        !uiState.fileLoading &&
+        this.webglRenderer &&
+        ranOutOfGpuMemory(this.webglRenderer.getContext())
+      ) {
+        this.showError(GPU_MEMORY_MESSAGE);
+      }
     }
   }
 
@@ -2148,6 +2188,7 @@ export class PointCloudVisualizer {
       } else {
         console.log(`⚫ Selected point cloud: ${info}`);
       }
+      this.showPickedPoint(result);
 
       // Correspondence picking is on Cmd/Ctrl + double-click, not on the plain
       // one. Claiming the plain gesture meant that while picking was armed the
@@ -2201,6 +2242,20 @@ export class PointCloudVisualizer {
     );
   }
 
+  /** The Info tab's description of a double-clicked point. */
+  private showPickedPoint({ point, objectIndex, pointIndex }: SelectionResult): void {
+    const data = objectIndex === undefined ? null : this.spatialFiles[objectIndex];
+    const positions = this.meshes[objectIndex ?? -1]?.geometry.getAttribute('position');
+    pickedPointState.current =
+      data && positions && pointIndex !== undefined
+        ? describeCloudPoint(
+            data,
+            pointIndex,
+            new THREE.Vector3().fromBufferAttribute(positions, pointIndex).toArray()
+          )
+        : describePosition(point.toArray(), this.measurementSceneOrigin());
+  }
+
   private setRotationCenter(point: THREE.Vector3): void {
     rotationCenterFeature.setRotationCenter(this, point);
   }
@@ -2209,7 +2264,7 @@ export class PointCloudVisualizer {
     rotationCenterFeature.showRotationCenterFeedback(this, point);
   }
 
-  private getIntensityArray(data: SpatialData): Float32Array | null {
+  private getIntensityArray(data: SpatialData): ScalarArray | null {
     return intensity.getIntensityArray(data);
   }
 
@@ -2218,17 +2273,14 @@ export class PointCloudVisualizer {
   }
 
   private buildIntensityColorArrayForMode(
-    values: Float32Array,
+    values: ScalarArray,
     pointCount: number,
     colorMode: string
   ): Float32Array {
     return intensity.buildIntensityColorArrayForMode(values, pointCount, colorMode);
   }
 
-  private mapIntensityValue(
-    value: number,
-    mapName: 'grayscale' | 'viridis' | 'colors'
-  ): [number, number, number] {
+  private mapIntensityValue(value: number, mapName: intensity.RampName): [number, number, number] {
     return intensity.mapIntensityValue(value, mapName);
   }
 
@@ -3284,6 +3336,8 @@ export class PointCloudVisualizer {
       // baked-Float32 path, 4x less memory).
       this.setupPointSrgbDecode(material);
       material.userData.srgbDecode = this.pointColorsNeedSrgbDecode(data, colorMode);
+      // Intensity / field colours from a table in the shader, where exact.
+      configureGpuColormap(material, gpuColormapFor(this, data, colorMode));
 
       return material;
     }
@@ -3382,6 +3436,8 @@ export class PointCloudVisualizer {
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
       if (shouldOrientZUp(this.spatialFiles)) {
         applyZUpOrientation(this);
+      } else if (shouldOrientYDown(this.spatialFiles)) {
+        applyYDownOrientation(this);
       }
       this.fitCameraToAllObjects();
     }
@@ -3401,6 +3457,7 @@ export class PointCloudVisualizer {
     }
     filesState.statsLoadingFileName = null;
     filesState.statsTick++;
+    this.measurementManager?.refreshUnit();
   }
 
   updateFileList(): void {
@@ -3804,7 +3861,7 @@ export class PointCloudVisualizer {
             ? 'original'
             : this.hasIntensityData(data)
               ? 'intensity'
-              : 'assigned';
+              : (defaultClassColorMode(data) ?? 'assigned');
       entry.state.colorMode = initialColorMode;
 
       console.log(
@@ -4803,6 +4860,23 @@ export class PointCloudVisualizer {
 
   private savePlyFile(fileIndex: number): void {
     void plyExport.savePlyFile(this, fileIndex);
+  }
+
+  measurementUnit(): LengthUnit | null {
+    return measurementUnit(this.spatialFiles);
+  }
+
+  /** Extent of a file's own coordinates, before any transform applied here. */
+  fileDimensions(index: number): [number, number, number] | null {
+    const geometry = this.meshes[index]?.geometry;
+    if (!geometry) {
+      return null;
+    }
+    if (!geometry.boundingBox) {
+      computePositionBounds(geometry);
+    }
+    const size = geometry.boundingBox!.getSize(new THREE.Vector3());
+    return size.toArray().every(Number.isFinite) ? size.toArray() : null;
   }
 
   measurementSceneOrigin(): readonly number[] | null {

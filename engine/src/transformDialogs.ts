@@ -102,7 +102,7 @@ export function showCameraPositionDialog(host: TransformDialogsHost): void {
   const currentPos = host.camera.position;
   const close = mountDialog(CameraVectorDialog, {
     title: 'Modify Camera Position',
-    label: 'Camera Position X Y Z in Meter:',
+    label: 'Camera Position X Y Z:',
     defaultValue: `${currentPos.x.toFixed(3)} ${currentPos.y.toFixed(3)} ${currentPos.z.toFixed(3)}`,
     inputId: 'camera-position-input',
     radioName: 'position-constraint',
@@ -200,7 +200,7 @@ export function showRotationCenterDialog(host: TransformDialogsHost): void {
   const target = host.controls.target;
   const close = mountDialog(CameraVectorDialog, {
     title: 'Modify Rotation Center',
-    label: 'Rotation Center X Y Z in Meter:',
+    label: 'Rotation Center X Y Z:',
     defaultValue: `${target.x.toFixed(3)} ${target.y.toFixed(3)} ${target.z.toFixed(3)}`,
     inputId: 'rotation-center-input',
     radioName: 'center-constraint',

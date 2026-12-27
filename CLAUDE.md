@@ -195,6 +195,13 @@ and tests rebuilt WASM as well.
   `value` is their default; controls with a computed or semantic default must
   provide an explicit `ondblclick` handler. Give the slider a reset tooltip and
   test the interaction when adding a new slider family.
+- Point clouds coloured by an all-integer intensity or scalar field (LAS
+  intensity, compacted Uint8/Uint16/Int16 fields) have no `color` attribute: the
+  field is the `plyScalar` attribute and the shader looks the colour up in a
+  table filled by the CPU colour function
+  (`visualization/scalarColormapGpu.ts`), so the pixels are identical. Code that
+  needs those colours on the CPU uses `displayedColorAttribute`; fractional
+  fields, meshes and the WebGPU backend keep the CPU attribute.
 - Eye Dome Lighting defaults to **Auto** and `E` cycles Auto → All → Off. Auto
   runs only when a visible point cloud uses a uniform material colour and masks
   per-point RGB/projected/intensity/scalar-coloured pixels from darkening; all
@@ -206,6 +213,12 @@ and tests rebuilt WASM as well.
   (or any `needsRender = true`) wake it; a 4 Hz watchdog only catches camera
   moves. Code that changes the scene in any other way must call
   `requestRender()` - a frame is no longer drawn just because the loop ticks.
+- Frames without EDL go through `rendering/sceneDepth.ts`: the scene is drawn
+  with reversed float depth into a target in the canvas's colour format and
+  copied over, because the canvas's 24-bit depth cannot order distant points.
+  Shader precompiles take `sceneDraws()`, since the depth convention is part of
+  the program key. Splats, `?antialias=1` and browsers without
+  `EXT_clip_control` still draw straight to the canvas.
 - Without a GPU, Chromium draws WebGL with a software rasterizer (SwiftShader)
   at about 150 ns per point; `engine/scripts/no-gpu-benchmark.mjs` measures it.
   Speedups there must still draw every point: no downsampling, no visual

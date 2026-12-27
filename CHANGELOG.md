@@ -6,6 +6,17 @@
 - Explain what to do when the computer provides no WebGL (VS Code on a machine without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
 - Fix 16-bit PNG depth images coming out 1000x too large: stored values are now divided by the PNG setting once, so a millimetre PNG at the default 1000 gives metres, as documented. The setting is now labelled **PNG stored steps per metre** and shows the resulting resolution (e.g. "1 step = 1 mm (16-bit max 65.5 m)"). Disparity PNGs are unchanged.
 - Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics) blending into each other where facets meet: each facet now keeps its own flat colour. Uncoloured STL files load exactly as before.
+- Open files in VS Code's Restricted Mode: a dataset folder no longer has to be trusted before its 3D files can be viewed. The tools for AI agents still need a trusted folder.
+- Stop labelling every measured distance in metres. STL, OBJ, OFF and other models that store no unit, and gaussian splats, show plain numbers: a 50 mm STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and FBX and NRRD in the unit the file names.
+- Show a model's dimensions along X, Y and Z in the Info tab, in the file's unit where it is known.
+- Double-clicking a point lists its coordinates, color, intensity and other stored values in the Info tab, with a button to copy the coordinates. Georeferenced clouds show the real coordinates.
+- Color LAS classes and segmentation labels with one distinct color per value: choose **(Classes)** in the Color selector.
+- The legend shows a color ramp with the smallest and largest value, or the classes in the file with their names for LAS and LAZ.
+- Measurements list each segment's length along X, Y and Z.
+- **Check mesh** in the Info tab says whether a mesh is closed, with its surface area and volume, and counts what keeps it from being closed.
+- Set the value range that intensity and other scalar colors span, or leave out the lowest and highest 2%.
+- Gaussian splat PLY files open upright instead of upside down. Their coordinates are unchanged.
+- Point clouds with a class or label field but no colors or intensity open in class colors instead of one flat color.
 
 ## [1.9.0] - 2026-10-21
 

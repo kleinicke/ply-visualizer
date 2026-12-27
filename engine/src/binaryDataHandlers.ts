@@ -523,7 +523,7 @@ export async function handleBinarySpatialData(
   spatialData.normalsArray = normalArray;
   spatialData.scalarFields = scalarFields;
   // Intensity is never compacted (see compactScalarFields).
-  spatialData.intensityArray = (scalarFields.intensity as Float32Array | undefined) ?? null;
+  spatialData.intensityArray = scalarFields.intensity ?? null;
 
   // Faces arrive as one triangle index buffer and go to the GPU as they are.
   if (message.indexBuffer) {
