@@ -336,10 +336,11 @@ export class PointOrder {
       }
       this.spent(cloud, started);
       if (cloud.sorted === cloud.position.count) {
+        // Not "total", which benchmark-vscode.mjs takes for the load time.
         perfLog(
           `⏱️ PERF[points/sorted] sort ${cloud.sortMs.toFixed(1)}ms in the background · ` +
             `page ${cloud.pageMs.toFixed(1)}ms, at most ${cloud.longestMs.toFixed(1)}ms at once | ` +
-            `total ${(performance.now() - cloud.startedAt).toFixed(1)}ms  ` +
+            `done after ${(performance.now() - cloud.startedAt).toFixed(1)}ms  ` +
             `(${cloud.position.count.toLocaleString('en-US')} pts)`
         );
       }
