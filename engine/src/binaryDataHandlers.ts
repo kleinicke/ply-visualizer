@@ -4,6 +4,7 @@ import { scalarArrayFromBuffer } from './utils/scalarFields';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
+import { rememberRobustExtents } from './visualization/robustBounds';
 import {
   parsePlyBytes,
   parsePlyFromPushedRecords,
@@ -145,7 +146,10 @@ export function startPlyPush(message: {
       wakePush(push);
     },
   } as unknown as ReadableStreamDefaultReader<Uint8Array>;
-  void warmUpPlyParser().catch(() => undefined);
+  // No parser warm-up here, unlike the fetches: the pieces are usually all
+  // queued by the time this runs, so the warm-up parse only held the decode
+  // back by ~10 ms. It exercises another code path anyway; the stream decode
+  // took the same ~50 ms for 7.3M points with or without it.
   const parsed = parsePlyFromPushedRecords(bytesOf(message.head), reader).finally(() => {
     // Nothing more is read: drop whatever is still queued or yet to come.
     void reader.cancel();
@@ -338,6 +342,11 @@ export async function handleUltimateRawBinaryData(
     parsed.vertexCount,
     parsed.positionBox
   );
+  // Sampled while the points were decoded, so neither the initial fit nor the
+  // small-view check samples the finished array (see RobustSampler).
+  if (parsed.robustExtents !== undefined) {
+    rememberRobustExtents(parsed.positionsArray, parsed.robustExtents);
+  }
 
   console.log(`Load: total ${(performance.now() - startTime).toFixed(1)}ms`);
 

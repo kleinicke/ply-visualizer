@@ -80,10 +80,15 @@ async function asset(value: string) {
   if (!stat.isFile() || stat.size > limit) {
     throw new Error('Expected a regular file of at most 256 MiB');
   }
-  return {
-    name: path.basename(resolved),
-    base64: (await fs.readFile(resolved)).toString('base64'),
-  };
+  return { name: path.basename(resolved), bytes: plainBytes(await fs.readFile(resolved)) };
+}
+/**
+ * The bytes as a plain Uint8Array, which the webview transport posts as binary
+ * (in pieces when large). A Buffer would be JSON-encoded, and base64 text of a
+ * 132 MB depth image grew past V8's array limits when the page decoded it.
+ */
+function plainBytes(buffer: Buffer): Uint8Array {
+  return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 }
 async function newArtifact(value: string, suffix: string): Promise<string> {
   const target = await allowedPath(value, true);
@@ -138,7 +143,7 @@ async function download(
     }
     const name =
       filename ?? decodeURIComponent(new URL(response.url).pathname.split('/').pop() || 'download');
-    return { name: path.basename(name).replace(/\.gz$/i, ''), base64: bytes.toString('base64') };
+    return { name: path.basename(name).replace(/\.gz$/i, ''), bytes: plainBytes(bytes) };
   } finally {
     clearTimeout(timer);
     cancelled.dispose();
@@ -192,6 +197,8 @@ export async function invokeNativeTool(
       'update_3d_scene',
     ].includes(name)
   ) {
+    // Epochs for the viewer's PERF line, as the editor's loads stamp them.
+    const loadStartedAt = Date.now();
     let files: any[] = [],
       depth: any;
     if (name === 'open_3d_files') {
@@ -275,7 +282,7 @@ export async function invokeNativeTool(
         colmap_image: a.colmap_image,
       };
     }
-    if (files.reduce((n, f) => n + f.base64.length * 0.75, 0) > limit) {
+    if (files.reduce((n, f) => n + f.bytes.byteLength, 0) > limit) {
       throw new Error('One native load is limited to 256 MiB total; add files in separate calls');
     }
     const created = !a.scene_id;
@@ -292,6 +299,8 @@ export async function invokeNativeTool(
         vectors: a.vectors,
         vector_scale: a.vector_scale,
         replace: name === 'update_3d_scene',
+        loadStartedAt,
+        postedAt: Date.now(),
       });
     } catch (error) {
       if (created) {

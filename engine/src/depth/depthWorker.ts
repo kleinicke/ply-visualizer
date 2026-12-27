@@ -25,6 +25,10 @@ interface DepthWorkerRequest {
   pointcloudWasmModule?: WebAssembly.Module;
   /** Hand each projected band's positions to the page as it lands (`DepthWorkerBand`). */
   streamPositions?: boolean;
+  /** `decoded` is used for this one projection and not cached (the agent tools). */
+  transient?: boolean;
+  /** Keep each point's source pixel even without a colour image. */
+  pixelCoords?: boolean;
 }
 
 /**
@@ -112,6 +116,9 @@ function transferListFor(result: DepthConversionResult): Transferable[] {
 }
 
 async function getDecodedDepth(message: DepthWorkerRequest): Promise<DecodedDepthImage> {
+  if (message.transient && message.decoded) {
+    return message.decoded;
+  }
   const cached = decodedCache.get(message.cacheKey);
   if (cached) {
     return cached;
@@ -178,7 +185,8 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
 
     // Timed here rather than logged here: the main thread folds these into the
     // single PERF line for the load (see utils/perfLog.ts).
-    const wasCached = decodedCache.has(message.cacheKey) || !!message.decoded;
+    const wasCached =
+      !message.transient && (decodedCache.has(message.cacheKey) || !!message.decoded);
     const decodeStart = performance.now();
     const decoded = await getDecodedDepth(message);
     const decodeMs = performance.now() - decodeStart;
@@ -195,7 +203,7 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
       undefined,
       {
         // Source pixels are only read to colour the points from an image.
-        pixelCoords: !!message.colorImageData,
+        pixelCoords: !!message.colorImageData || !!message.pixelCoords,
         onBand: message.streamPositions
           ? (capacity, at, vertices) => {
               const band: DepthWorkerBand = { id: message.id, band: { capacity, at, vertices } };

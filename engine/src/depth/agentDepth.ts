@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/naming-convention -- Explicit Python/MCP wire schema. */
 /** Thin depth-job adapter. Decoding/projection use the shared Rust kernels. */
 import * as THREE from 'three';
-import type { SpatialData } from '../interfaces';
+import type { CameraParams, DepthConversionResult, SpatialData } from '../interfaces';
+import type { PerfTimer } from '../utils/perfLog';
+import { DepthConverter, type DecodedDepthImage } from './DepthConverter';
 import { inspectNpyWasm, readNpyWasm } from '../parsers/pointcloudWasm';
 import {
   decodeDepthPfmWasm,
@@ -11,10 +13,11 @@ import {
   decodeTiffWasm,
   initTiffWasm,
   normalizeDepthWasmSync,
-  projectDepthWasmSync,
 } from './readers/tiffWasm';
 import { parseColmapCameras, parseColmapImages } from '../formats/colmap/colmapModel';
 import { placementFor } from '../formats/colmap/colmapPose';
+import { depthNormalization } from './DepthProjector';
+import type { DepthMetadata } from './types';
 
 export interface DepthCalibration {
   width: number;
@@ -55,7 +58,24 @@ export interface DepthJob {
   colmap_image?: string;
 }
 
-export async function readAgentRaster(file: File, arrayKey?: string): Promise<Raster> {
+/** A file handed to an agent load: a browser `File`, or bytes posted by a host. */
+export interface AgentAsset {
+  name: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+/**
+ * Projects a decoded image as a file opened in the editor is projected, with
+ * each point's source pixel: the viewer's depth worker and its bands
+ * (`Viewer.projectDecodedDepth`). Without one, the same converter runs here.
+ */
+export type DecodedDepthProjector = (
+  decoded: DecodedDepthImage,
+  fileName: string,
+  cameraParams: CameraParams
+) => Promise<DepthConversionResult>;
+
+export async function readAgentRaster(file: AgentAsset, arrayKey?: string): Promise<Raster> {
   const bytes = await file.arrayBuffer();
   if (/\.np[yz]$/i.test(file.name)) {
     const arrays = await inspectNpyWasm(new Uint8Array(bytes));
@@ -113,15 +133,20 @@ function channel(raster: Raster, selected?: number): Float32Array {
   if (!Number.isInteger(c) || c < 0 || c >= raster.channels) {
     throw new Error('Raster channel out of range');
   }
-  return Float32Array.from(
-    { length: raster.width * raster.height },
-    (_, i) => raster.data[i * raster.channels + c]
-  );
+  const pixels = raster.width * raster.height;
+  if (raster.channels === 1 && raster.data instanceof Float32Array) {
+    return raster.data.length === pixels ? raster.data : raster.data.subarray(0, pixels);
+  }
+  const out = new Float32Array(pixels);
+  for (let i = 0, at = c; i < pixels; i++, at += raster.channels) {
+    out[i] = raster.data[at];
+  }
+  return out;
 }
 
 async function colmapCalibration(
   job: DepthJob,
-  files: File[],
+  files: AgentAsset[],
   raster: Raster
 ): Promise<DepthCalibration> {
   const camerasFile = files[job.roles.cameras],
@@ -172,7 +197,12 @@ async function colmapCalibration(
   };
 }
 
-export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<SpatialData> {
+export async function projectAgentDepth(
+  job: DepthJob,
+  files: AgentAsset[],
+  options: { project?: DecodedDepthProjector; perf?: PerfTimer } = {}
+): Promise<SpatialData> {
+  const { perf } = options;
   if (
     job.version !== 1 ||
     job.asset_count !== files.length ||
@@ -185,6 +215,7 @@ export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<S
   }
   const source = files[job.roles.depth];
   const raster = await readAgentRaster(source, job.calibration?.array_key);
+  perf?.mark('decode');
   const c = job.colmap_image ? await colmapCalibration(job, files, raster) : job.calibration;
   if (!c) {
     throw new Error(
@@ -247,8 +278,11 @@ export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<S
   ) {
     throw new Error('Disparity requires rectified pinhole intrinsics and positive baseline');
   }
+  // Source pixels come back from the projection as 16-bit coordinates.
+  if (c.width > 0xffff || c.height > 0xffff) {
+    throw new Error('Depth rasters are limited to 65535 pixels per side');
+  }
   const raw = channel(raster, c.channel);
-  const filtered = raw.slice();
   const companions: Record<string, Raster> = {};
   for (const role of ['mask', 'confidence', 'rgb']) {
     if (job.roles[role] !== undefined) {
@@ -264,22 +298,33 @@ export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<S
   if (c.min_confidence !== undefined && c.min_confidence !== null && !confidence) {
     throw new Error('min_confidence requires a confidence raster');
   }
-  for (let i = 0; i < filtered.length; i++) {
-    if (
-      !Number.isFinite(raw[i]) ||
-      c.invalid_values.includes(raw[i]) ||
-      (mask && (!Number.isFinite(mask[i]) || mask[i] === 0)) ||
-      (confidence &&
+  const minConfidence = c.min_confidence ?? undefined;
+  // Rejected pixels become NaN in a copy, made only once a pixel is rejected
+  // that is not NaN already: `raw` stays the source values.
+  let filtered = raw;
+  for (let i = 0; i < raw.length; i++) {
+    const value = raw[i];
+    let rejected =
+      !Number.isFinite(value) ||
+      (mask !== undefined && (!Number.isFinite(mask[i]) || mask[i] === 0)) ||
+      (confidence !== undefined &&
         (!Number.isFinite(confidence[i]) ||
-          (c.min_confidence !== undefined &&
-            c.min_confidence !== null &&
-            confidence[i] < c.min_confidence)))
-    ) {
+          (minConfidence !== undefined && confidence[i] < minConfidence)));
+    for (let j = 0; !rejected && j < c.invalid_values.length; j++) {
+      rejected = value === c.invalid_values[j];
+    }
+    if (rejected && !Number.isNaN(filtered[i])) {
+      if (filtered === raw) {
+        filtered = raw.slice();
+      }
       filtered[i] = NaN;
     }
   }
-  const normalized = normalizeDepthWasmSync(filtered, c.width, c.height, {
-    kind: c.kind,
+  // Disparity, inverse depth, scale, offset and clamping, applied here once:
+  // `depth_value` keeps the result, and disparity and inverse depth project as
+  // planar depth, which the editor's own conversion does not.
+  const meta: DepthMetadata = {
+    kind: c.kind as DepthMetadata['kind'],
     unit: 'meter',
     scale: 1,
     depthScale: c.value_scale,
@@ -288,48 +333,102 @@ export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<S
     baseline: c.baseline,
     disparityOffset: c.disparity_offset,
     depthClamp: { min: c.min_depth ?? undefined, max: c.max_depth ?? undefined },
-  });
-  if (!normalized) {
-    throw new Error('Depth normalization failed');
+  };
+  let depth = filtered;
+  const normalization = depthNormalization(meta);
+  if (normalization) {
+    const normalized = normalizeDepthWasmSync(filtered, c.width, c.height, normalization.params);
+    if (!normalized) {
+      throw new Error('Depth normalization failed');
+    }
+    depth = normalized.data;
   }
-  const projected = projectDepthWasmSync(normalized.data, c.width, c.height, {
-    kind: ['disparity', 'inverse_depth'].includes(c.kind) ? 'z' : normalized.kind,
-    cameraModel: c.camera_model,
+  perf?.mark('filter');
+  // From here exactly the editor's projection: same worker, same bands.
+  const cameraParams: CameraParams = {
+    cameraModel: c.camera_model as CameraParams['cameraModel'],
     coefficients: c.coefficients,
-    convention: c.convention,
     fx: c.fx,
     fy: c.fy,
     cx: c.cx,
     cy: c.cy,
-    retainIndices: true,
-  });
-  if (!projected?.sourceIndices) {
-    throw new Error('Depth projection requires updated renderer WASM');
+    depthType: c.kind === 'depth' ? 'euclidean' : 'orthogonal',
+    convention: c.convention as 'opencv' | 'opengl',
+  };
+  const decoded: DecodedDepthImage = {
+    image: { width: c.width, height: c.height, data: depth },
+    meta: { kind: 'depth', unit: 'meter', scale: 1 },
+  };
+  const project: DecodedDepthProjector =
+    options.project ??
+    ((image, name, params) =>
+      new DepthConverter().projectDecodedDepthImage(image, name, { ...params }, undefined, {
+        pixelCoords: true,
+      }));
+  const convertStarted = performance.now();
+  const projected = await project(decoded, source.name, cameraParams);
+  const convertMs = performance.now() - convertStarted;
+  // Split as the editor splits it: the projection, and the worker round trip.
+  const projectMs = Math.min(convertMs, projected.timings?.projectMs ?? convertMs);
+  perf?.add('project', projectMs);
+  if (convertMs - projectMs > 0.5) {
+    perf?.add('worker-io', convertMs - projectMs);
+  }
+  if (projected.timings?.thread) {
+    perf?.note('on', `${projected.timings.thread}/${projected.timings.bands ?? 1} bands`);
   }
   if (!projected.pointCount) {
     throw new Error(
       'No valid points remain after depth filtering/projection; check encoding, units, masks and calibration'
     );
   }
-  const indices = projected.sourceIndices;
+  const pixels = projected.pixelCoords;
+  if (!pixels || pixels.length !== projected.pointCount * 2) {
+    throw new Error('Depth projection did not report source pixels');
+  }
+  const count = projected.pointCount;
+  const indices = new Uint32Array(count);
+  const pixelU = new Float32Array(count);
+  const pixelV = new Float32Array(count);
+  const rawValues = new Float32Array(count);
+  const depthValues = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const u = pixels[2 * i],
+      v = pixels[2 * i + 1],
+      pixel = v * c.width + u;
+    indices[i] = pixel;
+    pixelU[i] = u;
+    pixelV[i] = v;
+    rawValues[i] = raw[pixel];
+    depthValues[i] = depth[pixel];
+  }
   const scalarFields: Record<string, Float32Array> = {
-    pixel_u: Float32Array.from(indices, i => i % c.width),
-    pixel_v: Float32Array.from(indices, i => Math.floor(i / c.width)),
-    raw_depth_value: Float32Array.from(indices, i => raw[i]),
-    depth_value: Float32Array.from(indices, i => normalized.data[i]),
+    pixel_u: pixelU,
+    pixel_v: pixelV,
+    raw_depth_value: rawValues,
+    depth_value: depthValues,
   };
   if (confidence) {
-    scalarFields.confidence = Float32Array.from(indices, i => confidence[i]);
+    const values = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      values[i] = confidence[indices[i]];
+    }
+    scalarFields.confidence = values;
   }
-  let colors = projected.colors;
+  let colors = projected.colors as Uint8Array | undefined;
   if (companions.rgb) {
     const rgb = companions.rgb;
     if (rgb.channels !== 3 || rgb.data.some(v => !Number.isInteger(v) || v < 0 || v > 255)) {
       throw new Error('RGB must contain three aligned channels, integer samples 0..255');
     }
-    colors = new Uint8Array(indices.length * 3);
-    indices.forEach((pixel, i) => colors.set(rgb.data.subarray(pixel * 3, pixel * 3 + 3), i * 3));
+    const picked = new Uint8Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      picked.set(rgb.data.subarray(indices[i] * 3, indices[i] * 3 + 3), i * 3);
+    }
+    colors = picked;
   }
+  let positions = projected.vertices;
+  let positionBounds = projected.positionBounds;
   if (c.camera_to_world) {
     if (
       c.camera_to_world.length !== 16 ||
@@ -338,25 +437,32 @@ export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<S
     ) {
       throw new Error('camera_to_world must be a finite column-major affine matrix');
     }
+    // Into a new array: the projected one may already be on the GPU, and its
+    // bounds and robust extents are remembered for it as it is.
     const matrix = new THREE.Matrix4().fromArray(c.camera_to_world);
     const point = new THREE.Vector3();
-    for (let i = 0; i < projected.vertices.length; i += 3) {
-      point.fromArray(projected.vertices, i).applyMatrix4(matrix).toArray(projected.vertices, i);
+    const placed = new Float32Array(positions.length);
+    for (let i = 0; i < positions.length; i += 3) {
+      point.fromArray(positions, i).applyMatrix4(matrix).toArray(placed, i);
     }
+    positions = placed;
+    positionBounds = undefined;
   }
+  perf?.mark('fields');
   return {
     vertices: [],
     faces: [],
     format: 'binary_little_endian',
     version: '1.0',
     comments: [],
-    vertexCount: indices.length,
+    vertexCount: count,
     faceCount: 0,
     hasColors: true,
     hasNormals: false,
     useTypedArrays: true,
     fileName: source.name + ' (depth)',
-    positionsArray: projected.vertices,
+    positionsArray: positions,
+    positionBounds,
     colorsArray: colors,
     sourcePointCount: raw.length,
     sourcePointIndices: indices,
@@ -367,10 +473,10 @@ export async function projectAgentDepth(job: DepthJob, files: File[]): Promise<S
         source: source.name,
         units: job.colmap_image ? 'COLMAP reconstruction units' : 'meters',
         source_pixels: raw.length,
-        output_points: indices.length,
-        filtered_pixels: raw.length - indices.length,
-        rejected_projection: projected.rejectedCount,
-        nonconverged_projection: projected.nonConvergedCount,
+        output_points: count,
+        filtered_pixels: raw.length - count,
+        rejected_projection: projected.projectionDiagnostics?.rejectedCount ?? 0,
+        nonconverged_projection: projected.projectionDiagnostics?.nonConvergedCount ?? 0,
         index_space: 'source_row = pixel_v * width + pixel_u; zero-based original raster pixels',
       },
     },

@@ -174,14 +174,14 @@ pub fn plan_rows(head: &[u8], format: &str, color_mode: &str) -> String {
         return String::new();
     };
     let codes: Vec<String> = layout.iter().map(|c| col_code(*c).to_string()).collect();
-    // PLY and PCD drop points with a non-finite coordinate, as `parse_ply`
-    // and `parse_pcd` do (PCL marks invalid pixels of an organized cloud with
-    // NaN); the row parser is told so through `row_stream`.
+    // Every format drops points with a non-finite coordinate, as `parse_ply`,
+    // `parse_pcd` and `parse_xyz` do (PCL marks invalid pixels of an organized
+    // cloud with NaN); the row parser is told so through `row_stream`.
     format!(
         "{{\"layout\":[{}],\"color\":{},\"start\":{start},\"expected\":{expected},\"skipNonFinite\":{}}}",
         codes.join(","),
         color_code(color),
-        matches!(format, "ply" | "pcd")
+        true
     )
 }
 
@@ -404,7 +404,7 @@ mod tests {
         let text = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\nnan 0 0\n4 inf 6\n7 8 9\n";
         let json = plan_rows(text, "ply", "auto");
         assert!(json.contains("\"skipNonFinite\":true"), "{json}");
-        assert!(plan_rows(b"1 2 3\n", "xyz", "auto").contains("\"skipNonFinite\":false"));
+        assert!(plan_rows(b"1 2 3\n", "xyz", "auto").contains("\"skipNonFinite\":true"));
         let p = plan(text, "ply", "auto").unwrap();
         let mut stream = row_stream(&p.layout, p.color, 0, Some(true));
         stream.push(&text[p.start..]);

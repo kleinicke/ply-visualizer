@@ -1,7 +1,7 @@
 import { setAgentPointSizeMode } from './agentPointSizing';
 /** Local Python/CLI and notebook host; rendering stays in the shared engine. */
 import '../main';
-import { projectAgentDepth, type DepthJob } from '../depth/agentDepth';
+import { projectAgentDepth, type DecodedDepthProjector, type DepthJob } from '../depth/agentDepth';
 import { agentAlignmentBusy, resetAgentAlignment } from './agentAlignment';
 import * as THREE from 'three';
 import { mount } from 'svelte';
@@ -28,6 +28,7 @@ type Host = BrowserFileDragDropHost &
     scene: THREE.Scene;
     fitCameraToAllObjects(): void;
     requestRender(): void;
+    projectDecodedDepth: DecodedDepthProjector;
   };
 
 async function start(): Promise<void> {
@@ -120,7 +121,9 @@ async function start(): Promise<void> {
           ) {
             throw new Error('Invalid depth job asset count');
           }
-          const cloud = await projectAgentDepth(job, files.slice(i + 1, i + 1 + job.asset_count));
+          const cloud = await projectAgentDepth(job, files.slice(i + 1, i + 1 + job.asset_count), {
+            project: (decoded, name, params) => host.projectDecodedDepth(decoded, name, params),
+          });
           await host.displayFiles([cloud]);
           i += job.asset_count;
         } else {

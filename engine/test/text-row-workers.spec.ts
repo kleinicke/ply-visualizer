@@ -142,6 +142,37 @@ test('XYZRGB: the worker split equals the one-thread rows', async ({ page }) => 
   expect(result.bbox).toBe(true);
 });
 
+test('XYZ and PTS drop non-finite rows on the chunked and whole-file paths', async ({ page }) => {
+  test.setTimeout(120_000);
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    const rows = (count: number) => {
+      const parts: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const x = i % 1000 === 3 ? 'nan' : i % 1000 === 7 ? '-inf' : (i / 7).toFixed(4);
+        parts.push(`${x} ${(i % 313) * 0.25} ${i % 1000 === 11 ? 'inf' : (i % 17) - 8}\n`);
+      }
+      return new TextEncoder().encode(parts.join(''));
+    };
+    const finite = (r: { positionsArray: Float32Array; vertexCount: number }) => ({
+      count: r.vertexCount,
+      nonFinite: r.positionsArray.filter(v => !Number.isFinite(v)).length,
+    });
+    // Over the 4 MiB chunk size, below the worker split: the chunked parse.
+    hooks.use(null);
+    const large = rows(300_000);
+    const chunked = finite(await hooks.parseXyzWasm(large, 'xyz'));
+    const chunkedPts = finite(await hooks.parsePtsWasm(large));
+    hooks.use(hooks.parseRowSlices);
+    const whole = finite(await hooks.parseXyzWasm(rows(3_000), 'xyz'));
+    return { bytes: large.length, chunked, chunkedPts, whole };
+  });
+  expect(result.bytes).toBeGreaterThan(4 * 1024 * 1024);
+  expect(result.chunked).toEqual({ count: 299_100, nonFinite: 0 });
+  expect(result.chunkedPts).toEqual({ count: 299_100, nonFinite: 0 });
+  expect(result.whole).toEqual({ count: 2_991, nonFinite: 0 });
+});
+
 test('ASCII PLY with a property the rows cannot carry stays on parse_ply', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const hooks = (window as any).__plyTextRows;

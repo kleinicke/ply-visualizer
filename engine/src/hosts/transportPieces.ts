@@ -4,7 +4,8 @@
  * One posted message is copied hop by hop - extension host, workbench, the
  * webview's host frame, the page - and each hop waits for the whole message
  * before the next starts. A 120 MB point cloud therefore spent ~300 ms in
- * transit as one message. Posted as 16 MB pieces the hops overlap. The
+ * transit as one message. Posted as 1 MB pieces the hops overlap, and each
+ * copy is small enough to be collected young (see `postPieces` there). The
  * extension (`src/providerHandlers/webviewTransport.ts`) replaces each large
  * buffer in a message with a {@link PieceRef} and posts its bytes first as
  * `transportPiece` messages; {@link receiveTransportMessage} assembles them

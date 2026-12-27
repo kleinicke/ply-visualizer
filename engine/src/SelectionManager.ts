@@ -157,6 +157,41 @@ export class SelectionManager {
     return hit ? this.resolvePickHit(hit, 'CPU') : null;
   }
 
+  /**
+   * Upload the visible clouds' positions for WebGPU picking one slice at a
+   * time while `hasTime()` allows, so the first pick on a cloud does not pay
+   * for it. Returns true when nothing is left to upload, otherwise the slice
+   * still being copied to wait for, or false when idle time ran out.
+   */
+  preparePointPicking(hasTime: () => boolean): true | false | Promise<void> {
+    const picker = this.webgpuPicker;
+    if (!picker || this.pointPickingImplementation !== 'webgpu') {
+      return true;
+    }
+    for (const mesh of this.getVisiblePointClouds()) {
+      const position = mesh.geometry.getAttribute('position');
+      if (!position) {
+        continue;
+      }
+      while (!picker.hasPositionBuffers(position)) {
+        const pending = picker.pendingSlice;
+        if (pending) {
+          return pending;
+        }
+        if (!hasTime()) {
+          return false;
+        }
+        picker.preparePositionSlice(position);
+      }
+    }
+    return true;
+  }
+
+  /** For benchmarks: resolves once prepared uploads have reached the GPU. */
+  async whenPointPickingIdle(): Promise<void> {
+    await this.webgpuPicker?.whenIdle();
+  }
+
   releaseUnusedPointBuffers(geometries: Set<THREE.BufferGeometry>): void {
     if (!this.webgpuPicker) {
       return;

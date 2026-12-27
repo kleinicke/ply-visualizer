@@ -62,7 +62,9 @@ export async function decodeRecordsInto(
   firstRecord: number,
   recordCount: number,
   initial: Uint8Array,
-  reader: ReadableStreamDefaultReader<Uint8Array> | null
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+  /** Told about each run of vertices `at .. at + n` once it is in `out`. */
+  onDecoded?: (at: number, n: number) => void
 ): Promise<number> {
   const stride = stream.stride;
   const capacity = stream.chunk_records;
@@ -82,6 +84,7 @@ export async function decodeRecordsInto(
     out.scalars.forEach((array, index) =>
       array.set(new Float32Array(buffer, stream.scalar_ptr(index), n), at)
     );
+    onDecoded?.(at, n);
     decoded += n;
   };
   const take = (bytes: Uint8Array) => {

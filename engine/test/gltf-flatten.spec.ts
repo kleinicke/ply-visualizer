@@ -86,3 +86,43 @@ test('a Draco primitive with an external buffer explains what to do instead', as
     /KHR_draco_mesh_compression.*Open the file itself/
   );
 });
+
+test('POINTS primitives beside triangles are listed to be drawn as points', async () => {
+  // A triangle, then two points through indices: their vertices join the
+  // mesh but no triangle uses them, so they were invisible.
+  const bin = Buffer.alloc(5 * 12 + 4);
+  [0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 5, 5, 6, 6, 6].forEach((v, i) => bin.writeFloatLE(v, i * 4));
+  bin.writeUInt16LE(1, 60);
+  bin.writeUInt16LE(0, 62);
+  const json = (withTriangles: boolean) => ({
+    asset: { version: '2.0' },
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [
+      {
+        primitives: [
+          ...(withTriangles ? [{ attributes: { POSITION: 0 }, mode: 4 }] : []),
+          { attributes: { POSITION: 1 }, mode: 0, indices: 2 },
+        ],
+      },
+    ],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 24 },
+      { buffer: 0, byteOffset: 60, byteLength: 4 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5126, count: 2, type: 'VEC3' },
+      { bufferView: 2, componentType: 5123, count: 2, type: 'SCALAR' },
+    ],
+  });
+  const mixed = await new GltfParser().parse(new Uint8Array(glb(json(true), bin)));
+  expect(Array.from(mixed.indicesArray)).toEqual([0, 1, 2]);
+  expect(Array.from(mixed.pointIndicesArray)).toEqual([4, 3]);
+  // A points-only file is already a point cloud.
+  const points = await new GltfParser().parse(new Uint8Array(glb(json(false), bin)));
+  expect(points.indicesArray.length).toBe(0);
+  expect(points.pointIndicesArray.length).toBe(0);
+});

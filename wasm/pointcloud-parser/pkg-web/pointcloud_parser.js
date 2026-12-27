@@ -741,6 +741,16 @@ export class MeshResult {
         return v1;
     }
     /**
+     * Vertices to draw as points beside the triangles.
+     * @returns {Uint32Array}
+     */
+    take_point_indices() {
+        const ret = wasm.meshresult_take_point_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @returns {Float32Array}
      */
     take_positions() {
@@ -917,6 +927,58 @@ export class NpyColorRgba {
     }
 }
 if (Symbol.dispose) NpyColorRgba.prototype[Symbol.dispose] = NpyColorRgba.prototype.free;
+
+/**
+ * Columns of an `(N, 4)` or `(N, 6)` point array beyond x, y and z.
+ */
+export class NpyPointColumns {
+    static __wrap(ptr) {
+        const obj = Object.create(NpyPointColumns.prototype);
+        obj.__wbg_ptr = ptr;
+        NpyPointColumnsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NpyPointColumnsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_npypointcolumns_free(ptr, 0);
+    }
+    /**
+     * RGB bytes per point; empty for four columns.
+     * @returns {Uint8Array}
+     */
+    take_colors() {
+        const ret = wasm.npypointcolumns_take_colors(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Intensity per point; empty for six columns.
+     * @returns {Float32Array}
+     */
+    take_intensity() {
+        const ret = wasm.npypointcolumns_take_intensity(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_positions() {
+        const ret = wasm.npypointcolumns_take_positions(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) NpyPointColumns.prototype[Symbol.dispose] = NpyPointColumns.prototype.free;
 
 /**
  * A decoded volume, handed to JS as f32 samples plus its header facts.
@@ -2057,10 +2119,25 @@ export class RegistrationResult {
 if (Symbol.dispose) RegistrationResult.prototype[Symbol.dispose] = RegistrationResult.prototype.free;
 
 /**
- * [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
- * found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
- * new or the flat number plus one of the vertex it repeats. No key is hashed;
- * the mesh is the same, buffer for buffer.
+ * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
+ * order, into exactly the mesh [`parse_stl`] makes of the whole file, once
+ * [`StlVertexRange`] has found their repeated vertices: `firsts` gives each
+ * vertex of the parts, in flat order, 0 when it is new or the flat number
+ * plus one of the vertex it repeats. No key is hashed here.
+ *
+ * Welding a part numbers its vertices in first-seen order, and keeps the
+ * actual coordinates, normal and colour of each vertex's first corner in
+ * the part. The whole file's vertices are first seen in the first part that
+ * has them, in that part's order, so re-welding each part's vertex list in
+ * turn - as if each vertex were a corner - reproduces the whole file's
+ * vertex list, and the vertex each one welds to is its part's
+ * local-to-global renumbering.
+ *
+ * Colours: the sequential welder greys the vertices before its first
+ * coloured facet and every vertex an uncoloured facet introduces. A
+ * coloured part already holds that grey for such vertices, and an
+ * uncoloured part's vertices weld uncoloured, so they turn grey in the same
+ * places.
  */
 export class StlFirstsMerge {
     static __wrap(ptr) {
@@ -2127,84 +2204,6 @@ export class StlFirstsMerge {
 if (Symbol.dispose) StlFirstsMerge.prototype[Symbol.dispose] = StlFirstsMerge.prototype.free;
 
 /**
- * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
- * order, into exactly the mesh [`parse_stl`] makes of the whole file.
- *
- * Welding a part numbers its vertices in first-seen order, and keeps the
- * actual coordinates, normal and colour of each vertex's first corner in
- * the part. The whole file's vertices are first seen in the first part that
- * has them, in that part's order, so welding each part's vertex list in turn
- * - as if each vertex were a corner - reproduces the whole file's vertex
- * list, and the vertex each one welds to is its part's local-to-global
- * renumbering.
- *
- * Colours: the sequential welder greys the vertices before its first
- * coloured facet and every vertex an uncoloured facet introduces. A
- * coloured part already holds that grey for such vertices, and an
- * uncoloured part's vertices weld uncoloured, so they turn grey in the same
- * places.
- */
-export class StlMerge {
-    static __wrap(ptr) {
-        const obj = Object.create(StlMerge.prototype);
-        obj.__wbg_ptr = ptr;
-        StlMergeFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        StlMergeFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_stlmerge_free(ptr, 0);
-    }
-    /**
-     * The next part's welded buffers; `colors` is empty for a part without
-     * a coloured facet.
-     * @param {Float32Array | number[]} positions
-     * @param {Float32Array | number[]} normals
-     * @param {Uint8Array | number[]} colors
-     * @param {Uint32Array | number[]} indices
-     */
-    add_part(positions, normals, colors, indices) {
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
-        try {
-            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArrayF32ToWasm0(normals, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-            ptr2 = passArray8ToWasm0(colors, wasm.__wbindgen_malloc);
-            len2 = WASM_VECTOR_LEN;
-            ptr3 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
-            len3 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
-            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
-            throw e;
-        }
-        const ret = wasm.stlmerge_add_part(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * The welded mesh of the whole file.
-     * @returns {MeshResult}
-     */
-    finish() {
-        const ptr = this.__destroy_into_raw();
-        const ret = wasm.stlmerge_finish(ptr);
-        return MeshResult.__wrap(ret);
-    }
-}
-if (Symbol.dispose) StlMerge.prototype[Symbol.dispose] = StlMerge.prototype.free;
-
-/**
  * A binary STL fed in pieces: the same mesh as [`parse_stl`] without the whole
  * file in wasm memory, which never shrinks. A 200 MB file was a 200 MB copy
  * beside the welded mesh it decodes to.
@@ -2249,9 +2248,10 @@ if (Symbol.dispose) StlStream.prototype[Symbol.dispose] = StlStream.prototype.fr
 
 /**
  * One hash range of the vertices of a binary STL's welded parts, deduplicated
- * across the parts: [`StlMerge`]'s re-weld, split by key so that several
- * threads share it. A part's vertices are already unique within the part, so
- * a vertex repeats one in an earlier part or none.
+ * across the parts: re-welding the parts' vertex lists in file order (see
+ * [`StlFirstsMerge`]), split by key so that several threads share it. A
+ * part's vertices are already unique within the part, so a vertex repeats
+ * one in an earlier part or none.
  *
  * Every range scans the parts' vertices in file order - part by part, each
  * part in its own order - and keeps only the keys in its range. The flat
@@ -2292,6 +2292,35 @@ export class StlVertexRange {
         var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v2;
+    }
+    /**
+     * `scan` for vertices known to be in this range, each with its flat
+     * number (`flats`, rising in file order across calls), as
+     * [`stl_vertex_buckets`] hands a part's range of them over: the other
+     * ranges' vertices are not read at all. Not to be mixed with `scan`.
+     * @param {Float32Array | number[]} positions
+     * @param {Uint32Array | number[]} flats
+     * @returns {Uint32Array}
+     */
+    scan_numbered(positions, flats) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray32ToWasm0(flats, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.stlvertexrange_scan_numbered(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v3 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v3;
     }
 }
 if (Symbol.dispose) StlVertexRange.prototype[Symbol.dispose] = StlVertexRange.prototype.free;
@@ -3882,6 +3911,27 @@ export function npy_layout(header, total_len) {
 }
 
 /**
+ * Split the rows of a C-ordered `(N, columns)` array the way stacked point
+ * arrays are written (`np.hstack` of points with intensity or colours, as
+ * KITTI-style scans and Open3D exports have it): four columns are x, y, z,
+ * intensity; six are x, y, z, r, g, b. Colours within 0..1 everywhere are
+ * the unit convention and scale to bytes; otherwise they are 0..255 values.
+ * @param {Float32Array | number[]} values
+ * @param {number} columns
+ * @returns {NpyPointColumns}
+ */
+export function npy_point_columns(values, columns) {
+    const val2 = +columns;
+    const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.npy_point_columns(ptr0, len0, val2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return NpyPointColumns.__wrap(ret[0]);
+}
+
+/**
  * Decode one array to f32. `name` selects an archive member; it is ignored for
  * a plain `.npy`, and an empty name takes the archive's first array.
  * @param {Uint8Array | number[]} data
@@ -4878,6 +4928,11 @@ export function row_stream(layout, color, rows_hint, skip_non_finite) {
 
 /**
  * Bounded attribute discovery: continuous fields never produce huge tool replies.
+ *
+ * Categories are keyed on the float's bits. For finite `f32`, `to_string` is
+ * the shortest round-trip text, so two values print alike exactly when their
+ * bits match (`-0` and `0` stay apart). Only the emitted categories are
+ * formatted; the `BTreeMap` then orders them by that text as before.
  * @param {Float32Array | number[]} values
  * @returns {string}
  */
@@ -4956,30 +5011,12 @@ export function stl_firsts_merge(head, facets, vertices, unique) {
 }
 
 /**
- * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
- * holds. `vertices` sizes the buffers: the parts' vertex count between them
- * when all are welded, or 0 to merge parts as they finish, sizing for the
- * whole file from the vertices per facet so far.
- * @param {Uint8Array | number[]} head
- * @param {number} facets
- * @param {number} vertices
- * @returns {StlMerge}
- */
-export function stl_merge(head, facets, vertices) {
-    const val2 = +facets;
-    const val3 = +vertices;
-    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.stl_merge(ptr0, len0, val2, val3);
-    return StlMerge.__wrap(ret);
-}
-
-/**
  * One facet range of a binary STL split for welding on several threads: push
  * its `facets` facets (`50 * facets` bytes, in pieces of any size), then
  * `finish`. `head` is the file's first 84 bytes, whose header may name a
- * Magics default colour. The part welds as a file of only its facets would,
- * and [`StlMerge`] joins the parts into the mesh of the whole file.
+ * Magics default colour. The part welds as a file of only its facets would;
+ * [`StlVertexRange`] and [`StlFirstsMerge`] join the parts into the mesh of
+ * the whole file.
  * @param {Uint8Array | number[]} head
  * @param {number} facets
  * @returns {StlStream}
@@ -5007,6 +5044,26 @@ export function stl_stream(head, total_len) {
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.stl_stream(ptr0, len0, val2);
     return ret === 0 ? undefined : StlStream.__wrap(ret);
+}
+
+/**
+ * A welded part's vertices grouped by the hash range of their weld keys, so
+ * that each range's [`StlVertexRange`] is handed its own vertices only
+ * (`scan_numbered`) instead of reading every part whole: `buckets + 1`
+ * offsets into the rest, then the part's vertex numbers, range by range,
+ * each range in the part's order.
+ * @param {Float32Array | number[]} positions
+ * @param {number} buckets
+ * @returns {Uint32Array}
+ */
+export function stl_vertex_buckets(positions, buckets) {
+    const val2 = +buckets;
+    const ptr0 = passArrayF32ToWasm0(positions, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.stl_vertex_buckets(ptr0, len0, val2);
+    var v3 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v3;
 }
 
 /**
@@ -5172,6 +5229,9 @@ const NpyArrayResultFinalization = (typeof FinalizationRegistry === 'undefined')
 const NpyColorRgbaFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_npycolorrgba_free(ptr, 1));
+const NpyPointColumnsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_npypointcolumns_free(ptr, 1));
 const NrrdVolumeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_nrrdvolume_free(ptr, 1));
@@ -5205,9 +5265,6 @@ const RegistrationResultFinalization = (typeof FinalizationRegistry === 'undefin
 const StlFirstsMergeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stlfirstsmerge_free(ptr, 1));
-const StlMergeFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_stlmerge_free(ptr, 1));
 const StlStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_stlstream_free(ptr, 1));

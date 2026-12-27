@@ -535,9 +535,10 @@ fn extra_type_size(kind: u8) -> Option<usize> {
 }
 
 /// The Extra Bytes dimensions of a LAS 1.4 (or later 1.x) file, in record
-/// order. Dimensions of the deprecated array types (11-30) and undocumented
-/// bytes (type 0) are stepped over; an unknown type ends the list, since its
-/// size, and so every later offset, is unknown.
+/// order. The deprecated array types (11-30), which laspy still writes for a
+/// `3f8` dimension, become one field per element; undocumented bytes (type 0)
+/// are stepped over; an unknown type ends the list, since its size, and so
+/// every later offset, is unknown.
 fn las_extra_fields(header: &las::Header) -> Vec<ExtraField> {
     let format = header.point_format();
     let record_len = usize::from(format.len());
@@ -572,42 +573,58 @@ fn las_extra_fields(header: &las::Header) -> Vec<ExtraField> {
         if at + size > record_len {
             break;
         }
-        if (1..=10).contains(&kind) && fields.len() < MAX_EXTRA_FIELDS {
+        // A deprecated array type (11-30) is two or three values of one base
+        // type; each element becomes its own field, `name[0]` and so on, with
+        // that element's no-data, scale and offset.
+        let (base_kind, elements) = match kind {
+            1..=10 => (kind, 1),
+            11..=30 => ((kind - 11) % 10 + 1, usize::from((kind - 11) / 10 + 2)),
+            _ => (0, 0),
+        };
+        let element_size = extra_type_size(base_kind).unwrap_or(0);
+        if elements > 0 {
             let end = d[4..36].iter().position(|b| *b == 0).unwrap_or(32);
-            let mut name = String::from_utf8_lossy(&d[4..4 + end]).trim().to_owned();
-            if name.is_empty() {
-                name = format!("extra {}", fields.len() + 1);
+            let stem = String::from_utf8_lossy(&d[4..4 + end]).trim().to_owned();
+            for element in 0..elements {
+                if fields.len() >= MAX_EXTRA_FIELDS {
+                    break;
+                }
+                let mut name = match (stem.is_empty(), elements > 1) {
+                    (true, _) => format!("extra {}", fields.len() + 1),
+                    (false, true) => format!("{stem}[{element}]"),
+                    (false, false) => stem.clone(),
+                };
+                let base = name.clone();
+                let mut copy = 2;
+                while fields.iter().any(|field| field.name == name) {
+                    name = format!("{base} {copy}");
+                    copy += 1;
+                }
+                let raw = f64_at(d, 40 + 8 * element);
+                let no_data = (options & 1 != 0).then(|| match base_kind {
+                    1 | 3 | 5 | 7 => u64::from_le_bytes(raw) as f64,
+                    2 | 4 | 6 | 8 => i64::from_le_bytes(raw) as f64,
+                    _ => f64::from_le_bytes(raw),
+                });
+                let scale = f64::from_le_bytes(f64_at(d, 112 + 8 * element));
+                let offset = f64::from_le_bytes(f64_at(d, 136 + 8 * element));
+                fields.push(ExtraField {
+                    name,
+                    at: at + element * element_size,
+                    kind: base_kind,
+                    scale: if options & 8 != 0 && scale.is_finite() && scale != 0.0 {
+                        scale
+                    } else {
+                        1.0
+                    },
+                    offset: if options & 16 != 0 && offset.is_finite() {
+                        offset
+                    } else {
+                        0.0
+                    },
+                    no_data,
+                });
             }
-            let base = name.clone();
-            let mut copy = 2;
-            while fields.iter().any(|field| field.name == name) {
-                name = format!("{base} {copy}");
-                copy += 1;
-            }
-            let raw = f64_at(d, 40);
-            let no_data = (options & 1 != 0).then(|| match kind {
-                1 | 3 | 5 | 7 => u64::from_le_bytes(raw) as f64,
-                2 | 4 | 6 | 8 => i64::from_le_bytes(raw) as f64,
-                _ => f64::from_le_bytes(raw),
-            });
-            let scale = f64::from_le_bytes(f64_at(d, 112));
-            let offset = f64::from_le_bytes(f64_at(d, 136));
-            fields.push(ExtraField {
-                name,
-                at,
-                kind,
-                scale: if options & 8 != 0 && scale.is_finite() && scale != 0.0 {
-                    scale
-                } else {
-                    1.0
-                },
-                offset: if options & 16 != 0 && offset.is_finite() {
-                    offset
-                } else {
-                    0.0
-                },
-                no_data,
-            });
         }
         at += size;
     }
@@ -1479,7 +1496,13 @@ mod tests {
         let size = items + 2 + 2;
         let first = u16::from_le_bytes([longer[size], longer[size + 1]]);
         longer[size..size + 2].copy_from_slice(&(first + 40).to_le_bytes());
-        for corrupt in [none, longer] {
+        // The right total, but the GPS time item relabelled as a 20-byte
+        // point: `laz` trusted the stated size and split out of bounds.
+        let mut relabelled = laz.clone();
+        let second = items + 2 + 6;
+        assert_eq!(u16::from_le_bytes([laz[second], laz[second + 1]]), 7);
+        relabelled[second..second + 2].copy_from_slice(&6u16.to_le_bytes());
+        for corrupt in [none, longer, relabelled] {
             let error = las_layout(&corrupt).err().unwrap();
             assert!(error.contains("LASzip items"), "{error}");
         }
@@ -2085,6 +2108,25 @@ mod tests {
         assert!(decoded);
     }
 
+    /// A corrupt first data page: the scan plan's origin search reads points
+    /// through the crate's iterator, which repeats a checksum error forever.
+    #[test]
+    fn e57_scan_plan_stops_at_a_corrupt_page() {
+        let mut bytes = e57_layout_fixture(false);
+        let reader = e57::E57Reader::new(Cursor::new(&bytes[..])).unwrap();
+        let first = reader.pointclouds()[0].file_offset as usize;
+        // A flipped bit in the second page, inside the scan's first data
+        // packet, breaks that page's checksum.
+        bytes[first + 2000] ^= 0x10;
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            send.send(e57_scan_plan_inner(&bytes, 2).is_ok()).ok();
+        });
+        assert!(receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("e57_scan_plan returned"));
+    }
+
     #[test]
     fn direct_e57_decode_leaves_a_corrupt_page_to_the_crate() {
         let mut bytes = e57_layout_fixture(false);
@@ -2490,6 +2532,27 @@ fn check_laszip_items(data: &[u8], raw: &las::raw::Header) -> Result<(), String>
             let sizes = body
                 .get(34..34 + items * 6)
                 .ok_or("the LASzip description is truncated")?;
+            // The decompressors work at each type's fixed size whatever
+            // the file says, so a size that disagrees made `laz` split its
+            // buffer out of bounds (a panic, an abort in wasm).
+            for item in sizes.chunks_exact(6) {
+                let kind = u16::from_le_bytes([item[0], item[1]]);
+                let size = u16::from_le_bytes([item[2], item[3]]);
+                let fixed = match kind {
+                    0 | 14 => Some(size),
+                    6 => Some(20),
+                    7 | 12 => Some(8),
+                    8 | 11 => Some(6),
+                    9 | 13 => Some(29),
+                    10 => Some(30),
+                    _ => None,
+                };
+                if fixed != Some(size) {
+                    return Err(format!(
+                        "corrupt LAZ: the LASzip items give a type {kind} field {size} bytes"
+                    ));
+                }
+            }
             let total: usize = sizes
                 .chunks_exact(6)
                 .map(|item| usize::from(u16::from_le_bytes([item[2], item[3]])))
@@ -3253,7 +3316,10 @@ mod range_tests {
             let mut whole = parse_las(data.clone(), "extra.las").unwrap();
             let scan = whole.scans[0].as_mut().unwrap();
             let names: Vec<String> = serde_json::from_str(&scan.extra_field_names_json()).unwrap();
-            assert_eq!(names, ["range", "height", "flag", "time", "after"]);
+            assert_eq!(
+                names,
+                ["range", "height", "flag", "time", "pair[0]", "pair[1]", "after"]
+            );
             let fields: Vec<Vec<f32>> =
                 (0..names.len()).map(|i| scan.take_extra_field(i)).collect();
             for i in [0u32, 1, 2, 9, 10, 77, points - 1] {
@@ -3267,7 +3333,10 @@ mod range_tests {
                 assert_eq!(fields[1][n], i as f32 * 0.5 - 3.0);
                 assert_eq!(fields[2][n], f32::from((i % 5) as i8 - 2));
                 assert_eq!(fields[3][n], (1.0e9 + f64::from(i)) as f32);
-                assert_eq!(fields[4][n], (i % 200) as f32);
+                // Type 13 is a deprecated pair of u16: bytes 1 2 and 3 4.
+                assert_eq!(fields[4][n], 513.0);
+                assert_eq!(fields[5][n], 1027.0);
+                assert_eq!(fields[6][n], (i % 200) as f32);
             }
             // The ranges of the extension host and the page give the same values.
             let plan: Plan =
@@ -3567,7 +3636,9 @@ fn e57_scan_plan_inner(data: &[u8], workers: usize) -> Result<String, String> {
             continue;
         };
         points.intensity_to_color(false);
-        for point in points.flatten() {
+        // As in the decode: the crate's iterator repeats a failed read
+        // forever, so the first error ends this scan's search.
+        for point in points.map_while(Result::ok) {
             if let e57::CartesianCoordinate::Valid { x, y, z } = point.cartesian {
                 origin = Some([x, y, z]);
                 break;

@@ -79,7 +79,11 @@ import * as sequencePlayback from './sequencePlayback';
 import * as pose from './pose';
 import * as renderStats from './renderStats';
 import * as pointCloudRenderer from './visualization/PointCloudRenderer';
-import { boundsAreOutlierDominated, robustPointBounds } from './visualization/robustBounds';
+import {
+  boundsAreOutlierDominated,
+  robustPointBounds,
+  robustPointExtents,
+} from './visualization/robustBounds';
 import { DEFAULT_POINT_SIZE } from './visualization/PointCloudRenderer';
 import { emptyFileNotice } from './visualization/emptyFileNotice';
 import { loadingErrorMessage } from './utils/loadMessages';
@@ -181,7 +185,7 @@ import { acceptVolumeResponse, setVolumeError, updateVolumeProgress } from './st
 import { flushSync } from 'svelte';
 import { formatFileSize } from './utils/format';
 import { ColorProcessor } from './colorProcessor';
-import { DepthConverter } from './depth/DepthConverter';
+import { DepthConverter, type DecodedDepthImage } from './depth/DepthConverter';
 import { DepthWorkerClient } from './depth/DepthWorkerClient';
 import { alignSourceOrigin } from './utils/sourceOrigin';
 import { SectionPlaneManager } from './visualization/sectionPlanes';
@@ -203,6 +207,7 @@ import { registrationState } from './state/registration.svelte';
 import {
   inspectNpyWasm,
   isNpyPointCloudShape,
+  npyPointRows,
   parsePlyBytes,
   parsePlyFromBlob,
   parsePlyFromRanges,
@@ -354,6 +359,9 @@ export class PointCloudVisualizer {
   // crashes the webview. This is the safety net for the multi-window
   // out-of-VRAM case (each window is a separate context sharing one GPU).
   private contextLost = false;
+  private viewHidden = false;
+  /** Read by the pick benchmark, which waits for it like a person would. */
+  pointPickingPreparationPending = false;
   /** Releases the WebGL context while the viewer is hidden; see contextRecovery.ts. */
   gpuResidency: ContextResidency | null = null;
   controls!:
@@ -989,6 +997,7 @@ export class PointCloudVisualizer {
           ? visibility.value.unavailableReason
           : String(visibility.reason);
       this.publishWebGPUCapabilities();
+      this.preparePointPickingWhenIdle();
     });
 
     // Initialize video mode (camera keyframes / recording)
@@ -1286,7 +1295,7 @@ export class PointCloudVisualizer {
     this.disposeAxesVisibility();
     this.adaptivePointRenderer.dispose();
     this.smallViewAffordance.hide();
-    rotationCenterFeature.removeRotationCenterFeedback(this);
+    rotationCenterFeature.disposeRotationCenterFeedback(this);
     this.gpuTimer.dispose();
     sequencePlayback.disposeSequence(this);
     this.depthWorkerClient.dispose();
@@ -1579,6 +1588,11 @@ export class PointCloudVisualizer {
     const precompile = () => {
       if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
         axesFeature.precompileAxes(this.webglRenderer, this, this.edlPass ?? null);
+        rotationCenterFeature.precompileRotationCenterFeedback(
+          this.webglRenderer,
+          this,
+          this.edlPass ?? null
+        );
       }
     };
     if (typeof requestIdleCallback === 'function') {
@@ -1590,10 +1604,56 @@ export class PointCloudVisualizer {
   }
 
   /**
+   * Upload the visible clouds' positions to the WebGPU picker in idle time,
+   * 4 MB at a time, so the first double-click on a cloud does not
+   * wait for it (50-130 ms for 4-8M points). Idle callbacks only run between
+   * frames with time to spare, so opening and orbiting are not slowed. The
+   * picker would upload the same buffers on the first pick anyway; nothing is
+   * prepared while the view is hidden or its context is released, and the
+   * release drops these buffers as before.
+   */
+  private preparePointPickingWhenIdle(): void {
+    if (this.pointPickingPreparationPending || !this.selectionManager) {
+      return;
+    }
+    this.pointPickingPreparationPending = true;
+    const step = (deadline?: IdleDeadline) => {
+      this.pointPickingPreparationPending = false;
+      const selection = this.selectionManager;
+      if (this.lifetime.disposed || !selection || this.contextLost || this.viewHidden) {
+        return;
+      }
+      selection.updateContext(this.getSelectionContext());
+      // Without requestIdleCallback each step uploads a single slice.
+      let budget = 1;
+      const done = selection.preparePointPicking(() =>
+        deadline ? deadline.timeRemaining() > 4 : budget-- > 0
+      );
+      if (done instanceof Promise) {
+        // The next slice waits until the GPU has copied this one.
+        this.pointPickingPreparationPending = true;
+        void done.then(() => {
+          this.pointPickingPreparationPending = false;
+          this.preparePointPickingWhenIdle();
+        });
+      } else if (!done) {
+        this.preparePointPickingWhenIdle();
+      }
+    };
+    // No cancel on disposal: the step checks it.
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(step);
+    } else {
+      setTimeout(step, 50);
+    }
+  }
+
+  /**
    * Called for each new cloud: compile its point-spread programs in an idle
    * moment, so the first zoom-out that spreads it does not compile them.
    */
   prewarmPointSpread(source: THREE.Points): void {
+    this.preparePointPickingWhenIdle();
     const pending = this.pendingSpreadPrewarms;
     pending.add(source);
     if (pending.size > 1) {
@@ -1648,6 +1708,7 @@ export class PointCloudVisualizer {
         this.gpuTimer = createGpuTimer(this.renderer);
         this.contextLost = false;
         this.requestRender();
+        this.preparePointPickingWhenIdle();
       },
       {
         canRelease: () =>
@@ -1956,6 +2017,7 @@ export class PointCloudVisualizer {
     this.pointPickingImplementation =
       this.selectionManager?.getPointPickingImplementation() ?? 'cpu';
     viewerState.pointPickingImplementation = this.pointPickingImplementation;
+    this.preparePointPickingWhenIdle();
     this.showStatus(
       this.pointPickingImplementation === 'webgpu'
         ? 'Using WebGPU point picking'
@@ -2617,7 +2679,11 @@ export class PointCloudVisualizer {
           await runBenchmarkScenario(this, message.step, message.anchorIndex ?? 0);
         },
         viewVisibility: async message => {
+          this.viewHidden = !message.visible;
           this.gpuResidency?.setHidden(!message.visible);
+          if (message.visible) {
+            this.preparePointPickingWhenIdle();
+          }
         },
         timing: async message => {
           this.handleTimingMessage(message);
@@ -3787,6 +3853,10 @@ export class PointCloudVisualizer {
     }
     this.selectionManager?.releaseUnusedPointBuffers(geometries);
     this.webgpuVisibilityRenderer?.retainGeometries(geometries);
+    // The selection context is a snapshot of the derived collections, taken
+    // at the last pick or idle pick preparation; refresh it so it does not
+    // keep the removed file's arrays alive.
+    this.selectionManager?.updateContext(this.getSelectionContext());
 
     // Reassign file indices
     this.fileEntries.ofKind('spatial').forEach((entry, index) => {
@@ -4031,6 +4101,15 @@ export class PointCloudVisualizer {
         ? this.webglRenderer?.getContext()
         : null
     );
+  }
+
+  /** An already decoded depth image through the editor's worker and bands (agent tools). */
+  projectDecodedDepth(
+    decoded: DecodedDepthImage,
+    fileName: string,
+    cameraParams: CameraParams
+  ): Promise<DepthConversionResult> {
+    return this.depthWorkerClient.projectDecodedDepth(decoded, fileName, cameraParams);
   }
 
   prepareDepthConversion(fileName: string): void {
@@ -4751,6 +4830,7 @@ export class PointCloudVisualizer {
   chunk: binaryDataHandlers.pushPlyBytes,
   end: binaryDataHandlers.endPlyPush,
   take: binaryDataHandlers.takePlyPrefetch,
+  robustPointExtents,
 };
 // Test hook: a spec compares the worker-split text parse with the one-thread
 // parse on the same bytes, which needs the split switched off and on.
@@ -4795,7 +4875,7 @@ export class PointCloudVisualizer {
 };
 // Same reason: the NumPy reader's dtype and shape handling is worth testing
 // directly, not only through a depth panel that shows one pixel of the result.
-(window as any).__plyNpy = { inspectNpyWasm, isNpyPointCloudShape, readNpyWasm };
+(window as any).__plyNpy = { inspectNpyWasm, isNpyPointCloudShape, npyPointRows, readNpyWasm };
 // Same reason again: the depth kernels are reached through a camera-parameters
 // dialog and a worker, neither of which a spec can use to check the arithmetic
 // of a single pixel.

@@ -274,12 +274,23 @@ fn is_ws(c: u8) -> bool {
     c == b' ' || c == b'\t' || c == b'\r'
 }
 
+/// Whether a line whose first token starts at `rest` is a comment: `#` or
+/// `//`, as CloudCompare, Open3D and most exporters write them. Its words
+/// are skipped anyway, but a date or version in it (`# 2024-01-05`) would
+/// otherwise read as three coordinates.
+#[inline(always)]
+fn is_comment(rest: &[u8]) -> bool {
+    let rest = rest.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(rest);
+    rest.first() == Some(&b'#') || rest.starts_with(b"//")
+}
+
 /// Parse the numeric columns of the current line into `vals`, advancing `pos`
 /// past the trailing newline. Returns how many numbers were found.
 #[inline]
 fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
     let len = data.len();
     let mut n = 0usize;
+    let mut first = true;
     while *pos < len {
         let c = data[*pos];
         if c == b'\n' {
@@ -289,6 +300,15 @@ fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
         if is_ws(c) {
             *pos += 1;
             continue;
+        }
+        if first {
+            first = false;
+            if is_comment(&data[*pos..]) {
+                while *pos < len && data[*pos] != b'\n' {
+                    *pos += 1;
+                }
+                continue;
+            }
         }
         // A numeric token (fast-float also accepts inf/nan).
         match fast_float::parse_partial::<f64, _>(&data[*pos..]) {
@@ -544,11 +564,18 @@ fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
     let len = line.len();
     let mut n = 0usize;
     let mut i = 0usize;
+    let mut first = true;
     while i < len {
         let c = line[i];
         if is_ws(c) || c == b'\n' {
             i += 1;
             continue;
+        }
+        if first {
+            first = false;
+            if is_comment(&line[i..]) {
+                return 0;
+            }
         }
         match fast_float::parse_partial::<f64, _>(&line[i..]) {
             Ok((v, consumed)) if consumed > 0 => {
@@ -574,10 +601,23 @@ fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
 /// Exporters such as CloudCompare offer comma and semicolon separators for
 /// `.xyz`/`.pts`; read as whitespace-separated, such a file has no rows at all.
 /// Header lines (`X,Y,Z`) and comments before the first numeric row are skipped.
+///
+/// Two more rewrites travel the same way, as pseudo-separators that
+/// [`undelimit`] understands: `\r` for a file whose rows end in a bare
+/// carriage return (classic Mac OS), which would otherwise read as one row,
+/// and `.` for whitespace-separated rows with decimal commas (`1,5\t2,5\t3,5`
+/// from a comma-decimal spreadsheet), which would otherwise lose every
+/// fraction.
 pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
     let head = &data[..data.len().min(64 * 1024)];
+    if head.contains(&b'\r') && !head.contains(&b'\n') {
+        return Some(b'\r');
+    }
     let mut vals = [0f64; 16];
     for line in head.split(|&b| b == b'\n').take(64) {
+        if is_comment(line.trim_ascii_start()) {
+            continue;
+        }
         for sep in [b',', b';'] {
             let numeric = line
                 .split(|&b| b == sep)
@@ -597,6 +637,9 @@ pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
                 return Some(sep);
             }
         }
+        if has_decimal_commas(line) {
+            return Some(b'.');
+        }
         let mut pos = 0;
         if parse_line(line, &mut pos, &mut vals) >= 3 {
             return None;
@@ -605,12 +648,52 @@ pub(crate) fn delimited_separator(data: &[u8]) -> Option<u8> {
     None
 }
 
+/// Whether a whitespace-separated row has at least three numbers, all of them
+/// integers or decimal-comma numbers (`-1,25`, `3,5e2`), and at least one
+/// with a comma.
+fn has_decimal_commas(line: &[u8]) -> bool {
+    let mut tokens = 0;
+    let mut commas = false;
+    for token in line.split(|&b| is_ws(b)).filter(|t| !t.is_empty()) {
+        let digits = token
+            .strip_prefix(b"-")
+            .or_else(|| token.strip_prefix(b"+"))
+            .unwrap_or(token);
+        let (mantissa, exponent) = match digits.iter().position(|&b| b == b'e' || b == b'E') {
+            Some(at) => (&digits[..at], Some(&digits[at + 1..])),
+            None => (digits, None),
+        };
+        let (whole, fraction) = match mantissa.iter().position(|&b| b == b',') {
+            Some(at) => (&mantissa[..at], Some(&mantissa[at + 1..])),
+            None => (mantissa, None),
+        };
+        let all_digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+        let exponent_ok = exponent.is_none_or(|e| {
+            all_digits(
+                e.strip_prefix(b"-")
+                    .or_else(|| e.strip_prefix(b"+"))
+                    .unwrap_or(e),
+            )
+        });
+        if !all_digits(whole) || !fraction.is_none_or(all_digits) || !exponent_ok {
+            return false;
+        }
+        commas |= fraction.is_some();
+        tokens += 1;
+    }
+    tokens >= 3 && commas
+}
+
 /// `data` with `sep` turned into spaces (and, for `;`, decimal commas into
-/// points), ready for the whitespace row parser.
+/// points), ready for the whitespace row parser. The pseudo-separators of
+/// [`delimited_separator`] turn bare carriage returns into newlines (`\r`) or
+/// decimal commas into points (`.`).
 fn undelimit(data: &[u8], sep: u8) -> Vec<u8> {
     data.iter()
         .map(|&b| match b {
-            b if b == sep => b' ',
+            b'\r' if sep == b'\r' => b'\n',
+            b',' if sep == b'.' => b'.',
+            b if b == sep && sep != b'.' => b' ',
             b',' if sep == b';' => b'.',
             b => b,
         })
@@ -657,7 +740,8 @@ pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResu
         cap,
         0,
         color_mode_from_str(color_mode),
-        false,
+        // A non-finite position cannot be drawn; drop it as PLY and PCD do.
+        true,
     )
 }
 
@@ -711,8 +795,9 @@ pub fn parse_pts(data: &[u8]) -> PointCloudResult {
         4 => vec![Col::X, Col::Y, Col::Z, Col::Intensity],
         _ => vec![Col::X, Col::Y, Col::Z],
     };
+    // A non-finite position cannot be drawn; drop it as PLY and PCD do.
     let cap = data.len() / 40; // ~bytes per pts row
-    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, false)
+    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, true)
 }
 
 /// Parse an ASCII PLY: read the header to learn the vertex count + property
@@ -2016,6 +2101,12 @@ impl StreamParser {
             )),
             _ => None, // plain xyz: detect from first row; ply/pcd: after header
         };
+        // Every format drops rows with a non-finite position, as `parse_ply`,
+        // `parse_pcd` and `parse_xyz` do.
+        let builder = builder.map(|mut b| {
+            b.skip_nan = true;
+            b
+        });
         StreamParser {
             format: fmt,
             builder,
@@ -2061,9 +2152,7 @@ impl StreamParser {
                 HeaderState::Ready(layout, count, data_start, color_mode) => {
                     self.expected = count;
                     let mut builder = Builder::new(layout, count.max(1024), color_mode);
-                    // PLY and PCD drop non-finite points, as `parse_ply`
-                    // and `parse_pcd` do.
-                    builder.skip_nan = self.format != 0;
+                    builder.skip_nan = true;
                     self.builder = Some(builder);
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
@@ -2155,7 +2244,9 @@ impl StreamParser {
                 4 => vec![Col::X, Col::Y, Col::Z, Col::Intensity],
                 _ => vec![Col::X, Col::Y, Col::Z],
             };
-            self.builder = Some(Builder::new(layout, 1 << 20, ColorMode::Auto));
+            let mut builder = Builder::new(layout, 1 << 20, ColorMode::Auto);
+            builder.skip_nan = true;
+            self.builder = Some(builder);
         }
         let expected = self.expected;
         if let Some(b) = self.builder.as_mut() {
@@ -2206,6 +2297,26 @@ mod tests {
         assert!(stream.failed());
         // An ordinary file is not mistaken for a delimited one.
         assert_eq!(delimited_separator(b"# a, b, c\n1 2 3\n"), None);
+        assert_eq!(delimited_separator(b"1.5 2 3,5\n"), None);
+        // Bare carriage returns end rows; decimal commas keep their fractions.
+        let mut cr = parse_xyz(b"1.5 2.5 3.5\r4.5 5.5 6.5\r", "xyz", "auto");
+        assert_eq!(cr.take_positions(), vec![1.5, 2.5, 3.5, 4.5, 5.5, 6.5]);
+        let mut comma = parse_xyz(
+            b"X\tY\tZ\n1,5\t-2,25\t3,75e1\n4\t5,25\t6,75\n",
+            "xyz",
+            "auto",
+        );
+        assert_eq!(
+            comma.take_positions(),
+            vec![1.5, -2.25, 37.5, 4.0, 5.25, 6.75]
+        );
+        let mut pts = parse_pts(b"1\r\n1,5 2,5 3,5 -120 10 20 30\r\n");
+        assert_eq!(pts.take_positions(), vec![1.5, 2.5, 3.5]);
+        assert_eq!(pts.take_colors(), vec![10, 20, 30]);
+        assert_eq!(
+            crate::row_ranges::plan_rows(b"1,5 2,5 3,5\n", "xyz", "auto"),
+            ""
+        );
         assert_ne!(crate::row_ranges::plan_rows(b"1 2 3\n", "xyz", "auto"), "");
     }
 
@@ -2230,6 +2341,31 @@ mod tests {
 
     /// The layouts the TypeScript PTS parser used to detect, kept here because
     /// this crate is now the only implementation of them.
+    #[test]
+    fn comment_lines_never_become_points() {
+        // Words in a comment were skipped, but a date in it read as x y z.
+        let text: &[u8] =
+            b"\xEF\xBB\xBF# exported 2024-01-05 by tool 1 2 3\r\n// x y z 7 8 9\n  # 4 5 6\n1 2 3\n4\t5\t6 # trailing 7 8\n";
+        let mut cloud = parse_xyz(text, "xyz", "auto");
+        assert_eq!(cloud.take_positions(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut pts = parse_pts(text);
+        assert_eq!(pts.take_positions(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let mut stream = StreamParser::new("xyz", "auto");
+        for chunk in text.chunks(7) {
+            stream.push(chunk);
+        }
+        assert_eq!(
+            stream.finish().take_positions(),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        );
+        // Delimited files: a comment with commas is not the first data row.
+        let mut delimited = parse_xyz(b"# 1,2,3 is a date\n1;2;3\n4,5;6;7\n", "xyz", "auto");
+        assert_eq!(
+            delimited.take_positions(),
+            vec![1.0, 2.0, 3.0, 4.5, 6.0, 7.0]
+        );
+    }
+
     #[test]
     fn pts_detects_its_column_layouts() {
         let plain = parse_pts(b"0 0 0\n1 2 3\n");
@@ -2270,6 +2406,36 @@ mod tests {
     fn pts_skips_the_count_line_and_comments() {
         let result = parse_pts(b"2\n# a comment\n0 0 0\n1 1 1\n");
         assert_eq!(result.vertex_count, 2);
+    }
+
+    /// XYZ and PTS exports of organised clouds carry NaN rows too; every text
+    /// path drops them as PLY and PCD do, rather than drawing nothing for them
+    /// while counting them as points.
+    #[test]
+    fn xyz_and_pts_drop_non_finite_rows_on_every_path() {
+        let text = b"0 0 0\n1 1 1\nnan 2 2\n3 inf 3\n2 2 2\n";
+        let expected = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+        let xyz = parse_xyz(text, "xyz", "auto");
+        assert_eq!(xyz.positions, expected);
+        let delimited = parse_xyz(b"0,0,0\n1,1,1\nnan,2,2\n2,2,2\n", "xyz", "auto");
+        assert_eq!(delimited.vertex_count, 3);
+        let pts = parse_pts(text);
+        assert_eq!(pts.positions, expected);
+        for format in ["xyz", "xyzn"] {
+            let mut stream = StreamParser::new(format, "auto");
+            let rows: &[u8] = if format == "xyz" {
+                text
+            } else {
+                b"0 0 0 0 0 1\nnan 2 2 0 0 1\n2 2 2 0 0 1\n"
+            };
+            stream.push(rows);
+            let result = stream.finish();
+            assert!(
+                result.positions.iter().all(|v| v.is_finite()),
+                "{format}: {:?}",
+                result.positions
+            );
+        }
     }
 
     /// PCL marks an invalid range pixel with NaN coordinates instead of leaving

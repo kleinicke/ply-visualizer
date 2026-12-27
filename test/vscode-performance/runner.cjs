@@ -324,8 +324,13 @@ async function run() {
 
   const results = [];
   const baseline = await hostMemory();
+  // PLY_PERF_SETTLE_MS keeps each editor open that long after its last step,
+  // so scripts/benchmark-vscode.mjs (MEMORY=1) can read what every process
+  // still holds once the load is over; the stamps below delimit each open.
+  const settleMs = Number(process.env.PLY_PERF_SETTLE_MS || 0);
   for (const input of inputs) {
     const measurements = [];
+    const stamps = { openedAt: Date.now() };
     for (const step of steps) {
       const before = scrape(logRoot).length;
       const startedAt = Date.now();
@@ -378,7 +383,12 @@ async function run() {
         lines: found ? found.all.map(entry => entry.line) : [],
       });
     }
-    results.push({ id: input.id, file: input.file, measurements });
+    stamps.loadedAt = Date.now();
+    if (settleMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, settleMs));
+    }
+    stamps.settledAt = Date.now();
+    results.push({ id: input.id, file: input.file, measurements, stamps });
     // PLY_PERF_KEEP_OPEN=1 leaves each viewer open, so every later open is a
     // second editor beside the first rather than a fresh one.
     if (process.env.PLY_PERF_KEEP_OPEN === '1') {
@@ -386,10 +396,10 @@ async function run() {
     }
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     // Let the closed editor release its webview (and its GPU memory) before
-    // the next open.
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    // the next open; a memory run waits until its renderer is gone.
+    await new Promise(resolve => setTimeout(resolve, settleMs > 0 ? 10000 : 1000));
   }
-  fs.writeFileSync(resultFile, JSON.stringify({ steps, results }, null, 2));
+  fs.writeFileSync(resultFile, JSON.stringify({ steps, results, hostPid: process.pid }, null, 2));
 }
 
 module.exports = { run };
