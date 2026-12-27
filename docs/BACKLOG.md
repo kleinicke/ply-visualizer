@@ -984,15 +984,17 @@ short compressed-format note to the README when the next format work ships.
 
 **COPC (`.copc.laz`): done for local files** (`engine/src/copc/`,
 `wasm/pointcloud-parser/src/copc.rs`). Scans above `MAX_WHOLE_POINTS` stream the
-octree nodes the view needs, up to 10 million points; smaller ones open whole
-unless the `streamCopc` default is on (off by default, from 20 million points).
-Still open:
+octree nodes the view needs, up to 20 million points (`copcMillionPoints`);
+smaller ones open whole unless the `streamCopc` default is on (off by default,
+from 20 million points). Still open:
 
 1. HTTP `Range` sources, for scans that stay on a server. `RangeSource` is the
    place for it.
-2. Measure on a real GPU: frame time at the 10 million point budget, the pause
-   when a step is shown (0.1 to 0.5 s on a cloud machine), and whether a larger
-   budget pays off. Procedure: `docs/performance-method.md`.
+2. The point limit was measured on an M1 Pro (358 million points): about 11, 20
+   and 35 ms per frame at 10, 20 and 40 million. The clouds are since put
+   together in slices between frames, which took the longest pause on a cloud
+   machine at 20 million from 0.6 s to 0.05 s; the Mac figure is still to be
+   measured.
 3. Hosts that hand the page all bytes at once (JetBrains, the Python package)
    stream the picture, but still transfer the whole file first.
 

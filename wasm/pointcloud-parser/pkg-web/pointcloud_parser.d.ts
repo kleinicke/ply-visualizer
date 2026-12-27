@@ -40,6 +40,16 @@ export class CopcTree {
      */
     constructor(head: Uint8Array | number[], file_len: number);
     /**
+     * For each of the loaded `nodes` its level, then its eight children: the
+     * child's place in `nodes`, -1 when the file has nothing there, or -2 when
+     * it has points that are not loaded.
+     */
+    node_children(nodes: Uint32Array | number[]): Int32Array;
+    /**
+     * Lower corner and size of each node's cube, four numbers each.
+     */
+    node_cubes(nodes: Uint32Array | number[]): Float64Array;
+    /**
      * Byte offset, byte size and point count of each of the `nodes`.
      */
     node_ranges(nodes: Uint32Array | number[]): Float64Array;
@@ -57,6 +67,10 @@ export class CopcTree {
      * refined until points lie `min_gap` pixels apart or `budget` is reached.
      */
     select(eye: Float64Array | number[], planes: Float64Array | number[], pixels: number, min_gap: number, budget: number): CopcSelection;
+    /**
+     * Points of the root lie this far apart; each level halves it.
+     */
+    readonly spacing: number;
 }
 
 /**
@@ -1634,9 +1648,12 @@ export interface InitOutput {
     readonly copcselection_take_pages: (a: number) => [number, number];
     readonly copctree_add_page: (a: number, b: number, c: number, d: number) => [number, number];
     readonly copctree_new: (a: number, b: number, c: number) => [number, number, number];
+    readonly copctree_node_children: (a: number, b: number, c: number) => [number, number];
+    readonly copctree_node_cubes: (a: number, b: number, c: number) => [number, number];
     readonly copctree_node_ranges: (a: number, b: number, c: number) => [number, number];
     readonly copctree_plan_json: (a: number) => [number, number, number, number];
     readonly copctree_select: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
+    readonly copctree_spacing: (a: number) => number;
     readonly dealloc: (a: number, b: number) => void;
     readonly e57_images_from: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly e57_images_only: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

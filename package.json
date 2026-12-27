@@ -206,6 +206,17 @@
           "order": 9,
           "default": false,
           "description": "Load only the visible detail of COPC scans above 20 million points. They open faster and use less memory, but show fewer points until you zoom in. Scans too large to open whole always load this way."
+        },
+        "plyViewer.defaults.copcMillionPoints": {
+          "type": "number",
+          "order": 10,
+          "enum": [
+            10,
+            20,
+            40
+          ],
+          "default": 20,
+          "description": "The most points held at once, in millions, of a COPC scan that loads only its visible detail. More points show finer detail, but need more memory and a faster graphics card."
         }
       }
     },

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getRoundPointTexture, ROUND_POINT_THRESHOLD_PIXELS } from './PointCloudRenderer';
 import { CHUNK_POINTS, chunkBoxes, nearestBoxDepth, retainChunkBounds } from './chunkBounds';
 import { computePositionBounds } from './fastBounds';
+import { gapPixelRatio, hasPointGaps, MAX_GAP_PIXELS } from './pointGaps';
 import { PointSpreadPass } from './pointSpread';
 import {
   armPointRuns,
@@ -145,7 +146,10 @@ export class AdaptivePointRenderer {
       // loose the size estimate is.
       this.spread.update(
         source,
-        !view.roundPoints.visible && minPixels <= ROUND_POINT_THRESHOLD_PIXELS
+        // Points that cover missing detail are larger than the size it is told.
+        !hasPointGaps(source.geometry) &&
+          !view.roundPoints.visible &&
+          minPixels <= ROUND_POINT_THRESHOLD_PIXELS
           ? Math.min(maxPixels, ROUND_POINT_THRESHOLD_PIXELS)
           : null
       );
@@ -279,6 +283,7 @@ export class AdaptivePointRenderer {
     object: THREE.Object3D
   ): void => {
     disarmPointRuns();
+    gapPixelRatio.value = renderer.getPixelRatio();
     if (
       !this.chunkCulling ||
       !this.culledObjects.has(object) ||
@@ -316,7 +321,7 @@ export class AdaptivePointRenderer {
     sizing.attenuation = material.sizeAttenuation;
     sizing.viewportWidth = Math.max(1, scratchViewport.z);
     sizing.viewportHeight = Math.max(1, scratchViewport.w);
-    sizing.minPointSize = range[0];
+    sizing.minPointSize = hasPointGaps(geometry) ? Math.max(range[0], MAX_GAP_PIXELS) : range[0];
     sizing.maxPointSize = range[1];
     const round = this.views.get(object.parent as THREE.Points)?.roundPoints === object;
     sizing.above = round ? ROUND_POINT_THRESHOLD_PIXELS : 0;

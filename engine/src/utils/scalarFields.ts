@@ -174,29 +174,57 @@ export function compactScalarType(name: string, parts: ScalarArray[]): CompactSc
 
 /** The narrowest type that holds every value of `parts` exactly, or null for Float32. */
 export function narrowestType(parts: ScalarArray[]): CompactScalarType | null {
-  let min = Infinity;
-  let max = -Infinity;
-  let length = 0;
+  const ranges: WholeNumbers[] = [];
   for (const values of parts) {
-    if (!(values instanceof Float32Array)) {
+    const range = values instanceof Float32Array ? wholeNumbers(values) : null;
+    if (!range) {
       return null;
     }
-    for (let i = 0; i < values.length; i++) {
-      const value = values[i];
-      if (!Number.isInteger(value)) {
-        return null;
-      }
-      if (value < min) {
-        min = value;
-      }
-      if (value > max) {
-        max = value;
-      }
-    }
-    length += values.length;
+    ranges.push(range);
   }
-  if (length === 0) {
-    return null;
+  return narrowestTypeOf(ranges);
+}
+
+/** The smallest and largest of values that are all whole numbers. */
+export interface WholeNumbers {
+  min: number;
+  max: number;
+}
+
+/** Null when some value is not a whole number. */
+export function wholeNumbers(values: Float32Array): WholeNumbers | null {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (!Number.isInteger(value)) {
+      return null;
+    }
+    if (value < min) {
+      min = value;
+    }
+    if (value > max) {
+      max = value;
+    }
+  }
+  return { min, max };
+}
+
+/** `narrowestType` for parts whose ranges are known; null or undefined ones are not whole. */
+export function narrowestTypeOf(
+  parts: readonly (WholeNumbers | null | undefined)[]
+): CompactScalarType | null {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const part of parts) {
+    if (!part) {
+      return null;
+    }
+    min = Math.min(min, part.min);
+    max = Math.max(max, part.max);
+  }
+  if (!(min <= max)) {
+    return null; // no values
   }
   // In range, so the typed-array conversion copies every value exactly.
   if (min >= 0 && max <= 255) {

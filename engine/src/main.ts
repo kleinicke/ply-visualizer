@@ -86,6 +86,7 @@ import {
 import { ColorImageLoader } from './colorImageLoader';
 import { PerfTimer, perfLog, setPerfSink } from './utils/perfLog';
 import { presentedFrame } from './utils/presentedFrame';
+import { configurePointGaps } from './visualization/pointGaps';
 import { PositionPreupload } from './visualization/positionPreupload';
 import { createRotationMatrix, parseMatrixInput } from './utils/matrix';
 import { messageBytes } from './utils/messageBytes';
@@ -565,7 +566,7 @@ export class PointCloudVisualizer {
   // Depth converter instance
   private depthConverter: DepthConverter = new DepthConverter();
   private depthWorkerClient: DepthWorkerClient = new DepthWorkerClient(this.depthConverter);
-  private positionPreupload: PositionPreupload | null = null;
+  positionPreupload: PositionPreupload | null = null;
 
   get poseGroups(): readonly THREE.Group[] {
     return this.fileEntries.ofKind('pose').map(entry => entry.pose!.object);
@@ -3380,6 +3381,7 @@ export class PointCloudVisualizer {
       material.userData.srgbDecode = this.pointColorsNeedSrgbDecode(data, colorMode);
       // Intensity / field colours from a table in the shader, where exact.
       configureGpuColormap(material, gpuColormapFor(this, data, colorMode));
+      configurePointGaps(material, data);
 
       return material;
     }

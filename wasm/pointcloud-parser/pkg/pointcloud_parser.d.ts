@@ -40,6 +40,16 @@ export class CopcTree {
      */
     constructor(head: Uint8Array | number[], file_len: number);
     /**
+     * For each of the loaded `nodes` its level, then its eight children: the
+     * child's place in `nodes`, -1 when the file has nothing there, or -2 when
+     * it has points that are not loaded.
+     */
+    node_children(nodes: Uint32Array | number[]): Int32Array;
+    /**
+     * Lower corner and size of each node's cube, four numbers each.
+     */
+    node_cubes(nodes: Uint32Array | number[]): Float64Array;
+    /**
      * Byte offset, byte size and point count of each of the `nodes`.
      */
     node_ranges(nodes: Uint32Array | number[]): Float64Array;
@@ -57,6 +67,10 @@ export class CopcTree {
      * refined until points lie `min_gap` pixels apart or `budget` is reached.
      */
     select(eye: Float64Array | number[], planes: Float64Array | number[], pixels: number, min_gap: number, budget: number): CopcSelection;
+    /**
+     * Points of the root lie this far apart; each level halves it.
+     */
+    readonly spacing: number;
 }
 
 /**

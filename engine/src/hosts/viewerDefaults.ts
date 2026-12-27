@@ -23,6 +23,8 @@ export interface ViewerDefaults {
   lengthUnit: LengthUnitChoice;
   /** Large COPC scans that would open whole load only the visible detail instead. */
   streamCopc: boolean;
+  /** Most points such a scan holds at once, in millions. */
+  copcMillionPoints: 10 | 20 | 40;
 }
 
 export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
@@ -35,6 +37,7 @@ export const BUILT_IN_DEFAULTS: Readonly<ViewerDefaults> = {
   gammaCorrection: false,
   lengthUnit: 'automatic',
   streamCopc: false,
+  copcMillionPoints: 20,
 };
 
 export const VIEWER_DEFAULT_KEYS = Object.keys(BUILT_IN_DEFAULTS) as (keyof ViewerDefaults)[];
@@ -45,6 +48,7 @@ const CHOICES = {
   controls: ['legacy-trackball', 'trackball', 'orbit', 'arcball'],
   eyeDomeLighting: ['auto', 'all', 'off'],
   lengthUnit: ['automatic', 'm', 'cm', 'mm', 'ft', 'us-ft', 'in', 'none'],
+  copcMillionPoints: [10, 20, 40],
 } as const;
 
 /** Stored values are hand-editable: anything unusable falls back to the built-in value. */

@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import type { FileEntry, FileEntryRegistry } from '../state/fileEntries';
+import type { SpatialData } from '../interfaces';
 import type { LasRangePart } from '../parsers/lasAssembly';
 import { copcDecodeSlots } from '../parsers/textRangePool';
 import { copcState } from '../state/copc.svelte';
@@ -21,6 +22,8 @@ import {
   replaceSpatialGeometry,
   type GeometryReplacementHost,
 } from '../visualization/replaceSpatialGeometry';
+import type { PositionBandSink } from '../visualization/positionPreupload';
+import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
 import type { CopcScan, CopcView } from './copcScan';
 
 export interface CopcStreamingHost extends GeometryReplacementHost {
@@ -28,14 +31,13 @@ export interface CopcStreamingHost extends GeometryReplacementHost {
   renderer: { domElement: HTMLCanvasElement };
   fileEntries: FileEntryRegistry;
   lifetime: ViewerLifetime;
+  positionPreupload: PositionBandSink | null;
   requestRender(): void;
   updateFileList(): void;
   updateFileStats(): void;
   showError(message: string, kind?: 'error' | 'notice'): void;
 }
 
-/** Points a streamed scan may hold at once: about 350 MB, and as much again on the GPU. */
-export const COPC_POINT_BUDGET = 10_000_000;
 /** How often the camera is looked at. */
 const TICK_MS = 150;
 /** While the camera keeps moving, the nodes to load are still chosen this often. */
@@ -58,6 +60,8 @@ interface Streamed {
   queue: number[];
   decoding: Set<number>;
   decoded: Map<number, LasRangePart>;
+  /** Decoded nodes on their way into the cloud (`showStep`). */
+  building: Map<number, LasRangePart> | null;
   /** Nodes that could not be read; not asked for again. */
   failed: Set<number>;
   /** The user was told that parts could not be read. */
@@ -69,10 +73,17 @@ export class CopcStreaming {
   private timer: ReturnType<typeof setInterval> | undefined;
   private registered = false;
   private ticks = 0;
-  /** Adjustable for tests and benchmarks. */
-  pointBudget = COPC_POINT_BUDGET;
+  private fixedBudget: number | null = null;
 
   constructor(private readonly host: CopcStreamingHost) {}
+
+  /** Points a scan may hold at once; set only by tests and benchmarks. */
+  get pointBudget(): number {
+    return this.fixedBudget ?? viewerDefaultsState.copcMillionPoints * 1e6;
+  }
+  set pointBudget(points: number) {
+    this.fixedBudget = points;
+  }
 
   private start(): void {
     if (this.timer !== undefined) {
@@ -105,6 +116,7 @@ export class CopcStreaming {
       queue: [],
       decoding: new Set(),
       decoded: new Map(),
+      building: null,
       failed: new Set(),
       reported: false,
     });
@@ -152,7 +164,7 @@ export class CopcStreaming {
       }
       // Rebuilding the arrays would interrupt a camera move.
       if (resting) {
-        this.showStep(stream, entry);
+        void this.showStep(stream, entry);
       }
     }
   }
@@ -216,6 +228,7 @@ export class CopcStreaming {
           !stream.scan.isLoaded(node) &&
           !stream.decoding.has(node) &&
           !stream.decoded.has(node) &&
+          !stream.building?.has(node) &&
           !stream.failed.has(node)
       );
       this.feed(stream);
@@ -286,27 +299,51 @@ export class CopcStreaming {
     }
   }
 
-  private showStep(stream: Streamed, entry: FileEntry): void {
-    const { scan, decoded } = stream;
-    const working = stream.queue.length + stream.decoding.size > 0;
-    if (decoded.size === 0) {
-      if (!working && !stream.choosing) {
-        this.publish(stream);
-      }
+  private async showStep(stream: Streamed, entry: FileEntry): Promise<void> {
+    const { scan } = stream;
+    if (stream.building) {
       return;
     }
+    const working = stream.queue.length + stream.decoding.size > 0;
     let added = 0;
-    for (const part of decoded.values()) {
+    for (const part of stream.decoded.values()) {
       added += part.positions.length / 3;
     }
-    if (working && added < Math.max(STEP_POINTS, scan.loadedPoints / 2)) {
+    let keep: number[] | null = null;
+    if (added === 0) {
+      if (working || stream.choosing) {
+        return;
+      }
+      // A lower limit may have been chosen since the last step.
+      keep = scan.loadedPoints > this.pointBudget ? this.kept(stream, 0) : null;
+      if (!keep || keep.length === scan.loadedCount) {
+        this.publish(stream);
+        return;
+      }
+    } else if (working && added < Math.max(STEP_POINTS, scan.loadedPoints / 2)) {
       return;
     }
     const startedAt = performance.now();
     const previous = entry.spatial!.data;
-    const data = scan.assemble(previous, this.kept(stream, added), decoded);
-    if (!data) {
-      decoded.clear();
+    const parts = stream.decoded;
+    stream.building = parts;
+    stream.decoded = new Map();
+    let data: SpatialData | null = null;
+    try {
+      data = await scan.assemble(
+        previous,
+        keep ?? this.kept(stream, added),
+        parts,
+        this.host.positionPreupload
+      );
+    } catch (error) {
+      this.reportFailure(stream, error);
+      parts.forEach((_, node) => stream.failed.add(node));
+    } finally {
+      stream.building = null;
+    }
+    if (!data || this.entryOf(stream)?.spatial?.data !== previous) {
+      // Closed, or displayed anew meanwhile: the next tick chooses again.
       stream.chosenFor = '';
       return;
     }
@@ -318,9 +355,9 @@ export class CopcStreaming {
         setHiddenClasses(values, hiddenClasses(before) ?? new Set());
       }
     }
+    const shownAt = performance.now();
     replaceSpatialGeometry(this.host, entry, data, this.host.fileEntries.indexOf(entry.id));
     scan.commit();
-    decoded.clear();
     for (const node of stream.usedAt.keys()) {
       if (!scan.isLoaded(node)) {
         stream.usedAt.delete(node);
@@ -330,8 +367,9 @@ export class CopcStreaming {
     this.host.updateFileList();
     this.publish(stream);
     this.host.requestRender();
+    const now = performance.now();
     console.log(
-      `⏱️ PERF[copc/step ${scan.fileName}] build ${(performance.now() - startedAt).toFixed(0)}ms  (+${added.toLocaleString('en-US')} pts, ${data.vertexCount.toLocaleString('en-US')} shown)`
+      `⏱️ PERF[copc/step ${scan.fileName}] build ${(now - startedAt).toFixed(0)}ms in slices, then ${(now - shownAt).toFixed(0)}ms  (+${added.toLocaleString('en-US')} pts, ${data.vertexCount.toLocaleString('en-US')} shown)`
     );
   }
 
@@ -358,7 +396,8 @@ export class CopcStreaming {
   }
 
   private publish(stream: Streamed, status?: 'loading'): void {
-    const working = stream.queue.length + stream.decoding.size + stream.decoded.size > 0;
+    const working =
+      !!stream.building || stream.queue.length + stream.decoding.size + stream.decoded.size > 0;
     const next = {
       shown: this.entryOf(stream)?.spatial?.data.vertexCount ?? 0,
       total: stream.scan.pointCount,

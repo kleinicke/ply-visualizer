@@ -73,6 +73,7 @@
 - Open COPC scans (`.copc.laz`) with more points than fit into memory: the viewer
   loads the points the current view shows, says how many that are, and loads more
   as you zoom in. A new default does the same for scans from 20 million points.
+  Another sets how many points are loaded at once: 10, 20 or 40 million.
 - Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
   **Points** button still shows them as points.
 - PCD files open with the Z axis pointing up, unless another camera orientation
