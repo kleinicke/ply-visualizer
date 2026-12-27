@@ -28,23 +28,27 @@ pub use colmap::{parse_colmap_cameras, parse_colmap_images, parse_colmap_points3
 mod text_table;
 pub use text_table::parse_text_table;
 mod e57_fast;
+mod float_records;
+pub use float_records::parse_float_records;
 mod gltf;
 mod lidar;
 pub use gltf::parse_gltf;
 mod mesh;
 mod npy;
 mod obj;
+mod pick;
 mod ply;
 mod registration;
 mod row_ranges;
 mod selection;
+pub use pick::pick_points_screen_space;
 pub use selection::{scalar_summary, select_point_indices};
 mod stonex;
 mod volume;
 pub use lidar::{parse_e57, parse_las, E57ImageResult, LidarCollectionResult, LidarScanResult};
-pub use mesh::{parse_off, parse_stl, MeshResult};
+pub use mesh::{off_stream, parse_off, parse_stl, stl_stream, MeshResult, OffStream, StlStream};
 pub use npy::{npy_inspect, npy_read, NpyArrayResult};
-pub use obj::{parse_obj, ObjResult};
+pub use obj::{parse_obj, ObjResult, ObjStream};
 pub use ply::{parse_ply, parse_ply_at, parse_ply_native, PlyResult};
 pub use registration::bindings::{
     coarse_align, fit_correspondences, icp_refine, register_pair, RegistrationResult,
@@ -83,10 +87,17 @@ pub struct PointCloudResult {
     /// none, so JS can treat it as optional.
     metadata: String,
     scalars: Vec<(String, Vec<f32>)>,
+    /// Rows dropped for a non-finite position by a row parser that skips
+    /// them (PLY), so a caller can still check the declared row count.
+    skipped_rows: u32,
 }
 
 #[wasm_bindgen]
 impl PointCloudResult {
+    #[wasm_bindgen(getter)]
+    pub fn skipped_rows(&self) -> u32 {
+        self.skipped_rows
+    }
     #[wasm_bindgen(getter)]
     pub fn source_count(&self) -> u32 {
         self.source_count
@@ -284,6 +295,9 @@ fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
                 n += 1;
                 *pos += consumed;
             }
+            // A UTF-8 byte order mark (Windows editors) before the first
+            // number: skip it alone, not the number it is glued to.
+            _ if data[*pos..].starts_with(b"\xEF\xBB\xBF") => *pos += 3,
             _ => {
                 // Non-numeric token (e.g. a comment) — skip to next ws/newline.
                 while *pos < len && data[*pos] != b'\n' && !is_ws(data[*pos]) {
@@ -312,9 +326,12 @@ struct Builder {
     max: [f32; 3],
     color_mode: ColorMode,
     /// PCL marks an invalid range pixel with NaN coordinates rather than
-    /// omitting the point, so PCD drops those rows instead of carrying a NaN
-    /// into the geometry. The text formats have no such convention.
+    /// omitting the point, so PCD and PLY (which PCL and Open3D also write)
+    /// drop those rows instead of carrying a NaN into the geometry. The other
+    /// text formats have no such convention.
     skip_nan: bool,
+    /// Rows `skip_nan` dropped.
+    skipped: u32,
     metadata: String,
 }
 
@@ -355,6 +372,7 @@ impl Builder {
             max: [f32::NEG_INFINITY; 3],
             color_mode,
             skip_nan: false,
+            skipped: 0,
             metadata: String::new(),
         }
     }
@@ -392,6 +410,7 @@ impl Builder {
             }
         }
         if self.skip_nan && (!x.is_finite() || !y.is_finite() || !z.is_finite()) {
+            self.skipped += 1;
             return;
         }
         self.positions.push(x);
@@ -475,6 +494,7 @@ impl Builder {
             max: self.max,
             metadata: self.metadata,
             scalars: Vec::new(),
+            skipped_rows: self.skipped,
         }
     }
 }
@@ -489,15 +509,18 @@ fn parse_rows(
     cap: usize,
     expected: usize,
     color_mode: ColorMode,
+    skip_non_finite: bool,
 ) -> PointCloudResult {
     let mut b = Builder::new(layout.to_vec(), cap.max(1024), color_mode);
+    b.skip_nan = skip_non_finite;
     let mut vals = [0f64; 16];
     let mut pos = start;
     let len = data.len();
     while pos < len {
         // For formats with a known vertex count (PLY), stop before trailing
         // element rows (e.g. faces) so they aren't parsed as bogus vertices.
-        if expected > 0 && b.count() >= expected {
+        // Dropped non-finite rows were still declared rows.
+        if expected > 0 && b.count() + b.skipped as usize >= expected {
             break;
         }
         let n = parse_line(data, &mut pos, &mut vals);
@@ -620,7 +643,15 @@ pub fn parse_xyz(data: &[u8], variant: &str, color_mode: &str) -> PointCloudResu
     // pre-sized (≈38 bytes/row for xyz, ≈75 for the 6-column variants).
     let bytes_per_row = if layout.len() >= 6 { 75 } else { 35 };
     let cap = data.len() / bytes_per_row;
-    parse_rows(data, 0, &layout, cap, 0, color_mode_from_str(color_mode))
+    parse_rows(
+        data,
+        0,
+        &layout,
+        cap,
+        0,
+        color_mode_from_str(color_mode),
+        false,
+    )
 }
 
 /// Parse a PTS point cloud. PTS has an optional leading count line + comments
@@ -674,7 +705,7 @@ pub fn parse_pts(data: &[u8]) -> PointCloudResult {
         _ => vec![Col::X, Col::Y, Col::Z],
     };
     let cap = data.len() / 40; // ~bytes per pts row
-    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte)
+    parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, false)
 }
 
 /// Parse an ASCII PLY: read the header to learn the vertex count + property
@@ -713,8 +744,10 @@ pub fn parse_ascii_ply(data: &[u8]) -> Result<PointCloudResult, JsValue> {
                 let count = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 if in_vertex {
                     vertex_count = count;
-                } else if name == "face" {
-                    face_count = count;
+                } else if name == "face" || name == "tristrips" || layout.is_empty() {
+                    // Polygons make a mesh, and records of another element
+                    // before the vertices would be read as vertices.
+                    face_count += count;
                 }
             }
             Some("property") if in_vertex => {
@@ -752,6 +785,8 @@ pub fn parse_ascii_ply(data: &[u8]) -> Result<PointCloudResult, JsValue> {
         vertex_count,
         vertex_count,
         color_mode,
+        // PLY drops non-finite vertices, as `parse_ply` does.
+        true,
     ))
 }
 
@@ -1346,6 +1381,7 @@ impl PcdPointSink {
             max: self.max,
             metadata: String::new(),
             scalars: self.scalars,
+            skipped_rows: 0,
         }
     }
 }
@@ -1476,6 +1512,7 @@ fn pcd_binary_fast(
         max,
         metadata: String::new(),
         scalars: Vec::new(),
+        skipped_rows: 0,
     })
 }
 
@@ -1824,8 +1861,11 @@ fn ply_header_stream(buf: &[u8]) -> HeaderState {
                 let count = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 if in_vertex {
                     vertex_count = count;
-                } else if name == "face" {
-                    face_count = count;
+                } else if name == "face" || name == "tristrips" || layout.is_empty() {
+                    // Polygons make a mesh; records of another element before the
+                    // vertices would be read as vertices. Either way the file is
+                    // left to `parse_ply`.
+                    face_count += count;
                 }
             }
             Some("property") if in_vertex => {
@@ -1998,7 +2038,10 @@ impl StreamParser {
                 HeaderState::Reject => self.error = true,
                 HeaderState::Ready(layout, count, data_start, color_mode) => {
                     self.expected = count;
-                    self.builder = Some(Builder::new(layout, count.max(1024), color_mode));
+                    let mut builder = Builder::new(layout, count.max(1024), color_mode);
+                    // PLY drops non-finite vertices, as `parse_ply` does.
+                    builder.skip_nan = self.format == 1;
+                    self.builder = Some(builder);
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
                     self.process_data(&buf[data_start..]);
@@ -2093,7 +2136,8 @@ impl StreamParser {
         }
         let expected = self.expected;
         if let Some(b) = self.builder.as_mut() {
-            if expected > 0 && b.count() >= expected {
+            // Dropped non-finite rows (PLY) were still declared rows.
+            if expected > 0 && b.count() + b.skipped as usize >= expected {
                 return;
             }
             b.push_row(&vals, n);

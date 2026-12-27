@@ -27,23 +27,23 @@ heavy decoding, so files with millions of points open in seconds.
 
 ## Supported formats
 
-| Type                   | Formats                                                                                        |
-| ---------------------- | ---------------------------------------------------------------------------------------------- |
-| Point clouds           | PLY, XYZ, XYZN, XYZRGB, PCD, PTS, NPY, LAS, LAZ, E57, KITTI BIN, Stonex X3A/X3R (experimental) |
-| Meshes                 | PLY, OBJ, STL, OFF, GLTF, GLB, FBX, DAE (Collada), 3DS                                         |
-| Gaussian splats        | 3DGS PLY, SPZ, SPLAT, KSPLAT, SOG                                                              |
-| Depth/disparity images | TIFF, PNG, PFM, NPY, NPZ                                                                       |
-| 3D Body Poses          | JSON pose data (experimental)                                                                  |
-| Camera Profiles        | JSON pose data (experimental)                                                                  |
+| Type                   | Formats                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- |
+| Point clouds           | PLY, XYZ, XYZN, XYZRGB, PCD, PTS, NPY, LAS, LAZ, E57, KITTI/nuScenes BIN, Stonex X3A/X3R (experimental) |
+| Meshes                 | PLY, OBJ, STL, OFF, GLTF, GLB, FBX, DAE (Collada), 3DS                                                  |
+| Gaussian splats        | 3DGS PLY, SPZ, SPLAT, KSPLAT, SOG                                                                       |
+| Depth/disparity images | TIFF, PNG, PFM, NPY, NPZ                                                                                |
+| 3D Body Poses          | JSON pose data (experimental)                                                                           |
+| Camera Profiles        | JSON pose data (experimental)                                                                           |
 
 Model animation playback and remote URL loading are supported; see
 [model details](docs/models-and-animations.md) and
 [remote files](docs/remote-files.md).
 
 Because `.bin` and `.json` are generic extensions, neither is opened with the 3D
-Visualizer by default. For KITTI BIN, use **Open With...** or right-click and
-choose **Visualizer → Open with 3D Visualizer**. For a supported JSON pose,
-right-click and choose **Visualizer → Load JSON as 3D Pose**.
+Visualizer by default. For KITTI or nuScenes BIN, use **Open With...** or
+right-click and choose **Visualizer → Open with 3D Visualizer**. For a supported
+JSON pose, right-click and choose **Visualizer → Load JSON as 3D Pose**.
 
 ## Features
 

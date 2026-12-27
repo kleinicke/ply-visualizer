@@ -140,16 +140,22 @@ pub(crate) fn decode_jpegxr_impl(data: &[u8]) -> Result<ScientificParsed, Decode
         // target this runs on is little-endian.
         match (sample_format, bytes_per_sample) {
             (3, 4) => out.extend(
-                row.chunks_exact(4)
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             ),
             (_, 1) => out.extend(row.iter().map(|v| *v as f32)),
             (_, 2) => out.extend(
-                row.chunks_exact(2)
+                row.as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|b| u16::from_le_bytes([b[0], b[1]]) as f32),
             ),
             (_, _) => out.extend(
-                row.chunks_exact(4)
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32),
             ),
         }

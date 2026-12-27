@@ -6,7 +6,7 @@ use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
 pub struct Workspaces(pub Mutex<HashMap<String, PathBuf>>);
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Workspace {
     pub id: String,
     pub name: String,

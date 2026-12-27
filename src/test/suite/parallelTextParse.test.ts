@@ -97,6 +97,17 @@ suite('Parallel text point-cloud parse', function () {
         rows(18_500, i => `${xyz(i)} ${i % 256} 0 7`),
     },
     {
+      // PCL and Open3D write an organised cloud's invalid pixels as NaN
+      // vertices; they are dropped but still count towards the declared 18000.
+      name: 'organised.ply',
+      format: 'ply',
+      colorMode: 'auto',
+      text:
+        'ply\nformat ascii 1.0\nelement vertex 18000\nproperty float x\nproperty float y\n' +
+        'property float z\nproperty float intensity\nend_header\n' +
+        rows(18_000, i => (i % 251 === 3 ? 'nan nan nan 0' : `${xyz(i)} ${i % 100}`)),
+    },
+    {
       name: 'cloud.pcd',
       format: 'pcd',
       colorMode: 'auto',
@@ -118,6 +129,10 @@ suite('Parallel text point-cloud parse', function () {
       fs.writeFileSync(file, fixture.text);
       const expected = await sequential(file, fixture.format, fixture.colorMode);
       assert.ok(expected.positions.length > 0);
+      if (fixture.name === 'organised.ply') {
+        // 72 of the declared rows are NaN (i = 3, 254, ... below 18000).
+        assert.strictEqual(expected.positions.length / 3, 18_000 - 72);
+      }
       for (const workers of [1, 2, 3, 8]) {
         const parsed = await parallelParseTextFile(file, fixture.format, fixture.colorMode, {
           workers,
@@ -175,6 +190,25 @@ suite('Parallel text point-cloud parse', function () {
       }
     });
   }
+
+  test('dropped NaN rows in a slice past the declared count fall back', async () => {
+    // Which of the slice's rows were dropped is unknown, so it cannot be cut
+    // exactly at the declared count; the sequential parser counts row by row.
+    const file = path.join(dir, 'organised-overlong.ply');
+    fs.writeFileSync(
+      file,
+      'ply\nformat ascii 1.0\nelement vertex 18000\nproperty float x\nproperty float y\n' +
+        'property float z\nend_header\n' +
+        rows(18_500, i => (i % 251 === 3 ? 'nan nan nan' : xyz(i)))
+    );
+    const options = { workers: 1, minParallelBytes: 0, minSliceBytes: 1 };
+    assert.strictEqual(await parallelParseTextFile(file, 'ply', 'auto', options), null);
+    assert.strictEqual(
+      await parallelStreamTextFile(file, 'ply', 'auto', async () => undefined, options),
+      null
+    );
+    assert.strictEqual((await sequential(file, 'ply', 'auto')).positions.length / 3, 18_000 - 72);
+  });
 
   test('two loads sharing the pool each get their own result', async () => {
     // Jobs of two files land on the same workers; replies must not cross.

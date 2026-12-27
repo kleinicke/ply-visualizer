@@ -27,5 +27,12 @@ export async function decodeCad(
       return response.arrayBuffer();
     }),
   ]);
-  return runCadInBrowserWorker(script, wasmBinary, bytes, format);
+  const hostWorkerUrl = (globalThis as { cadDecoderWorkerUrl?: unknown }).cadDecoderWorkerUrl;
+  return runCadInBrowserWorker(
+    script,
+    wasmBinary,
+    bytes,
+    format,
+    typeof hostWorkerUrl === 'string' ? hostWorkerUrl : undefined
+  );
 }

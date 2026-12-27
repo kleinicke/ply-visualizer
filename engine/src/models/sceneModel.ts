@@ -111,9 +111,12 @@ export class SceneModel {
 /** Snapshot geometry supplies existing statistics and initial bounds. The original
  * scene remains intact and is the only visible/raycastable representation. */
 export function modelSpatialData(model: SceneModel, fileName: string, size: number): SpatialData {
-  const positions: number[] = [];
+  // Counted first so the world-space copy is written straight into its typed
+  // array: a growing number[] held every coordinate as a double (twice the
+  // final size) and reallocated as it grew, all before this copy was made.
+  const geometryObjects: (THREE.Mesh | THREE.Points | THREE.Line)[] = [];
+  let vertexCount = 0;
   let faces = 0;
-  const point = new THREE.Vector3();
   model.root.updateMatrixWorld(true);
   model.root.traverse(object => {
     if (
@@ -127,6 +130,21 @@ export function modelSpatialData(model: SceneModel, fileName: string, size: numb
     if (!attribute) {
       return;
     }
+    geometryObjects.push(object);
+    vertexCount += attribute.count;
+    if (object instanceof THREE.Mesh) {
+      faces += (object.geometry.index?.count || attribute.count) / 3;
+    }
+  });
+  if (!vertexCount) {
+    model.dispose();
+    throw new Error('The model contains no mesh, line or point geometry.');
+  }
+  const positionsArray = new Float32Array(vertexCount * 3);
+  const point = new THREE.Vector3();
+  let at = 0;
+  for (const object of geometryObjects) {
+    const attribute = object.geometry.getAttribute('position');
     for (let i = 0; i < attribute.count; i++) {
       if (object instanceof THREE.Mesh) {
         object.getVertexPosition(i, point);
@@ -134,22 +152,17 @@ export function modelSpatialData(model: SceneModel, fileName: string, size: numb
         point.fromBufferAttribute(attribute, i);
       }
       point.applyMatrix4(object.matrixWorld);
-      positions.push(point.x, point.y, point.z);
+      positionsArray[at++] = point.x;
+      positionsArray[at++] = point.y;
+      positionsArray[at++] = point.z;
     }
-    if (object instanceof THREE.Mesh) {
-      faces += (object.geometry.index?.count || attribute.count) / 3;
-    }
-  });
-  if (!positions.length) {
-    model.dispose();
-    throw new Error('The model contains no mesh, line or point geometry.');
   }
   return {
     vertices: [],
     faces: [],
-    positionsArray: new Float32Array(positions),
+    positionsArray,
     useTypedArrays: true,
-    vertexCount: positions.length / 3,
+    vertexCount,
     faceCount: Math.floor(faces),
     hasColors: false,
     hasNormals: false,

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getRoundPointTexture, ROUND_POINT_THRESHOLD_PIXELS } from './PointCloudRenderer';
 import { CHUNK_POINTS, chunkBoxes, nearestBoxDepth, retainChunkBounds } from './chunkBounds';
 import { computePositionBounds } from './fastBounds';
+import { PointSpreadPass } from './pointSpread';
 
 interface AdaptivePointRendererHost {
   meshes: readonly (THREE.Mesh | THREE.Points | THREE.LineSegments)[];
@@ -47,6 +48,8 @@ const scratchModelView = new THREE.Matrix4();
  */
 export class AdaptivePointRenderer {
   private readonly views = new Map<THREE.Points, AdaptivePointView>();
+  /** Stands in for dense, zoomed-out square passes; see pointSpread.ts. */
+  readonly spread = new PointSpreadPass();
 
   constructor(private readonly host: AdaptivePointRendererHost) {}
 
@@ -57,6 +60,7 @@ export class AdaptivePointRenderer {
       this.removeAllViews();
       return;
     }
+    this.spread.beginFrame();
 
     const sources = new Set(this.pointClouds());
     for (const [source, view] of this.views) {
@@ -95,6 +99,12 @@ export class AdaptivePointRenderer {
         maxPixels > ROUND_POINT_THRESHOLD_PIXELS &&
         this.limitRoundRange(source, view, perspective, pixelRatio, scale);
       const square = view.sourceMaterial;
+      // Only a lone square pass can be merged exactly; a visible disc pass
+      // interleaves its own fragments with the squares.
+      this.spread.update(
+        source,
+        !view.roundPoints.visible && minPixels <= ROUND_POINT_THRESHOLD_PIXELS ? maxPixels : null
+      );
       squareNeeded.set(
         square,
         (squareNeeded.get(square) ?? false) || minPixels <= ROUND_POINT_THRESHOLD_PIXELS
@@ -291,6 +301,7 @@ export class AdaptivePointRenderer {
   }
 
   private removeView(source: THREE.Points, view: AdaptivePointView): void {
+    this.spread.release(source);
     view.sourceMaterial.visible = true;
     source.remove(view.roundPoints);
     view.roundMaterial.dispose();
@@ -305,6 +316,7 @@ export class AdaptivePointRenderer {
 
   dispose(): void {
     this.removeAllViews();
+    this.spread.dispose();
   }
 
   private removeAllViews(): void {

@@ -21,7 +21,7 @@ import {
   decodeTiffStripRangeSync,
   ensureTiffWasmGlueLoaded,
   initTiffWasm,
-  projectDepthBandSessionSync,
+  projectDepthBandSessionInRunsSync,
   projectDepthBandWasmSync,
 } from './readers/tiffWasm';
 import type { DepthBandRequest, DepthBandResponse } from './depthProjectionPool';
@@ -31,7 +31,11 @@ const workerScope: any = self;
 /** This worker's band, when the pool asked it to keep one. */
 let session: {
   key: string;
-  handle: { free(): void; project(...args: unknown[]): unknown };
+  handle: {
+    free(): void;
+    project(...args: unknown[]): unknown;
+    project_rows?(...args: unknown[]): unknown;
+  };
 } | null = null;
 
 workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
@@ -53,6 +57,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
       // `decodeTiffInStrips`).
       const { blob, counts, firstStrip, fields } = request.strips;
       const samples = decodeTiffStripRangeSync(new Uint8Array(blob), counts, firstStrip, fields);
+      release(blob);
       const response: DepthBandResponse = { id: request.id, ok: true, samples };
       workerScope.postMessage(response, [samples.buffer]);
       return;
@@ -68,6 +73,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
         kinds,
         selection
       );
+      release(blob);
       const response: DepthBandResponse = { id: request.id, ok: true, samples };
       workerScope.postMessage(response, [samples.buffer]);
       return;
@@ -86,6 +92,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
           request.height,
           request.rowOffset
         );
+        release(request.depth);
         if (handle) {
           session = { key: request.bandKey, handle };
         }
@@ -93,8 +100,10 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
       if (!session || session.key !== request.bandKey) {
         throw new Error(BAND_ROWS_MISSING);
       }
-      band = projectDepthBandSessionSync(
+      band = projectDepthBandSessionInRunsSync(
         session.handle,
+        request.width,
+        request.height,
         request.depthMin,
         request.depthMax,
         request.params
@@ -129,3 +138,12 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
     workerScope.postMessage(response);
   }
 };
+
+/**
+ * Free a request buffer whose contents now live in wasm memory. An idle worker
+ * collects rarely, so the copy it was handed (a band's rows, a strip run)
+ * otherwise outlives the load as garbage.
+ */
+function release(buffer: ArrayBuffer): void {
+  (buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer?.(0);
+}

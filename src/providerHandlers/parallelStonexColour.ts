@@ -34,7 +34,9 @@ export const colourStonexScansInParallel: StonexColourScans = Object.assign(
     work: StonexColourScanWork[],
     onColoured?: (index: number, result: StonexColourScanResult) => void
   ): Promise<StonexColourScanResult[] | null> => {
-    if (work.length < 2 || defaultParallelism() < 2) {
+    // A single job still leaves the extension host's thread free to send
+    // geometry while it runs.
+    if (work.length === 0 || defaultParallelism() < 2) {
       return null;
     }
     // Built up front: the extension host reads archives into shared memory,

@@ -130,6 +130,8 @@ export interface TextRangeJob {
   end: number;
   layout: number[];
   color: number;
+  /** Drop rows with a non-finite position (PLY). */
+  skipNonFinite?: boolean;
   /** Average row length in the header sample, to pre-size the output. */
   rowBytes: number;
 }
@@ -141,6 +143,8 @@ export interface TextRangeResult {
   intensity: Float32Array | null;
   /** [minX, minY, minZ, maxX, maxY, maxZ] of this range. */
   bbox: Float32Array;
+  /** Rows dropped for a non-finite position. */
+  skippedRows?: number;
 }
 
 /**
@@ -226,6 +230,7 @@ interface RowResult {
   take_normals(): Float32Array;
   take_intensity(): Float32Array;
   bbox(): Float32Array;
+  skipped_rows?: number;
   free(): void;
 }
 interface RowWasm {
@@ -257,7 +262,8 @@ interface RowWasm {
   row_stream(
     layout: Uint8Array,
     color: number,
-    rowsHint: number
+    rowsHint: number,
+    skipNonFinite?: boolean
   ): { push(chunk: Uint8Array): void; finish(): RowResult; free(): void };
 }
 /* eslint-enable @typescript-eslint/naming-convention */
@@ -294,7 +300,8 @@ function parseRange(wasm: RowWasm, fd: number, begin: number, end: number, job: 
   const stream = wasm.row_stream(
     Uint8Array.from(job.layout),
     job.color,
-    Math.min(rowsHint, 2 ** 32 - 1)
+    Math.min(rowsHint, 2 ** 32 - 1),
+    job.skipNonFinite
   );
   const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(1, end - begin)));
   let at = begin;
@@ -333,6 +340,7 @@ function textRange(
     normals: raw.has_normals ? raw.take_normals() : null,
     intensity: raw.has_intensity ? raw.take_intensity() : null,
     bbox: raw.bbox(),
+    skippedRows: raw.skipped_rows ?? 0,
   };
   raw.free();
   const transfer = [result.positions, result.colors, result.normals, result.intensity]

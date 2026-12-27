@@ -343,7 +343,9 @@ impl ObjBuilder {
                     self.result.texcoord_count += 1;
                 }
             }
-            b"f" => self.face(tokens)?,
+            // `fo` is the obsolete spelling of `f` that the OBJ spec still
+            // lists.
+            b"f" | b"fo" => self.face(tokens)?,
             b"l" => self.line(tokens)?,
             b"p" => self.points(tokens)?,
             b"usemtl" => {
@@ -387,48 +389,226 @@ pub fn parse_obj(data: &[u8]) -> Result<ObjResult, JsValue> {
 /// # Errors
 /// See [`parse_obj`].
 pub fn parse_obj_native(data: &[u8]) -> Result<ObjResult, String> {
-    let mut builder = ObjBuilder {
-        all_triangles: true,
-        ..ObjBuilder::default()
-    };
-    // Typical exports run ~30 bytes per vertex row and as many per face row.
-    let estimate = data.len() / 64;
-    builder.result.positions.reserve(estimate * 3);
-    builder.result.indices.reserve(estimate * 3);
-    // A line ending in a backslash continues on the next one (long face
-    // lists from some exporters). Only those lines are copied.
-    let mut continued: Vec<u8> = Vec::new();
+    let mut lines = ObjLines::new(data.len());
     for line in data.split(|&b| b == b'\n') {
+        lines.line(line)?;
+    }
+    lines.finish()
+}
+
+/// The line handling of [`parse_obj_native`], fed one `\n`-separated segment
+/// at a time so that [`ObjStream`] can share it.
+struct ObjLines {
+    builder: ObjBuilder,
+    /// A line ending in a backslash continues on the next one (long face
+    /// lists from some exporters). Only those lines are copied.
+    continued: Vec<u8>,
+    /// Whether the first line has been seen (it may carry a UTF-8 BOM).
+    started: bool,
+}
+
+/// A geometry statement with an inline `# comment` stripped. Only geometry:
+/// a `#` is never part of a number or index, but can be part of a material
+/// or group name.
+fn without_inline_comment(line: &[u8]) -> &[u8] {
+    let keyword = line
+        .split(|b| b.is_ascii_whitespace())
+        .next()
+        .unwrap_or_default();
+    if !matches!(
+        keyword,
+        b"v" | b"vt" | b"vn" | b"vp" | b"f" | b"fo" | b"l" | b"p"
+    ) {
+        return line;
+    }
+    match line.iter().position(|&b| b == b'#') {
+        Some(at) => line[..at].trim_ascii_end(),
+        None => line,
+    }
+}
+
+impl ObjLines {
+    fn new(total_len: usize) -> Self {
+        let mut builder = ObjBuilder {
+            all_triangles: true,
+            ..ObjBuilder::default()
+        };
+        // Typical exports run ~30 bytes per vertex row and as many per face row.
+        let estimate = total_len / 64;
+        builder.result.positions.reserve(estimate * 3);
+        builder.result.indices.reserve(estimate * 3);
+        ObjLines {
+            builder,
+            continued: Vec::new(),
+            started: false,
+        }
+    }
+
+    fn line(&mut self, mut line: &[u8]) -> Result<(), String> {
+        if !self.started {
+            self.started = true;
+            line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
+        }
         let line = line.trim_ascii();
         if let Some(head) = line.strip_suffix(b"\\") {
-            continued.extend_from_slice(head);
-            continued.push(b' ');
-            continue;
+            self.continued.extend_from_slice(head);
+            self.continued.push(b' ');
+            return Ok(());
         }
-        let line = if continued.is_empty() {
+        let line = if self.continued.is_empty() {
             line
         } else {
-            continued.extend_from_slice(line);
-            continued.as_slice()
+            self.continued.extend_from_slice(line);
+            self.continued.as_slice()
         };
         let line = line.trim_ascii();
         if !line.is_empty() && line[0] != b'#' {
-            builder.line_of(line)?;
+            self.builder.line_of(without_inline_comment(line))?;
         }
-        continued.clear();
+        self.continued.clear();
+        Ok(())
     }
-    if !continued.is_empty() {
-        let line = continued.trim_ascii();
-        if !line.is_empty() && line[0] != b'#' {
-            builder.line_of(line)?;
+
+    fn finish(mut self) -> Result<ObjResult, String> {
+        if !self.continued.is_empty() {
+            let line = self.continued.trim_ascii();
+            if !line.is_empty() && line[0] != b'#' {
+                self.builder.line_of(without_inline_comment(line))?;
+            }
+        }
+        Ok(self.builder.finish())
+    }
+}
+
+/// An OBJ fed in pieces: the same result as [`parse_obj`] without the whole
+/// file in wasm memory, which never shrinks. Only a line split across two
+/// pieces is copied.
+#[wasm_bindgen]
+pub struct ObjStream {
+    lines: ObjLines,
+    /// The start of a line whose end has not arrived yet.
+    partial: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl ObjStream {
+    /// A stream for a file of `total_len` bytes (sizes the first allocation).
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new(total_len: f64) -> ObjStream {
+        let total_len = if total_len.is_finite() && total_len > 0.0 {
+            total_len.min(usize::MAX as f64) as usize
+        } else {
+            0
+        };
+        ObjStream {
+            lines: ObjLines::new(total_len),
+            partial: Vec::new(),
         }
     }
-    Ok(builder.finish())
+
+    /// The next bytes of the file.
+    ///
+    /// # Errors
+    /// As [`parse_obj`], at the line that fails.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.push_native(bytes)
+            .map_err(|message| JsValue::from_str(&message))
+    }
+
+    /// The parsed file.
+    ///
+    /// # Errors
+    /// As [`parse_obj`], for the file's last line.
+    pub fn finish(self) -> Result<ObjResult, JsValue> {
+        self.finish_native()
+            .map_err(|message| JsValue::from_str(&message))
+    }
+}
+
+impl ObjStream {
+    fn push_native(&mut self, mut bytes: &[u8]) -> Result<(), String> {
+        while let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+            if self.partial.is_empty() {
+                self.lines.line(&bytes[..end])?;
+            } else {
+                self.partial.extend_from_slice(&bytes[..end]);
+                let line = std::mem::take(&mut self.partial);
+                let result = self.lines.line(&line);
+                self.partial = line;
+                self.partial.clear();
+                result?;
+            }
+            bytes = &bytes[end + 1..];
+        }
+        self.partial.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn finish_native(mut self) -> Result<ObjResult, String> {
+        let last = std::mem::take(&mut self.partial);
+        self.lines.line(&last)?;
+        self.lines.finish()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn streamed(text: &[u8], piece: usize) -> Result<ObjResult, String> {
+        let mut stream = ObjStream::new(text.len() as f64);
+        for chunk in text.chunks(piece) {
+            stream.push_native(chunk)?;
+        }
+        stream.finish_native()
+    }
+
+    fn summary(mut obj: ObjResult) -> String {
+        format!(
+            "{} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {}",
+            obj.vertex_count(),
+            obj.face_count(),
+            obj.take_positions()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            obj.take_colors(),
+            obj.take_normals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            obj.take_indices(),
+            obj.take_face_sizes(),
+            obj.take_face_materials(),
+            obj.take_line_indices(),
+            obj.take_line_materials(),
+            obj.take_point_indices(),
+            obj.material_names(),
+            obj.material_file(),
+            obj.current_material(),
+        )
+    }
+
+    #[test]
+    fn a_streamed_obj_matches_the_whole_file_parse() {
+        let text: &[u8] = b"# head\r\nmtllib a.mtl\r\nv 0 0 0 1 0 0\nv 1 0 0 0 1 0\nv 1 1 0\n\
+            v 0 1 0\nvn 0 0 1\nusemtl red\nf 1//1 2//1 \\\n 3//1 4//1\n\n  \nl 1 2 3\n\
+            usemtl blue\np 2\nf -4 -3 -2\nf 1 2 \\";
+        let whole = summary(parse_obj_native(text).unwrap());
+        for piece in [1, 2, 3, 5, 8, 13, 64, 4096] {
+            assert_eq!(
+                summary(streamed(text, piece).unwrap()),
+                whole,
+                "piece {piece}"
+            );
+        }
+        let broken: &[u8] = b"v 0 0 0\nf 1 2 3\n";
+        let error = parse_obj_native(broken).err().unwrap();
+        for piece in [1, 4, 100] {
+            assert_eq!(streamed(broken, piece).err().unwrap(), error);
+        }
+    }
 
     #[test]
     fn triangles_keep_one_index_per_corner_and_no_face_sizes() {
@@ -438,6 +618,14 @@ mod tests {
         assert_eq!(obj.take_indices(), vec![0, 1, 2]);
         assert!(obj.take_face_sizes().is_empty());
         assert!(obj.take_face_materials().is_empty());
+    }
+
+    #[test]
+    fn the_obsolete_fo_keyword_is_a_face() {
+        let text = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nfo 1 2 3 # old exporter\n";
+        let mut obj = parse_obj_native(text).unwrap();
+        assert_eq!(obj.face_count(), 1);
+        assert_eq!(obj.take_indices(), vec![0, 1, 2]);
     }
 
     #[test]
@@ -505,5 +693,24 @@ mod tests {
         assert_eq!(obj.vertex_count(), 4);
         assert_eq!(obj.take_positions()[9..], [0.0, 1.0, 0.0]);
         assert_eq!(obj.take_indices(), vec![0, 1, 2, 0, 2, 3]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_inline_geometry_comments_are_ignored() {
+        let text = "\u{feff}v 0 0 0 # origin\nv 1 0 0\nv 0 1 0\nusemtl Material#1\nf 1 2 3 # tri\n";
+        let mut whole = parse_obj_native(text.as_bytes()).unwrap();
+        assert_eq!(whole.vertex_count(), 3);
+        assert_eq!(whole.take_indices(), vec![0, 1, 2]);
+        assert!(whole.material_names().contains(&"Material#1".to_string()));
+        // The stream sees the BOM split from the rest of its line.
+        let mut stream = ObjStream::new(text.len() as f64);
+        for piece in text.as_bytes().chunks(2) {
+            stream.push_native(piece).unwrap();
+        }
+        let mut streamed = stream.finish_native().unwrap();
+        assert_eq!(
+            streamed.take_positions(),
+            vec![0., 0., 0., 1., 0., 0., 0., 1., 0.]
+        );
     }
 }

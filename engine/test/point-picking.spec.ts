@@ -88,6 +88,33 @@ async function timedDoubleClick(page: Page, relX: number, relY: number): Promise
   );
 }
 
+/**
+ * An organized grid surface in row order, like a scan or a depth image, large
+ * enough to get per-chunk bounds. Every 997th point repeats its predecessor,
+ * so exact picking ties occur.
+ */
+function buildGridPly(columns: number, rows: number): Buffer {
+  const count = columns * rows;
+  const header = Buffer.from(
+    'ply\nformat binary_little_endian 1.0\n' +
+      `element vertex ${count}\nproperty float x\nproperty float y\nproperty float z\nend_header\n`,
+    'ascii'
+  );
+  const body = Buffer.alloc(count * 12);
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const i = row * columns + column;
+      const source = i % 997 === 0 && i > 0 ? i - 1 : i;
+      const x = (source % columns) / columns - 0.5;
+      const y = Math.floor(source / columns) / rows - 0.5;
+      body.writeFloatLE(x * 4, i * 12);
+      body.writeFloatLE(y * 3, i * 12 + 4);
+      body.writeFloatLE(Math.sin(x * 9) * Math.cos(y * 7) * 0.3, i * 12 + 8);
+    }
+  }
+  return Buffer.concat([header, body]);
+}
+
 /** The fitted cloud/rotation target is centered in the unobstructed safe area. */
 async function targetRelativePosition(page: Page): Promise<{ x: number; y: number }> {
   return page.evaluate(() => {
@@ -183,5 +210,146 @@ test.describe('Double-click point picking', () => {
     target = await targetRelativePosition(page);
     await timedDoubleClick(page, target.x, target.y);
     await expect.poll(() => logs.join('\n')).toContain('screen-space pick');
+  });
+  test('chunk-bounded picking returns exactly what a full scan returns', async ({ page }) => {
+    test.setTimeout(180000);
+    // 1000 x 640 points: ten 65,536-point chunks, above the bounds threshold.
+    await loadPly(page, buildGridPly(1000, 640), 'picking_grid.ply');
+
+    const result = await page.evaluate(async () => {
+      const viewer: any = (window as any).visualizer;
+      const picker = viewer.selectionManager;
+      const canvas = viewer.renderer.domElement as HTMLCanvasElement;
+      const clouds = viewer.meshes.filter((mesh: any) => mesh.isPoints);
+      const position = clouds[0].geometry.getAttribute('position');
+      // The first pick requests the bounds, which build in background slices.
+      picker.pickPointScreenSpace(10, 10, canvas, clouds);
+      await new Promise(resolve => setTimeout(resolve, 2000));
+
+      const camera = viewer.camera;
+      const target = viewer.controls.target.clone();
+      const start = camera.position.clone();
+      let seed = 11;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const key = (hit: any) => (hit ? `${hit.pointIndex}@${hit.viewDepth}` : 'miss');
+      const mismatches: string[] = [];
+      let hits = 0;
+      for (let pose = 0; pose < 10; pose++) {
+        const offset = start.clone().sub(target);
+        offset
+          .applyAxisAngle(camera.up, pose * 0.6)
+          .multiplyScalar([1, 0.5, 0.2, 0.08, 2][pose % 5]);
+        camera.position.copy(target).add(offset);
+        camera.lookAt(target);
+        camera.updateMatrixWorld();
+        for (let click = 0; click < 12; click++) {
+          const x = random() * canvas.clientWidth;
+          const y = random() * canvas.clientHeight;
+          const chunked = picker.pickPointScreenSpace(x, y, canvas, clouds);
+          // A normalized attribute gets no chunk bounds: the full scan.
+          position.normalized = true;
+          const full = picker.pickPointScreenSpace(x, y, canvas, clouds);
+          position.normalized = false;
+          if (key(chunked) !== key(full)) {
+            mismatches.push(
+              `${pose}:${x.toFixed(0)},${y.toFixed(0)} ${key(chunked)} != ${key(full)}`
+            );
+          }
+          hits += chunked ? 1 : 0;
+        }
+      }
+      return { mismatches, hits };
+    });
+    expect(result.mismatches).toEqual([]);
+    expect(result.hits).toBeGreaterThan(20);
+  });
+  test('the Rust pick kernel returns exactly what the TypeScript loop returns', async ({
+    page,
+  }) => {
+    test.setTimeout(180000);
+    await loadPly(page, buildGridPly(1000, 640), 'picking_grid.ply');
+
+    const result = await page.evaluate(async () => {
+      const viewer: any = (window as any).visualizer;
+      const scope = globalThis as any;
+      const picker = viewer.selectionManager;
+      const canvas = viewer.renderer.domElement as HTMLCanvasElement;
+      const clouds = viewer.meshes.filter((mesh: any) => mesh.isPoints);
+      // The first pick starts loading the crate; the TypeScript loop answers.
+      picker.pickPointScreenSpace(10, 10, canvas, clouds);
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const kernelUsed = (() => {
+        const original = Float64Array.of;
+        let calls = 0;
+        Float64Array.of = function (...args: number[]) {
+          calls += args.length === 8 ? 1 : 0;
+          return original.apply(Float64Array, args as any);
+        } as any;
+        picker.pickPointScreenSpace(10, 10, canvas, clouds);
+        Float64Array.of = original;
+        return calls > 0;
+      })();
+
+      const camera = viewer.camera;
+      const target = viewer.controls.target.clone();
+      const start = camera.position.clone();
+      const planes: any[] = viewer.renderer.clippingPlanes;
+      let seed = 23;
+      const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const key = (hit: any) =>
+        hit
+          ? [
+              hit.pointIndex,
+              hit.viewDepth,
+              hit.pixelDistance,
+              hit.renderedSize,
+              hit.pixelRadius,
+            ].join('|')
+          : 'miss';
+      const mismatches: string[] = [];
+      let hits = 0;
+      for (let pose = 0; pose < 10; pose++) {
+        const offset = start.clone().sub(target);
+        offset
+          .applyAxisAngle(camera.up, pose * 0.6)
+          .multiplyScalar([1, 0.5, 0.2, 0.08, 2][pose % 5]);
+        camera.position.copy(target).add(offset);
+        camera.lookAt(target);
+        camera.updateMatrixWorld();
+        // Every other pose clips away half the cloud through the camera target.
+        const clip = pose % 2 === 1;
+        if (clip) {
+          const plane = new (viewer.controls.target.constructor as any)(1, 0.3, 0).normalize();
+          planes.push({
+            normal: plane,
+            constant: -plane.dot(target),
+            distanceToPoint(point: any) {
+              return this.normal.dot(point) + this.constant;
+            },
+          });
+        }
+        for (let click = 0; click < 12; click++) {
+          const x = random() * canvas.clientWidth;
+          const y = random() * canvas.clientHeight;
+          const rust = picker.pickPointScreenSpace(x, y, canvas, clouds);
+          scope.__PLY_DISABLE_WASM_PICK__ = true;
+          const typescript = picker.pickPointScreenSpace(x, y, canvas, clouds);
+          scope.__PLY_DISABLE_WASM_PICK__ = false;
+          if (key(rust) !== key(typescript)) {
+            mismatches.push(
+              `${pose}:${x.toFixed(0)},${y.toFixed(0)} ${key(rust)} != ${key(typescript)}`
+            );
+          }
+          hits += rust ? 1 : 0;
+        }
+        if (clip) {
+          planes.pop();
+        }
+      }
+      return { mismatches, hits, kernelUsed };
+    });
+    expect(result.kernelUsed).toBe(true);
+    expect(result.mismatches).toEqual([]);
+    expect(result.hits).toBeGreaterThan(20);
   });
 });

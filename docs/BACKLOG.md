@@ -651,6 +651,23 @@ Remaining ideas, roughly by expected value:
    separate processes with no shared memory — "read once and hand the buffer
    over" _is_ the structured clone, and VS Code webview postMessage does not
    support transferables.
+
+   **Measured (Dec 2026, M1 16 GB, VS Code 1.106):** a prototype decoded the
+   binary PLY in the extension host (`parse_ply` on the `readFileFast` bytes)
+   and posted the arrays instead of the webview URI. Warm medians, alternating
+   A/B runs: 105 MB J5 (float xyz+rgb, 7.3M pts) 415 -> 380 ms; 203 MB
+   test_pc6_binary (double xyz+rgb, 7.9M pts) 990 -> 950 ms, inside the noise.
+   The host read is the cost, not the transfer: the 203 MB file read in 570-640
+   ms on the first read of every open (even with `readFileSync`), and in ~35 ms
+   when read again straight after, so the page cache had lost it between
+   iterations (the machine had ~80 MB of free pages; the previous cloud's memory
+   pushed it out). The webview fetch pays the same disk cost, so the hop buys
+   only the boot overlap on small files, at the price of a file-sized buffer
+   plus the decoded arrays in the extension host. Not shipped; the prototype
+   diff was kept outside the repo. Revisit only with a streaming host decode
+   that never holds the whole file (needs the node `pkg` to expose its `memory`,
+   which `PlyVertexStream` reads through).
+
 3. **Creative acceleration of the JS fetch+parse hop** (speculative, no concrete
    design yet): today the webview fetches and parses in JS on the main thread.
    Options worth exploring even without a clear win-path: doing fetch+parse in a
@@ -898,7 +915,7 @@ does.
 | LAS/LAZ               | Positions, RGB, CRS/VLR metadata and common scalar fields are implemented. LAS waveform packets and arbitrary Extra Bytes are not exposed.                                                                                                                                                                                                                                                                                                   | The advertised common LiDAR subset is real; warn/report ignored waveform/extra dimensions and add selective attribute decoding before claiming full LAS 1.4 preservation.                                                                                                                                           |
 | E57                   | Multiple scans, poses, RGB, intensity, row/column indices and embedded JPEG/PNG camera representations are implemented, including image masks and camera display.                                                                                                                                                                                                                                                                            | This is more complete than the README suggests. Add fixtures/capability documentation; report unsupported custom E57 tree fields rather than silently implying lossless import.                                                                                                                                     |
 | Gaussian splats       | 3DGS PLY plus SPZ/SPLAT/KSPLAT/SOG are delegated to Spark and backed by a point-centre representation.                                                                                                                                                                                                                                                                                                                                       | The advertised feature is fulfilled for viewing; exact editable/exportable preservation is a separate promise.                                                                                                                                                                                                      |
-| OBJ/STL/OFF           | Useful static geometry subsets work. OBJ material colours exist, but texture maps and much of MTL are ignored; STL is triangles by design; OFF support is focused on OFF/COFF/NOFF/CNOFF.                                                                                                                                                                                                                                                    | Describe these as static geometry import. Add texture/resource handling only with a real workflow.                                                                                                                                                                                                                  |
+| OBJ/STL/OFF           | Useful static geometry subsets work. OBJ material colours exist, but texture maps and much of MTL are ignored; STL is triangles by design; OFF reads Geomview `[ST][C][N][4]OFF` in text and binary form (texture coordinates are skipped, `4OFF` positions divided by `w`); `nOFF` is refused, and faces are read one per line.                                                                                                             | Describe these as static geometry import. Add texture/resource handling only with a real workflow.                                                                                                                                                                                                                  |
 | GLTF/GLB              | The current custom parser extracts POSITION, optional COLOR_0/NORMAL and triangle indices from the embedded buffer. It ignores node hierarchy/transforms, `byteStride`, normalized/sparse accessors, external buffers/images, primitive mode, non-indexed topology, materials/textures, morph targets, skins, animation, cameras, lights and compression extensions. It even groups every indexed primitive in triples regardless of `mode`. | The extension opens a narrow subset, but the unqualified “GLTF/GLB” mesh claim is not standards-complete. Replace it with Three.js `GLTFLoader` and explicitly decide which scene content enters this viewer; Draco/meshopt support should land through that loader. Until then label it “basic embedded geometry”. |
 
 The most urgent truthfulness fix is glTF. The

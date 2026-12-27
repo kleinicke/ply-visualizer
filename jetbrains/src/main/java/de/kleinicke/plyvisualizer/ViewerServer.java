@@ -105,6 +105,20 @@ public final class ViewerServer implements AutoCloseable {
                 }
                 return;
             }
+            if (relative.equals("cad-worker.js")) {
+                // The CAD decoder's Embind bindings generate functions at run
+                // time. Allow that in this one worker, which evaluates only the
+                // decoder the page fetched from this server, not in the page.
+                exchange.getResponseHeaders().set("Content-Security-Policy",
+                    "default-src 'none'; script-src 'unsafe-eval' 'wasm-unsafe-eval'");
+                try (InputStream input = ViewerServer.class.getResourceAsStream("/cad-worker.js")) {
+                    if (input == null) { exchange.sendResponseHeaders(404, -1); return; }
+                    exchange.getResponseHeaders().set("Content-Type", mime(relative));
+                    exchange.sendResponseHeaders(200, 0);
+                    input.transferTo(exchange.getResponseBody());
+                }
+                return;
+            }
             String resource = relative.equals("bridge.js") ? "/bridge.js" : "/viewers/" + relative;
             if (!relative.equals("bridge.js") && !relative.startsWith(kind + "/")) {
                 exchange.sendResponseHeaders(404, -1); return;

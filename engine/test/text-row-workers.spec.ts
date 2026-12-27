@@ -30,7 +30,7 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
     for (let i = 0; i < rows; i++) {
       const x = ((i * 7919) % 100003) / 1000 - 50;
       const line =
-        `${x.toFixed(5)} ${(i % 977) * -0.0125} ${i % 3 === 0 ? '-0' : (i / 13).toFixed(4)}  ` +
+        `${i % 99_991 === 5 ? 'nan' : x.toFixed(5)} ${(i % 977) * -0.0125} ${i % 3 === 0 ? '-0' : (i / 13).toFixed(4)}  ` +
         `0.577350 -0.577350 0.577350 ${i % 256} ${(i * 3) % 256} ${(i * 7) % 256} 255 ` +
         `${(i % 1000) / 7}`;
       parts.push(line, i % 5 === 0 ? '\r\n' : '\n');
@@ -86,7 +86,8 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
   expect(result.bytes).toBeGreaterThan(32 * 1024 * 1024);
   expect(result.calls).toBe(1);
   expect(result.split).toBe(true);
-  expect(result.vertexCount).toEqual([520_000, 520_000]);
+  // Six NaN rows (invalid range pixels) are dropped by both paths.
+  expect(result.vertexCount).toEqual([520_000 - 6, 520_000 - 6]);
   expect(result.positions).toBe(true);
   expect(result.colors).toBe(true);
   expect(result.normals).toBe(true);
