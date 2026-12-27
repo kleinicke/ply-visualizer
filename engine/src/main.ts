@@ -2451,6 +2451,7 @@ export class PointCloudVisualizer {
 
       switch (e.key.toLowerCase()) {
         case 'h':
+        case '?': // the image viewer's key for the same list
           this.showKeyboardShortcuts();
           e.preventDefault();
           break;
