@@ -154,7 +154,21 @@ async function main() {
     Object.assign(process.env, parentVsCode);
   }
 
-  const { results } = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  let results;
+  try {
+    ({ results } = JSON.parse(fs.readFileSync(resultFile, 'utf8')));
+    if (process.env.PERF_LOG_GREP) {
+      printLogLines(tempRoot, new RegExp(process.env.PERF_LOG_GREP));
+    }
+  } finally {
+    // Each run leaves a full VS Code profile (tens of MB); dozens of runs fill
+    // the disk. KEEP_PERF_PROFILE=1 keeps it for reading the extension logs.
+    if (process.env.KEEP_PERF_PROFILE === '1') {
+      console.log(`Profile kept at ${tempRoot}`);
+    } else {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }
   const grouped = new Map();
   for (const row of results) {
     if (!grouped.has(row.id)) {
@@ -209,3 +223,23 @@ main().catch(error => {
   console.error(error);
   process.exit(1);
 });
+
+/**
+ * PERF_LOG_GREP=<regex> prints the matching lines of every log in the profile
+ * (the extension's own phase lines, which the runner does not collect) before
+ * the profile is deleted.
+ */
+function printLogLines(directory, pattern) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      printLogLines(file, pattern);
+    } else if (entry.name.endsWith('.log')) {
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        if (pattern.test(line)) {
+          console.log(line);
+        }
+      }
+    }
+  }
+}

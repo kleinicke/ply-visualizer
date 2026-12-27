@@ -127,8 +127,20 @@ async function start(): Promise<void> {
           ordinary.push(files[i]);
         }
       }
+      // The file pipeline reports a failed file on the viewer and carries on;
+      // keep its messages so the session's error says which file failed and why.
+      const reported: string[] = [];
       if (ordinary.length) {
-        await handleBrowserFiles(host, ordinary);
+        const showError = host.showError;
+        host.showError = message => {
+          reported.push(message);
+          showError.call(host, message);
+        };
+        try {
+          await handleBrowserFiles(host, ordinary);
+        } finally {
+          host.showError = showError;
+        }
       }
       if (
         host.spatialFiles.length <
@@ -139,7 +151,11 @@ async function start(): Promise<void> {
             )
           ).length
       ) {
-        throw new Error('Could not load the complete scene');
+        throw new Error(
+          reported.length
+            ? `Could not load the complete scene: ${reported.join('; ')}`
+            : 'Could not load the complete scene'
+        );
       }
       if (!append) {
         for (const [x, y, z, dx, dy, dz] of session.vectors[batch] ?? []) {

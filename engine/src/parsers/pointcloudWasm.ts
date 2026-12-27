@@ -85,6 +85,9 @@ interface RawNpyResult {
   shape: Uint32Array;
   dtype: string;
   take_values(): Float32Array;
+  /** Record arrays only; absent from older builds. */
+  take_colors?(): Uint8Array;
+  take_intensity?(): Float32Array;
   free?(): void;
 }
 
@@ -124,6 +127,7 @@ interface PointcloudWasm {
   parse_text_table(data: Uint8Array, options: string): RawResult;
   parse_xyz(data: Uint8Array, variant: string, colorMode: string): RawResult;
   parse_pts(data: Uint8Array): RawResult;
+  parse_float_records?(data: Uint8Array, fields: number): RawResult;
   parse_pcd(data: Uint8Array): RawResult;
   /** See `parsePcdBinaryInChunks`. */
   pcd_binary_plan?(head: Uint8Array): string;
@@ -132,7 +136,12 @@ interface PointcloudWasm {
   pcd_ascii_plan?(head: Uint8Array): string;
   /** See `parseRowsInChunks`. */
   plan_rows?(head: Uint8Array, format: string, colorMode: string): string;
-  row_stream?(layout: Uint8Array, color: number, rowsHint: number): RawRowStream;
+  row_stream?(
+    layout: Uint8Array,
+    color: number,
+    rowsHint: number,
+    skipNonFinite?: boolean
+  ): RawRowStream;
   parse_ply(data: Uint8Array): RawPlyResult;
   /** Parses a file already written into wasm memory - see `parsePlyFromResponse`. */
   parse_ply_at(ptr: number, len: number): RawPlyResult;
@@ -258,11 +267,13 @@ export interface RowPlan {
   start: number;
   /** Declared point count (PLY, PCD); 0 when the format has none. */
   expected: number;
+  /** Drop rows with a non-finite position (PLY), counting them as read. */
+  skipNonFinite?: boolean;
 }
 
 /** Rows parsed in slices and joined in file order, cut to `plan.expected`. */
 export interface RowsOutput {
-  /** Rows parsed before the cut to the declared count. */
+  /** Rows read before the cut to the declared count, dropped ones included. */
   parsedRows: number;
   positions: Float32Array;
   colors: Uint8Array | null;
@@ -480,7 +491,7 @@ async function parseAsciiPlyInParallel(
     return null;
   }
   return {
-    vertexCount: plan.expected,
+    vertexCount: rows.positions.length / 3,
     faceCount: 0,
     positionsArray: rows.positions,
     colorsArray: rows.colors,
@@ -592,6 +603,27 @@ export async function parsePtsWasm(data: Uint8Array): Promise<WasmPointCloudResu
     parseRowsInChunks(wasm, data, 'pts', '') ??
     marshalWasmPointCloud(wasm.parse_pts(data))
   );
+}
+
+/**
+ * Headerless little-endian float32 lidar scans: `fields` is 4 for KITTI
+ * (`x y z reflectance`) and 5 for nuScenes `.pcd.bin` (`... ring_index`).
+ * Throws the parser's message for empty, mis-sized or non-finite scans.
+ */
+export async function parseFloatRecordsWasm(
+  data: Uint8Array,
+  fields: 4 | 5
+): Promise<WasmPointCloudResult> {
+  const wasm = await loadPointcloudWasm();
+  if (!wasm?.parse_float_records) {
+    throw new Error('point-cloud wasm unavailable');
+  }
+  try {
+    return marshalWasmPointCloud(wasm.parse_float_records(data, fields));
+  } catch (error) {
+    // wasm-bindgen rejects with the bare string the crate returned.
+    throw error instanceof Error ? error : new Error(String(error));
+  }
 }
 
 /**
@@ -761,7 +793,7 @@ async function parsePlyFromReader(
     headerEnd >= 0 ? wasm.PlyVertexStream?.open(prefix.subarray(0, headerEnd)) : undefined;
   if (stream) {
     try {
-      return await streamPlyVertices(wasm, stream, prefix, reader);
+      return await streamPlyVertices(wasm, stream, prefix, reader, declared);
     } finally {
       stream.free?.();
     }
@@ -797,16 +829,16 @@ export async function streamBinaryPlyOrCollect(
     headerEnd = findHeaderEnd(chunks, length);
   }
   const prefix = concatChunks(chunks, length);
+  const declared = Number(response.headers.get('content-length'));
   const stream =
     headerEnd >= 0 ? wasm.PlyVertexStream.open(prefix.subarray(0, headerEnd)) : undefined;
   if (stream) {
     try {
-      return { parsed: await streamPlyVertices(wasm, stream, prefix, reader) };
+      return { parsed: await streamPlyVertices(wasm, stream, prefix, reader, declared) };
     } finally {
       stream.free?.();
     }
   }
-  const declared = Number(response.headers.get('content-length'));
   const rest: Uint8Array[] = [prefix];
   let total = prefix.byteLength;
   for (;;) {
@@ -848,7 +880,7 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
         cancel: async () => undefined,
       } as unknown as ReadableStreamDefaultReader<Uint8Array>;
       try {
-        return await streamPlyVertices(wasm, stream, bytes, nothingMore);
+        return await streamPlyVertices(wasm, stream, bytes, nothingMore, bytes.byteLength);
       } finally {
         stream.free?.();
       }
@@ -1048,6 +1080,58 @@ function plyStreamResult(
     version: header.version,
     comments: header.comments,
     positionBox,
+  };
+}
+
+/**
+ * Removes the vertices with a non-finite coordinate, as `parse_ply` does for a
+ * point cloud: PCL and Open3D write an organised cloud's invalid range pixels
+ * as NaN vertices. Only runs when a stream saw one, so ordinary files never
+ * pay for the second pass; the arrays are compacted in place and trimmed.
+ */
+function dropNonFiniteVertices(
+  out: PlyOutputs,
+  count: number
+): { out: PlyOutputs; count: number; box: Float32Array } {
+  const { positions, colors, normals, intensity, scalars } = out;
+  const box = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+  let kept = 0;
+  for (let i = 0; i < count; i++) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const z = positions[i * 3 + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      continue;
+    }
+    if (kept !== i) {
+      positions.copyWithin(kept * 3, i * 3, i * 3 + 3);
+      colors?.copyWithin(kept * 3, i * 3, i * 3 + 3);
+      normals?.copyWithin(kept * 3, i * 3, i * 3 + 3);
+      if (intensity) {
+        intensity[kept] = intensity[i];
+      }
+      for (const scalar of scalars) {
+        scalar[kept] = scalar[i];
+      }
+    }
+    box[0] = Math.min(box[0], x);
+    box[1] = Math.min(box[1], y);
+    box[2] = Math.min(box[2], z);
+    box[3] = Math.max(box[3], x);
+    box[4] = Math.max(box[4], y);
+    box[5] = Math.max(box[5], z);
+    kept++;
+  }
+  return {
+    out: {
+      positions: positions.slice(0, kept * 3),
+      colors: colors?.slice(0, kept * 3) ?? null,
+      normals: normals?.slice(0, kept * 3) ?? null,
+      intensity: intensity?.slice(0, kept) ?? null,
+      scalars: scalars.map(scalar => scalar.slice(0, kept)),
+    },
+    count: kept,
+    box,
   };
 }
 
@@ -1287,14 +1371,9 @@ export async function parsePlyFromRanges(
           throw truncatedError(count, range.firstRecord + decodedCounts[index]);
         }
       });
-      // The first bad vertex in the file, wherever its range was.
-      for (let index = 0; index < ranges.length; index++) {
-        const local = streams[index].first_non_finite;
-        if (local > 0) {
-          throw new Error(
-            `PLY contains a non-finite x/y/z coordinate at vertex ${ranges[index].firstRecord + local}`
-          );
-        }
+      if (streams.some(stream => stream.first_non_finite > 0)) {
+        const kept = dropNonFiniteVertices(out, count);
+        return plyStreamResult(first, kept.out, kept.count, kept.box);
       }
       return plyStreamResult(first, out, count, mergedBox(streams));
     } finally {
@@ -1314,9 +1393,19 @@ async function streamPlyVertices(
   wasm: PointcloudWasm,
   stream: RawPlyStream,
   prefix: Uint8Array,
-  reader: ReadableStreamDefaultReader<Uint8Array>
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  size: number
 ): Promise<PlyParseResult> {
   const count = stream.vertex_count;
+  // A damaged header can declare billions of records over a few bytes: when
+  // the size is known, refuse before reserving arrays for all of them.
+  if (Number.isFinite(size) && size > 0 && stream.data_start + count * stream.stride > size) {
+    void reader.cancel().catch(() => undefined);
+    throw truncatedError(
+      count,
+      Math.max(0, Math.floor((size - stream.data_start) / stream.stride))
+    );
+  }
   const out = allocatePlyOutputs(stream, count);
   const decoded = await decodeRecordsInto(
     wasm,
@@ -1334,9 +1423,8 @@ async function streamPlyVertices(
     throw truncatedError(count, decoded);
   }
   if (stream.first_non_finite > 0) {
-    throw new Error(
-      `PLY contains a non-finite x/y/z coordinate at vertex ${stream.first_non_finite}`
-    );
+    const kept = dropNonFiniteVertices(out, count);
+    return plyStreamResult(stream, kept.out, kept.count, kept.box);
   }
   return plyStreamResult(stream, out, count, stream.bbox());
 }
@@ -1720,6 +1808,10 @@ export interface NpyArrayInfo {
 /** A decoded array. Every dtype arrives as f32 - both callers want floats. */
 export interface NpyArray extends NpyArrayInfo {
   values: Float32Array;
+  /** RGB bytes per point, from the colour fields of a record array. */
+  colors?: Uint8Array | null;
+  /** Intensity per point, from the intensity field of a record array. */
+  intensity?: Float32Array | null;
 }
 
 /**
@@ -1771,16 +1863,24 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
     throw new Error('point-cloud wasm unavailable');
   }
   const header = npyHeaderPrefix(data);
-  if (header && wasm.npy_layout && wasm.npy_convert) {
-    // A plain file converts a chunk at a time into the final array, so the
-    // file never sits whole in wasm memory beside its values. Throws the
-    // messages npy_read would.
-    const layout = JSON.parse(wasm.npy_layout(header, data.length)) as {
-      shape: number[];
-      dtype: string;
-      dataStart: number;
-      itemSize: number;
-    };
+  // A plain file converts a chunk at a time into the final array, so the file
+  // never sits whole in wasm memory beside its values. Throws the messages
+  // npy_read would. Fortran-ordered arrays need every value to reorder them,
+  // so they take npy_read below.
+  const layout =
+    header && wasm.npy_layout && wasm.npy_convert
+      ? (JSON.parse(wasm.npy_layout(header, data.length)) as {
+          shape: number[];
+          dtype: string;
+          dataStart: number;
+          itemSize: number;
+          fortranOrder?: boolean;
+          structured?: boolean;
+        })
+      : null;
+  // Record (structured) arrays are split into points, colours and intensity
+  // by npy_read, so they take that path too.
+  if (layout && !layout.fortranOrder && !layout.structured && wasm.npy_convert) {
     const count = layout.shape.reduce((product, size) => product * size, 1);
     const values = new Float32Array(count);
     const perChunk = Math.max(1, Math.floor(NPY_CHUNK_BYTES / layout.itemSize));
@@ -1804,6 +1904,14 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
     dtype: raw.dtype,
     values: raw.take_values(),
   };
+  const colors = raw.take_colors?.();
+  const intensity = raw.take_intensity?.();
+  if (colors?.length) {
+    array.colors = colors;
+  }
+  if (intensity?.length) {
+    array.intensity = intensity;
+  }
   raw.free?.();
   return array;
 }

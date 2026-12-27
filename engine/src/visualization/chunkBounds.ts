@@ -76,7 +76,10 @@ export function chunkBoxes(
     };
     entries.set(attribute, entry);
   }
-  entry.onReady = onReady;
+  // A reader without a callback (point picking) must not drop the renderer's.
+  if (onReady) {
+    entry.onReady = onReady;
+  }
   if (entry.next >= chunks) {
     return entry.boxes;
   }

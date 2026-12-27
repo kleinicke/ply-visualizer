@@ -2,6 +2,7 @@
 //! only the selected member is inflated, and only the selected plane converted.
 use super::json_value::{self, to_json_string, JsonValue as J};
 use super::npy::{extract_group, numeric_info_from_dtype, read_header, read_npy_samples};
+use super::scientific_common::SparseFile;
 use crate::{DecodeError, DecodedArray};
 use std::io::Read;
 
@@ -86,7 +87,19 @@ impl Header {
         let descriptor = dtype.trim_start_matches(['<', '>', '=', '|']);
         let supported = matches!(
             descriptor,
-            "f2" | "f4" | "f8" | "u1" | "u2" | "u4" | "u8" | "i1" | "i2" | "i4" | "i8" | "b1"
+            "f2" | "f4"
+                | "f8"
+                | "u1"
+                | "u2"
+                | "u4"
+                | "u8"
+                | "i1"
+                | "i2"
+                | "i4"
+                | "i8"
+                | "b1"
+                | "c8"
+                | "c16"
         );
         if !supported {
             return Err(error(&format!(
@@ -147,19 +160,26 @@ pub struct NumpyDataset {
     inflated: Option<(usize, Vec<u8>)>,
 }
 impl NumpyDataset {
+    fn single_array(data: &[u8], size: usize) -> Entry {
+        Entry {
+            name: "array".into(),
+            offset: 0,
+            compressed: size,
+            size,
+            method: 0,
+            header: Header::parse(data).map_err(|e| e.to_string()),
+        }
+    }
+
     pub fn new(source: Vec<u8>) -> Result<Self, DecodeError> {
-        let mut entries = if source.starts_with(b"\x93NUMPY") {
-            vec![Entry {
-                name: "array".into(),
-                offset: 0,
-                compressed: source.len(),
-                size: source.len(),
-                method: 0,
-                header: Header::parse(&source).map_err(|e| e.to_string()),
-            }]
-        } else {
-            directory(&source)?
-        };
+        if source.starts_with(b"\x93NUMPY") {
+            return Ok(Self {
+                entries: vec![Self::single_array(&source, source.len())],
+                source,
+                inflated: None,
+            });
+        }
+        let mut entries = directory(&source)?;
         for entry in &mut entries {
             if entry.method == 0 {
                 entry.header = bytes(&source, entry.offset, entry.compressed)
@@ -211,6 +231,29 @@ impl NumpyDataset {
     }
 
     pub fn decode(&mut self, options_json: &str) -> Result<DecodedArray, DecodeError> {
+        self.decode_plane(options_json, None)
+    }
+
+    pub(crate) fn decode_ranged(
+        file: &SparseFile<'_>,
+        options_json: &str,
+    ) -> Result<DecodedArray, DecodeError> {
+        let prefix = file.slice(0, 12, "NPY prefix")?;
+        let (_, end) = super::npy::header_extent(prefix, true)?;
+        let header = file.slice(0, end, "NPY header")?;
+        Self {
+            source: Vec::new(),
+            entries: vec![Self::single_array(header, file.len())],
+            inflated: None,
+        }
+        .decode_plane(options_json, Some(file))
+    }
+
+    fn decode_plane(
+        &mut self,
+        options_json: &str,
+        file: Option<&SparseFile<'_>>,
+    ) -> Result<DecodedArray, DecodeError> {
         let options = json_value::parse(options_json).map_err(|e| error(&e))?;
         let candidates: Vec<usize> = self
             .entries
@@ -334,6 +377,23 @@ impl NumpyDataset {
             selectors.push(selector(&name, header.shape[axis], *coordinate, None));
             indices.push(field(&name, number(*coordinate)));
         }
+        // A complex array shows one real-valued view of each sample at a time;
+        // the selector names which, so the plane is never mistaken for the
+        // stored values.
+        let complex_part = complex_part_bytes(&header.dtype);
+        let component = if complex_part.is_some() {
+            let component = index(&options, "Component", COMPLEX_COMPONENTS.len(), 0);
+            selectors.push(selector(
+                "Component",
+                COMPLEX_COMPONENTS.len(),
+                component,
+                Some(COMPLEX_COMPONENTS.iter().map(|&c| string(c)).collect()),
+            ));
+            indices.push(field("Component", number(component)));
+            component
+        } else {
+            0
+        };
         let arrays = self
             .entries
             .iter()
@@ -395,11 +455,6 @@ impl NumpyDataset {
             }
             self.inflated = Some((selected, data));
         }
-        let data = if entry.method == 0 {
-            bytes(&self.source, entry.offset, entry.size)?
-        } else {
-            &self.inflated.as_ref().unwrap().1
-        };
         let mut strides = vec![0; ndim];
         let mut stride = header.item_size;
         let axes: Vec<_> = if header.fortran {
@@ -429,6 +484,18 @@ impl NumpyDataset {
         let contiguous = (width == 1 || sx == channels * header.item_size)
             && (height == 1 || sy == width * channels * header.item_size)
             && (channels == 1 || sc == header.item_size);
+        // In C order all selected axes form a suffix, even for channels
+        // first. The same byte span feeds both direct and gathered layouts.
+        let (data, base) = if let Some(file) = file {
+            if header.fortran {
+                return Err(error("Ranged NPY requires C order"));
+            }
+            (file.slice(base, count * header.item_size, "NPY plane")?, 0)
+        } else if entry.method == 0 {
+            (bytes(&self.source, entry.offset, entry.size)?, base)
+        } else {
+            (self.inflated.as_ref().unwrap().1.as_slice(), base)
+        };
         let packed;
         let (samples, offset) = if contiguous {
             (data, base)
@@ -451,8 +518,14 @@ impl NumpyDataset {
             packed = target;
             (packed.as_slice(), 0)
         };
+        // A complex view is a float of the component's precision.
+        let numeric_dtype = match complex_part {
+            Some(4) => "<f4",
+            Some(_) => "<f8",
+            None => header.dtype.as_str(),
+        };
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
-            numeric_info_from_dtype(&header.dtype);
+            numeric_info_from_dtype(numeric_dtype);
         let boolean = header.dtype.ends_with("b1");
         let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) = if boolean {
             (1, 8, "uint8".to_string(), 0.0, 1.0)
@@ -496,7 +569,9 @@ impl NumpyDataset {
         } else if native_u16 {
             result.sample_kind = 2;
             result.data_u16 = bytes(samples, offset, count * 2)?
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
                     if header.dtype.starts_with('>') {
                         u16::from_be_bytes([b[0], b[1]])
@@ -505,11 +580,68 @@ impl NumpyDataset {
                     }
                 })
                 .collect();
+        } else if let Some(part) = complex_part {
+            let little = !header.dtype.starts_with('>');
+            result.data_f32 = complex_view(
+                bytes(samples, offset, count * header.item_size)?,
+                part,
+                little,
+                component,
+            );
         } else {
             result.data_f32 = read_npy_samples(samples, offset, count, &header.dtype)?;
         }
         Ok(result.finalize_stats())
     }
+}
+
+/// The real-valued views of a complex array, in selector order.
+const COMPLEX_COMPONENTS: [&str; 4] = ["Magnitude", "Real", "Imaginary", "Phase (radians)"];
+
+/// Bytes per real or imaginary part of a complex dtype (`c8`: two f32,
+/// `c16`: two f64), or `None` for any other dtype.
+fn complex_part_bytes(dtype: &str) -> Option<usize> {
+    if dtype.ends_with("c16") {
+        Some(8)
+    } else if dtype.ends_with("c8") {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// One real-valued view (`component` indexes [`COMPLEX_COMPONENTS`]) of
+/// packed complex samples whose parts are `part` bytes wide.
+fn complex_view(samples: &[u8], part: usize, little: bool, component: usize) -> Vec<f32> {
+    let read = |b: &[u8]| -> f64 {
+        if part == 4 {
+            let b = [b[0], b[1], b[2], b[3]];
+            f64::from(if little {
+                f32::from_le_bytes(b)
+            } else {
+                f32::from_be_bytes(b)
+            })
+        } else {
+            let b = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
+            if little {
+                f64::from_le_bytes(b)
+            } else {
+                f64::from_be_bytes(b)
+            }
+        }
+    };
+    samples
+        .chunks_exact(part * 2)
+        .map(|sample| {
+            let (re, im) = (read(&sample[..part]), read(&sample[part..]));
+            (match component {
+                0 => re.hypot(im),
+                1 => re,
+                2 => im,
+                _ => im.atan2(re),
+            }) as f32
+        })
+        .collect()
 }
 
 /// Resolve extents from the central directory, including ZIP64 and data
@@ -617,4 +749,56 @@ fn directory(data: &[u8]) -> Result<Vec<Entry>, DecodeError> {
         });
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn npy(descr: &str, shape: &str, body: &[u8]) -> Vec<u8> {
+        let mut header =
+            format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+        while (10 + header.len() + 1) % 64 != 0 {
+            header.push(' ');
+        }
+        header.push('\n');
+        let mut out = b"\x93NUMPY\x01\x00".to_vec();
+        out.extend((header.len() as u16).to_le_bytes());
+        out.extend(header.as_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn complex_arrays_offer_magnitude_real_imaginary_and_phase() {
+        let values: [(f64, f64); 2] = [(3.0, 4.0), (-1.0, 0.0)];
+        let c8: Vec<u8> = values
+            .iter()
+            .flat_map(|&(re, im)| [(re as f32).to_le_bytes(), (im as f32).to_le_bytes()].concat())
+            .collect();
+        let c16: Vec<u8> = values
+            .iter()
+            .flat_map(|&(re, im)| [re.to_be_bytes(), im.to_be_bytes()].concat())
+            .collect();
+        for (data, bits) in [
+            (npy("<c8", "(1, 2)", &c8), 32),
+            (npy(">c16", "(1, 2)", &c16), 64),
+        ] {
+            let mut dataset = NumpyDataset::new(data).unwrap();
+            let expected = [
+                vec![5.0, 1.0],
+                vec![3.0, -1.0],
+                vec![4.0, 0.0],
+                vec![(4.0f64).atan2(3.0) as f32, std::f32::consts::PI],
+            ];
+            for (component, want) in expected.iter().enumerate() {
+                let options = format!("{{\"indices\":{{\"Component\":{component}}}}}");
+                let decoded = dataset.decode(&options).unwrap();
+                assert_eq!(&decoded.data_f32, want, "component {component}");
+                assert_eq!((decoded.sample_format, decoded.bits_per_sample), (3, bits));
+                assert!(decoded.metadata_json.contains("\"Component\""));
+            }
+        }
+        assert!(super::super::npy::decode_npy_single(&npy("<c8", "(1, 2)", &c8), false).is_err());
+    }
 }

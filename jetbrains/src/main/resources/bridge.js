@@ -1,3 +1,6 @@
+// STEP/IGES/BREP decode in a worker that the Java server allows to evaluate
+// the decoder's generated bindings (see cad-worker.js).
+window.cadDecoderWorkerUrl = new URL('../cad-worker.js', location.href).href;
 // Preserve small native wheel deltas instead of waiting in JCEF's OSR accumulator.
 // Custom image/panel wheel handlers still run; only unhandled default scrolling
 // is performed here because synthetic DOM wheel events have no default action.

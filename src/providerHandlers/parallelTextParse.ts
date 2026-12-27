@@ -33,6 +33,8 @@ interface RowPlan {
   start: number;
   /** Declared point count (PLY, PCD); 0 when the format has none. */
   expected: number;
+  /** Drop rows with a non-finite position (PLY), counting them as read. */
+  skipNonFinite?: boolean;
 }
 
 async function planRows(
@@ -114,7 +116,9 @@ export type TextCloudSummary = Omit<
  * Plan the file, parse its slices on the pool and hand each finished slice to
  * `emit` in file order - trimmed to a declared vertex count (PLY, PCD), which
  * ends the cloud there. Returns null when the file should take the
- * sequential path, before anything was emitted.
+ * sequential path: before anything was emitted, or - when a slice that runs
+ * past the declared count dropped non-finite rows - after, and the caller
+ * discards what it received.
  */
 async function parseSlices(
   filePath: string,
@@ -147,6 +151,9 @@ async function parseSlices(
   const ready = new Map<number, TextRangeResult>();
   let next = 0;
   let kept = 0;
+  // A slice that runs past the declared count and dropped non-finite rows
+  // (PLY) cannot be cut exactly: which of its rows were dropped is unknown.
+  let ambiguous = false;
   const release = (index: number, part: TextRangeResult) => {
     ready.set(index, part);
     while (ready.has(next)) {
@@ -154,21 +161,25 @@ async function parseSlices(
       ready.delete(next);
       next++;
       const points = current.positions.length / 3;
-      const room = plan.expected > 0 ? plan.expected - kept : points;
-      if (room <= 0) {
+      // Rows dropped for a non-finite position still use up the count.
+      const skipped = current.skippedRows ?? 0;
+      const left = plan.expected > 0 ? plan.expected - kept : Infinity;
+      if (left <= 0 || ambiguous) {
         continue;
       }
-      if (points <= room) {
-        kept += points;
+      if (points + skipped <= left) {
+        kept += points + skipped;
         emit(current);
+      } else if (skipped > 0) {
+        ambiguous = true;
       } else {
-        kept += room;
+        kept += left;
         emit({
-          positions: current.positions.subarray(0, room * 3),
-          colors: current.colors?.subarray(0, room * 3) ?? null,
-          normals: current.normals?.subarray(0, room * 3) ?? null,
-          intensity: current.intensity?.subarray(0, room) ?? null,
-          bbox: boundsOf(current.positions.subarray(0, room * 3)),
+          positions: current.positions.subarray(0, left * 3),
+          colors: current.colors?.subarray(0, left * 3) ?? null,
+          normals: current.normals?.subarray(0, left * 3) ?? null,
+          intensity: current.intensity?.subarray(0, left) ?? null,
+          bbox: boundsOf(current.positions.subarray(0, left * 3)),
         });
       }
     }
@@ -182,13 +193,14 @@ async function parseSlices(
         end: Math.min(size, plan.start + (index + 1) * slice),
         layout: plan.layout,
         color: plan.color,
+        skipNonFinite: plan.skipNonFinite,
         rowBytes,
       } satisfies TextRangeJob,
     })),
     workers,
     release
   );
-  return { plan };
+  return ambiguous ? null : { plan };
 }
 
 /**

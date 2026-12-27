@@ -435,6 +435,10 @@ struct LasPoints {
     origin: [f64; 3],
     has_colors: bool,
     has_gps: bool,
+    /// Formats 0-5 store overlap points as classification 12, which the `las`
+    /// crate turns into "unclassified" plus an overlap flag; formats 6-10 have
+    /// a real overlap bit beside the class.
+    overlap_is_class_12: bool,
     gps: GpsOffset,
     positions: Vec<f32>,
     colors16: Vec<u16>,
@@ -460,6 +464,7 @@ impl LasPoints {
             origin,
             has_colors,
             has_gps,
+            overlap_is_class_12: !header.point_format().is_extended,
             gps,
             positions: Vec::with_capacity(count.saturating_mul(3)),
             colors16: if has_colors {
@@ -506,8 +511,14 @@ impl LasPoints {
             self.colors16.extend_from_slice(&rgb);
         }
         self.intensity.push(f32::from(point.intensity));
-        self.classification
-            .push(f32::from(u8::from(point.classification)));
+        // Report the stored class: legacy overlap points are class 12, not the
+        // "unclassified" the reader substitutes.
+        let class = if self.overlap_is_class_12 && point.is_overlap {
+            12
+        } else {
+            u8::from(point.classification)
+        };
+        self.classification.push(f32::from(class));
         self.return_number.push(f32::from(point.return_number));
         self.number_of_returns
             .push(f32::from(point.number_of_returns));
@@ -552,6 +563,37 @@ fn las_colors_to_u8(colors16: Vec<u16>, color_is_16_bit: bool) -> Vec<u8> {
         .collect()
 }
 
+/// Points decoded per buffered read. las decodes a block of records into one
+/// buffer; this keeps that buffer near 2 MB whatever the file size.
+const LAS_READ_CHUNK: u64 = 65_536;
+
+/// Visit up to `limit` points in file order, `chunk` records per read, until
+/// `visit` returns `false`. Returns the number of points visited.
+fn visit_las_points(
+    reader: &mut LasReader,
+    limit: u64,
+    chunk: u64,
+    mut visit: impl FnMut(las::Point) -> bool,
+) -> Result<u64, String> {
+    let mut buffer = las::PointDataBuilder::new().for_header(reader.header()).build();
+    let mut visited = 0;
+    while visited < limit {
+        let read = reader
+            .fill_points(chunk.min(limit - visited), &mut buffer)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        for point in buffer.points() {
+            visited += 1;
+            if !visit(point.map_err(|e| e.to_string())?) {
+                return Ok(visited);
+            }
+        }
+    }
+    Ok(visited)
+}
+
 /// Decode a whole LAS or LAZ file.
 ///
 /// # Errors
@@ -576,10 +618,11 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     // corrupt count does not leave a huge reservation behind in wasm memory.
     let reserve = usize::try_from(body_limit).map_or(count, |limit| count.min(limit));
     let mut points = LasPoints::new(&header, origin, GpsOffset::FirstFinite, reserve);
-    for point in reader.points() {
-        let p = point.map_err(|e| JsValue::from_str(&e.to_string()))?;
-        points.push(&p);
-    }
+    visit_las_points(&mut reader, u64::MAX, LAS_READ_CHUNK, |point| {
+        points.push(&point);
+        true
+    })
+    .map_err(|e| JsValue::from_str(&e))?;
     finish_bounds(&mut points.min, &mut points.max);
     let has_colors = points.has_colors;
     let (color_is_16_bit, encoding) = las_color_encoding(
@@ -1076,6 +1119,30 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_laszip_description_that_does_not_match_the_points() {
+        let laz = las_fixture(true);
+        let at = laz
+            .windows(14)
+            .position(|w| w == b"laszip encoded")
+            .expect("fixture has a LASzip VLR")
+            - 2;
+        let items = at + 54 + 32;
+        assert!(u16::from_le_bytes([laz[items], laz[items + 1]]) > 0);
+        // No items: the decoder's `expect` would have trapped.
+        let mut none = laz.clone();
+        none[items..items + 2].copy_from_slice(&0u16.to_le_bytes());
+        // A first item longer than the record: the decoder sliced past it.
+        let mut longer = laz.clone();
+        let size = items + 2 + 2;
+        let first = u16::from_le_bytes([longer[size], longer[size + 1]]);
+        longer[size..size + 2].copy_from_slice(&(first + 40).to_le_bytes());
+        for corrupt in [none, longer] {
+            let error = las_layout(&corrupt).err().unwrap();
+            assert!(error.contains("LASzip items"), "{error}");
+        }
+    }
+
+    #[test]
     fn bounds_reservation_by_the_body_not_the_header_count() {
         let las = las_fixture(false);
         let layout = las_layout(&las).unwrap();
@@ -1128,6 +1195,85 @@ mod tests {
             .unwrap();
         writer.close().unwrap();
         writer.into_inner().unwrap().into_inner()
+    }
+
+    #[test]
+    fn legacy_overlap_points_keep_class_12() {
+        for (format, expected) in [(3u8, [12.0, 12.0, 1.0]), (6, [1.0, 2.0, 1.0])] {
+            let mut builder = Builder::from((1, 4));
+            builder.point_format = las::point::Format::new(format).unwrap();
+            let header = builder.into_header().unwrap();
+            let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
+            for (is_overlap, classification) in [
+                (true, las::point::Classification::Unclassified),
+                (true, las::point::Classification::Ground),
+                (false, las::point::Classification::Unclassified),
+            ] {
+                writer
+                    .write_point(Point {
+                        is_overlap,
+                        classification,
+                        gps_time: Some(0.0),
+                        color: (format == 3).then(Color::default),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+            writer.close().unwrap();
+            let bytes = writer.into_inner().unwrap().into_inner();
+            let collection = parse_las(bytes, "overlap.las").unwrap();
+            let scan = collection.scans[0].as_ref().unwrap();
+            // Format 3 stores overlap as class 12 (a legacy overlap point that
+            // was also ground loses the ground class on write); format 6 keeps
+            // the class beside a separate overlap bit.
+            assert_eq!(scan.classification, expected, "format {format}");
+        }
+    }
+
+    #[test]
+    /// Formats 0-10, with extra bytes after the standard fields, LAS and LAZ.
+    fn every_point_format_with_and_without_extra_bytes_decodes() {
+        for format in 0u8..=10 {
+            for extra in [0u16, 6] {
+                for compressed in [false, true] {
+                    let layout = las::point::Format::new(format).unwrap();
+                    let mut builder = Builder::from((1, 4));
+                    builder.point_format = layout;
+                    builder.point_format.extra_bytes = extra;
+                    builder.point_format.is_compressed = compressed;
+                    let header = builder.into_header().unwrap();
+                    let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
+                    for i in 0..3u16 {
+                        writer
+                            .write_point(Point {
+                                x: f64::from(i),
+                                y: 2.0,
+                                z: -1.5,
+                                intensity: 10 * i,
+                                color: layout.has_color.then_some(las::Color::new(65535, 0, 32896)),
+                                gps_time: layout.has_gps_time.then_some(1.0),
+                                nir: layout.has_nir.then_some(7),
+                                waveform: layout.has_waveform.then(Default::default),
+                                extra_bytes: vec![i as u8; usize::from(extra)],
+                                ..Default::default()
+                            })
+                            .unwrap();
+                    }
+                    writer.close().unwrap();
+                    let bytes = writer.into_inner().unwrap().into_inner();
+                    let label = format!("format {format}, extra {extra}, laz {compressed}");
+                    let collection =
+                        parse_las(bytes, "f.las").unwrap_or_else(|_| panic!("{label} failed"));
+                    let scan = collection.scans[0].as_ref().unwrap();
+                    assert_eq!(scan.positions.len(), 9, "{label}");
+                    assert_eq!(scan.intensity, vec![0.0, 10.0, 20.0], "{label}");
+                    assert_eq!(scan.colors.is_empty(), !layout.has_color, "{label}");
+                    if layout.has_color {
+                        assert_eq!(&scan.colors[..3], &[255, 0, 128], "{label}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1825,6 +1971,49 @@ impl LasLayout {
     }
 }
 
+/// The LASzip VLR must describe at least one item, and its items must add up
+/// to the header's point record length. The `laz` decoder assumes both: with
+/// no items it panics, and with items longer than the record it slices past
+/// the record buffer. Either panic traps the WASM module, so a corrupt VLR is
+/// reported here, before the reader is built.
+fn check_laszip_items(data: &[u8], raw: &las::raw::Header) -> Result<(), String> {
+    const VLR_HEADER: usize = 54;
+    let mut at = usize::from(raw.header_size);
+    for _ in 0..raw.number_of_variable_length_records {
+        let Some(vlr) = data.get(at..at + VLR_HEADER) else {
+            break;
+        };
+        let user_id = &vlr[2..18];
+        let record_id = u16::from_le_bytes([vlr[18], vlr[19]]);
+        let length = usize::from(u16::from_le_bytes([vlr[20], vlr[21]]));
+        let body = data.get(at + VLR_HEADER..at + VLR_HEADER + length);
+        if user_id.starts_with(b"laszip encoded") && record_id == 22204 {
+            let body = body.ok_or("the LASzip description runs past the end of the file")?;
+            let items = body
+                .get(32..34)
+                .map(|n| usize::from(u16::from_le_bytes([n[0], n[1]])))
+                .ok_or("the LASzip description is truncated")?;
+            let sizes = body
+                .get(34..34 + items * 6)
+                .ok_or("the LASzip description is truncated")?;
+            let total: usize = sizes
+                .chunks_exact(6)
+                .map(|item| usize::from(u16::from_le_bytes([item[2], item[3]])))
+                .sum();
+            if items == 0 || total != usize::from(raw.point_data_record_length) {
+                return Err(format!(
+                    "corrupt LAZ: the LASzip items describe {total}-byte points, the header {}-byte points",
+                    raw.point_data_record_length
+                ));
+            }
+            return Ok(());
+        }
+        at += VLR_HEADER + length;
+    }
+    // No LASzip VLR: the reader reports that itself without panicking.
+    Ok(())
+}
+
 fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
     let raw = las::raw::Header::read_from(data).map_err(|e| e.to_string())?;
     let data_start = u64::from(raw.offset_to_point_data);
@@ -1848,6 +2037,7 @@ fn las_layout(data: &[u8]) -> Result<LasLayout, String> {
         }
         let table = u64::try_from(at).map_err(|_| "invalid chunk table offset")?;
         check_laz_chunk_count(data, data_start, table)?;
+        check_laszip_items(data, &raw)?;
         Some(table)
     } else {
         None
@@ -1898,16 +2088,15 @@ fn las_header_and_gps_offset(
     let header = reader.header().clone();
     let mut found = None;
     if header.point_format().has_gps_time {
-        for point in reader.points() {
-            let value = point
-                .map_err(|e| e.to_string())?
-                .gps_time
-                .unwrap_or(f64::NAN);
+        // One point per read: the probe holds only part of the file, so a
+        // read must not run ahead of the point that answers the question.
+        visit_las_points(&mut reader, u64::MAX, 1, |point| {
+            let value = point.gps_time.unwrap_or(f64::NAN);
             if value.is_finite() {
                 found = Some(value);
-                break;
             }
-        }
+            found.is_none()
+        })?;
     }
     Ok((header, found))
 }
@@ -2093,12 +2282,12 @@ fn parse_las_range_inner(
         count,
     );
     reader.seek(job.first).map_err(|e| e.to_string())?;
-    for _ in 0..job.count {
-        let point = reader
-            .read_point()
-            .map_err(|e| e.to_string())?
-            .ok_or("LAS range ended before its declared point count")?;
+    let read = visit_las_points(&mut reader, job.count, LAS_READ_CHUNK, |point| {
         points.push(&point);
+        true
+    })?;
+    if read < job.count {
+        return Err("LAS range ended before its declared point count".into());
     }
     Ok(LasRangeResult { points })
 }

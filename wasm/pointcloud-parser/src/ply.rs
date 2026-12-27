@@ -85,6 +85,18 @@ impl ScalarType {
     fn is_float(self) -> bool {
         matches!(self, ScalarType::F32 | ScalarType::F64)
     }
+
+    /// Full scale of an integer type wider than a byte, for colour channels
+    /// that may hold 16- or 32-bit intensities.
+    fn wide_int_max(self) -> Option<f64> {
+        match self {
+            ScalarType::U16 => Some(u16::MAX as f64),
+            ScalarType::I16 => Some(i16::MAX as f64),
+            ScalarType::U32 => Some(u32::MAX as f64),
+            ScalarType::I32 => Some(i32::MAX as f64),
+            _ => None,
+        }
+    }
 }
 
 /// Reads a value of `ty` at `off`, honouring the file's endianness.
@@ -194,7 +206,9 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
-    if !data.starts_with(b"ply") {
+    // A UTF-8 byte order mark is ignored: the header's first line, which it
+    // starts, is skipped below either way.
+    if !data.starts_with(b"ply") && !data.starts_with(b"\xEF\xBB\xBFply") {
         return Err("missing PLY magic".into());
     }
     let end = find_subslice(data, b"end_header").ok_or("missing end_header")?;
@@ -269,6 +283,11 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
     }
 
     let mut start = end + b"end_header".len();
+    // Some writers pad header lines; spaces and tabs before the newline are
+    // still part of the header.
+    while matches!(data.get(start), Some(b' ' | b'\t')) {
+        start += 1;
+    }
     // Consume exactly the line ending that terminates `end_header`. Binary
     // payload bytes are arbitrary: the first byte of a valid float may itself
     // be 0x0a or 0x0d, so skipping all newline-looking bytes corrupts the
@@ -341,6 +360,13 @@ fn encode_color(v: f64, is_splat: bool, unit_colors: bool) -> u8 {
     }
 }
 
+/// A wide integer colour channel read as a fraction of its type's full scale.
+#[inline(always)]
+fn full_scale_color(v: f64, ty: ScalarType) -> u8 {
+    let full = ty.wide_int_max().unwrap_or(255.0);
+    (v * 255.0 / full).clamp(0.0, 255.0).round() as u8
+}
+
 fn sh_dc_to_u8(v: f64) -> u8 {
     let c = (0.5 + SH_C0 * v) * 255.0;
     c.clamp(0.0, 255.0).round() as u8
@@ -377,6 +403,10 @@ struct VertexPlan {
     is_splat: bool,
     /// True when colours arrive as 0..1 floats rather than 0..255 bytes.
     unit_colors: bool,
+    /// Full scale of integer colour channels wider than a byte. Writers use
+    /// such types both for 0..255 values and for full-range 16-bit colour, so
+    /// the body decides: see `VertexSink::finish_colors`.
+    wide_color_max: Option<f64>,
     stride: Option<usize>,
 }
 
@@ -390,6 +420,7 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
     let mut has_normals = false;
     let mut has_intensity = false;
     let mut unit_colors = false;
+    let mut wide_color_max: Option<f64> = None;
     let mut offset = 0usize;
 
     for property in &element.properties {
@@ -440,6 +471,9 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
                 if !is_splat && ty.is_float() && !ty.is_byte() {
                     unit_colors = true;
                 }
+                if let Some(full) = ty.wide_int_max().filter(|_| !is_splat) {
+                    wide_color_max = Some(wide_color_max.map_or(full, |m: f64| m.max(full)));
+                }
             }
             Target::Nx | Target::Ny | Target::Nz => has_normals = true,
             Target::Intensity => has_intensity = true,
@@ -477,6 +511,7 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
         has_intensity,
         is_splat,
         unit_colors,
+        wide_color_max,
         stride: element.fixed_stride(),
     })
 }
@@ -583,6 +618,10 @@ struct VertexSink {
     plan: VertexPlan,
     positions: Vec<f32>,
     colors: Vec<u8>,
+    /// With wide integer colour channels: the same colours read as fractions
+    /// of the type's full scale, used instead when any value exceeds 255.
+    full_scale_colors: Vec<u8>,
+    color_peak: f64,
     normals: Vec<f32>,
     intensity: Vec<f32>,
     scalars: Vec<Vec<f32>>,
@@ -600,6 +639,12 @@ impl VertexSink {
             } else {
                 Vec::new()
             },
+            full_scale_colors: if plan.wide_color_max.is_some() {
+                Vec::with_capacity(count * 3)
+            } else {
+                Vec::new()
+            },
+            color_peak: 0.0,
             normals: if plan.has_normals {
                 Vec::with_capacity(count * 3)
             } else {
@@ -625,6 +670,9 @@ impl VertexSink {
         if self.plan.has_colors {
             self.colors.resize(n * 3, 0);
         }
+        if self.plan.wide_color_max.is_some() {
+            self.full_scale_colors.resize(n * 3, 0);
+        }
         if self.plan.has_normals {
             self.normals.resize(n * 3, 0.0);
         }
@@ -642,6 +690,7 @@ impl VertexSink {
     fn push(&mut self, values: &[f64]) {
         let mut xyz = [0f32; 3];
         let mut rgb = [0u8; 3];
+        let mut full_rgb = [0u8; 3];
         let mut normal = [0f32; 3];
         let mut inten = 0f32;
         for (i, target) in self.plan.targets.iter().enumerate() {
@@ -660,6 +709,10 @@ impl VertexSink {
                         _ => 2,
                     };
                     rgb[channel] = encode_color(v, self.plan.is_splat, self.plan.unit_colors);
+                    if self.plan.wide_color_max.is_some() {
+                        full_rgb[channel] = full_scale_color(v, self.plan.types[i]);
+                        self.color_peak = self.color_peak.max(v);
+                    }
                 }
                 Target::Nx => normal[0] = v as f32,
                 Target::Ny => normal[1] = v as f32,
@@ -676,6 +729,9 @@ impl VertexSink {
         }
         if self.plan.has_colors {
             self.colors.extend_from_slice(&rgb);
+        }
+        if self.plan.wide_color_max.is_some() {
+            self.full_scale_colors.extend_from_slice(&full_rgb);
         }
         if self.plan.has_normals {
             self.normals.extend_from_slice(&normal);
@@ -714,7 +770,7 @@ pub fn parse_ply_native(data: &[u8]) -> Result<(u32, u32), String> {
     parse_ply_inner(data).map(|r| (r.vertex_count, r.face_count))
 }
 
-fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
+pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     let header = parse_header(data)?;
     let vertex_element = header
         .elements
@@ -729,28 +785,51 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     let body_bytes = data.len().saturating_sub(header.data_start);
     let reserve = vertex_count.min(body_bytes / vertex_element.min_record_bytes(header.encoding));
     let mut sink = VertexSink::new(plan, reserve);
-    let mut face_indices: Vec<u32> = Vec::new();
-    let mut face_sizes: Vec<u32> = Vec::new();
+    let mut faces = Faces::default();
 
     match header.encoding {
-        Encoding::Ascii => {
-            read_ascii_body(data, &header, &mut sink, &mut face_indices, &mut face_sizes)?
-        }
+        Encoding::Ascii => read_ascii_body(data, &header, &mut sink, &mut faces)?,
         _ => read_binary_body(
             data,
             &header,
             header.encoding == Encoding::BinaryLittleEndian,
             &mut sink,
-            &mut face_indices,
-            &mut face_sizes,
+            &mut faces,
         )?,
     }
 
+    // Integer colour channels wider than a byte that never exceed 255 hold
+    // 8-bit colour in a wide type; anything larger is full-range colour.
+    if sink.color_peak > 255.0 {
+        sink.colors = std::mem::take(&mut sink.full_scale_colors);
+    }
+    sink.full_scale_colors = Vec::new();
+
     let actual = sink.positions.len() / 3;
+    // Strips carry no colour, so a file with both has fewer colours than
+    // faces and keeps vertex colour.
+    if actual == vertex_count
+        && !faces.colors.is_empty()
+        && faces.colors.len() == faces.sizes.len() * 3
+        && !sink.plan.has_colors
+    {
+        split_vertices_by_face_color(&mut sink, &mut faces);
+    }
+    let Faces {
+        indices: face_indices,
+        sizes: face_sizes,
+        ..
+    } = faces;
     if actual != vertex_count {
         return Err(format!(
             "PLY vertex data is truncated: header declares {vertex_count} vertices, but only {actual} complete records are present"
         ));
+    }
+    // PCL and Open3D write an organised cloud's invalid range pixels as NaN
+    // vertices. A point cloud drops them, as PCD does; a mesh cannot, because
+    // its faces index the vertices by position.
+    if face_sizes.is_empty() {
+        drop_non_finite_vertices(&mut sink);
     }
     if let Some((index, _)) = sink
         .positions
@@ -766,7 +845,7 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
 
     let metadata = metadata_json(&header);
 
-    let actual = actual as u32;
+    let actual = (sink.positions.len() / 3) as u32;
     let (min, max) = if actual == 0 {
         ([0.0; 3], [0.0; 3])
     } else {
@@ -791,6 +870,110 @@ fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         max,
         metadata,
     })
+}
+
+/// Removes every vertex with a non-finite coordinate from all per-vertex
+/// buffers, keeping the rest in order, and recomputes the bounds from what is
+/// left. Nothing moves when every vertex is finite.
+fn drop_non_finite_vertices(sink: &mut VertexSink) {
+    let count = sink.positions.len() / 3;
+    let finite = |i: usize| {
+        sink.positions[i * 3..i * 3 + 3]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    let Some(first) = (0..count).find(|&i| !finite(i)) else {
+        return;
+    };
+    let keep: Vec<bool> = (0..count).map(finite).collect();
+    fn compact<T: Copy>(values: &mut Vec<T>, width: usize, keep: &[bool], first: usize) {
+        if values.len() != keep.len() * width {
+            return;
+        }
+        let mut write = first;
+        for read in first..keep.len() {
+            if keep[read] {
+                values.copy_within(read * width..read * width + width, write * width);
+                write += 1;
+            }
+        }
+        values.truncate(write * width);
+    }
+    compact(&mut sink.positions, 3, &keep, first);
+    compact(&mut sink.colors, 3, &keep, first);
+    compact(&mut sink.normals, 3, &keep, first);
+    compact(&mut sink.intensity, 1, &keep, first);
+    for scalar in &mut sink.scalars {
+        compact(scalar, 1, &keep, first);
+    }
+    sink.min = [f32::INFINITY; 3];
+    sink.max = [f32::NEG_INFINITY; 3];
+    for xyz in sink.positions.chunks_exact(3) {
+        widen(&mut sink.min, &mut sink.max, [xyz[0], xyz[1], xyz[2]]);
+    }
+}
+
+/// Gives faces their own colour the only way a vertex-coloured mesh can: a
+/// vertex shared by faces of different colours is repeated once per extra
+/// colour, with its position, normal, intensity and scalar values, and those
+/// faces point at their copy. Vertices no face uses stay black.
+fn split_vertices_by_face_color(sink: &mut VertexSink, faces: &mut Faces) {
+    let count = sink.positions.len() / 3;
+    let mut owner: Vec<Option<[u8; 3]>> = vec![None; count];
+    let mut copies: std::collections::HashMap<(u32, [u8; 3]), u32> =
+        std::collections::HashMap::new();
+    let mut sources: Vec<u32> = Vec::new();
+    let mut corner = 0;
+    for (face, &size) in faces.sizes.iter().enumerate() {
+        let color = [
+            faces.colors[face * 3],
+            faces.colors[face * 3 + 1],
+            faces.colors[face * 3 + 2],
+        ];
+        for index in &mut faces.indices[corner..corner + size as usize] {
+            let vertex = *index as usize;
+            // Out-of-range indices are left for validation to report.
+            let Some(slot) = owner.get_mut(vertex) else {
+                continue;
+            };
+            match slot {
+                None => *slot = Some(color),
+                Some(first) if *first == color => {}
+                Some(_) => {
+                    *index = *copies.entry((*index, color)).or_insert_with(|| {
+                        sources.push(vertex as u32);
+                        (count + sources.len() - 1) as u32
+                    });
+                }
+            }
+        }
+        corner += size as usize;
+    }
+
+    let mut colors = Vec::with_capacity((count + sources.len()) * 3);
+    for slot in &owner {
+        colors.extend(slot.unwrap_or([0; 3]));
+    }
+    let mut extra_colors = vec![[0u8; 3]; sources.len()];
+    for (&(_, color), &index) in &copies {
+        extra_colors[index as usize - count] = color;
+    }
+    colors.extend(extra_colors.into_iter().flatten());
+    for &source in &sources {
+        let s = source as usize;
+        sink.positions.extend_from_within(s * 3..s * 3 + 3);
+        if sink.plan.has_normals {
+            sink.normals.extend_from_within(s * 3..s * 3 + 3);
+        }
+        if sink.plan.has_intensity {
+            sink.intensity.push(sink.intensity[s]);
+        }
+        for scalar in &mut sink.scalars {
+            scalar.push(scalar[s]);
+        }
+    }
+    sink.colors = colors;
+    sink.plan.has_colors = true;
 }
 
 /// Header facts as JSON: format, version and comments.
@@ -862,11 +1045,16 @@ impl PlyVertexStream {
                 .elements
                 .iter()
                 .skip(1)
-                .any(|element| element.name == "face" && element.count > 0)
+                .any(|element| is_face_element(&element.name) && element.count > 0)
         {
             return None;
         }
         let plan = plan_vertex(first).ok()?;
+        // Wide integer colours are scaled by what the whole body holds, which a
+        // chunk-at-a-time decode cannot know yet.
+        if plan.wide_color_max.is_some() {
+            return None;
+        }
         let stride = plan.stride.filter(|stride| *stride > 0)?;
         let fields: Vec<BinaryField> = plan
             .targets
@@ -1053,14 +1241,18 @@ fn read_ascii_body(
     data: &[u8],
     header: &PlyHeader,
     sink: &mut VertexSink,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
+    faces: &mut Faces,
 ) -> Result<(), String> {
     let mut pos = header.data_start;
     let mut values: Vec<f64> = Vec::new();
     let mut line: Vec<f64> = Vec::new();
 
     for element in &header.elements {
+        let face_color = if element.name == "face" {
+            face_color_scale(element)
+        } else {
+            None
+        };
         for _ in 0..element.count {
             if pos >= data.len() {
                 return Err(format!(
@@ -1074,23 +1266,143 @@ fn read_ascii_body(
                 continue;
             }
             if element.name == "vertex" {
+                // One value per property, as the binary reader produces: a
+                // list contributes its length, so later properties keep their
+                // positions.
                 values.clear();
-                values.extend_from_slice(&line);
-                sink.push(&values);
-            } else if element.name == "face" {
-                // The first number is the vertex count of this face.
-                let n = line[0].max(0.0) as usize;
-                let take = n.min(line.len().saturating_sub(1));
-                if take >= 3 {
-                    face_sizes.push(take as u32);
-                    for v in &line[1..=take] {
-                        face_indices.push(*v as u32);
+                let mut at = 0;
+                for property in &element.properties {
+                    let Some(&value) = line.get(at) else { break };
+                    values.push(value);
+                    at += 1;
+                    if let Property::List { .. } = property {
+                        at += value.max(0.0) as usize;
                     }
                 }
+                sink.push(&values);
+            } else if is_face_element(&element.name) {
+                faces.strips = element.name == "tristrips";
+                read_ascii_face(&line, element, face_color, faces);
             }
         }
     }
     Ok(())
+}
+
+/// Polygons as they are read: flattened indices, each face's length, and an
+/// RGB per face when the face element declares colour channels.
+#[derive(Default)]
+struct Faces {
+    indices: Vec<u32>,
+    sizes: Vec<u32>,
+    colors: Vec<u8>,
+    /// Whether the element being read is `tristrips`, whose index lists are
+    /// triangle strips rather than polygons.
+    strips: bool,
+}
+
+/// Whether an element holds polygons the viewer draws.
+fn is_face_element(name: &str) -> bool {
+    name == "face" || name == "tristrips"
+}
+
+/// Which colour channel a face property is, if any.
+fn face_color_channel(name: &str) -> Option<usize> {
+    match channel_alias(&name.to_ascii_lowercase()) {
+        "red" => Some(0),
+        "green" => Some(1),
+        "blue" => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether a face element carries colour, and if so whether as 0..1 floats.
+fn face_color_scale(element: &Element) -> Option<bool> {
+    let mut found = None;
+    for property in &element.properties {
+        if let Property::Scalar { name, ty } = property {
+            if face_color_channel(name).is_some() {
+                found = Some(found.unwrap_or(false) || ty.is_float());
+            }
+        }
+    }
+    found
+}
+
+impl Faces {
+    /// Adds the triangles of one strip, as the Stanford `tristrips` element
+    /// stores them: each index after the first two closes a triangle with the
+    /// two before it, every other triangle has its winding flipped so they all
+    /// face the same way, and -1 starts a new strip. Degenerate triangles
+    /// (which stitch strips together) are skipped but still flip the winding.
+    fn push_strip(&mut self, values: impl Iterator<Item = f64>) {
+        let (mut a, mut b): (Option<u32>, Option<u32>) = (None, None);
+        let mut odd = false;
+        for value in values {
+            if value < 0.0 {
+                (a, b, odd) = (None, None, false);
+                continue;
+            }
+            let c = value as u32;
+            if let (Some(x), Some(y)) = (a, b) {
+                if x != y && y != c && x != c {
+                    self.sizes.push(3);
+                    self.indices.extend(if odd { [y, x, c] } else { [x, y, c] });
+                }
+                odd = !odd;
+            }
+            (a, b) = (b, Some(c));
+        }
+    }
+
+    /// Records the colour of the polygon just pushed.
+    fn push_color(&mut self, rgb: [f64; 3], unit: bool) {
+        self.colors.extend(rgb.map(|v| {
+            if v.is_nan() {
+                0
+            } else {
+                encode_color(v, false, unit)
+            }
+        }));
+    }
+}
+
+/// The polygon of one ASCII face record: the `vertex_indices` list wherever it
+/// sits among the face's properties, as `read_face_record` reads binary ones.
+fn read_ascii_face(line: &[f64], element: &Element, color: Option<bool>, faces: &mut Faces) {
+    let mut at = 0;
+    let mut pushed = false;
+    let mut rgb = [f64::NAN; 3];
+    for property in &element.properties {
+        let Some(&first) = line.get(at) else { break };
+        at += 1;
+        match property {
+            Property::List { name, .. } => {
+                let n = first.max(0.0) as usize;
+                let take = n.min(line.len() - at);
+                let is_vertex_list = name == "vertex_indices" || name == "vertex_index";
+                if is_vertex_list && faces.strips && !pushed {
+                    faces.push_strip(line[at..at + take].iter().copied());
+                    pushed = true;
+                } else if is_vertex_list && take >= 3 && !pushed {
+                    faces.sizes.push(take as u32);
+                    faces
+                        .indices
+                        .extend(line[at..at + take].iter().map(|v| *v as u32));
+                    pushed = true;
+                }
+                at += take;
+            }
+            Property::Scalar { name, .. } => {
+                if let Some(channel) = face_color_channel(name) {
+                    rgb[channel] = first;
+                }
+            }
+        }
+    }
+    if let (true, Some(unit)) = (pushed, color) {
+        faces.push_color(rgb, unit);
+    }
 }
 
 /// One line's numbers. Blank lines are skipped so a record is never split.
@@ -1257,8 +1569,7 @@ fn read_binary_body(
     header: &PlyHeader,
     little: bool,
     sink: &mut VertexSink,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
+    faces: &mut Faces,
 ) -> Result<(), String> {
     let mut pos = header.data_start;
     let mut values: Vec<f64> = Vec::new();
@@ -1313,9 +1624,11 @@ fn read_binary_body(
                     }
                 }
             }
-        } else if element.name == "face" {
+        } else if is_face_element(&element.name) {
+            faces.strips = element.name == "tristrips";
+            let color = face_color_scale(element).filter(|_| !faces.strips);
             for _ in 0..element.count {
-                if !read_face_record(data, &mut pos, element, little, face_indices, face_sizes) {
+                if !read_face_record(data, &mut pos, element, little, color, faces) {
                     return Err(format!(
                         "PLY face data is truncated: header declares {} faces",
                         element.count
@@ -1561,6 +1874,8 @@ fn read_vertices_generic(
     let mut max = [f32::NEG_INFINITY; 3];
     let is_splat = sink.plan.is_splat;
     let unit_colors = sink.plan.unit_colors;
+    let wide_colors = sink.plan.wide_color_max.is_some();
+    let mut color_peak = sink.color_peak;
 
     for i in 0..n {
         let base = start + i * stride;
@@ -1578,6 +1893,10 @@ fn read_vertices_generic(
                         _ => 2,
                     };
                     sink.colors[i3 + channel] = encode_color(v, is_splat, unit_colors);
+                    if wide_colors {
+                        sink.full_scale_colors[i3 + channel] = full_scale_color(v, field.ty);
+                        color_peak = color_peak.max(v);
+                    }
                 }
                 Target::Nx => sink.normals[i3] = v as f32,
                 Target::Ny => sink.normals[i3 + 1] = v as f32,
@@ -1597,8 +1916,19 @@ fn read_vertices_generic(
         max[1] = max[1].max(y);
         max[2] = max[2].max(z);
     }
+    sink.color_peak = color_peak;
     sink.min = min;
     sink.max = max;
+}
+
+/// Where a list of `n` items of `size` bytes starting at `pos` ends, if it
+/// fits in the `len`-byte file. A corrupt count must not wrap the product: on
+/// wasm32 `0x7fffffff * 4` wraps to just under 2^32, the sum wraps back below
+/// the file length, and the reader then pushed indices until memory ran out.
+fn list_end(pos: usize, n: usize, size: usize, len: usize) -> Option<usize> {
+    n.checked_mul(size)
+        .and_then(|bytes| pos.checked_add(bytes))
+        .filter(|&end| end <= len)
 }
 
 /// Walks one record property by property. Returns false when the buffer ends.
@@ -1626,11 +1956,10 @@ fn read_record_sequential(
                 }
                 let n = read_scalar(data, *pos, *count_ty, little).max(0.0) as usize;
                 *pos += count_ty.size();
-                let bytes = n * index_ty.size();
-                if *pos + bytes > data.len() {
+                let Some(end) = list_end(*pos, n, index_ty.size(), data.len()) else {
                     return false;
-                }
-                *pos += bytes;
+                };
+                *pos = end;
                 // The list itself has no vertex target; only its length was
                 // needed to stay aligned.
                 values.push(n as f64);
@@ -1645,14 +1974,21 @@ fn read_face_record(
     pos: &mut usize,
     element: &Element,
     little: bool,
-    face_indices: &mut Vec<u32>,
-    face_sizes: &mut Vec<u32>,
+    color: Option<bool>,
+    faces: &mut Faces,
 ) -> bool {
+    let mut pushed = false;
+    let mut rgb = [f64::NAN; 3];
     for property in &element.properties {
         match property {
-            Property::Scalar { ty, .. } => {
+            Property::Scalar { ty, name } => {
                 if *pos + ty.size() > data.len() {
                     return false;
+                }
+                if color.is_some() {
+                    if let Some(channel) = face_color_channel(name) {
+                        rgb[channel] = read_scalar(data, *pos, *ty, little);
+                    }
                 }
                 *pos += ty.size();
             }
@@ -1666,21 +2002,35 @@ fn read_face_record(
                 }
                 let n = read_scalar(data, *pos, *count_ty, little).max(0.0) as usize;
                 *pos += count_ty.size();
-                if *pos + n * index_ty.size() > data.len() {
+                if list_end(*pos, n, index_ty.size(), data.len()).is_none() {
                     return false;
                 }
                 let is_vertex_list = name == "vertex_indices" || name == "vertex_index";
-                if is_vertex_list && n >= 3 {
-                    face_sizes.push(n as u32);
+                if is_vertex_list && faces.strips && !pushed {
+                    let size = index_ty.size();
+                    let start = *pos;
+                    faces.push_strip(
+                        (0..n).map(|k| read_scalar(data, start + k * size, *index_ty, little)),
+                    );
+                    *pos += n * size;
+                    pushed = true;
+                } else if is_vertex_list && n >= 3 && !pushed {
+                    faces.sizes.push(n as u32);
                     for _ in 0..n {
-                        face_indices.push(read_scalar(data, *pos, *index_ty, little) as u32);
+                        faces
+                            .indices
+                            .push(read_scalar(data, *pos, *index_ty, little) as u32);
                         *pos += index_ty.size();
                     }
+                    pushed = true;
                 } else {
                     *pos += n * index_ty.size();
                 }
             }
         }
+    }
+    if let (true, Some(unit)) = (pushed, color) {
+        faces.push_color(rgb, unit);
     }
     true
 }
@@ -1690,6 +2040,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn list_lengths_that_overflow_are_out_of_bounds() {
+        assert_eq!(list_end(10, 3, 4, 100), Some(22));
+        assert_eq!(list_end(10, 30, 4, 100), None);
+        // On wasm32 a count of 0x7fffffff int32 indices wrapped to an end just
+        // before `pos`, which passed the bounds test.
+        assert_eq!(list_end(10, usize::MAX / 2, 4, 100), None);
+        assert_eq!(list_end(usize::MAX - 2, 1, 4, 100), None);
+    }
+
+    #[test]
     fn colour_and_normal_aliases_read_as_channels() {
         let data = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float normal_x\nproperty float normal_y\nproperty float normal_z\nproperty uchar diffuse_red\nproperty uchar diffuse_green\nproperty uchar diffuse_blue\nend_header\n1 2 3 0 0 1 10 20 30\n";
         let result = parse_ply_inner(data).unwrap();
@@ -1697,6 +2057,92 @@ mod tests {
         assert_eq!(result.colors, vec![10, 20, 30]);
         assert_eq!(result.normals, vec![0.0, 0.0, 1.0]);
         assert!(result.scalar_names.is_empty(), "{:?}", result.scalar_names);
+    }
+
+    #[test]
+    fn ascii_properties_after_lists_keep_their_positions() {
+        // A face whose index list is not its first property, and a vertex with a
+        // list before its colour: both read the same as their binary form.
+        let data = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty list uchar int neighbours\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 2\nproperty uchar flags\nproperty list uchar float texcoord\nproperty list uchar int vertex_indices\nend_header\n0 0 2 1 3 0 10 20 30\n1 0 0 0 40 50 60\n1 1 1 5 0 70 80 90\n0 1 3 0 1 2 1 100 110 120\n7 2 0.5 0.5 3 0 1 2\n7 0 4 0 2 3 1\n";
+        let result = parse_ply_inner(data).unwrap();
+        assert_eq!(
+            result.positions,
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            result.colors,
+            vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
+        );
+        assert_eq!(result.face_sizes, vec![3, 4]);
+        assert_eq!(result.face_indices, vec![0, 1, 2, 0, 2, 3, 1]);
+    }
+
+    #[test]
+    fn face_colours_split_shared_vertices() {
+        // Two triangles sharing the edge 0-2, one red and one green, with an
+        // intensity that must follow the copied vertices.
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nelement face 2\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n0 0 0 1\n1 0 0 2\n1 1 0 3\n0 1 0 4\n3 0 1 2 255 0 0\n3 0 2 3 0 255 0\n";
+        let mut binary = b"ply\nformat binary_little_endian 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nelement face 2\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n".to_vec();
+        for (i, xy) in [[0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+            .iter()
+            .enumerate()
+        {
+            for v in [xy[0], xy[1], 0.0, (i + 1) as f32] {
+                binary.extend(v.to_le_bytes());
+            }
+        }
+        for (corners, rgb) in [([0i32, 1, 2], [255u8, 0, 0]), ([0, 2, 3], [0, 255, 0])] {
+            binary.push(3);
+            binary.extend(corners.iter().flat_map(|v| v.to_le_bytes()));
+            binary.extend(rgb);
+        }
+        for data in [&ascii[..], &binary[..]] {
+            let result = parse_ply_inner(data).unwrap();
+            assert!(result.has_colors);
+            assert_eq!(result.vertex_count, 6);
+            assert_eq!(result.face_indices, vec![0, 1, 2, 4, 5, 3]);
+            assert_eq!(
+                result.colors,
+                vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0]
+            );
+            assert_eq!(&result.positions[12..], &[0.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+            assert_eq!(result.intensity, vec![1.0, 2.0, 3.0, 4.0, 1.0, 3.0]);
+        }
+    }
+
+    #[test]
+    fn wide_integer_colours_are_scaled_only_when_they_exceed_a_byte() {
+        let head = |ty: &str, encoding: &str| {
+            format!("ply\nformat {encoding} 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty {ty} red\nproperty {ty} green\nproperty {ty} blue\nend_header\n")
+        };
+        // Full-range 16-bit colour: 32768 is mid grey, not white.
+        let ascii = format!(
+            "{}0 0 0 65535 32768 0\n1 1 1 257 0 1000\n",
+            head("ushort", "ascii")
+        );
+        assert_eq!(
+            parse_ply_inner(ascii.as_bytes()).unwrap().colors,
+            vec![255, 128, 0, 1, 0, 4]
+        );
+        let mut binary = head("ushort", "binary_little_endian").into_bytes();
+        for (xyz, rgb) in [
+            ([0f32; 3], [65535u16, 32768, 0]),
+            ([1f32; 3], [257, 0, 1000]),
+        ] {
+            binary.extend(xyz.iter().flat_map(|v| v.to_le_bytes()));
+            binary.extend(rgb.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        assert_eq!(
+            parse_ply_inner(&binary).unwrap().colors,
+            vec![255, 128, 0, 1, 0, 4]
+        );
+        assert!(PlyVertexStream::open(&binary).is_none());
+        // 8-bit colour stored in a wide type keeps its values.
+        let bytes_in_int = format!("{}0 0 0 255 128 0\n1 1 1 1 0 4\n", head("int", "ascii"));
+        assert_eq!(
+            parse_ply_inner(bytes_in_int.as_bytes()).unwrap().colors,
+            vec![255, 128, 0, 1, 0, 4]
+        );
     }
 
     #[test]
@@ -2001,5 +2447,52 @@ mod tests {
         assert_eq!(from_fast.colors, from_generic.colors);
         assert_eq!(from_fast.bbox(), from_generic.bbox());
         assert_eq!(from_generic.take_scalar_at(0), vec![0.5, 1.5]);
+    }
+
+    #[test]
+    fn tristrips_become_triangles_with_alternating_winding() {
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nelement tristrips 1\nproperty list int int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n2 2 0\n8 0 1 2 3 -1 2 3 4\n";
+        let mut parsed = parse_ply_inner(ascii).unwrap();
+        assert_eq!(parsed.face_count, 3);
+        assert_eq!(parsed.take_face_sizes(), vec![3, 3, 3]);
+        assert_eq!(parsed.take_face_indices(), vec![0, 1, 2, 2, 1, 3, 2, 3, 4]);
+
+        let mut binary = b"ply\nformat binary_big_endian 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement tristrips 1\nproperty list uchar int vertex_indices\nend_header\n".to_vec();
+        for value in [0f32, 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.] {
+            binary.extend(value.to_be_bytes());
+        }
+        // A repeated index stitches strips: its degenerate triangles are
+        // skipped but still count towards the winding.
+        binary.push(6);
+        for index in [0i32, 1, 2, 2, 2, 3] {
+            binary.extend(index.to_be_bytes());
+        }
+        let mut parsed = parse_ply_inner(&binary).unwrap();
+        assert_eq!(parsed.take_face_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn padded_end_header_line_is_accepted() {
+        let data = b"ply \nformat ascii 1.0 \nelement vertex 1 \nproperty float x\nproperty float y\nproperty float z\nend_header \t\r\n1 2 3\n";
+        let mut parsed = parse_ply_inner(data).unwrap();
+        assert_eq!(parsed.take_positions(), vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn non_finite_points_are_dropped_from_clouds_but_not_meshes() {
+        let cloud = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float quality\nend_header\nnan nan nan 1 1 1 1\n1 2 3 10 20 30 2\n4 inf 6 40 50 60 3\n-1 5 9 70 80 90 4\n";
+        let mut parsed = parse_ply_inner(cloud).unwrap();
+        assert_eq!(parsed.vertex_count, 2);
+        assert_eq!(parsed.bbox(), vec![-1.0, 2.0, 3.0, 1.0, 5.0, 9.0]);
+        assert_eq!(parsed.take_positions(), vec![1.0, 2.0, 3.0, -1.0, 5.0, 9.0]);
+        assert_eq!(parsed.take_colors(), vec![10, 20, 30, 70, 80, 90]);
+        assert_eq!(parsed.take_scalar_at(0), vec![2.0, 4.0]);
+
+        let mesh = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\nnan 0 0\n1 1 0\n3 0 1 2\n";
+        let error = parse_ply_inner(mesh).err().unwrap();
+        assert!(
+            error.contains("non-finite x/y/z coordinate at vertex 2"),
+            "{error}"
+        );
     }
 }

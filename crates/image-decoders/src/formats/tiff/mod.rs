@@ -1,5 +1,7 @@
+pub(crate) mod bilevel;
 mod cmyk;
 mod codecs;
+pub(crate) mod fax;
 pub(crate) mod geokeys;
 mod orientation;
 pub(crate) mod pages;
@@ -11,19 +13,20 @@ pub(crate) mod tags;
 use crate::pipeline::stats::{
     compute_stats_f32, compute_stats_f64, compute_stats_i16, compute_stats_i32, compute_stats_i64,
     compute_stats_i8, compute_stats_u16, compute_stats_u32, compute_stats_u64, compute_stats_u8,
-    convert_u16_to_bytes_simd,
+    i16_to_le_bytes, i32_to_le_bytes, i64_to_le_bytes, u16_to_le_bytes, u32_to_le_bytes,
+    u64_to_le_bytes,
 };
 use crate::{demosaic, TiffResult};
 use cmyk::convert_cmyk_to_rgb;
 pub(crate) use cmyk::convert_cmyk_u8_to_rgb;
 use codecs::{
     decode_ccitt, decode_jpeg_ycbcr, decode_palette, decode_sgilog, decode_ycbcr_subsampled,
-    unpack_bilevel,
+    unpack_bilevel, CcittLayout,
 };
 use orientation::{apply_orientation, TiffOrientation};
 use strips::{
     decode_zstd, try_decode_float_predictor_strips, try_decode_general_strips_tiles,
-    try_decode_subbit_strips, try_decode_uncompressed_strips,
+    try_decode_planned_blocks, try_decode_subbit_strips, try_decode_uncompressed_strips,
 };
 use tags::{extract_geo_json, extract_ome_xml, extract_page_tags_json};
 
@@ -87,11 +90,7 @@ pub(crate) fn finalize_decode_bytes(
         return (data, width, height, channels);
     }
     let pixel_count = (width as usize) * (height as usize);
-    let bytes_per_pixel = if pixel_count > 0 {
-        data.len() / pixel_count
-    } else {
-        0
-    };
+    let bytes_per_pixel = data.len().checked_div(pixel_count).unwrap_or(0);
     if bytes_per_pixel == 0 {
         return (data, width, height, channels);
     }
@@ -125,6 +124,15 @@ pub(crate) fn decode_tiff_impl(
             result.page_directory_json = pages::page_directory_json(data);
             return Ok(result);
         }
+    }
+
+    if let Some(patched) = white_is_zero_as_stored(data, page_index) {
+        let mut result = decode_tiff_impl(&patched, compute_stats, page_index)?;
+        // The viewer inverts the display from this, and Metadata shows it.
+        result.photometric_interpretation = 0;
+        result.all_tags_json = extract_page_tags_json(data, page_index);
+        result.page_directory_json = pages::page_directory_json(data);
+        return Ok(result);
     }
 
     // CFA (Bayer) files declare PhotometricInterpretation 32803, which the tiff
@@ -314,30 +322,53 @@ pub(crate) fn decode_tiff_impl(
     let tile_length = decoder
         .get_tag_u32(tiff::tags::Tag::TileLength)
         .unwrap_or(0);
-    let tile_count = decoder
+    let (tile_count, sparse_tiles) = decoder
         .get_tag_u64_vec(tiff::tags::Tag::TileByteCounts)
-        .map(|counts| counts.len() as u32)
-        .unwrap_or(0);
+        .map(|counts| (counts.len() as u32, compression == 1 && counts.contains(&0)))
+        .unwrap_or_default();
 
     // CCITT fax compressions: 2 (Modified Huffman), 3 (Group 3 / T.4) and
     // 4 (Group 4 / T.6). The tiff crate only decodes Group 4, so route all of
     // them through hayro-ccitt, which understands the TIFF encoding options.
     if compression == 2 || compression == 3 || compression == 4 {
+        // Every strip or tile is an independent CCITT stream. A tiled page
+        // (TIFF 6.0 section 15) carries TileOffsets/TileByteCounts instead of
+        // the strip tags; libtiff and Pillow both write and read that layout.
+        let tiled = tile_width > 0 && tile_length > 0;
+        let (offsets_tag, counts_tag, offsets_name, counts_name) = if tiled {
+            (
+                tiff::tags::Tag::TileOffsets,
+                tiff::tags::Tag::TileByteCounts,
+                "TileOffsets",
+                "TileByteCounts",
+            )
+        } else {
+            (
+                tiff::tags::Tag::StripOffsets,
+                tiff::tags::Tag::StripByteCounts,
+                "StripOffsets",
+                "StripByteCounts",
+            )
+        };
         let offsets = decoder
-            .get_tag_u64_vec(tiff::tags::Tag::StripOffsets)
-            .map_err(|e| DecodeError::new(format!("CCITT: missing StripOffsets: {}", e)))?;
+            .get_tag_u64_vec(offsets_tag)
+            .map_err(|e| DecodeError::new(format!("CCITT: missing {}: {}", offsets_name, e)))?;
         let counts = decoder
-            .get_tag_u64_vec(tiff::tags::Tag::StripByteCounts)
-            .map_err(|e| DecodeError::new(format!("CCITT: missing StripByteCounts: {}", e)))?;
+            .get_tag_u64_vec(counts_tag)
+            .map_err(|e| DecodeError::new(format!("CCITT: missing {}: {}", counts_name, e)))?;
         // FillOrder defaults to 1 (MSB first); T4Options (tag 292) defaults to 0.
         let fill_order = decoder.get_tag_u32(tiff::tags::Tag::FillOrder).unwrap_or(1);
         let t4_options = decoder
             .get_tag_u32(tiff::tags::Tag::Unknown(292))
             .unwrap_or(0);
-        // Each strip is an independent CCITT stream; default to a single strip.
-        let rows_per_strip = decoder
-            .get_tag_u32(tiff::tags::Tag::RowsPerStrip)
-            .unwrap_or(height);
+        let layout = if tiled {
+            CcittLayout::Tiles {
+                tile_width,
+                tile_length,
+            }
+        } else {
+            CcittLayout::Strips
+        };
         let mut result = decode_ccitt(
             data,
             width,
@@ -351,6 +382,7 @@ pub(crate) fn decode_tiff_impl(
             fill_order,
             t4_options,
             rows_per_strip,
+            layout,
             orientation,
         )?;
         result.all_tags_json = extract_page_tags_json(data, page_index);
@@ -398,24 +430,31 @@ pub(crate) fn decode_tiff_impl(
 
     let decode_start = crate::time::now_ms();
 
-    // Read image data (decompression happens here). ZSTD (50000) is decoded
-    // with the pure-Rust ruzstd crate rather than the tiff crate's C zstd, so
-    // the WASM build needs no C toolchain. For a plain STRIP layout the
-    // decompressed strips are rebuilt into an uncompressed TIFF and handed back
-    // to the tiff crate, which still performs predictor un-application and
-    // type/endianness handling. Tiled and planar-2 ZSTD cannot be expressed
-    // that way, so they go to the block decoder below, which decompresses each
-    // tile itself — that is the shape cloud-optimized GeoTIFFs use.
-    // 9..=15-bit samples are excluded too: rebuilding them as an uncompressed
-    // TIFF only moves the failure to the tiff crate, which has no color type
-    // for those depths. `try_decode_subbit_strips` unpacks them itself.
+    // Decode ordinary ZSTD strips and tiles directly into bands. Keep
+    // reconstruction through the TIFF reader for unusual strip layouts
+    // (e.g. palette or sub-byte samples) that need its interpretation.
     let zstd_strips = compression == 50000
         && tile_width == 0
         && tile_length == 0
         && planar_configuration != 2
         && !(9..=15).contains(&bits_per_sample);
     let mut direct_decode = false;
-    let mut decode_result = if zstd_strips {
+    let mut decode_result = if let Some(result) = try_decode_planned_blocks(
+        data,
+        &mut decoder,
+        width,
+        height,
+        channels,
+        bits_per_sample,
+        compression,
+        predictor,
+        planar_configuration,
+        photometric_interpretation,
+        compression == 1 && (sparse_tiles || strip_byte_counts.contains(&0)),
+    )? {
+        direct_decode = true;
+        result
+    } else if zstd_strips {
         decode_zstd(data, &mut decoder)?
     } else if let Some(result) = try_decode_general_strips_tiles(
         data,
@@ -546,7 +585,7 @@ pub(crate) fn decode_tiff_impl(
                 // byte boundary. Expand to one byte per pixel so they render
                 // like any other 8-bit grayscale image.
                 let pack_start = crate::time::now_ms();
-                let expanded = unpack_bilevel(&data, width, height, photometric_interpretation);
+                let expanded = unpack_bilevel(&data, width, height);
                 bits_per_sample = 8;
                 pack_time += crate::time::now_ms() - pack_start;
                 let (min, max) = if compute_stats {
@@ -581,7 +620,7 @@ pub(crate) fn decode_tiff_impl(
             };
             // SIMD-optimized byte conversion
             let pack_start = crate::time::now_ms();
-            let bytes = convert_u16_to_bytes_simd(&data);
+            let bytes = u16_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 1u32, min, max)
         }
@@ -595,7 +634,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = u32_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 1u32, min, max)
         }
@@ -609,7 +648,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = u64_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 1u32, min, max)
         }
@@ -637,7 +676,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = i16_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 2u32, min, max)
         }
@@ -651,7 +690,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = i32_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 2u32, min, max)
         }
@@ -665,7 +704,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let bytes: Vec<u8> = data.iter().flat_map(|&v| v.to_le_bytes()).collect();
+            let bytes = i64_to_le_bytes(&data);
             pack_time += crate::time::now_ms() - pack_start;
             (bytes, Vec::new(), 2u32, min, max)
         }
@@ -690,10 +729,7 @@ pub(crate) fn decode_tiff_impl(
                 (f64::NAN, f64::NAN)
             };
             let pack_start = crate::time::now_ms();
-            let mut values = Vec::with_capacity(data.len());
-            for &val in &data {
-                values.push(val as f32);
-            }
+            let values: Vec<f32> = data.iter().map(|&val| val as f32).collect();
             pack_time += crate::time::now_ms() - pack_start;
             (Vec::new(), values, 3u32, min, max)
         }
@@ -747,11 +783,7 @@ pub(crate) fn decode_tiff_impl(
         (width, height)
     } else if !data_bytes.is_empty() {
         let pixel_count = (width as usize) * (height as usize);
-        let bytes_per_pixel = if pixel_count > 0 {
-            data_bytes.len() / pixel_count
-        } else {
-            0
-        };
+        let bytes_per_pixel = data_bytes.len().checked_div(pixel_count).unwrap_or(0);
         if bytes_per_pixel > 0 {
             let (oriented, w, h) = apply_orientation(
                 &data_bytes,
@@ -875,34 +907,10 @@ pub(crate) fn raw_tag_u32(data: &[u8], page_index: u32, want: u16) -> Option<u32
     None
 }
 
-/// Normalize a non-CCITT FillOrder=2 page into the MSB-first representation
-/// expected by the Rust TIFF paths. Both classic TIFF and BigTIFF keep a
-/// single SHORT value inline in the IFD entry, so the tag can be patched
-/// without rebuilding the directory.
-fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
-    use tiff::tags::Tag;
-
-    let mut decoder = Decoder::new(Cursor::new(data))
-        .ok()?
-        .with_limits(tiff::decoder::Limits::unlimited());
-    for _ in 0..page_index {
-        decoder.next_image().ok()?;
-    }
-    let (offsets, counts) = if let (Ok(offsets), Ok(counts)) = (
-        decoder.get_tag_u64_vec(Tag::TileOffsets),
-        decoder.get_tag_u64_vec(Tag::TileByteCounts),
-    ) {
-        (offsets, counts)
-    } else {
-        (
-            decoder.get_tag_u64_vec(Tag::StripOffsets).ok()?,
-            decoder.get_tag_u64_vec(Tag::StripByteCounts).ok()?,
-        )
-    };
-    if offsets.len() != counts.len() {
-        return None;
-    }
-
+/// Locate a SHORT tag whose value sits inline in the IFD entry, in classic TIFF
+/// or `BigTIFF`. Returns its byte offset, its value, and the file-endian bytes
+/// of `1`, which is what both callers patch it to.
+fn inline_short_tag(data: &[u8], page_index: u32, tag: u16) -> Option<(usize, u16, [u8; 2])> {
     let le = match data.get(0..2)? {
         b"II" => true,
         b"MM" => false,
@@ -940,7 +948,7 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
             4usize,
         ),
         43 if rd16(data.get(4..6)?) == 8 => (
-            rd64(data.get(8..16)?) as usize,
+            usize::try_from(rd64(data.get(8..16)?)).ok()?,
             8usize,
             20usize,
             12usize,
@@ -971,16 +979,81 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
     } else {
         usize::try_from(rd64(data.get(ifd..ifd + 8)?)).ok()?
     };
-    let mut fill_value_at = None;
     for index in 0..count {
         let entry = ifd
             .checked_add(count_bytes)?
             .checked_add(index.checked_mul(entry_bytes)?)?;
-        if rd16(data.get(entry..entry + 2)?) == 266 && rd16(data.get(entry + 2..entry + 4)?) == 3 {
-            fill_value_at = Some(entry + value_offset);
-            break;
+        if rd16(data.get(entry..entry + 2)?) == tag && rd16(data.get(entry + 2..entry + 4)?) == 3 {
+            let value_at = entry + value_offset;
+            let value = rd16(data.get(value_at..value_at + 2)?);
+            let one = if le {
+                1u16.to_le_bytes()
+            } else {
+                1u16.to_be_bytes()
+            };
+            return Some((value_at, value, one));
         }
     }
+    None
+}
+
+/// `WhiteIsZero` says how to *display* samples, so they are reported as stored.
+/// The `tiff` crate inverts them while reading, but only the paths that use it
+/// do, so such a page is decoded from a copy that says `BlackIsZero`. 1-bit
+/// pages are left alone: they decode to display bytes (0 and 255).
+fn white_is_zero_as_stored(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
+    let (value_at, photometric, one) = inline_short_tag(data, page_index, 262)?;
+    if photometric != 0 {
+        return None;
+    }
+    let mut decoder = Decoder::new(Cursor::new(data))
+        .ok()?
+        .with_limits(tiff::decoder::Limits::unlimited());
+    for _ in 0..page_index {
+        decoder.next_image().ok()?;
+    }
+    let bits = decoder
+        .get_tag_u32_vec(tiff::tags::Tag::BitsPerSample)
+        .ok()?;
+    if bits.first().copied()? <= 1 {
+        return None;
+    }
+    let mut patched = data.to_vec();
+    patched
+        .get_mut(value_at..value_at + 2)?
+        .copy_from_slice(&one);
+    Some(patched)
+}
+
+/// Normalize a non-CCITT FillOrder=2 page into the MSB-first representation
+/// expected by the Rust TIFF paths. Both classic TIFF and BigTIFF keep a
+/// single SHORT value inline in the IFD entry, so the tag can be patched
+/// without rebuilding the directory.
+fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
+    use tiff::tags::Tag;
+
+    let mut decoder = Decoder::new(Cursor::new(data))
+        .ok()?
+        .with_limits(tiff::decoder::Limits::unlimited());
+    for _ in 0..page_index {
+        decoder.next_image().ok()?;
+    }
+    let (offsets, counts) = if let (Ok(offsets), Ok(counts)) = (
+        decoder.get_tag_u64_vec(Tag::TileOffsets),
+        decoder.get_tag_u64_vec(Tag::TileByteCounts),
+    ) {
+        (offsets, counts)
+    } else {
+        (
+            decoder.get_tag_u64_vec(Tag::StripOffsets).ok()?,
+            decoder.get_tag_u64_vec(Tag::StripByteCounts).ok()?,
+        )
+    };
+    if offsets.len() != counts.len() {
+        return None;
+    }
+
+    let (value_at, _, one) = inline_short_tag(data, page_index, 266)?;
 
     let mut patched = data.to_vec();
     for (&offset, &count) in offsets.iter().zip(&counts) {
@@ -991,12 +1064,6 @@ fn normalize_lsb_fill_order(data: &[u8], page_index: u32) -> Option<Vec<u8>> {
             *byte = byte.reverse_bits();
         }
     }
-    let value_at = fill_value_at?;
-    let one = if le {
-        1u16.to_le_bytes()
-    } else {
-        1u16.to_be_bytes()
-    };
     patched
         .get_mut(value_at..value_at + 2)?
         .copy_from_slice(&one);
@@ -1065,13 +1132,7 @@ pub(crate) fn patch_photometric_to_grayscale(buf: &mut [u8], page_index: u32) ->
     false
 }
 
-/// Parse just enough of `data` to describe a predictor-3 float strip layout.
-/// Used by the strip-parallel entry points in the crate root.
-pub(crate) fn float_strip_plan_for(data: &[u8]) -> Option<strips::FloatStripPlan> {
-    float_strip_plan_for_page(data, 0)
-}
-
-/// The same plan for any page in the chain. A pyramid's overviews are pages,
+/// Physical storage plan for any page in the chain. A pyramid's overviews are pages,
 /// and a region read of the level being displayed needs that level's geometry.
 pub(crate) fn float_strip_plan_for_page(
     data: &[u8],
@@ -1152,7 +1213,12 @@ pub(crate) fn float_strip_plan_for_page(
     if photometric != 1 && photometric != 2 && !parallel_cmyk && !jpeg_ycbcr {
         return None;
     }
-    if compression == 7 && !jpeg_ycbcr {
+    // JPEG with explicit RGB or black-is-zero channels must retain the
+    // encoded components. Never apply the YCbCr conversion to these blocks.
+    let jpeg_native = matches!((photometric, channels), (1, 1) | (2, 3))
+        && bits_per_sample == 8
+        && planar_configuration == 1;
+    if compression == 7 && !jpeg_ycbcr && !jpeg_native {
         return None;
     }
     let orientation = decoder
@@ -1184,6 +1250,7 @@ pub(crate) fn float_strip_plan_for_page(
 /// pixels — the strip workers produce those.
 pub(crate) struct StripMetadata {
     pub page_count: u32,
+    pub rows_per_strip: u32,
     pub photometric_interpretation: u32,
     pub all_tags_json: String,
     pub ome_xml: String,
@@ -1197,6 +1264,14 @@ pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeErr
     let mut decoder = Decoder::new(Cursor::new(raw))
         .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
         .with_limits(tiff::decoder::Limits::unlimited());
+    // Read the first page's tags before advancing the decoder. Reopening
+    // the same IFD to get these values also reparses large tile directories.
+    let rows_per_strip = decoder
+        .get_tag_u32(tiff::tags::Tag::RowsPerStrip)
+        .unwrap_or_else(|_| decoder.dimensions().map_or(0, |(_, height)| height));
+    let photometric_interpretation = decoder
+        .get_tag_u64(tiff::tags::Tag::PhotometricInterpretation)
+        .unwrap_or(1) as u32;
     let mut page_count = 1u32;
     while decoder.more_images() {
         if decoder.next_image().is_err() {
@@ -1204,14 +1279,9 @@ pub(crate) fn strip_metadata_for(data: &[u8]) -> Result<StripMetadata, DecodeErr
         }
         page_count += 1;
     }
-    let mut decoder = Decoder::new(Cursor::new(raw))
-        .map_err(|e| DecodeError::new(format!("Failed to create decoder: {}", e)))?
-        .with_limits(tiff::decoder::Limits::unlimited());
-    let photometric_interpretation = decoder
-        .get_tag_u64(tiff::tags::Tag::PhotometricInterpretation)
-        .unwrap_or(1) as u32;
     Ok(StripMetadata {
         page_count,
+        rows_per_strip,
         photometric_interpretation,
         all_tags_json: extract_page_tags_json(data, 0),
         ome_xml: extract_ome_xml(data),
@@ -1264,9 +1334,167 @@ mod tests {
         tiff.extend_from_slice(&0u32.to_le_bytes());
         tiff.extend_from_slice(&encoded);
 
+        assert!(crate::tiff_float_strip_plan(&tiff).is_none());
+        assert!(!crate::tiff_region_decode_available(&tiff, 0));
         let decoded = decode_tiff_impl(&tiff, true, 0).unwrap();
         assert_eq!(decoded.data, pixels);
         assert!(decoded.all_tags_json.contains("\"name\":\"FillOrder\""));
         assert!(decoded.all_tags_json.contains("\"value\":\"2\""));
+
+        // Native typed views of an uncompressed strip would otherwise
+        // expose the bit-reversed stored bytes.
+        tiff[10 + 3 * 12 + 8..10 + 3 * 12 + 10].copy_from_slice(&1u16.to_le_bytes());
+        tiff[10 + 9 * 12 + 8..10 + 9 * 12 + 12]
+            .copy_from_slice(&(pixels.len() as u32).to_le_bytes());
+        tiff.remove(data_offset as usize);
+        assert!(crate::tiff_float_strip_plan(&tiff).is_none());
+        let raw = decode_tiff_impl(&tiff, true, 0).unwrap();
+        assert_eq!(raw.data, pixels);
+    }
+
+    /// Tiled CCITT pages (written by libtiff's `tiffcp -t -w 256 -l 256`,
+    /// see `scripts/make-ccitt-tiled-testdata.py`) decode each tile as its own
+    /// fax stream. The 600x340 image leaves partial edge tiles on the right and
+    /// bottom, which must be cropped to match the uncompressed reference.
+    #[test]
+    fn tiled_ccitt_matches_uncompressed_reference() {
+        let read = |name: &str| std::fs::read(format!("../../test-samples/{name}")).unwrap();
+        let reference = decode_tiff_impl(&read("ccitt_tiled_ref.tif"), true, 0).unwrap();
+        assert_eq!((reference.width, reference.height), (600, 340));
+        assert!(reference.data.contains(&0) && reference.data.contains(&255));
+
+        for (name, compression) in [
+            ("ccitt_tiled_g4.tif", 4),
+            ("ccitt_tiled_g3_2d.tif", 3),
+            ("ccitt_tiled_g4_lsb.tif", 4),
+            ("ccitt_tiled_g3_1d_miniswhite.tif", 3),
+            ("ccitt_tiled_g3_1d_fill.tif", 3),
+            ("ccitt_tiled_g3_2d_fill.tif", 3),
+        ] {
+            let decoded =
+                decode_tiff_impl(&read(name), true, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(decoded.compression, compression, "{name}");
+            assert_eq!(
+                (decoded.width, decoded.height, decoded.channels),
+                (600, 340, 1),
+                "{name}"
+            );
+            assert_eq!(
+                (decoded.tile_width, decoded.tile_length, decoded.tile_count),
+                (256, 256, 6),
+                "{name}"
+            );
+            // Same geometry report as the main path for a tiled page.
+            assert_eq!(
+                (decoded.rows_per_strip, decoded.strip_count),
+                (340, 0),
+                "{name}"
+            );
+            assert!(decoded.data == reference.data, "{name}: pixels differ");
+        }
+    }
+
+    /// Group 3 fill bits pad each EOL, not each row.
+    #[test]
+    fn stripped_ccitt_with_fill_bits_matches_reference() {
+        let read = |name: &str| std::fs::read(format!("../../test-samples/{name}")).unwrap();
+        let reference = decode_tiff_impl(&read("ccitt_tiled_ref.tif"), true, 0).unwrap();
+        for name in ["ccitt_strips_g3_1d_fill.tif", "ccitt_strips_g3_2d_fill.tif"] {
+            let decoded =
+                decode_tiff_impl(&read(name), true, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(decoded.data == reference.data, "{name}: pixels differ");
+        }
+    }
+
+    /// A corrupt tile size must be an error, not an allocation of that size.
+    #[test]
+    fn ccitt_rejects_implausible_tile_size() {
+        let mut data = std::fs::read("../../test-samples/ccitt_tiled_g4.tif").unwrap();
+        let word = |d: &[u8], at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+        let ifd = word(&data, 4) as usize;
+        let entries = u16::from_le_bytes([data[ifd], data[ifd + 1]]) as usize;
+        // One 65536x65536 tile: its pixel count overflows wasm32's usize.
+        for i in 0..entries {
+            let entry = ifd + 2 + i * 12;
+            let tag = u16::from_le_bytes([data[entry], data[entry + 1]]);
+            let value = match tag {
+                322 | 323 => 65_536,
+                // Point at the first tile only.
+                324 | 325 => word(&data, word(&data, entry + 8) as usize),
+                _ => continue,
+            };
+            data[entry + 2..entry + 4].copy_from_slice(&4u16.to_le_bytes());
+            data[entry + 4..entry + 8].copy_from_slice(&1u32.to_le_bytes());
+            data[entry + 8..entry + 12].copy_from_slice(&value.to_le_bytes());
+        }
+        let error = decode_tiff_impl(&data, true, 0).err().expect("must fail");
+        assert!(error.to_string().contains("implausibly large"), "{error}");
+    }
+
+    /// Set bits are black in a `WhiteIsZero` file and white in a `BlackIsZero` one.
+    #[test]
+    fn white_is_zero_samples_are_reported_as_stored() {
+        // (bits, stored little-endian bytes of a 2x1 image)
+        for (bits, stored) in [(8u32, vec![10u8, 200]), (16, vec![0x34, 0x12, 0x00, 0xf0])] {
+            // 32773 (PackBits) goes through the `tiff` crate, which inverts.
+            for compression in [1u32, 32773] {
+                let mut strip = stored.clone();
+                if compression == 32773 {
+                    strip.insert(0, u8::try_from(stored.len() - 1).unwrap());
+                }
+                let tags = [
+                    (256u16, 2u32),
+                    (257, 1),
+                    (258, bits),
+                    (259, compression),
+                    (262, 0),
+                    (273, 8 + 2 + 8 * 12 + 4),
+                    (278, 1),
+                    (279, u32::try_from(strip.len()).unwrap()),
+                ];
+                let mut data = b"II*\0\x08\0\0\0".to_vec();
+                data.extend(8u16.to_le_bytes());
+                for (tag, value) in tags {
+                    data.extend(tag.to_le_bytes());
+                    data.extend(if tag == 273 || tag == 279 { 4u16 } else { 3 }.to_le_bytes());
+                    data.extend(1u32.to_le_bytes());
+                    data.extend(value.to_le_bytes());
+                }
+                data.extend(0u32.to_le_bytes());
+                data.extend(&strip);
+                let result = decode_tiff_impl(&data, true, 0).expect("decodes");
+                assert_eq!(result.data, stored, "{bits}-bit, compression {compression}");
+                assert_eq!(result.photometric_interpretation, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn uncompressed_bilevel_follows_photometric_interpretation() {
+        for (photometric, expected) in [(0u32, [0, 255]), (1, [255, 0])] {
+            // width, height, bits, compression, photometric, offset, rows, bytes
+            let tags = [
+                (256u16, 8u32),
+                (257, 1),
+                (258, 1),
+                (259, 1),
+                (262, photometric),
+                (273, 8 + 2 + 8 * 12 + 4),
+                (278, 1),
+                (279, 1),
+            ];
+            let mut data = b"II*\0\x08\0\0\0".to_vec();
+            data.extend_from_slice(&8u16.to_le_bytes());
+            for (tag, value) in tags {
+                data.extend_from_slice(&tag.to_le_bytes());
+                data.extend_from_slice(&4u16.to_le_bytes());
+                data.extend_from_slice(&1u32.to_le_bytes());
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+            data.extend_from_slice(&0u32.to_le_bytes());
+            data.push(0b1000_0000);
+            let result = decode_tiff_impl(&data, true, 0).expect("decodes");
+            assert_eq!(&result.data[..2], &expected, "photometric {photometric}");
+        }
     }
 }

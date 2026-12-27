@@ -127,7 +127,7 @@ impl Lv {
 fn utf16_at(data: &[u8], offset: usize, units: usize) -> Result<String, DecodeError> {
     let bytes = get_slice(data, offset, mul(units, 2)?, "ND2 metadata name")?;
     let mut code_units = Vec::with_capacity(units);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if unit == 0 {
             break;
@@ -677,6 +677,136 @@ fn read_sample(data: &[u8], kind: &PixelType, offset: usize) -> Result<f32, Deco
     })
 }
 
+/// Where the samples of one frame sit: `channels` interleaved samples per
+/// pixel, rows `row_stride` bytes apart; an 8-bit RGB frame is read as three
+/// output channels, anything else as the single `requested_channel`.
+struct FrameLayout {
+    width: usize,
+    height: usize,
+    row_stride: usize,
+    channels: usize,
+    is_rgb: bool,
+    requested_channel: usize,
+}
+
+/// Convert the whole frame into `out` (`width * height * output_channels`
+/// long), one row at a time. A row lying fully inside `pixels` is converted
+/// from fixed-width chunks; a row that is not (truncated frame, overflowing
+/// geometry) goes through [`fill_row_per_sample`], which reads sample by
+/// sample and so fails at exactly the sample it always did.
+fn fill_rows(
+    pixels: &[u8],
+    kind: &PixelType,
+    layout: &FrameLayout,
+    out: &mut [f32],
+) -> Result<(), DecodeError> {
+    let output_channels = if layout.is_rgb { 3 } else { 1 };
+    let row_len = layout.width * output_channels;
+    if row_len == 0 {
+        return Ok(());
+    }
+    let bytes = kind.bytes_per_sample;
+    // Samples of one output row: where the first one starts, the distance
+    // between consecutive ones, and the last byte one past the final sample.
+    let (first, stride) = if layout.is_rgb {
+        (0, bytes)
+    } else {
+        (layout.requested_channel * bytes, layout.channels * bytes)
+    };
+    let fast_end = (row_len - 1)
+        .checked_mul(stride)
+        .and_then(|v| v.checked_add(first))
+        .and_then(|v| v.checked_add(bytes));
+    for (row, target) in out
+        .chunks_exact_mut(row_len)
+        .take(layout.height)
+        .enumerate()
+    {
+        let row_start = mul(row, layout.row_stride)?;
+        let window = fast_end
+            .and_then(|end| row_start.checked_add(end))
+            .and_then(|end| pixels.get(row_start + first..end));
+        match window {
+            Some(src) if matches!(bytes, 1 | 2 | 4 | 8) => {
+                convert_samples(kind, src, stride, target);
+            }
+            _ => fill_row_per_sample(pixels, kind, layout, row, target)?,
+        }
+    }
+    Ok(())
+}
+
+/// Convert `dst.len()` samples whose first byte is `src[0]` and which sit
+/// `stride` bytes apart (`src` ends with the last sample).
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "samples are narrowed to f32 exactly as the per-sample path does"
+)]
+fn convert_samples(kind: &PixelType, src: &[u8], stride: usize, dst: &mut [f32]) {
+    fn run<const B: usize>(
+        src: &[u8],
+        stride: usize,
+        dst: &mut [f32],
+        convert: impl Fn([u8; B]) -> f32,
+    ) {
+        if stride == B {
+            for (value, chunk) in dst.iter_mut().zip(src.as_chunks::<B>().0) {
+                *value = convert(*chunk);
+            }
+        } else {
+            for (value, chunk) in dst.iter_mut().zip(src.chunks(stride)) {
+                *value = convert(
+                    chunk[..B]
+                        .try_into()
+                        .expect("window ends with a whole sample"),
+                );
+            }
+        }
+    }
+    match (kind.bytes_per_sample, kind.sample_format) {
+        (1, _) => run::<1>(src, stride, dst, |b| f32::from(b[0])),
+        (2, 3) => run::<2>(src, stride, dst, |b| f16_to_f32(u16::from_le_bytes(b))),
+        (2, _) => run::<2>(src, stride, dst, |b| f32::from(u16::from_le_bytes(b))),
+        (4, 3) => run::<4>(src, stride, dst, |b| f32::from_bits(u32::from_le_bytes(b))),
+        (4, _) => run::<4>(src, stride, dst, |b| u32::from_le_bytes(b) as f32),
+        _ => run::<8>(src, stride, dst, |b| {
+            f64::from_bits(u64::from_le_bytes(b)) as f32
+        }),
+    }
+}
+
+/// One output row, sample by sample with every offset checked: the reference
+/// for [`fill_rows`] and its fallback for rows the chunked path declines.
+fn fill_row_per_sample(
+    pixels: &[u8],
+    kind: &PixelType,
+    layout: &FrameLayout,
+    row: usize,
+    target: &mut [f32],
+) -> Result<(), DecodeError> {
+    let row_start = mul(row, layout.row_stride)?;
+    for column in 0..layout.width {
+        let pixel_start = add(
+            row_start,
+            mul(mul(column, layout.channels)?, kind.bytes_per_sample)?,
+        )?;
+        if layout.is_rgb {
+            for channel in 0..3 {
+                let offset = add(pixel_start, mul(channel, kind.bytes_per_sample)?)?;
+                target[column * 3 + channel] = read_sample(pixels, kind, offset)?;
+            }
+        } else {
+            let offset = add(
+                pixel_start,
+                mul(layout.requested_channel, kind.bytes_per_sample)?,
+            )?;
+            target[column] = read_sample(pixels, kind, offset)?;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Axis model
 // ---------------------------------------------------------------------------
@@ -1044,26 +1174,16 @@ pub(crate) fn decode_nd2_sparse(
     let is_rgb = channels == 3 && kind.bits_per_sample == 8;
     let output_channels = if is_rgb { 3 } else { 1 };
 
+    let layout = FrameLayout {
+        width,
+        height,
+        row_stride,
+        channels,
+        is_rgb,
+        requested_channel,
+    };
     let mut out = vec![0f32; mul(mul(width, height)?, output_channels)?];
-    for row in 0..height {
-        let row_start = mul(row, row_stride)?;
-        let target_row = mul(mul(row, width)?, output_channels)?;
-        for column in 0..width {
-            let pixel_start = add(
-                row_start,
-                mul(mul(column, channels)?, kind.bytes_per_sample)?,
-            )?;
-            if is_rgb {
-                for channel in 0..3 {
-                    let offset = add(pixel_start, mul(channel, kind.bytes_per_sample)?)?;
-                    out[target_row + column * 3 + channel] = read_sample(pixels, &kind, offset)?;
-                }
-            } else {
-                let offset = add(pixel_start, mul(requested_channel, kind.bytes_per_sample)?)?;
-                out[target_row + column] = read_sample(pixels, &kind, offset)?;
-            }
-        }
-    }
+    fill_rows(pixels, &kind, &layout, &mut out)?;
 
     // --- Metadata --------------------------------------------------------
     let calibration =
@@ -1231,8 +1351,120 @@ fn channel_names(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_lossless,
+        reason = "test fixtures build synthetic bytes and indices from small counters"
+    )]
     use super::*;
     use std::path::{Path, PathBuf};
+
+    fn kind(bits: u32, float: bool) -> PixelType {
+        pixel_type(bits, if float { 2 } else { 1 }).unwrap()
+    }
+
+    /// Per-sample reference for a whole frame.
+    fn fill_reference(
+        pixels: &[u8],
+        kind: &PixelType,
+        layout: &FrameLayout,
+        out: &mut [f32],
+    ) -> Result<(), DecodeError> {
+        let output_channels = if layout.is_rgb { 3 } else { 1 };
+        for row in 0..layout.height {
+            let at = row * layout.width * output_channels;
+            fill_row_per_sample(
+                pixels,
+                kind,
+                layout,
+                row,
+                &mut out[at..at + layout.width * output_channels],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chunked_rows_match_per_sample_reads() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut bytes = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 24) as u8
+                })
+                .collect()
+        };
+        let kinds = [
+            (8, false),
+            (16, false),
+            (16, true),
+            (32, false),
+            (32, true),
+            (64, true),
+        ];
+        for (bits, float) in kinds {
+            let kind = kind(bits, float);
+            let b = kind.bytes_per_sample;
+            for (channels, is_rgb) in [
+                (1usize, false),
+                (2, false),
+                (3, false),
+                (3, true),
+                (4, false),
+            ] {
+                if is_rgb && bits != 8 {
+                    continue;
+                }
+                for width in [0usize, 1, 2, 5, 17] {
+                    for padding in [0usize, 3] {
+                        let row_stride = width * channels * b + padding;
+                        for requested_channel in 0..channels {
+                            let height = 4;
+                            let layout = FrameLayout {
+                                width,
+                                height,
+                                row_stride,
+                                channels,
+                                is_rgb,
+                                requested_channel,
+                            };
+                            let full = row_stride * height;
+                            let mut data = bytes(full);
+                            // NaN / Inf / extreme patterns in the first samples.
+                            for (i, v) in [0xffu8, 0x7f, 0x80, 0x00].iter().enumerate() {
+                                if i < data.len() {
+                                    data[i] = *v;
+                                }
+                            }
+                            let out_len = width * height * if is_rgb { 3 } else { 1 };
+                            // Whole frame, then every truncation to catch the
+                            // first failing sample (cut sizes include 0).
+                            for cut in (0..=full).step_by(1).filter(|c| c % 2 == 0 || *c == full) {
+                                let src = &data[..cut];
+                                let mut a = vec![0f32; out_len];
+                                let mut r = vec![0f32; out_len];
+                                let got = fill_rows(src, &kind, &layout, &mut a);
+                                let want = fill_reference(src, &kind, &layout, &mut r);
+                                assert_eq!(got.is_ok(), want.is_ok(), "bits {bits} cut {cut}");
+                                if let (Err(g), Err(w)) = (&got, &want) {
+                                    assert_eq!(g.message(), w.message());
+                                }
+                                if got.is_ok() {
+                                    for (x, y) in a.iter().zip(&r) {
+                                        assert_eq!(x.to_bits(), y.to_bits());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn collect_nd2(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {

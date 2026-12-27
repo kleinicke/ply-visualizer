@@ -1,7 +1,10 @@
 *.ply
 !engine/examples/example-point-cloud.ply
+!engine/test/fixtures/**/*.ply
 *.xyz
 *.exr
+# Decoder regression fixtures copied from tiff-visualizer.
+!test-samples/*.exr
 .vscode-test
 node_modules
 out

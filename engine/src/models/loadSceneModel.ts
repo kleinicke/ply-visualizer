@@ -30,9 +30,11 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
   };
   const references = new Set<string>();
   let json: any;
-  const text = new TextDecoder().decode(source.bytes);
+  // Only the text formats below scan the whole file; a GLB or other binary
+  // model would otherwise be decoded into a string as large as the file.
+  const text = () => new TextDecoder().decode(source.bytes);
   if (/\.gltf$/i.test(source.fileName)) {
-    json = JSON.parse(text);
+    json = JSON.parse(text());
   } else if (/\.glb$/i.test(source.fileName)) {
     const view = new DataView(
       source.bytes.buffer,
@@ -60,7 +62,7 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
       }
     }
   } else if (/\.dae$/i.test(source.fileName)) {
-    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    const doc = new DOMParser().parseFromString(text(), 'application/xml');
     for (const entry of doc.querySelectorAll('library_images image init_from')) {
       const value = entry.textContent?.trim();
       if (value) {
@@ -71,7 +73,7 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
     // FBX/3DS store external texture filenames as strings even in binary files.
     // WRL ImageTexture URLs are quoted strings and use the same resolver.
     // Keep basename matching for old DOS/absolute exporter paths.
-    for (const match of text.matchAll(/[\w .\-/\\:]+\.(?:png|jpe?g|tga|bmp|webp|gif)/gi)) {
+    for (const match of text().matchAll(/[\w .\-/\\:]+\.(?:png|jpe?g|tga|bmp|webp|gif)/gi)) {
       const name = match[0].trim().replace(/^.*?([A-Za-z]:[\\/])/, '$1');
       if (name.length < 512) {
         references.add(name);
@@ -143,13 +145,19 @@ async function prepareResources(source: ModelSource, manager: THREE.LoadingManag
     warnings.push(
       `Could not load model resource: ${url.startsWith('blob:') ? 'texture or buffer' : url}`
     );
-  return {
-    warnings,
-    release: () => {
-      for (const url of urls.values()) {
-        URL.revokeObjectURL(url);
-      }
-    },
+  return { warnings, release: revokeAll(urls) };
+}
+
+/**
+ * Built outside `prepareResources`: a closure made there shares its context
+ * with `read`, which captures the model source, and the scene model keeps
+ * `release` for its lifetime, so the whole file stayed in memory with it.
+ */
+function revokeAll(urls: Map<string, string>): () => void {
+  return () => {
+    for (const url of urls.values()) {
+      URL.revokeObjectURL(url);
+    }
   };
 }
 

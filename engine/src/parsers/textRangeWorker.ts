@@ -32,6 +32,7 @@ export interface TextRangeRequest {
   layout: number[];
   color: number;
   rowsHint: number;
+  skipNonFinite?: boolean;
 }
 
 /**
@@ -186,6 +187,8 @@ export interface TextRangeReply {
   normals?: Float32Array | null;
   intensity?: Float32Array | null;
   bbox?: Float32Array;
+  /** Rows dropped for a non-finite position (`skipNonFinite`). */
+  skippedRows?: number;
   part?: PcdRangePart;
   mesh?: unknown;
   plan?: string;
@@ -411,6 +414,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     }
     if (message.type === 'mesh') {
       const mesh = decodeMesh(wasm as unknown as MeshWasm, message.kind, message.bytes);
+      releaseBytes(message.bytes);
       workerScope.postMessage(
         { id: message.id, ok: true, mesh } satisfies TextRangeReply,
         meshBuffers(mesh)
@@ -420,7 +424,8 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     const stream = wasm.row_stream(
       Uint8Array.from(message.layout),
       message.color,
-      Math.min(message.rowsHint, 2 ** 32 - 1)
+      Math.min(message.rowsHint, 2 ** 32 - 1),
+      message.skipNonFinite
     );
     let result: wasm.PointCloudResult;
     try {
@@ -431,6 +436,9 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     } finally {
       stream.free();
     }
+    // The slice is in the result now; free it before the result is copied
+    // out, rather than whenever this worker next collects.
+    releaseBytes(message.bytes);
     try {
       const reply: TextRangeReply = {
         id: message.id,
@@ -440,6 +448,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
         normals: result.has_normals ? result.take_normals() : null,
         intensity: result.has_intensity ? result.take_intensity() : null,
         bbox: result.bbox(),
+        skippedRows: result.skipped_rows,
       };
       const transfer = [reply.positions, reply.colors, reply.normals, reply.intensity]
         .filter((array): array is Float32Array | Uint8Array => !!array)
@@ -456,3 +465,15 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     } satisfies TextRangeReply);
   }
 };
+
+/** Free a request's bytes now if they own their whole buffer. */
+function releaseBytes(bytes: Uint8Array): void {
+  const buffer = bytes.buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
+  if (
+    typeof buffer.transfer === 'function' &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === buffer.byteLength
+  ) {
+    buffer.transfer(0);
+  }
+}

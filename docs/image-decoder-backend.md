@@ -1,10 +1,10 @@
 # Vendored image decoder backend
 
 `crates/image-decoders` is copied from the neighboring `tiff-visualizer`
-repository at commit `16ce17c0287c66d342492cf59867621fbf10a84f` (v1.11.3). The
-optional JPEG XR dependency in `crates/jpegxr` is unchanged since `ed3c7ed`; its
-license and in-memory decoding patches are documented in
-`crates/jpegxr/VENDORING.md`.
+repository at commit `c1935671596dad1770e003c48ea240afb33b8bee` (`dev-2026-12`,
+December 2026; previously `16ce17c`, v1.11.3). The optional JPEG XR dependency
+in `crates/jpegxr` is unchanged since `ed3c7ed`; its license and in-memory
+decoding patches are documented in `crates/jpegxr/VENDORING.md`.
 
 The crate owns format parsing, decompression, predictors, decoded samples,
 demosaicing, and decoder statistics. JavaScript bindings and 3D-specific depth
@@ -16,12 +16,29 @@ image viewer's lazy heavy-codec retry path. JPEG XR remains disabled.
 
 Local patches to preserve when updating:
 
-- `decode_png_samples_fast` retains original 8/16-bit PNG sample values for
-  calibrated depth inputs; `decode_png16_fast` retains its display conversion.
 - The TIFF-only feature combination enables the JSON metadata module needed by
-  GeoTIFF metadata. The upstream all-format build hides this dependency.
+  GeoTIFF metadata (`feature = "tiff"` in the `json_value` gate of
+  `formats/mod.rs`). The upstream all-format build hides this dependency.
 - Format-specific examples declare their required features, and public API tests
-  enable only the formats present in the selected build.
+  enable only the formats present in the selected build; `tests/public_api.rs`
+  also checks that `decode_png_samples_fast` keeps stored 8/16-bit values.
+- `decode_exr_depth_fast` and `exr_zip_f32_depth_plan` select a channel named
+  `Z`, `depth` or `distance` (by base name, so `ViewLayer.Depth.Z` too) alone,
+  even beside RGB(A). The upstream display selection drops such a channel when
+  RGB is present, so an RGBA+Z render projected its red channel. The adapter's
+  `decode_exr_fast` and `exr_zip_plan` use these depth variants.
+- `tiff_gdal_nodata` reads the first page's GDAL_NODATA sentinel from the
+  headers; the depth reader drops those pixels. The image viewer reads the same
+  tag from its tag list in TypeScript.
+- `jxl` stays on the crates.io release: upstream pins a jxl-rs git revision, and
+  this build never enables JPEG XL.
+
+The earlier local patches (8-bit `decode_png_samples_fast`, the bounded PFM
+reader and the png 0.18/ruzstd 0.9 port) are upstream now. The December 2026
+update decodes the depth benchmark set about 21% faster (LZW -39%, float
+predictor -42%, raw float -33%) and fixes RGB float TIFFs with the floating
+point predictor, which the old copy decoded wrongly; every other fixture of the
+image viewer decodes to identical samples.
 
 `npm run lint:rust:image` and `npm run lint:rust:image:wasm` run Clippy with
 warnings treated as errors on the shared decoder and 3D image adapter, using the

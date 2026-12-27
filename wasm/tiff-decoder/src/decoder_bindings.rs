@@ -281,6 +281,13 @@ pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult,
         .map_err(js_error)
 }
 
+/// The GDAL_NODATA sentinel of a TIFF's first page, or undefined.
+#[wasm_bindgen]
+#[must_use]
+pub fn tiff_gdal_nodata(data: &[u8]) -> Option<f64> {
+    core::tiff_gdal_nodata(data)
+}
+
 #[wasm_bindgen]
 pub fn tiff_page_count(data: &[u8]) -> Result<u32, JsValue> {
     prepare();
@@ -292,10 +299,13 @@ pub fn extract_exif_tags(data: &[u8]) -> String {
     core::extract_exif_tags(data)
 }
 
+/// Every EXR here is a depth source: a channel named `Z`, `depth` or
+/// `distance` is decoded alone even beside RGB(A); otherwise the displayed
+/// channels, as the image viewer shows them.
 #[wasm_bindgen]
 pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
     prepare();
-    core::decode_exr_fast(data)
+    core::decode_exr_depth_fast(data)
         .map(|inner| ExrResult { inner })
         .map_err(js_error)
 }
@@ -313,6 +323,63 @@ pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
     prepare();
     core::decode_png_samples_fast(data)
         .map(|inner| PngResult { inner })
+        .map_err(js_error)
+}
+
+/// A 1/2/4-bit PNG with its stored values: greyscale keeps the sample itself
+/// (0..=15 for 4 bits, not a 0..=255 rescale), a palette expands to its 8-bit
+/// RGB(A) entries, and tRNS becomes an alpha channel at the same scale.
+#[wasm_bindgen]
+pub struct PngLowResult {
+    inner: core::LowBitPng,
+}
+
+#[wasm_bindgen]
+impl PngLowResult {
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.inner.width
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.inner.height
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn bit_depth(&self) -> u32 {
+        self.inner.bit_depth
+    }
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn color_type(&self) -> u32 {
+        self.inner.color_type
+    }
+    /// Interleaved samples per pixel after expansion.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn channels(&self) -> u32 {
+        let pixels = u64::from(self.inner.width) * u64::from(self.inner.height);
+        if pixels == 0 {
+            return 1;
+        }
+        u32::try_from(self.inner.data.len() as u64 / pixels).unwrap_or(1)
+    }
+    /// The samples; moved out, so a second call returns an empty array.
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.data)
+    }
+}
+
+/// # Errors
+///
+/// Malformed PNGs and PNGs that are not 1/2/4-bit.
+#[wasm_bindgen]
+pub fn decode_png_low_samples(data: &[u8]) -> Result<PngLowResult, JsValue> {
+    prepare();
+    core::decode_png_low(data)
+        .map(|inner| PngLowResult { inner })
         .map_err(js_error)
 }
 
@@ -519,7 +586,8 @@ impl ExrZipPlanJs {
 #[wasm_bindgen]
 pub fn exr_zip_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
-    core::exr_zip_f32_plan(data)
+    // The same depth-first channel selection as `decode_exr_fast`.
+    core::exr_zip_f32_depth_plan(data)
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }

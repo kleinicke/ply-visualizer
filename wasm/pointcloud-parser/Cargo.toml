@@ -16,10 +16,10 @@ crate-type = ["cdylib", "rlib"]
 camera-models = { path = "../camera-models" }
 wasm-bindgen = "0.2"
 fast-float = "0.2"
-las = { version = "0.9.11", features = ["laz"] }
+las = { version = "0.11", features = ["laz"] }
 # The LAZ chunk table, to split a file into independently decodable ranges.
 # Already in the tree through `las`; named directly for its chunk-table API.
-laz = { version = "0.12", default-features = false }
+laz = { version = "0.13", default-features = false }
 e57 = { version = "0.11.13", features = ["crc32c"] }
 # Page checksums for the direct E57 point decoder; already in the tree through `e57`.
 crc32c = "0.6.8"

@@ -78,6 +78,14 @@ suite('Remote file downloads', () => {
       'my cloud.ply'
     );
   });
+  test('recognizes extensionless OFF files of every Geomview variant', () => {
+    const named = (header: string) =>
+      remoteFileName(new Response(''), new URL(`${base}/mesh`), new TextEncoder().encode(header));
+    for (const keyword of ['OFF', 'COFF', 'NOFF', 'CNOFF', 'NCOFF', 'STOFF', '4OFF', 'STCN4OFF']) {
+      assert.strictEqual(named(`${keyword}\n3 1 0\n`), 'mesh.off', keyword);
+    }
+    assert.strictEqual(named('OFFSET 1 2 3\n'), 'mesh');
+  });
   test('decompresses gzip files and detects extensionless compressed PLY', async () => {
     for (const [path, name] of [
       ['/cloud.ply.gz', 'cloud.ply'],

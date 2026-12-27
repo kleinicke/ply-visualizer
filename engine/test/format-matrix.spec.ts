@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { JETBRAINS_CLASSPATH, PYTHON_FILES, startExternalHost, VIZ3D_PYTHON } from './externalHost';
 
 /**
  * End-to-end format matrix: the standalone viewer opens one representative
@@ -19,6 +20,13 @@ import path from 'node:path';
  * Only fixtures committed to the repository are used, so this runs in the
  * `chromium` project on a clean checkout. Refresh goldens only after checking
  * the output: UPDATE_FORMAT_GOLDENS=1 npx playwright test format-matrix
+ *
+ * With JETBRAINS_CLASSPATH set (see jetbrains/scripts/format-matrix.mjs), each
+ * file is instead served by the JetBrains plugin's real ViewerServer and opened
+ * from its loopback URL, as the IDE's JCEF browser does, and compared with the
+ * same goldens. With VIZ3D_PYTHON set to an interpreter that has the Python
+ * package's dependencies, the files are served by a local `viz3d.show()`
+ * session instead (npm run build:python-viewer first).
  */
 
 type Case = { file: string; companions?: string[]; depth?: boolean; note?: string };
@@ -55,6 +63,9 @@ const CASES: Case[] = [
     note: 'Draco',
   },
   { file: 'engine/test/fixtures/square.step', note: 'CAD' },
+  { file: 'engine/test/fixtures/colors/face-colors.ply', note: 'per-face colours' },
+  { file: 'engine/test/fixtures/colors/u16-colors.ply', note: '16-bit colours' },
+  { file: 'engine/test/fixtures/colors/geomview.off', note: '0..1 colours' },
   // Depth images, converted with the default camera.
   { file: 'testfiles/tif/depth.tif', depth: true },
   { file: 'testfiles/png/test_depth_16bit_mm.png', depth: true },
@@ -234,6 +245,12 @@ test.describe('format matrix', () => {
       page,
     }) => {
       test.setTimeout(90_000);
+      // viz3d.show() takes point arrays and depth through show()/show_depth(),
+      // and treats .bin as a model's buffer rather than a KITTI scan.
+      test.skip(
+        !!VIZ3D_PYTHON && !PYTHON_FILES.test(testCase.file),
+        'not a viz3d.show() path input'
+      );
       const file = path.join(repo, testCase.file);
       expect(fs.existsSync(file), `${testCase.file} is missing`).toBe(true);
       const problems: string[] = [];
@@ -248,11 +265,25 @@ test.describe('format matrix', () => {
         }
       });
       await page.setViewportSize({ width: 1000, height: 700 });
-      await page.goto('/');
-      await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
-      await page
-        .locator('#hiddenFileInput')
-        .setInputFiles([file, ...(testCase.companions || []).map(other => path.join(repo, other))]);
+      if (JETBRAINS_CLASSPATH || VIZ3D_PYTHON) {
+        const host = await startExternalHost([
+          file,
+          ...(testCase.companions || []).map(other => path.join(repo, other)),
+        ]);
+        test.info().attach('viewer-host', { body: host.url });
+        page.on('close', host.stop);
+        await page.goto(host.url);
+        await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      } else {
+        await page.goto('/');
+        await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+        await page
+          .locator('#hiddenFileInput')
+          .setInputFiles([
+            file,
+            ...(testCase.companions || []).map(other => path.join(repo, other)),
+          ]);
+      }
       if (testCase.depth) {
         await page.locator('#depth-ok').click({ timeout: 20_000 });
       }
@@ -261,7 +292,8 @@ test.describe('format matrix', () => {
           timeout: 45_000,
         })
         .toBeGreaterThan(0);
-      await expect(page.locator('#file-list .file-item').first()).toBeVisible();
+      // The Python viewer starts with its panels collapsed.
+      await expect(page.locator('#file-list .file-item').first()).toBeAttached();
       // Let follow-up work (LOD, colour upload, fit) settle, then draw a frame.
       await page.waitForTimeout(500);
       // Compare the WebGL canvas only: panels and the fps counter sit on top.
@@ -312,6 +344,11 @@ test.describe('format matrix', () => {
         `no golden for ${testCase.file}; run with UPDATE_FORMAT_GOLDENS=1 after checking the output`
       ).toBeTruthy();
       expect(actual.data).toEqual(golden.data);
+      if (VIZ3D_PYTHON) {
+        // The notebook viewer lays out a larger canvas with collapsed panels,
+        // so its pictures are not comparable; it must still draw the file.
+        return;
+      }
       expect([rendered.width, rendered.height]).toEqual([
         golden.rendered.width,
         golden.rendered.height,

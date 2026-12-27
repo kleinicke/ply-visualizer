@@ -136,6 +136,122 @@ fn content_name(block_type: u16) -> &'static str {
     }
 }
 
+/// Largest integer every f64 holds exactly (2^53); sums of integer samples
+/// below it do not depend on the order they are added in.
+const EXACT_F64_INTEGERS: u64 = 1 << 53;
+
+/// One pixel's value from its histogram `curve` (`bins` little-endian samples
+/// of `item_size` bytes): the sum of the bins (mode 0), their mean arrival
+/// time in nanoseconds (mode 1) or a single bin.
+///
+/// The reference adds f64 values one bin at a time. Integer samples whose
+/// sums stay within 2^53 are added exactly whatever the order, so they are
+/// summed as integers (which vectorizes) and converted once; everything else
+/// keeps the serial f64 additions, in order, to give the same bits.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "integer sums stay below 2^53 (EXACT_F64_INTEGERS), so the f64 conversion is exact"
+)]
+fn histogram_value(
+    curve: &[u8],
+    item_size: usize,
+    mode: usize,
+    time_bin: usize,
+    bin_width_ns: f64,
+) -> f64 {
+    if mode > 1 {
+        return sample_at(curve, item_size, time_bin);
+    }
+    let bins = curve.len() / item_size;
+    match item_size {
+        2 => {
+            let words = curve.as_chunks::<2>().0;
+            // At most 2^16 bins of at most 2^16 each: sums stay below 2^48.
+            let sum: u64 = words
+                .iter()
+                .map(|w| u64::from(u16::from_le_bytes(*w)))
+                .sum();
+            if mode == 0 {
+                return sum as f64;
+            }
+            if sum == 0 {
+                return 0.0;
+            }
+            let weighted: u64 = words
+                .iter()
+                .enumerate()
+                .map(|(bin, w)| u64::from(u16::from_le_bytes(*w)) * bin as u64)
+                .sum();
+            weighted as f64 / sum as f64 * bin_width_ns
+        }
+        4 => {
+            let words = curve.as_chunks::<4>().0;
+            let sum: u64 = words
+                .iter()
+                .map(|w| u64::from(u32::from_le_bytes(*w)))
+                .sum();
+            if mode == 0 && sum < EXACT_F64_INTEGERS {
+                return sum as f64;
+            }
+            // The weighted sum is at most `sum * (bins - 1)`.
+            if mode == 1
+                && sum
+                    .checked_mul(bins as u64)
+                    .is_some_and(|w| w < EXACT_F64_INTEGERS)
+            {
+                if sum == 0 {
+                    return 0.0;
+                }
+                let weighted: u64 = words
+                    .iter()
+                    .enumerate()
+                    .map(|(bin, w)| u64::from(u32::from_le_bytes(*w)) * bin as u64)
+                    .sum();
+                return weighted as f64 / sum as f64 * bin_width_ns;
+            }
+            serial_value(curve, item_size, mode, bin_width_ns)
+        }
+        _ => serial_value(curve, item_size, mode, bin_width_ns),
+    }
+}
+
+/// The sample at `bin` of a histogram, as f64.
+fn sample_at(curve: &[u8], item_size: usize, bin: usize) -> f64 {
+    let at = bin * item_size;
+    match item_size {
+        2 => f64::from(u16::from_le_bytes([curve[at], curve[at + 1]])),
+        4 => f64::from(u32::from_le_bytes([
+            curve[at],
+            curve[at + 1],
+            curve[at + 2],
+            curve[at + 3],
+        ])),
+        _ => f64::from_le_bytes(curve[at..at + 8].try_into().expect("eight bytes")),
+    }
+}
+
+/// Modes 0 and 1 with every bin added in order as f64.
+#[allow(clippy::cast_precision_loss, reason = "bin indices are far below 2^53")]
+fn serial_value(curve: &[u8], item_size: usize, mode: usize, bin_width_ns: f64) -> f64 {
+    let bins = curve.len() / item_size;
+    let sum: f64 = (0..bins).map(|bin| sample_at(curve, item_size, bin)).sum();
+    if mode == 0 {
+        return sum;
+    }
+    if sum == 0.0 {
+        return 0.0;
+    }
+    (0..bins)
+        .map(|bin| sample_at(curve, item_size, bin) * bin as f64)
+        .sum::<f64>()
+        / sum
+        * bin_width_ns
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "histogram values are stored as f32 in the output raster"
+)]
 pub(crate) fn decode_sdt_impl(
     data: &[u8],
     options_json: &str,
@@ -348,43 +464,9 @@ pub(crate) fn decode_sdt_impl(
         .map_err(|_| DecodeError::new("SDT: image is too large to allocate"))?;
     for y in 0..height {
         for x in 0..width {
-            let curve = (y * padded_width + x) * bins;
-            let read_value = |bin: usize| -> f64 {
-                let at = (curve + bin) * item_size;
-                match item_size {
-                    2 => u16::from_le_bytes([raw[at], raw[at + 1]]) as f64,
-                    4 => {
-                        u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]) as f64
-                    }
-                    _ => f64::from_le_bytes([
-                        raw[at],
-                        raw[at + 1],
-                        raw[at + 2],
-                        raw[at + 3],
-                        raw[at + 4],
-                        raw[at + 5],
-                        raw[at + 6],
-                        raw[at + 7],
-                    ]),
-                }
-            };
-            let value = match mode {
-                0 => (0..bins).map(read_value).sum(),
-                1 => {
-                    let sum: f64 = (0..bins).map(read_value).sum();
-                    if sum == 0.0 {
-                        0.0
-                    } else {
-                        (0..bins)
-                            .map(|bin| read_value(bin) * bin as f64)
-                            .sum::<f64>()
-                            / sum
-                            * bin_width_ns
-                    }
-                }
-                _ => read_value(time_bin),
-            };
-            out.push(value as f32);
+            let start = (y * padded_width + x) * bins * item_size;
+            let curve = &raw[start..start + bins * item_size];
+            out.push(histogram_value(curve, item_size, mode, time_bin, bin_width_ns) as f32);
         }
     }
 
@@ -477,6 +559,123 @@ pub(crate) fn decode_sdt_impl(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_lossless,
+        reason = "test fixtures build synthetic bytes and indices from small counters"
+    )]
+    use super::{histogram_value, EXACT_F64_INTEGERS};
+
+    /// The previous per-bin closure, kept as the oracle.
+    fn reference(
+        raw: &[u8],
+        curve: usize,
+        bins: usize,
+        item_size: usize,
+        mode: usize,
+        time_bin: usize,
+        bin_width_ns: f64,
+    ) -> f64 {
+        let read_value = |bin: usize| -> f64 {
+            let at = (curve + bin) * item_size;
+            match item_size {
+                2 => f64::from(u16::from_le_bytes([raw[at], raw[at + 1]])),
+                4 => f64::from(u32::from_le_bytes([
+                    raw[at],
+                    raw[at + 1],
+                    raw[at + 2],
+                    raw[at + 3],
+                ])),
+                _ => f64::from_le_bytes(raw[at..at + 8].try_into().unwrap()),
+            }
+        };
+        match mode {
+            0 => (0..bins).map(read_value).sum(),
+            1 => {
+                let sum: f64 = (0..bins).map(read_value).sum();
+                if sum == 0.0 {
+                    0.0
+                } else {
+                    (0..bins)
+                        .map(|bin| read_value(bin) * bin as f64)
+                        .sum::<f64>()
+                        / sum
+                        * bin_width_ns
+                }
+            }
+            _ => read_value(time_bin),
+        }
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    #[test]
+    fn histogram_value_matches_per_bin_reference() {
+        let mut rng = Rng(0xdead_beef_1234_5678);
+        let specials = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.0,
+            1e300,
+            -1e300,
+            0.1,
+        ];
+        for item_size in [2usize, 4, 8] {
+            for bins in [1usize, 2, 3, 7, 64, 255, 1000] {
+                // Flavours: zeros, small, the largest values (u32 sums beyond
+                // 2^53), and f64 specials.
+                for flavour in 0..5 {
+                    let mut raw = vec![0u8; 3 * bins * item_size];
+                    for chunk in raw.chunks_exact_mut(item_size) {
+                        let r = rng.next();
+                        match (flavour, item_size) {
+                            (0, _) => {}
+                            (1, 2) => chunk.copy_from_slice(&((r % 40) as u16).to_le_bytes()),
+                            (1, 4) => chunk.copy_from_slice(&((r % 40) as u32).to_le_bytes()),
+                            (1, _) => {
+                                chunk.copy_from_slice(&((r % 40) as f64 * 0.25).to_le_bytes());
+                            }
+                            (2, 2) => chunk.copy_from_slice(&u16::MAX.to_le_bytes()),
+                            (2, 4) => chunk.copy_from_slice(&u32::MAX.to_le_bytes()),
+                            (2, _) => chunk.copy_from_slice(&f64::MAX.to_le_bytes()),
+                            (3, 4) => chunk.copy_from_slice(&((r >> 8) as u32).to_le_bytes()),
+                            (3, 2) => chunk.copy_from_slice(&((r >> 8) as u16).to_le_bytes()),
+                            (3, _) => chunk.copy_from_slice(&((r >> 11) as f64).to_le_bytes()),
+                            (_, 8) => chunk.copy_from_slice(
+                                &specials[(r % specials.len() as u64) as usize].to_le_bytes(),
+                            ),
+                            _ => chunk.copy_from_slice(&r.to_le_bytes()[..item_size]),
+                        }
+                    }
+                    for curve_index in 0..3 {
+                        let curve = curve_index * bins;
+                        let bytes = &raw[curve * item_size..(curve + bins) * item_size];
+                        for (mode, time_bin) in [(0, 0), (1, 0), (2, bins - 1), (2, bins / 2)] {
+                            let want =
+                                reference(&raw, curve, bins, item_size, mode, time_bin, 0.0173);
+                            let got = histogram_value(bytes, item_size, mode, time_bin, 0.0173);
+                            assert!(
+                                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                                "item {item_size} bins {bins} flavour {flavour} mode {mode}: {got} vs {want}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(EXACT_F64_INTEGERS, 9_007_199_254_740_992);
+    }
+
     const RAW: &[u8] = include_bytes!("../../../../test-samples/scientific/synthetic-flim.sdt");
     const ZIP: &[u8] = include_bytes!("../../../../test-samples/scientific/synthetic-flim-zip.sdt");
 

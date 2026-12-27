@@ -1,6 +1,6 @@
 import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata, DepthKind } from '../types';
 import { Rgb24Converter } from './Rgb24Reader';
-import { decodePng16Wasm } from './tiffWasm';
+import { decodePng16Wasm, decodePngLowWasm } from './tiffWasm';
 
 export interface PngDepthConfig {
   pngScaleFactor: number; // Depth/disparity is divided to get applied value in meters/disparities (1000 for mm, 256 for disparity, 1 for meters)
@@ -38,12 +38,18 @@ export class PngReader implements DepthReader {
       } else {
         // 8-bit samples come from the Rust decoder too: a canvas applies the
         // file's gAMA/sRGB/ICC colour management and premultiplies alpha, so
-        // a stored depth of 1 can read back as 13. Palette and sub-byte
-        // images, which the raw reader does not expand, still use the canvas.
+        // a stored depth of 1 can read back as 13. 1/2/4-bit images keep
+        // their stored values (a canvas rescales a 4-bit 3 to 51). Only
+        // 8-bit palettes, which no raw path expands, still use the canvas.
+        const mode =
+          pngInfo.bitDepth === 8 && pngInfo.colorType !== 3
+            ? 'eight'
+            : pngInfo.bitDepth < 8
+              ? 'low'
+              : null;
         depthImage =
-          (pngInfo.bitDepth === 8 && pngInfo.colorType !== 3
-            ? await this.decodePngSamplesWasm(uint8Array, false)
-            : null) ?? this.convertCanvasToDepth(await this.decodePng(uint8Array));
+          (mode ? await this.decodePngSamplesWasm(uint8Array, mode) : null) ??
+          this.convertCanvasToDepth(await this.decodePng(uint8Array));
       }
 
       const metadata = this.createMetadata();
@@ -182,7 +188,7 @@ export class PngReader implements DepthReader {
     // Full-precision path: the Rust decoder returns the real 16-bit samples.
     // The canvas below can only ever give 8 bits per channel, which quantises
     // millimetre depth maps into ~256 visible steps.
-    const wasm = await this.decodePngSamplesWasm(data, true);
+    const wasm = await this.decodePngSamplesWasm(data, 'sixteen');
     if (wasm) {
       return wasm;
     }
@@ -243,22 +249,25 @@ export class PngReader implements DepthReader {
   }
 
   /**
-   * Decode an 8- or 16-bit PNG through the Rust decoder, keeping the stored
-   * samples exactly. Returns null when the WASM module is unavailable (or,
-   * for 8-bit input, cannot read the layout) so the caller can fall back to
+   * Decode a PNG through the Rust decoder, keeping the stored samples
+   * exactly. Returns null when the WASM module is unavailable (or, for 8-bit
+   * and packed input, cannot read the layout) so the caller can fall back to
    * the canvas path.
    */
   private async decodePngSamplesWasm(
     data: Uint8Array,
-    sixteenBit: boolean
+    mode: 'sixteen' | 'eight' | 'low'
   ): Promise<DepthImage | null> {
     const copy = new ArrayBuffer(data.byteLength);
     new Uint8Array(copy).set(data);
     let png: Awaited<ReturnType<typeof decodePng16Wasm>>;
     try {
-      png = await decodePng16Wasm(copy, !sixteenBit);
+      png =
+        mode === 'low'
+          ? await decodePngLowWasm(copy)
+          : await decodePng16Wasm(copy, mode === 'eight');
     } catch (error) {
-      if (sixteenBit) {
+      if (mode === 'sixteen') {
         throw error instanceof Error ? error : new Error(String(error));
       }
       return null;

@@ -183,37 +183,188 @@ impl std::hash::Hash for Key64 {
     }
 }
 
+/// Where a welder finds the vertex a corner key already has.
+trait WeldIndex<K> {
+    fn for_vertices(vertices: usize) -> Self;
+    /// Room for `more` vertices beyond those in `positions`.
+    fn reserve(&mut self, more: usize, positions: &[f32]);
+    /// The vertex that has `key`, or `next` once recorded as its vertex.
+    fn index_of(&mut self, key: K, next: u32, positions: &[f32]) -> u32;
+}
+
+impl WeldIndex<Key64> for FxMap<Key64, u32> {
+    fn for_vertices(vertices: usize) -> Self {
+        let mut map = FxMap::default();
+        map.reserve(vertices);
+        map
+    }
+    fn reserve(&mut self, more: usize, _positions: &[f32]) {
+        HashMap::reserve(self, more);
+    }
+    #[inline]
+    fn index_of(&mut self, key: Key64, next: u32, _positions: &[f32]) -> u32 {
+        *self.entry(key).or_insert(next)
+    }
+}
+
+/// The binary welder's map with only vertex numbers in its slots: a binary
+/// STL's key is the bits of the coordinates the vertex keeps, so the key of an
+/// occupied slot is read back from `positions` instead of being stored. Four
+/// bytes a slot instead of the sixteen (plus control byte) of a `HashMap`
+/// entry; the map is the largest buffer while a file that barely welds is
+/// read, and wasm memory never gives it back.
+struct IndexTable32 {
+    slots: Vec<u32>,
+    len: usize,
+}
+
+const EMPTY_SLOT: u32 = u32::MAX;
+
+impl IndexTable32 {
+    #[inline]
+    fn hash(key: Key32) -> usize {
+        let mut hasher = FxHasher::default();
+        std::hash::Hash::hash(&key, &mut hasher);
+        // The multiply leaves its best bits at the top.
+        (hasher.finish() >> 32) as usize
+    }
+
+    #[inline]
+    fn key_at(positions: &[f32], vertex: u32) -> Key32 {
+        let at = vertex as usize * 3;
+        Key32([
+            weld_bits32(positions[at]),
+            weld_bits32(positions[at + 1]),
+            weld_bits32(positions[at + 2]),
+        ])
+    }
+
+    /// Slots for `vertices` at most three quarters full.
+    fn slots_for(vertices: usize) -> usize {
+        (vertices.saturating_mul(4) / 3 + 1)
+            .next_power_of_two()
+            .max(16)
+    }
+
+    fn rebuild(&mut self, slot_count: usize, positions: &[f32]) {
+        let mut slots = vec![EMPTY_SLOT; slot_count];
+        let mask = slot_count - 1;
+        for &vertex in self.slots.iter().filter(|&&vertex| vertex != EMPTY_SLOT) {
+            let mut at = Self::hash(Self::key_at(positions, vertex)) & mask;
+            while slots[at] != EMPTY_SLOT {
+                at = (at + 1) & mask;
+            }
+            slots[at] = vertex;
+        }
+        self.slots = slots;
+    }
+}
+
+impl WeldIndex<Key32> for IndexTable32 {
+    fn for_vertices(vertices: usize) -> Self {
+        IndexTable32 {
+            slots: vec![EMPTY_SLOT; Self::slots_for(vertices)],
+            len: 0,
+        }
+    }
+    fn reserve(&mut self, more: usize, positions: &[f32]) {
+        let wanted = Self::slots_for(self.len + more);
+        if wanted > self.slots.len() {
+            self.rebuild(wanted, positions);
+        }
+    }
+    #[inline]
+    fn index_of(&mut self, key: Key32, next: u32, positions: &[f32]) -> u32 {
+        if (self.len + 1) * 4 > self.slots.len() * 3 {
+            self.rebuild(self.slots.len() * 2, positions);
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = Self::hash(key) & mask;
+        loop {
+            let vertex = self.slots[at];
+            if vertex == EMPTY_SLOT {
+                self.slots[at] = next;
+                self.len += 1;
+                return next;
+            }
+            if Self::key_at(positions, vertex) == key {
+                return vertex;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
+
 const STL_GREY: u8 = 180;
 
+type BinaryWelder = StlWelder<Key32, IndexTable32>;
+
+/// Corners welded before [`StlWelder`] checks its guess of the vertex count.
+const WELD_PROBE_CORNERS: usize = 3 * 65_536;
+
 /// Accumulates welded STL triangles.
-struct StlWelder<K> {
-    map: FxMap<K, u32>,
+struct StlWelder<K, M> {
+    map: M,
+    key: std::marker::PhantomData<K>,
     positions: Vec<f32>,
     normals: Vec<f32>,
     colors: Vec<u8>,
     indices: Vec<u32>,
+    /// Every corner the file declares, and how many have been pushed.
+    corners: usize,
+    pushed: usize,
 }
 
-impl<K: std::hash::Hash + Eq> StlWelder<K> {
+impl<K, M: WeldIndex<K>> StlWelder<K, M> {
     fn with_triangles(triangles: usize) -> Self {
         // A closed surface welds to roughly half as many vertices as
         // triangles; the buffers grow if that guess is low.
         let vertices = triangles / 2 + 16;
-        let mut map = FxMap::default();
-        map.reserve(vertices);
         StlWelder {
-            map,
+            map: M::for_vertices(vertices),
+            key: std::marker::PhantomData,
             positions: Vec::with_capacity(vertices * 3),
             normals: Vec::with_capacity(vertices * 3),
             colors: Vec::with_capacity(vertices * 3),
             indices: Vec::with_capacity(triangles * 3),
+            corners: triangles * 3,
+            pushed: 0,
         }
+    }
+
+    /// A file whose facets barely share corners (a triangle soup, or a mesh
+    /// written without shared vertices in exact coordinates) outgrows the
+    /// closed-surface guess several times over, and every doubling of the map
+    /// and the vertex buffers held the old and new allocations at once in
+    /// wasm memory, which never shrinks. Once a sample says so, size them for
+    /// the projected count in one step. A closed surface is left alone.
+    #[cold]
+    fn reserve_for_sample(&mut self) {
+        let unique = self.positions.len() / 3;
+        // Below one new vertex per two corners the guess holds.
+        if unique * 2 <= self.pushed {
+            return;
+        }
+        let projected = (unique as f64 * self.corners as f64 / self.pushed as f64 * 1.05) as usize;
+        let projected = projected.min(self.corners);
+        if projected <= self.positions.capacity() / 3 {
+            return;
+        }
+        let more = projected - unique;
+        self.map.reserve(more, &self.positions);
+        self.positions.reserve_exact(more * 3);
+        self.normals.reserve_exact(more * 3);
+        self.colors.reserve_exact(more * 3);
     }
 
     #[inline]
     fn push_corner(&mut self, key: K, xyz: [f32; 3], normal: [f32; 3], color: [u8; 3]) {
+        self.pushed += 1;
+        if self.pushed == WELD_PROBE_CORNERS && self.corners > WELD_PROBE_CORNERS {
+            self.reserve_for_sample();
+        }
         let next = (self.positions.len() / 3) as u32;
-        let index = *self.map.entry(key).or_insert(next);
+        let index = self.map.index_of(key, next, &self.positions);
         if index == next {
             self.positions.extend(xyz);
             self.normals.extend(normal);
@@ -249,28 +400,39 @@ fn stl_metadata(format: &str, header: &str, triangles: usize, has_colors: bool) 
 /// The size test the TypeScript parser used to tell a binary STL from an ASCII
 /// one that happens to start with `solid`: the declared triangle count must
 /// account for the file length, within a tolerance.
-fn is_binary_stl(data: &[u8]) -> bool {
-    if data.len() < 84 {
+///
+/// Reads only the file's first 84 bytes and its total length.
+fn is_binary_stl_of(head: &[u8], total_len: usize) -> bool {
+    if head.len() < 84 {
         return false;
     }
-    let count = u64::from(u32::from_le_bytes([data[80], data[81], data[82], data[83]]));
+    let count = u64::from(u32::from_le_bytes([head[80], head[81], head[82], head[83]]));
     if count > 100_000_000 {
         return false;
     }
     // u64: on wasm32 the product of a large count overflows usize.
     let expected = 84 + count * 50;
     let tolerance = 100u64.max(count / 10);
-    (data.len() as u64).abs_diff(expected) <= tolerance
+    (total_len as u64).abs_diff(expected) <= tolerance
 }
 
 fn looks_like_ascii_stl(data: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&data[..data.len().min(1024)]).to_lowercase();
+    looks_like_ascii_stl_of(data, data.len())
+}
+
+/// [`looks_like_ascii_stl`] from the file's first bytes (at least 1024 of
+/// them, or all of a shorter file) and its total length.
+fn looks_like_ascii_stl_of(head: &[u8], total_len: usize) -> bool {
+    let head_text = String::from_utf8_lossy(&head[..head.len().min(1024)]).to_lowercase();
     // `solid` may stand alone on its line: the name is optional.
-    let solid = head.contains("solid ")
-        || head.trim_start().strip_prefix("solid").is_some_and(|rest| {
-            rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
-        });
-    solid && head.contains("facet normal") && !is_binary_stl(data)
+    let solid = head_text.contains("solid ")
+        || head_text
+            .trim_start()
+            .strip_prefix("solid")
+            .is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())
+            });
+    solid && head_text.contains("facet normal") && !is_binary_stl_of(head, total_len)
 }
 
 /// Parse an STL file, binary or ASCII.
@@ -301,38 +463,181 @@ fn parse_binary_stl(data: &[u8]) -> MeshResult {
     // A truncated file keeps the triangles it actually holds.
     let available = data.len().saturating_sub(84) / 50;
     let count = declared.min(available);
-    let mut welder = StlWelder::<Key32>::with_triangles(count);
+    let mut welder = BinaryWelder::with_triangles(count);
     let mut has_colors = false;
-    let f32_at =
-        |at: usize| f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+    let magics = magics_default_color(data);
     for t in 0..count {
         let at = 84 + t * 50;
-        let normal = [f32_at(at), f32_at(at + 4), f32_at(at + 8)];
-        // Some writers store RGB565 in the attribute word. A value of 0 or 1
-        // carries no colour (the old parser required the "byte count" >= 2).
-        let attribute = u16::from_le_bytes([data[at + 48], data[at + 49]]);
-        let color = if attribute >= 2 {
-            has_colors = true;
-            [
-                (((attribute >> 11) & 0x1f) * 8) as u8,
-                (((attribute >> 5) & 0x3f) * 4) as u8,
-                ((attribute & 0x1f) * 8) as u8,
-            ]
-        } else {
-            [STL_GREY; 3]
-        };
-        for corner in 0..3 {
-            let base = at + 12 + corner * 12;
-            let xyz = [f32_at(base), f32_at(base + 4), f32_at(base + 8)];
-            let key = Key32([
-                weld_bits32(xyz[0]),
-                weld_bits32(xyz[1]),
-                weld_bits32(xyz[2]),
-            ]);
-            welder.push_corner(key, xyz, normal, color);
-        }
+        push_binary_facet(&mut welder, &data[at..at + 50], magics, &mut has_colors);
     }
     welder.finish(stl_metadata("binary", &header, count, has_colors))
+}
+
+/// The default colour of a Materialise Magics STL, whose 80-byte header
+/// holds `COLOR=` and then R, G, B and alpha bytes. Its facets use the
+/// attribute word differently from VisCAM's (see [`facet_color`]).
+fn magics_default_color(head: &[u8]) -> Option<[u8; 3]> {
+    let header = head.get(..80)?;
+    let at = header.windows(6).position(|w| w == b"COLOR=")? + 6;
+    let rgb = header.get(at..at + 3)?;
+    Some([rgb[0], rgb[1], rgb[2]])
+}
+
+/// A 5-bit channel as a byte.
+#[inline]
+fn five_bits(value: u16) -> u8 {
+    ((u32::from(value & 0x1f) * 255 + 15) / 31) as u8
+}
+
+/// A binary facet's colour from its attribute word, by the two conventions
+/// in use (both 15-bit, neither RGB565):
+/// - Materialise Magics (`COLOR=` in the header): red in bits 0-4, green
+///   5-9, blue 10-14; bit 15 clear means the facet has its own colour, set
+///   means the header's default.
+/// - VisCAM/SolidView otherwise: blue in bits 0-4, green 5-9, red 10-14,
+///   and bit 15 set when the colour is valid. A plain STL writes 0 there.
+#[inline]
+fn facet_color(attribute: u16, magics: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    match magics {
+        Some(default) if attribute & 0x8000 != 0 => Some(default),
+        Some(_) => Some([
+            five_bits(attribute),
+            five_bits(attribute >> 5),
+            five_bits(attribute >> 10),
+        ]),
+        None if attribute & 0x8000 != 0 => Some([
+            five_bits(attribute >> 10),
+            five_bits(attribute >> 5),
+            five_bits(attribute),
+        ]),
+        None => None,
+    }
+}
+
+/// One 50-byte binary facet into the welder.
+#[inline]
+fn push_binary_facet(
+    welder: &mut BinaryWelder,
+    facet: &[u8],
+    magics: Option<[u8; 3]>,
+    has_colors: &mut bool,
+) {
+    let f32_at =
+        |at: usize| f32::from_le_bytes([facet[at], facet[at + 1], facet[at + 2], facet[at + 3]]);
+    let normal = [f32_at(0), f32_at(4), f32_at(8)];
+    let attribute = u16::from_le_bytes([facet[48], facet[49]]);
+    let color = if let Some(rgb) = facet_color(attribute, magics) {
+        *has_colors = true;
+        rgb
+    } else {
+        [STL_GREY; 3]
+    };
+    for corner in 0..3 {
+        let base = 12 + corner * 12;
+        let xyz = [f32_at(base), f32_at(base + 4), f32_at(base + 8)];
+        let key = Key32([
+            weld_bits32(xyz[0]),
+            weld_bits32(xyz[1]),
+            weld_bits32(xyz[2]),
+        ]);
+        welder.push_corner(key, xyz, normal, color);
+    }
+}
+
+/// A binary STL fed in pieces: the same mesh as [`parse_stl`] without the whole
+/// file in wasm memory, which never shrinks. A 200 MB file was a 200 MB copy
+/// beside the welded mesh it decodes to.
+#[wasm_bindgen]
+pub struct StlStream {
+    welder: BinaryWelder,
+    header: String,
+    count: usize,
+    done: usize,
+    /// A facet split across two pushes.
+    pending: Vec<u8>,
+    has_colors: bool,
+    /// The default colour of a Materialise Magics file.
+    magics: Option<[u8; 3]>,
+}
+
+/// A stream for a binary STL whose first bytes (at least 1024, or the whole
+/// file) are `head` and whose length is `total_len`; push everything after
+/// the 84-byte header. `None` for a file [`parse_stl`] would read as ASCII, or
+/// one too short to hold a header.
+#[wasm_bindgen]
+#[must_use]
+pub fn stl_stream(head: &[u8], total_len: f64) -> Option<StlStream> {
+    if !(total_len.is_finite() && total_len >= 84.0 && total_len <= usize::MAX as f64) {
+        return None;
+    }
+    let total_len = total_len as usize;
+    if head.len() < 84 || looks_like_ascii_stl_of(head, total_len) {
+        return None;
+    }
+    let header = String::from_utf8_lossy(&head[..80])
+        .replace('\0', "")
+        .trim()
+        .to_string();
+    let declared = u32::from_le_bytes([head[80], head[81], head[82], head[83]]) as usize;
+    let count = declared.min((total_len - 84) / 50);
+    Some(StlStream {
+        welder: StlWelder::with_triangles(count),
+        header,
+        count,
+        done: 0,
+        pending: Vec::with_capacity(50),
+        has_colors: false,
+        magics: magics_default_color(head),
+    })
+}
+
+#[wasm_bindgen]
+impl StlStream {
+    /// The next bytes of the file after its header.
+    pub fn push(&mut self, mut bytes: &[u8]) {
+        if !self.pending.is_empty() {
+            let need = (50 - self.pending.len()).min(bytes.len());
+            self.pending.extend_from_slice(&bytes[..need]);
+            bytes = &bytes[need..];
+            if self.pending.len() < 50 {
+                return;
+            }
+            if self.done < self.count {
+                push_binary_facet(
+                    &mut self.welder,
+                    &self.pending,
+                    self.magics,
+                    &mut self.has_colors,
+                );
+                self.done += 1;
+            }
+            self.pending.clear();
+        }
+        while self.done < self.count && bytes.len() >= 50 {
+            push_binary_facet(
+                &mut self.welder,
+                &bytes[..50],
+                self.magics,
+                &mut self.has_colors,
+            );
+            bytes = &bytes[50..];
+            self.done += 1;
+        }
+        if self.done < self.count {
+            self.pending.extend_from_slice(bytes);
+        }
+    }
+
+    /// The welded mesh of the facets pushed.
+    #[must_use]
+    pub fn finish(self) -> MeshResult {
+        self.welder.finish(stl_metadata(
+            "binary",
+            &self.header,
+            self.done,
+            self.has_colors,
+        ))
+    }
 }
 
 /// `parseFloat` semantics: the longest numeric prefix, NaN when there is none.
@@ -412,7 +717,7 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
             cursor = 1;
         }
     }
-    let mut welder = StlWelder::<Key64>::with_triangles(lines.len() / 7);
+    let mut welder = StlWelder::<Key64, FxMap<Key64, u32>>::with_triangles(lines.len() / 7);
     let mut count = 0usize;
     while cursor < lines.len() {
         let line = lines[cursor];
@@ -432,9 +737,9 @@ fn parse_ascii_stl(data: &[u8]) -> MeshResult {
             } else {
                 cursor += 1;
             }
-        } else if starts_with_ignore_case(line, b"endsolid") {
-            break;
         } else {
+            // `endsolid` closes one body; CAD exports often write several
+            // `solid ... endsolid` blocks to one file, so keep reading.
             cursor += 1;
         }
     }
@@ -464,10 +769,9 @@ fn parse_int_prefix(token: &[u8]) -> Option<i64> {
 }
 
 #[inline]
-fn color_channel(token: &[u8]) -> u8 {
+fn color_channel(value: f64) -> u8 {
     // Math.round(Math.min(255, Math.max(0, parseFloat(x)))) - NaN stays NaN in
     // JavaScript and became 0 in the colour buffer.
-    let value = parse_float_prefix(token);
     if value.is_nan() {
         0
     } else {
@@ -477,7 +781,7 @@ fn color_channel(token: &[u8]) -> u8 {
     }
 }
 
-/// Parse an OFF mesh (OFF, COFF, NOFF, CNOFF; text or Geomview `BINARY`).
+/// Parse an OFF mesh (Geomview `[ST][C][N][4]OFF`; text or `BINARY`).
 ///
 /// # Errors
 /// Rejects a malformed header, counts, vertex row or face with the message the
@@ -487,82 +791,127 @@ pub fn parse_off(data: &[u8]) -> Result<MeshResult, JsValue> {
     parse_off_native(data).map_err(|message| JsValue::from_str(&message))
 }
 
-/// What an OFF header declares, and where the vertex rows begin.
-struct OffHeader {
-    variant: &'static str,
+/// The columns Geomview's `[ST][C][N][4]OFF` keyword declares for each vertex
+/// row: `x y z [w] [nx ny nz] [r g b [a]] [s t]`.
+#[derive(Clone)]
+struct OffVariant {
+    name: String,
     has_colors: bool,
     has_normals: bool,
+    /// `4OFF`: a homogeneous `w` follows `z`, and the position is `xyz / w`.
+    homogeneous: bool,
+    /// `STOFF`: texture coordinates end each row (read past, not shown).
+    has_texture: bool,
+}
+
+impl OffVariant {
+    /// The variant a header keyword names, `Ok(None)` for something that is
+    /// not an OFF keyword, or an error for `nOFF`, whose dimension is not 3.
+    fn parse(keyword: &str) -> Result<Option<OffVariant>, String> {
+        let Some(prefix) = keyword
+            .len()
+            .checked_sub(3)
+            .filter(|&at| keyword.is_char_boundary(at) && keyword[at..].eq_ignore_ascii_case("OFF"))
+            .map(|at| &keyword[..at])
+        else {
+            return Ok(None);
+        };
+        // Case matters for one letter only: `n` (any dimension) against `N`
+        // (normals).
+        if prefix.ends_with('n') {
+            return Err(format!(
+                "OFF file: \"{keyword}\" declares a vertex dimension other than 3, which is not supported"
+            ));
+        }
+        let mut rest = prefix.to_ascii_uppercase();
+        let has_texture = rest.starts_with("ST");
+        if has_texture {
+            rest.drain(..2);
+        }
+        let homogeneous = rest.ends_with('4');
+        if homogeneous {
+            rest.pop();
+        }
+        let (has_colors, has_normals) = match rest.as_str() {
+            "" => (false, false),
+            "C" => (true, false),
+            "N" => (false, true),
+            "CN" | "NC" => (true, true),
+            _ => return Ok(None),
+        };
+        Ok(Some(OffVariant {
+            name: keyword.to_ascii_uppercase(),
+            has_colors,
+            has_normals,
+            homogeneous,
+            has_texture,
+        }))
+    }
+
+    /// Floats per vertex row in the binary form, where colours are RGBA.
+    fn binary_floats(&self) -> usize {
+        3 + usize::from(self.homogeneous)
+            + if self.has_normals { 3 } else { 0 }
+            + if self.has_colors { 4 } else { 0 }
+            + if self.has_texture { 2 } else { 0 }
+    }
+}
+
+/// What an OFF header declares.
+struct OffHeader {
+    variant: OffVariant,
     vertex_count: usize,
     face_count: usize,
-    comments: Vec<String>,
-    body: usize,
 }
 
 fn display_count(value: Option<i64>) -> String {
     value.map_or_else(|| "NaN".to_string(), |v| v.to_string())
 }
 
-fn parse_off_header(lines: &[&[u8]]) -> Result<OffHeader, String> {
-    let first_line = lines.first().ok_or("Empty OFF file")?;
-    let first = String::from_utf8_lossy(first_line).to_uppercase();
+/// The variant a text OFF's first data line names, and its counts when the
+/// writer put them on that line too.
+type OffFirstLine = (OffVariant, Option<Vec<Option<i64>>>);
+
+fn parse_off_first_line(line: &[u8]) -> Result<OffFirstLine, String> {
+    let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
+    let first = String::from_utf8_lossy(line);
     let first_tokens: Vec<&str> = first.split_whitespace().collect();
-    let (variant, has_colors, has_normals) = match first.as_str() {
-        "OFF" => ("OFF", false, false),
-        "COFF" => ("COFF", true, false),
-        "NOFF" => ("NOFF", false, true),
-        "CNOFF" => ("CNOFF", true, true),
-        // Some writers put the counts on the header line itself.
-        _ if first_tokens.first() == Some(&"OFF") && first_tokens.len() >= 4 => {
-            ("OFF", false, false)
-        }
-        _ => {
-            return Err(format!(
-                "Invalid OFF file: expected OFF header, got \"{first}\""
-            ))
-        }
+    let invalid = || {
+        format!(
+            "Invalid OFF file: expected OFF header, got \"{}\"",
+            first.to_uppercase()
+        )
     };
-    let mut cursor = 1usize;
-    let mut comments = Vec::new();
-    while cursor < lines.len() && lines[cursor].first() == Some(&b'#') {
-        comments.push(
-            String::from_utf8_lossy(&lines[cursor][1..])
-                .trim()
-                .to_string(),
-        );
-        cursor += 1;
+    // Some writers put the counts on the header line itself, and some leave
+    // out the edge count, which nothing reads.
+    if first_tokens.len() == 2 {
+        return Err(invalid());
     }
-    let counts: Vec<Option<i64>> = if first_tokens.len() >= 4 {
-        first_tokens[1..4]
+    let variant = first_tokens
+        .first()
+        .map(|keyword| OffVariant::parse(keyword))
+        .transpose()?
+        .flatten()
+        .ok_or_else(invalid)?;
+    let counts = (first_tokens.len() >= 3).then(|| {
+        first_tokens[1..first_tokens.len().min(4)]
             .iter()
             .map(|t| parse_int_prefix(t.as_bytes()))
             .collect()
-    } else {
-        let line = lines
-            .get(cursor)
-            .ok_or("OFF file: missing vertex/face/edge counts")?;
-        let parts: Vec<&[u8]> = tokens(line).collect();
-        if parts.len() < 3 {
-            return Err("OFF file: invalid vertex/face/edge counts".into());
-        }
-        cursor += 1;
-        parts[..3].iter().map(|t| parse_int_prefix(t)).collect()
-    };
-    let (Some(vertices), Some(faces)) = (counts[0], counts[1]) else {
-        return Err(format!(
-            "OFF file: invalid counts - vertices: {}, faces: {}",
-            display_count(counts[0]),
-            display_count(counts[1])
-        ));
-    };
-    Ok(OffHeader {
-        variant,
-        has_colors,
-        has_normals,
-        vertex_count: vertices.max(0) as usize,
-        face_count: faces.max(0) as usize,
-        comments,
-        body: cursor,
-    })
+    });
+    Ok((variant, counts))
+}
+
+fn parse_off_counts(line: &[u8]) -> Result<Vec<Option<i64>>, String> {
+    let parts: Vec<&[u8]> = tokens(line).collect();
+    // The edge count is unused, and some writers leave it out.
+    if parts.len() < 2 {
+        return Err("OFF file: invalid vertex/face/edge counts".into());
+    }
+    Ok(parts[..parts.len().min(3)]
+        .iter()
+        .map(|t| parse_int_prefix(t))
+        .collect())
 }
 
 #[inline]
@@ -574,73 +923,218 @@ fn float3(parts: &[&[u8]], at: usize) -> [f32; 3] {
     ]
 }
 
-/// Vertex rows: positions, plus normals and colours where the variant declares
-/// them. Returns the cursor just past the last vertex row.
-fn parse_off_vertices(
-    lines: &[&[u8]],
-    header: &OffHeader,
-    mesh: &mut MeshResult,
-) -> Result<usize, String> {
-    // Column positions per variant, and how many columns a complete row has.
-    // Missing optional columns stay zero, as they did in the typed buffers the
-    // viewer built from the old vertex objects.
-    let (normal_at, color_at, needed) = match (header.has_normals, header.has_colors) {
-        (true, false) => (Some(3), None, 6),
-        (true, true) => (Some(3), Some(6), 9),
-        (false, true) => (None, Some(3), 6),
-        (false, false) => (None, None, 3),
-    };
-    let mut cursor = header.body;
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(16);
-    let end = lines.len().min(header.body + header.vertex_count);
-    while cursor < end {
-        parts.clear();
-        parts.extend(tokens(lines[cursor]));
-        if parts.len() < 3 {
+/// Where a text OFF parse is: the header, then the vertex rows, then the face
+/// rows; anything after the last face is ignored.
+enum OffPhase {
+    Header,
+    Counts(OffVariant),
+    Body,
+}
+
+/// A text OFF, a data line at a time, so the whole file and a list of its
+/// lines never need to sit in WebAssembly memory together with the mesh.
+struct OffText {
+    /// The file's length in bytes, which bounds what a header count may
+    /// reserve.
+    total_len: usize,
+    /// Data lines seen so far (blank and comment-only lines do not count).
+    seen: usize,
+    comments: Vec<String>,
+    phase: OffPhase,
+    header: Option<OffHeader>,
+    mesh: MeshResult,
+    vertices_read: usize,
+    faces_read: usize,
+    // Vertex colour tokens as written; their scale is decided once all are
+    // seen.
+    color_tokens: Vec<f64>,
+    fractional_colors: bool,
+    polygon: Vec<u32>,
+    // Per-triangle RGB as written after the indices, while every face has one.
+    triangle_colors: Vec<[f64; 3]>,
+    every_face_colored: bool,
+    fractional_face_colors: bool,
+}
+
+impl OffText {
+    fn new(total_len: usize) -> OffText {
+        OffText {
+            total_len,
+            seen: 0,
+            comments: Vec::new(),
+            phase: OffPhase::Header,
+            header: None,
+            mesh: MeshResult {
+                positions: Vec::new(),
+                normals: Vec::new(),
+                colors: Vec::new(),
+                indices: Vec::new(),
+                has_normals: false,
+                has_colors: false,
+                metadata: String::new(),
+            },
+            vertices_read: 0,
+            faces_read: 0,
+            color_tokens: Vec::new(),
+            fractional_colors: false,
+            polygon: Vec::with_capacity(16),
+            triangle_colors: Vec::new(),
+            every_face_colored: true,
+            fractional_face_colors: false,
+        }
+    }
+
+    /// One line of the file, without its newline. `#` comments may end any
+    /// line (Geomview allows them anywhere); those before the counts are kept
+    /// for the metadata panel.
+    fn line(&mut self, line: &[u8]) -> Result<(), String> {
+        let line = line.trim_ascii();
+        if line.is_empty() {
+            return Ok(());
+        }
+        let (content, comment) = match line.iter().position(|&b| b == b'#') {
+            Some(at) => (line[..at].trim_ascii(), Some(&line[at + 1..])),
+            None => (line, None),
+        };
+        if let Some(comment) = comment.filter(|_| self.seen < 2) {
+            self.comments
+                .push(String::from_utf8_lossy(comment).trim().to_string());
+        }
+        if content.is_empty() {
+            return Ok(());
+        }
+        let row = self.seen;
+        self.seen += 1;
+        match self.phase {
+            OffPhase::Header => {
+                let (variant, counts) = parse_off_first_line(content)?;
+                match counts {
+                    Some(counts) => self.begin_body(variant, &counts),
+                    None => {
+                        self.phase = OffPhase::Counts(variant);
+                        Ok(())
+                    }
+                }
+            }
+            OffPhase::Counts(ref variant) => {
+                let counts = parse_off_counts(content)?;
+                let variant = variant.clone();
+                self.begin_body(variant, &counts)
+            }
+            OffPhase::Body => {
+                let header = self.header.as_ref().expect("body after header");
+                if self.vertices_read < header.vertex_count {
+                    self.vertex(content, row)
+                } else if self.faces_read < header.face_count {
+                    self.face(content, row + 1)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn begin_body(&mut self, variant: OffVariant, counts: &[Option<i64>]) -> Result<(), String> {
+        let (Some(vertices), Some(faces)) = (counts[0], counts[1]) else {
             return Err(format!(
-                "OFF file: invalid vertex at line {} - expected at least 3 coordinates, got {}",
-                cursor + 1,
-                parts.len()
+                "OFF file: invalid counts - vertices: {}, faces: {}",
+                display_count(counts[0]),
+                display_count(counts[1])
+            ));
+        };
+        let (has_colors, has_normals) = (variant.has_colors, variant.has_normals);
+        let header = OffHeader {
+            variant,
+            vertex_count: vertices.max(0) as usize,
+            face_count: faces.max(0) as usize,
+        };
+        // A vertex row takes at least 6 bytes ("0 0 0\n") and a face that
+        // adds a triangle at least 8 ("3 0 1 2\n"), so a corrupt count cannot
+        // reserve more than the file holds (it would otherwise overflow or
+        // claim gigabytes of WebAssembly memory that never shrinks).
+        let vertex_rows = header.vertex_count.min(self.total_len / 6 + 1);
+        let face_rows = header.face_count.min(self.total_len / 8 + 1);
+        let optional = |enabled: bool| if enabled { vertex_rows * 3 } else { 0 };
+        self.mesh.positions.reserve_exact(vertex_rows * 3);
+        self.mesh.normals.reserve_exact(optional(has_normals));
+        self.mesh.colors.reserve_exact(optional(has_colors));
+        self.mesh.indices.reserve_exact(face_rows * 3);
+        self.mesh.has_normals = has_normals;
+        self.mesh.has_colors = has_colors;
+        self.every_face_colored = !has_colors;
+        self.header = Some(header);
+        self.phase = OffPhase::Body;
+        Ok(())
+    }
+
+    /// A vertex row: its position, plus the normal and colour the variant
+    /// declares. Missing optional columns stay zero, as they did in the typed
+    /// buffers the viewer built from the old vertex objects.
+    fn vertex(&mut self, content: &[u8], row: usize) -> Result<(), String> {
+        let header = self.header.as_ref().expect("vertex after header");
+        let variant = &header.variant;
+        let position_len = 3 + usize::from(variant.homogeneous);
+        let normal_at = variant.has_normals.then_some(position_len);
+        let color_at = variant
+            .has_colors
+            .then_some(position_len + if variant.has_normals { 3 } else { 0 });
+        let needed = color_at.or(normal_at).map_or(position_len, |at| at + 3);
+        let homogeneous = variant.homogeneous;
+        // The first ten tokens (the most a row uses) and how many there are.
+        let mut parts = [&[][..]; 10];
+        let mut count = 0usize;
+        for token in tokens(content) {
+            if let Some(slot) = parts.get_mut(count) {
+                *slot = token;
+            }
+            count += 1;
+        }
+        if count < position_len {
+            return Err(format!(
+                "OFF file: invalid vertex at line {} - expected at least {position_len} coordinates, got {count}",
+                row + 1
             ));
         }
-        mesh.positions.extend(float3(&parts, 0));
-        let complete = parts.len() >= needed;
+        let mut position = float3(&parts, 0);
+        if homogeneous {
+            let w = parse_float_prefix(parts[3]) as f32;
+            if w != 0.0 && w.is_finite() {
+                position = position.map(|v| v / w);
+            }
+        }
+        self.mesh.positions.extend(position);
+        let complete = count >= needed;
         if let Some(at) = normal_at {
-            mesh.normals.extend(if complete {
+            self.mesh.normals.extend(if complete {
                 float3(&parts, at)
             } else {
                 [0.0; 3]
             });
         }
         if let Some(at) = color_at {
-            mesh.colors.extend(if complete {
-                [
-                    color_channel(parts[at]),
-                    color_channel(parts[at + 1]),
-                    color_channel(parts[at + 2]),
-                ]
+            if complete {
+                for token in &parts[at..at + 3] {
+                    self.fractional_colors |= token.iter().any(|b| matches!(b, b'.' | b'e' | b'E'));
+                    self.color_tokens.push(parse_float_prefix(token));
+                }
             } else {
-                [0; 3]
-            });
+                self.color_tokens.extend([0.0; 3]);
+            }
         }
-        cursor += 1;
+        self.vertices_read += 1;
+        Ok(())
     }
-    Ok(cursor)
-}
 
-/// Face rows, fan-triangulated into `mesh.indices`.
-fn parse_off_faces(
-    lines: &[&[u8]],
-    start: usize,
-    header: &OffHeader,
-    mesh: &mut MeshResult,
-) -> Result<(), String> {
-    let mut polygon: Vec<u32> = Vec::with_capacity(16);
-    let end = lines.len().min(start + header.face_count);
-    for (row, line) in lines.iter().enumerate().take(end).skip(start) {
-        let line_number = row + 1;
-        let mut it = tokens(line);
+    /// A face row, fan-triangulated into `mesh.indices`.
+    fn face(&mut self, content: &[u8], line_number: usize) -> Result<(), String> {
+        let vertex_count = self
+            .header
+            .as_ref()
+            .expect("face after header")
+            .vertex_count;
+        let mut it = tokens(content);
         let size = it.next().and_then(parse_int_prefix).unwrap_or(0).max(0) as usize;
+        let polygon = &mut self.polygon;
         polygon.clear();
         for _ in 0..size {
             let Some(token) = it.next() else {
@@ -650,7 +1144,7 @@ fn parse_off_faces(
                 ));
             };
             match parse_int_prefix(token) {
-                Some(index) if index >= 0 && (index as usize) < header.vertex_count => {
+                Some(index) if index >= 0 && (index as usize) < vertex_count => {
                     polygon.push(index as u32);
                 }
                 other => {
@@ -661,19 +1155,121 @@ fn parse_off_faces(
                 }
             }
         }
+        if self.every_face_colored && polygon.len() >= 3 {
+            let mut rest = [&[][..]; 3];
+            let mut found = 0;
+            for token in it.by_ref().take(3) {
+                rest[found] = token;
+                found += 1;
+            }
+            if found == 3 {
+                self.fractional_face_colors |= rest
+                    .iter()
+                    .any(|token| token.iter().any(|b| matches!(b, b'.' | b'e' | b'E')));
+                let rgb = [0, 1, 2].map(|c| parse_float_prefix(rest[c]));
+                self.triangle_colors
+                    .extend(std::iter::repeat_n(rgb, polygon.len() - 2));
+            } else {
+                self.every_face_colored = false;
+            }
+        }
         for k in 1..polygon.len().saturating_sub(1) {
-            mesh.indices
+            self.mesh
+                .indices
                 .extend([polygon[0], polygon[k], polygon[k + 1]]);
         }
+        self.faces_read += 1;
+        Ok(())
     }
-    Ok(())
+
+    fn finish(mut self) -> Result<MeshResult, String> {
+        let header = match self.phase {
+            OffPhase::Header => return Err("Empty OFF file".into()),
+            OffPhase::Counts { .. } => {
+                return Err("OFF file: missing vertex/face/edge counts".into())
+            }
+            OffPhase::Body => self.header.take().expect("body after header"),
+        };
+        let mut mesh = self.mesh;
+        // Geomview writes colours as 0..1 floats, other tools as 0..255
+        // integers. Written as decimals and none above 1, they are the 0..1
+        // convention.
+        let unit = self.fractional_colors && self.color_tokens.iter().all(|v| !(*v > 1.0));
+        mesh.colors.extend(
+            self.color_tokens
+                .iter()
+                .map(|v| color_channel(if unit { v * 255.0 } else { *v })),
+        );
+        drop(self.color_tokens);
+        if self.every_face_colored && !self.triangle_colors.is_empty() {
+            // The same 0..1 versus 0..255 decision as vertex colours.
+            let unit = self.fractional_face_colors
+                && self.triangle_colors.iter().flatten().all(|v| !(*v > 1.0));
+            let colors: Vec<[u8; 3]> = self
+                .triangle_colors
+                .iter()
+                .map(|rgb| rgb.map(|v| color_channel(if unit { v * 255.0 } else { v })))
+                .collect();
+            drop(self.triangle_colors);
+            split_vertices_by_triangle_color(&mut mesh, &colors);
+        }
+        let comment_json: Vec<String> = self.comments.iter().map(|c| json_string(c)).collect();
+        mesh.metadata = format!(
+            "{{\"variant\":\"{}\",\"comments\":[{}]}}",
+            header.variant.name,
+            comment_json.join(",")
+        );
+        Ok(mesh)
+    }
 }
 
-/// Geomview's binary OFF: an `[C][N]OFF BINARY` line, then big-endian i32
-/// counts, f32 vertex rows (position, normal, RGBA colour as the variant
-/// declares) and faces of `n, i0..in-1, colour count, colours...`. Returns
-/// None for the text form.
-fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
+/// Gives triangles their own colour on a vertex-coloured mesh: a vertex
+/// shared by triangles of different colours is repeated (with its normal)
+/// once per extra colour. Vertices no triangle uses stay black.
+fn split_vertices_by_triangle_color(mesh: &mut MeshResult, colors: &[[u8; 3]]) {
+    let count = mesh.positions.len() / 3;
+    let mut owner: Vec<Option<[u8; 3]>> = vec![None; count];
+    let mut copies: std::collections::HashMap<(u32, [u8; 3]), u32> =
+        std::collections::HashMap::new();
+    let mut sources: Vec<(u32, [u8; 3])> = Vec::new();
+    for (triangle, corners) in mesh.indices.chunks_exact_mut(3).enumerate() {
+        let color = colors[triangle];
+        for index in corners {
+            let Some(slot) = owner.get_mut(*index as usize) else {
+                continue;
+            };
+            match slot {
+                None => *slot = Some(color),
+                Some(first) if *first == color => {}
+                Some(_) => {
+                    let vertex = *index;
+                    *index = *copies.entry((vertex, color)).or_insert_with(|| {
+                        sources.push((vertex, color));
+                        (count + sources.len() - 1) as u32
+                    });
+                }
+            }
+        }
+    }
+    let mut vertex_colors = Vec::with_capacity((count + sources.len()) * 3);
+    for slot in &owner {
+        vertex_colors.extend(slot.unwrap_or([0; 3]));
+    }
+    for &(source, color) in &sources {
+        let s = source as usize;
+        mesh.positions.extend_from_within(s * 3..s * 3 + 3);
+        if mesh.has_normals {
+            mesh.normals.extend_from_within(s * 3..s * 3 + 3);
+        }
+        vertex_colors.extend(color);
+    }
+    mesh.colors = vertex_colors;
+    mesh.has_colors = true;
+}
+
+/// The variant, colour and normal flags and header length of Geomview's
+/// binary OFF, or None for the text form.
+fn off_binary_header(data: &[u8]) -> Option<(OffVariant, usize)> {
     let line_end = data.iter().take(64).position(|&b| b == b'\n')?;
     let first = String::from_utf8_lossy(&data[..line_end]).to_uppercase();
     let mut words = first.split_whitespace();
@@ -681,14 +1277,21 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
     if words.next() != Some("BINARY") || words.next().is_some() {
         return None;
     }
-    let (has_colors, has_normals) = match variant {
-        "OFF" => (false, false),
-        "COFF" => (true, false),
-        "NOFF" => (false, true),
-        "CNOFF" | "NCOFF" => (true, true),
-        _ => return None,
-    };
-    let variant = variant.to_string();
+    // The original case, so that `nOFF` is not read as `NOFF`.
+    let original = String::from_utf8_lossy(&data[..line_end]);
+    let keyword = original.split_whitespace().next()?;
+    debug_assert!(keyword.eq_ignore_ascii_case(variant));
+    let variant = OffVariant::parse(keyword).ok().flatten()?;
+    Some((variant, line_end))
+}
+
+/// Geomview's binary OFF: an `[ST][C][N][4]OFF BINARY` line, then big-endian i32
+/// counts, f32 vertex rows (position, normal, RGBA colour as the variant
+/// declares) and faces of `n, i0..in-1, colour count, colours...`. Returns
+/// None for the text form.
+fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
+    let (variant, line_end) = off_binary_header(data)?;
+    let (has_colors, has_normals) = (variant.has_colors, variant.has_normals);
     Some((|| {
         let body = &data[line_end + 1..];
         let mut at = 0usize;
@@ -705,8 +1308,7 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
         let (Some(vertex_count), Some(face_count)) = (vertex_count, face_count) else {
             return Err("OFF BINARY file: negative vertex or face count".into());
         };
-        let floats_per_vertex =
-            3 + if has_normals { 3 } else { 0 } + if has_colors { 4 } else { 0 };
+        let floats_per_vertex = variant.binary_floats();
         let remaining = body.len() / 4;
         if vertex_count
             .checked_mul(floats_per_vertex)
@@ -725,13 +1327,21 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
             indices: Vec::with_capacity(face_count.min(remaining / 5) * 3),
             has_normals,
             has_colors,
-            metadata: format!("{{\"variant\":\"{variant} BINARY\",\"comments\":[]}}"),
+            metadata: format!(
+                "{{\"variant\":\"{} BINARY\",\"comments\":[]}}",
+                variant.name
+            ),
         };
         let float = |at: &mut usize| word(at).map(f32::from_be_bytes);
         for _ in 0..vertex_count {
-            for _ in 0..3 {
-                mesh.positions.push(float(&mut at)?);
+            let mut position = [float(&mut at)?, float(&mut at)?, float(&mut at)?];
+            if variant.homogeneous {
+                let w = float(&mut at)?;
+                if w != 0.0 && w.is_finite() {
+                    position = position.map(|v| v / w);
+                }
             }
+            mesh.positions.extend(position);
             if has_normals {
                 for _ in 0..3 {
                     mesh.normals.push(float(&mut at)?);
@@ -749,6 +1359,10 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
                         mesh.colors.push(scaled as u8);
                     }
                 }
+            }
+            if variant.has_texture {
+                float(&mut at)?;
+                float(&mut at)?;
             }
         }
         let mut polygon: Vec<u32> = Vec::with_capacity(16);
@@ -781,6 +1395,81 @@ fn parse_off_binary(data: &[u8]) -> Option<Result<MeshResult, String>> {
     })())
 }
 
+/// A text OFF pushed in pieces: the same mesh as [`parse_off`] without a copy
+/// of the whole file in WebAssembly memory. Made by [`off_stream`].
+#[wasm_bindgen]
+pub struct OffStream {
+    text: OffText,
+    /// The start of a line whose end has not arrived yet.
+    partial: Vec<u8>,
+}
+
+/// A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
+/// or None for Geomview's binary form, which [`parse_off`] reads whole.
+#[wasm_bindgen]
+#[must_use]
+pub fn off_stream(head: &[u8], total_len: f64) -> Option<OffStream> {
+    if off_binary_header(head).is_some() {
+        return None;
+    }
+    let total_len = if total_len.is_finite() && total_len > 0.0 {
+        total_len.min(usize::MAX as f64) as usize
+    } else {
+        0
+    };
+    Some(OffStream {
+        text: OffText::new(total_len),
+        partial: Vec::new(),
+    })
+}
+
+#[wasm_bindgen]
+impl OffStream {
+    /// The next bytes of the file.
+    ///
+    /// # Errors
+    /// As [`parse_off`], at the line that fails.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+        self.push_native(bytes)
+            .map_err(|message| JsValue::from_str(&message))
+    }
+
+    /// The parsed mesh.
+    ///
+    /// # Errors
+    /// As [`parse_off`].
+    pub fn finish(self) -> Result<MeshResult, JsValue> {
+        self.finish_native()
+            .map_err(|message| JsValue::from_str(&message))
+    }
+}
+
+impl OffStream {
+    fn push_native(&mut self, mut bytes: &[u8]) -> Result<(), String> {
+        while let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+            if self.partial.is_empty() {
+                self.text.line(&bytes[..end])?;
+            } else {
+                self.partial.extend_from_slice(&bytes[..end]);
+                let line = std::mem::take(&mut self.partial);
+                let result = self.text.line(&line);
+                self.partial = line;
+                self.partial.clear();
+                result?;
+            }
+            bytes = &bytes[end + 1..];
+        }
+        self.partial.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn finish_native(mut self) -> Result<MeshResult, String> {
+        let last = std::mem::take(&mut self.partial);
+        self.text.line(&last)?;
+        self.text.finish()
+    }
+}
+
 /// [`parse_off`] for native callers and tests.
 ///
 /// # Errors
@@ -789,31 +1478,11 @@ pub fn parse_off_native(data: &[u8]) -> Result<MeshResult, String> {
     if let Some(binary) = parse_off_binary(data) {
         return binary;
     }
-    let lines: Vec<&[u8]> = trimmed_lines(data).collect();
-    let header = parse_off_header(&lines)?;
-    // Every vertex and face takes a line, so the header's counts cannot
-    // reserve more than the file holds (a corrupt count would otherwise
-    // overflow or claim gigabytes of WebAssembly memory that never shrinks).
-    let vertex_rows = header.vertex_count.min(lines.len());
-    let face_rows = header.face_count.min(lines.len());
-    let optional = |enabled: bool| if enabled { vertex_rows * 3 } else { 0 };
-    let comment_json: Vec<String> = header.comments.iter().map(|c| json_string(c)).collect();
-    let mut mesh = MeshResult {
-        positions: Vec::with_capacity(vertex_rows * 3),
-        normals: Vec::with_capacity(optional(header.has_normals)),
-        colors: Vec::with_capacity(optional(header.has_colors)),
-        indices: Vec::with_capacity(face_rows * 3),
-        has_normals: header.has_normals,
-        has_colors: header.has_colors,
-        metadata: format!(
-            "{{\"variant\":\"{}\",\"comments\":[{}]}}",
-            header.variant,
-            comment_json.join(",")
-        ),
-    };
-    let faces_start = parse_off_vertices(&lines, &header, &mut mesh)?;
-    parse_off_faces(&lines, faces_start, &header, &mut mesh)?;
-    Ok(mesh)
+    let mut text = OffText::new(data.len());
+    for line in data.split(|&b| b == b'\n') {
+        text.line(line)?;
+    }
+    text.finish()
 }
 
 #[cfg(test)]
@@ -895,13 +1564,176 @@ mod tests {
         assert_eq!(mesh.vertex_count(), 2);
     }
 
+    /// The welding rule written out with a plain map, for comparison.
+    fn reference_weld(data: &[u8]) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
+        let count = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
+        let mut map = HashMap::new();
+        let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+        let f =
+            |at: usize| f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        for t in 0..count {
+            let at = 84 + t * 50;
+            let normal = [f(at), f(at + 4), f(at + 8)];
+            for corner in 0..3 {
+                let xyz = [
+                    f(at + 12 + corner * 12),
+                    f(at + 16 + corner * 12),
+                    f(at + 20 + corner * 12),
+                ];
+                let key = xyz.map(weld_bits32);
+                let next = (positions.len() / 3) as u32;
+                let index = *map.entry(key).or_insert(next);
+                if index == next {
+                    positions.extend(xyz);
+                    normals.extend(normal);
+                }
+                indices.push(index);
+            }
+        }
+        (positions, normals, indices)
+    }
+
     #[test]
-    fn binary_stl_decodes_rgb565_attribute_colours() {
-        let red = 0xf800_u16; // RGB565 pure red
-        let data = binary_stl(&[([0.0; 3], [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], red)]);
-        let mut mesh = parse_stl(&data);
+    fn a_binary_stl_that_barely_welds_matches_the_plain_map() {
+        // Past the sizing probe: first a soup, then facets that reuse corners,
+        // with -0, NaN and repeated coordinates mixed in.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut corners: Vec<[f32; 3]> = Vec::new();
+        let mut triangles = Vec::new();
+        for t in 0..90_000u32 {
+            let mut facet = [[0.0f32; 3]; 3];
+            for corner in &mut facet {
+                let roll = next();
+                *corner = if t >= 70_000 && roll % 3 != 0 && !corners.is_empty() {
+                    corners[(roll >> 8) as usize % corners.len()]
+                } else {
+                    match roll % 97 {
+                        0 => [-0.0, 0.0, 1.0],
+                        1 => [f32::NAN, 2.0, 3.0],
+                        _ => [
+                            (roll >> 40) as f32 / 7.0,
+                            (roll >> 20 & 0xfff) as f32,
+                            t as f32,
+                        ],
+                    }
+                };
+                corners.push(*corner);
+            }
+            triangles.push(([t as f32, 0.0, 1.0], facet, 0u16));
+        }
+        let data = binary_stl(&triangles);
+        let (positions, normals, indices) = reference_weld(&data);
+        for mut mesh in [parse_stl(&data), stream_in_pieces(&data, 4099).unwrap()] {
+            assert_eq!(mesh.take_indices(), indices);
+            let got = mesh.take_positions();
+            assert_eq!(got.len(), positions.len());
+            assert!(got
+                .iter()
+                .zip(&positions)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+            assert_eq!(mesh.take_normals(), normals);
+        }
+    }
+
+    fn stream_in_pieces(data: &[u8], piece: usize) -> Option<MeshResult> {
+        let mut stream = stl_stream(&data[..data.len().min(1024)], data.len() as f64)?;
+        for chunk in data[84..].chunks(piece) {
+            stream.push(chunk);
+        }
+        Some(stream.finish())
+    }
+
+    #[test]
+    fn a_streamed_binary_stl_matches_the_whole_file_parse() {
+        // Shared corners, a colour, a -0 that welds with 0, and a tail that is
+        // not a whole facet (a truncated file keeps the facets it holds).
+        let facets: Vec<Facet> = (0..40u16)
+            .map(|i| {
+                let f = f32::from(i % 7);
+                (
+                    [0.0, 0.0, 1.0],
+                    [
+                        [f, 0.0, 0.0],
+                        [f + 1.0, -0.0, 0.0],
+                        [f, 1.0, f32::from(i % 3)],
+                    ],
+                    if i % 5 == 0 { 0x07e0 } else { 0 },
+                )
+            })
+            .collect();
+        let mut data = binary_stl(&facets);
+        data.extend_from_slice(&[1, 2, 3]);
+        for declared in [40u32, 41, 39] {
+            data[80..84].copy_from_slice(&declared.to_le_bytes());
+            let mut whole = parse_stl(&data);
+            for piece in [1, 7, 49, 50, 51, 1000] {
+                let mut streamed = stream_in_pieces(&data, piece).unwrap();
+                assert_eq!(
+                    streamed.metadata_json(),
+                    whole.metadata_json(),
+                    "piece {piece}"
+                );
+                assert_eq!(streamed.take_positions(), whole.positions.clone());
+                assert_eq!(streamed.take_normals(), whole.normals.clone());
+                assert_eq!(streamed.take_colors(), whole.colors.clone());
+                assert_eq!(streamed.take_indices(), whole.indices.clone());
+            }
+            let _ = whole.take_positions();
+        }
+    }
+
+    #[test]
+    fn an_ascii_stl_has_no_stream() {
+        let data = b"solid cube\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n";
+        assert!(stl_stream(data, data.len() as f64).is_none());
+        assert!(stl_stream(&[0; 10], 10.0).is_none());
+    }
+
+    #[test]
+    fn binary_stl_reads_viscam_facet_colours() {
+        // Bit 15 marks the colour valid; red is in bits 10-14.
+        let red = 0x8000_u16 | (31 << 10);
+        let tri = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let mut mesh = parse_stl(&binary_stl(&[([0.0; 3], tri, red)]));
         assert!(mesh.metadata_json().contains("\"sourceHasColors\":true"));
-        assert_eq!(&mesh.take_colors()[..3], &[248, 0, 0]);
+        assert_eq!(&mesh.take_colors()[..3], &[255, 0, 0]);
+        // Without the valid bit the word is not a colour (old writers leave
+        // other values there).
+        let mut plain = parse_stl(&binary_stl(&[([0.0; 3], tri, 31 << 10)]));
+        assert!(plain.metadata_json().contains("\"sourceHasColors\":false"));
+        assert_eq!(&plain.take_colors()[..3], &[STL_GREY; 3]);
+    }
+
+    #[test]
+    fn binary_stl_reads_magics_colours_and_its_default() {
+        let tri = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let other = [[5.0; 3], [6.0, 5.0, 5.0], [5.0, 6.0, 5.0]];
+        // Bit 15 clear: the facet's own colour, red in bits 0-4. Set: the
+        // header's default.
+        let mut data = binary_stl(&[([0.0; 3], tri, 31), ([0.0; 3], other, 0x8000)]);
+        data[..10].copy_from_slice(b"COLOR=\x10\x20\x30\xff");
+        for (whole, streamed) in [(true, false), (false, true)] {
+            let mut mesh = if whole {
+                parse_stl(&data)
+            } else {
+                let mut stream = stl_stream(&data, data.len() as f64).unwrap();
+                stream.push(&data[84..]);
+                stream.finish()
+            };
+            assert!(
+                mesh.metadata_json().contains("\"sourceHasColors\":true"),
+                "{streamed}"
+            );
+            let colors = mesh.take_colors();
+            assert_eq!(&colors[..3], &[255, 0, 0]);
+            assert_eq!(&colors[colors.len() - 3..], &[0x10, 0x20, 0x30]);
+        }
     }
 
     #[test]
@@ -945,10 +1777,115 @@ mod tests {
     }
 
     #[test]
+    fn off_reads_geomview_unit_colours() {
+        // Geomview's 0..1 floats, with alpha: 1.0 is full intensity, not 1/255.
+        let text = b"COFF\n3 1 0\n0 0 0 1.0 0 0 1.0\n1 0 0 0 0.5 0 1\n0 1 0 0 0 1 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 128, 0, 0, 0, 255]);
+        // Integers stay 0..255 even when every value is 0 or 1.
+        let text = b"COFF\n3 1 0\n0 0 0 1 0 0\n1 0 0 0 1 0\n0 1 0 0 0 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_colors(), vec![1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn off_face_colours_split_shared_vertices() {
+        let text = b"OFF\n4 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2 255 0 0\n3 0 2 3 0 255 0\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.vertex_count(), 6);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2, 4, 5, 3]);
+        assert_eq!(
+            mesh.take_colors(),
+            vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0]
+        );
+        // Geomview's 0..1 floats, with alpha, on a quad.
+        let text = b"OFF\n4 1 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3 0.0 0.5 1.0 1.0\n";
+        assert_eq!(
+            &parse_off_native(text).unwrap().take_colors()[..3],
+            &[0, 128, 255]
+        );
+        // A face without colour leaves the mesh uncoloured.
+        let text = b"OFF\n4 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2 255 0 0\n3 0 2 3\n";
+        assert!(!parse_off_native(text).unwrap().has_colors());
+    }
+
+    #[test]
     fn off_rejects_out_of_range_indices() {
         let text = b"OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 3\n";
         let error = parse_off_native(text).err().unwrap();
         assert!(error.contains("invalid vertex index 3"), "{error}");
+    }
+
+    #[test]
+    fn ascii_stl_reads_every_solid_in_the_file() {
+        let solid = |z: &str| {
+            format!("solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 {z}\nvertex 1 0 {z}\nvertex 0 1 {z}\nendloop\nendfacet\nendsolid part\n")
+        };
+        let text = solid("0") + &solid("5");
+        let mut mesh = parse_stl(text.as_bytes());
+        assert_eq!(mesh.triangle_count(), 2);
+        assert_eq!(mesh.take_positions()[9..12], [0.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn off_skips_comments_anywhere() {
+        let text = b"# written by hand\nOFF\n# counts follow\n4 2 0\n0 0 0\n1 0 0 # corner\n\n# the far side\n1 1 0\n0 1 0\n4 0 1 2 3 # quad\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(mesh.take_positions()[3..6], [1.0, 0.0, 0.0]);
+        assert!(mesh
+            .metadata_json()
+            .contains("\"comments\":[\"written by hand\",\"counts follow\"]"));
+    }
+
+    #[test]
+    fn off_variants_accept_counts_on_the_header_line() {
+        let text = b"COFF 3 1 0\n0 0 0 255 0 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.triangle_count(), 1);
+        assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        // The edge count is optional, on the header line or the counts line.
+        let short = b"OFF 3 1\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+        assert_eq!(parse_off_native(short).unwrap().triangle_count(), 1);
+        let short = b"OFF\n3 1\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+        assert_eq!(parse_off_native(short).unwrap().triangle_count(), 1);
+        assert!(parse_off_native(b"OFF 3\n").is_err());
+        assert!(parse_off_native(b"OFF\n3\n").is_err());
+    }
+
+    #[test]
+    fn off_reads_texture_and_homogeneous_columns() {
+        let text = b"STCOFF\n3 1 0\n0 0 0 255 0 0 255 0.5 0.5\n1 0 0 0 255 0 255 1 0\n0 1 0 0 0 255 255 0 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_colors(), vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        assert!(mesh.metadata_json().contains("\"variant\":\"STCOFF\""));
+        let text = b"4OFF\n3 1 0\n0 0 0 1\n2 0 0 2\n0 4 0 2\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(
+            mesh.take_positions(),
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+        );
+        let text = b"N4OFF\n3 1 0\n0 0 0 1 0 0 1\n2 0 0 2 0 0 1\n0 4 0 2 0 0 1\n3 0 1 2\n";
+        let mut mesh = parse_off_native(text).unwrap();
+        assert_eq!(mesh.take_normals()[..3], [0.0, 0.0, 1.0]);
+        let error = parse_off_native(b"nOFF\n4\n1 0 0\n0 0 0 0\n")
+            .err()
+            .unwrap();
+        assert!(error.contains("dimension other than 3"), "{error}");
+        assert!(parse_off_native(b"XOFF\n1 0 0\n0 0 0\n").is_err());
+    }
+
+    #[test]
+    fn binary_off_reads_texture_and_homogeneous_columns() {
+        let f = |v: f32| v.to_bits();
+        let mut words = vec![3, 1, 0];
+        for (x, y) in [(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)] {
+            words.extend([f(x), f(y), f(0.0), f(2.0), f(0.25), f(0.75)]);
+        }
+        words.extend([3, 0, 1, 2, 0]);
+        let mut mesh = parse_off_native(&off_binary("ST4OFF BINARY\n", &words)).unwrap();
+        assert_eq!(mesh.take_positions()[3..6], [1.0, 0.0, 0.0]);
+        assert_eq!(mesh.take_indices(), vec![0, 1, 2]);
     }
 
     #[test]
@@ -980,6 +1917,41 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("claims 1000000000 vertices"), "{error}");
+    }
+
+    fn off_summary(mut mesh: MeshResult) -> String {
+        format!(
+            "{:?} {:?} {:?} {:?} {}",
+            mesh.take_positions(),
+            mesh.take_normals(),
+            mesh.take_colors(),
+            mesh.take_indices(),
+            mesh.metadata_json()
+        )
+    }
+
+    #[test]
+    fn a_streamed_off_matches_the_whole_file_parse() {
+        let files: [&[u8]; 4] = [
+            b"# written by hand\r\nCNOFF\r\n# counts follow\r\n4 2 0 # trailing\r\n0 0 0 0 0 1 255 0 0\r\n1 0 0 0 0 1 0 255 0 # corner\r\n\r\n1 1 0 0 0 1 0 0 255\r\n0 1 0\r\n4 0 1 2 3 # quad\r\n3 0 2 3",
+            b"OFF\n4 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n3 0 1 2 255 0 0\n3 0 2 3 0 255 0\n",
+            b"COFF 3 1 0\n0 0 0 1.0 0 0 1\n1 0 0 0 0.5 0 1\n0 1 0 0 0 1 1\n3 0 1 2\n",
+            b"OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 7\n",
+        ];
+        for text in files {
+            let whole = parse_off_native(text).map(off_summary);
+            for piece in [1, 2, 3, 7, 64] {
+                let mut stream = off_stream(text, text.len() as f64).unwrap();
+                let streamed = text
+                    .chunks(piece)
+                    .try_for_each(|chunk| stream.push_native(chunk))
+                    .and_then(|()| stream.finish_native())
+                    .map(off_summary);
+                assert_eq!(streamed, whole, "piece {piece}");
+            }
+        }
+        assert!(off_stream(b"OFF BINARY\n", 100.0).is_none());
+        assert!(off_stream(b"OFF\n", 0.0).unwrap().finish_native().is_err());
     }
 
     #[test]

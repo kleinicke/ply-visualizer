@@ -50,7 +50,7 @@ export function remoteFileName(response: Response, source: URL, bytes: Uint8Arra
             ? 'e57'
             : /^# .*PCD|^VERSION\s+\.7/.test(header)
               ? 'pcd'
-              : /^OFF\s/.test(header)
+              : /^(?:ST)?(?:NC|C?N?)4?OFF\s/.test(header)
                 ? 'off'
                 : header.startsWith('NRRD')
                   ? 'nrrd'
