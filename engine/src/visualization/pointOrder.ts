@@ -149,11 +149,19 @@ export class PointOrder {
           this.keep.set(position, position.version);
           continue;
         }
+        let order: Uint32Array;
+        try {
+          order = new Uint32Array(position.count);
+        } catch {
+          // Memory is short; the cloud draws the same without it, only slower.
+          this.keep.set(position, position.version);
+          continue;
+        }
         cloud = {
           geometry,
           position,
           version: position.version,
-          order: new Uint32Array(position.count),
+          order,
           sorted: 0,
           boxes: boxes.slice(),
           startedAt: performance.now(),
@@ -258,12 +266,29 @@ export class PointOrder {
     }
   }
 
+  /**
+   * Overwrites part of a buffer by way of a small one that the GPU copies from.
+   * Written directly with `bufferSubData`, a buffer that the latest frame still
+   * draws from is replaced by a new one of the same size (ANGLE on Metal), and
+   * the old one stays allocated: 118 MB for 8M points.
+   */
   private upload(buffer: WebGLBuffer, at: number, data: Float32Array): void {
     const gl = this.gl;
-    const previous = gl.getParameter(gl.ARRAY_BUFFER_BINDING) as WebGLBuffer | null;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, at * data.BYTES_PER_ELEMENT, data);
-    gl.bindBuffer(gl.ARRAY_BUFFER, previous);
+    const offset = at * data.BYTES_PER_ELEMENT;
+    // Metal copies whole words. Only a cloud's last bytes can be fewer.
+    const whole = data.byteLength - (data.byteLength % 4);
+    const staging = gl.createBuffer();
+    gl.bindBuffer(gl.COPY_WRITE_BUFFER, buffer);
+    gl.bindBuffer(gl.COPY_READ_BUFFER, staging);
+    gl.bufferData(gl.COPY_READ_BUFFER, data, gl.STREAM_COPY);
+    gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, offset, whole);
+    if (whole < data.byteLength) {
+      const rest = new Uint8Array(data.buffer, data.byteOffset + whole, data.byteLength - whole);
+      gl.bufferSubData(gl.COPY_WRITE_BUFFER, offset + whole, rest);
+    }
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+    gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
+    gl.deleteBuffer(staging);
   }
 
   private next(): void {
@@ -350,10 +375,9 @@ export class PointOrder {
   }
 
   /**
-   * Runs `then` once the GPU has taken the piece just written. The driver
-   * holds a copy of it until then: sent without waiting while the camera
-   * turned, all pieces together kept a second copy of the cloud's buffers in
-   * the GPU process, and a full queue held the page for 30 ms.
+   * Runs `then` once the GPU has taken the piece just written. Sent without
+   * waiting while the camera turned, the pieces filled the driver's queue, and
+   * one of them held the page for 32 ms instead of 7.
    */
   private afterUpload(then: () => void): void {
     this.uploading = true;

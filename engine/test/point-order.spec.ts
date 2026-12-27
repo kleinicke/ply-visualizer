@@ -12,7 +12,8 @@ const ROWS = 1200;
  * with a colour and an integer field that both follow the point's number.
  */
 function cloud(scanOrder = false): Buffer {
-  const count = COLUMNS * ROWS;
+  // One short of the grid, so that the last colours do not end on a whole word.
+  const count = COLUMNS * ROWS - 1;
   const header = Buffer.from(
     `ply\nformat binary_little_endian 1.0\nelement vertex ${count}\n` +
       'property float x\nproperty float y\nproperty float z\n' +
@@ -304,4 +305,52 @@ test('a cloud in scan order is left alone', async ({ page }) => {
       return v.adaptivePointRenderer.order.places(v.meshes[0].geometry.getAttribute('position'));
     })
   ).toBeNull();
+});
+
+test('the GPU holds every value at its new place, up to the last byte', async ({ page }) => {
+  await page.addInitScript(() => {
+    const written = new Set<WebGLBuffer>();
+    (window as any).writtenBuffers = written;
+    const bind = WebGL2RenderingContext.prototype.bindBuffer;
+    WebGL2RenderingContext.prototype.bindBuffer = function (target, buffer) {
+      if (target === this.COPY_WRITE_BUFFER && buffer) {
+        written.add(buffer);
+      }
+      bind.call(this, target, buffer);
+    };
+  });
+  await open(page, '', cloud());
+  const wrong = await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    const gl = v.renderer.getContext() as WebGL2RenderingContext;
+    const { position, color } = v.meshes[0].geometry.attributes;
+    const { order } = v.adaptivePointRenderer.order.places(position);
+    const result: Record<string, number> = {};
+    for (const [name, attribute] of Object.entries({ position, color })) {
+      const { array, itemSize } = attribute as any;
+      const expected = new array.constructor(array.length);
+      for (let place = 0; place < order.length; place++) {
+        for (let item = 0; item < itemSize; item++) {
+          expected[place * itemSize + item] = array[order[place] * itemSize + item];
+        }
+      }
+      const differing = [...(window as any).writtenBuffers].map(buffer => {
+        gl.bindBuffer(gl.COPY_READ_BUFFER, buffer);
+        const size = gl.getBufferParameter(gl.COPY_READ_BUFFER, gl.BUFFER_SIZE);
+        const held = new array.constructor(array.length);
+        if (size === held.byteLength) {
+          gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, held);
+        }
+        gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+        return expected.reduce(
+          (n: number, value: number, i: number) => n + +(value !== held[i]),
+          0
+        );
+      });
+      result[name] = Math.min(...differing);
+    }
+    return { ...result, oddBytes: color.array.byteLength % 4, error: gl.getError() };
+  });
+  expect(wrong).toEqual({ position: 0, color: 0, oddBytes: expect.any(Number), error: 0 });
+  expect(wrong.oddBytes).toBeGreaterThan(0);
 });
