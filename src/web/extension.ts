@@ -56,7 +56,12 @@ export function activate(context: vscode.ExtensionContext) {
     }
   });
   // These commands depend on local filesystem scanning or native extraction.
-  for (const name of ['selectDataset', 'clearDatasetCache', 'openDicomFolder']) {
+  for (const name of [
+    'selectDataset',
+    'clearDatasetCache',
+    'clearDecodedCache',
+    'openDicomFolder',
+  ]) {
     command(name, () =>
       vscode.window.showInformationMessage(
         'This command requires desktop VS Code. In the web version, use Open Multiple Files to load workspace files together.'

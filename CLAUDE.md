@@ -110,6 +110,7 @@ this repository.
 | Rendering helpers           | `engine/src/visualization/`                                                                                                             |
 | Webview workers             | `spawnWorker` in `engine/src/utils/webviewWorker.ts`, imported as `../utils/webviewWorker` (see its header)                             |
 | Extension-host decoding     | Worker pool `src/providerHandlers/parsePool.ts` + `parseWorker.ts`; parallel splits in `parallelTextParse.ts` / `parallelLidarParse.ts` |
+| Decoded LAZ/E57 on disk     | `src/providerHandlers/decodedCache.ts` (off by default; settings and command in `src/decodedCacheSettings.ts`)                          |
 | Scan alignment / solvers    | `engine/src/registration/` (pure math, no DOM); host glue in `engine/src/registrationFeature.ts`                                        |
 | Themes                      | `engine/src/themes/`                                                                                                                    |
 | Utilities                   | `engine/src/utils/`                                                                                                                     |

@@ -109,7 +109,7 @@ suite('Decoded cache', function () {
     fs.writeFileSync(file, bytes);
   }
 
-  for (const fixture of ['chunks.laz', 'layers.laz']) {
+  for (const fixture of ['chunks.laz', 'layers.laz', 'uncolored.laz', 'unmeasured.laz']) {
     test(`${fixture} reopens with exactly the messages of the first open`, async () => {
       const file = source(fixture);
       const first = await openLaz(file);

@@ -90,7 +90,7 @@
           "scope": "machine",
           "minimum": 0,
           "default": 0,
-          "markdownDescription": "Disk space in GB for keeping decoded LAZ and E57 files, so that they reopen faster. 0 keeps nothing. A decoded file can take several times the space of the original. The files opened longest ago are deleted first, and any not opened for 30 days. Run **Clear Decoded File Cache** to delete them all. Not available in VS Code for the Web."
+          "markdownDescription": "Disk space in GB for keeping decoded LAZ and E57 files, so that they reopen faster. 0 keeps nothing. A decoded file can take several times the space of the original. The files opened longest ago are deleted first, and any not opened for 30 days. The copies lie in VS Code's own storage folder and stay there when an original is deleted. Run **Clear Decoded File Cache** to delete them all. Not available in VS Code for the Web."
         },
         "plyViewer.defaults.pointSizeMode": {
           "type": "string",
