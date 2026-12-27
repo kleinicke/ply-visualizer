@@ -3,6 +3,7 @@ import { availableParallelism, cpus } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { webWasmPath } from './pointcloudWebGlue';
+import { loadSignal, LoadStoppedError } from './loadCancellation';
 
 /**
  * The extension host's pool of decoder threads (parseWorker.ts).
@@ -48,6 +49,11 @@ export function defaultParallelism(): number {
   const cores = typeof availableParallelism === 'function' ? availableParallelism() : cpus().length;
   // Leave a core for the extension host and the webview it is feeding.
   return Math.max(1, Math.min(8, cores - 1));
+}
+
+/** How many decoder threads take jobs now (tests). */
+export function parseWorkerCount(): number {
+  return pool.length;
 }
 
 /** Stop every idle worker now (tests; extension shutdown). */
@@ -111,6 +117,18 @@ function spawn(): PoolWorker {
   return entry;
 }
 
+/** No further jobs for this worker; it ends once it has answered its last one. */
+function takeOut(entry: PoolWorker): void {
+  entry.retired = true;
+  pool = pool.filter(candidate => candidate !== entry);
+}
+
+function endIfDone(entry: PoolWorker): void {
+  if (entry.retired && entry.busy === 0) {
+    void entry.worker.terminate();
+  }
+}
+
 /** The entry itself while it serves, else a fresh worker in its place. */
 function serving(entry: PoolWorker): PoolWorker {
   return entry.retired ? spawn() : entry;
@@ -134,6 +152,10 @@ function runJob<T>(
   onProgress?: (value: unknown) => void,
   retire = false
 ): Promise<T> {
+  const signal = loadSignal();
+  if (signal?.aborted) {
+    return Promise.reject(new LoadStoppedError());
+  }
   const id = nextJobId++;
   entry.busy++;
   return new Promise<T>((resolve, reject) => {
@@ -154,16 +176,10 @@ function runJob<T>(
       }
       cleanup();
       // A trapped instance must not decode the next file.
-      if (
-        (retire || value.crashed || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) &&
-        !entry.retired
-      ) {
-        entry.retired = true;
-        pool = pool.filter(candidate => candidate !== entry);
+      if (retire || value.crashed || (value.wasmBytes ?? 0) > RETIRE_WASM_BYTES) {
+        takeOut(entry);
       }
-      if (entry.retired && entry.busy === 0) {
-        void entry.worker.terminate();
-      }
+      endIfDone(entry);
       if (value.result !== undefined) {
         resolve(value.result);
       } else {
@@ -174,13 +190,23 @@ function runJob<T>(
       cleanup();
       reject(new Error(`decoder worker exited (${code})`));
     };
+    // A decode cannot be interrupted, so its thread ends with the load - unless
+    // it also works for another load, then once that is done.
+    const onStop = () => {
+      cleanup();
+      takeOut(entry);
+      endIfDone(entry);
+      reject(new LoadStoppedError());
+    };
     const cleanup = () => {
       entry.busy--;
+      signal?.removeEventListener('abort', onStop);
       entry.worker.off('message', onMessage);
       entry.worker.off('exit', onExit);
     };
     entry.worker.on('message', onMessage);
     entry.worker.on('exit', onExit);
+    signal?.addEventListener('abort', onStop, { once: true });
     entry.worker.postMessage({ id, job: message }, transfer);
   });
 }

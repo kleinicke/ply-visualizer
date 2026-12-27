@@ -97,6 +97,15 @@ export class DepthWorkerClient {
     this.resetWorker();
   }
 
+  /** End the conversions under way; later ones start a new worker. */
+  stop(): void {
+    if (!this.lifetime.signal.aborted && this.active > 0) {
+      this.lifetime.abort();
+      this.lifetime = new AbortController();
+      this.resetWorker();
+    }
+  }
+
   /**
    * A removed file's decoded images are no use any more. Parked ones go now,
    * and an idle worker parks at once, dropping its copies and its memory.

@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { throwIfLoadStopped } from './loadCancellation';
 
 /**
  * Where a parallel decode gets its bytes: a file on disk, of which every
@@ -93,6 +94,7 @@ export async function readConcurrently(
       let filled = part * step;
       const end = Math.min(size, filled + step);
       while (filled < end) {
+        throwIfLoadStopped();
         const { bytesRead } = await handle.read(bytes, filled, end - filled, filled);
         if (bytesRead === 0) {
           throw new Error(`${name} ended early`);

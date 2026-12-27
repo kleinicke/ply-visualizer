@@ -1,6 +1,7 @@
 import { loadFailureMessage } from './utils/loadMessages';
 import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
+import { loadSignal, loadsStopping } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
@@ -77,7 +78,7 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
   // Optimise the parser while the bytes are still in flight (see the helper).
   void warmUpPlyParser().catch(() => undefined);
   const whole = () =>
-    fetch(uri).then(response => {
+    fetch(uri, { signal: loadSignal() }).then(response => {
       if (!response.ok) {
         throw new Error(`fetch failed: ${response.status}`);
       }
@@ -90,6 +91,7 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
         // the single decoding thread keep up with.
         parsePlyFromRanges(uri, size, 4, typeof header === 'string' ? header : undefined).catch(
           error => {
+            loadSignal().throwIfAborted();
             console.warn('[PLY] ranged fetch declined, fetching in one request:', error);
             return whole();
           }
@@ -245,11 +247,14 @@ export async function handleUltimateRawBinaryUri(
     // timer's `transfer` is just the URI crossing and the fetch is its own
     // phase (no double counting).
     message.uriReceivedAt = Date.now();
-    response = await fetch(message.fileUri);
+    response = await fetch(message.fileUri, { signal: loadSignal() });
     if (!response.ok) {
       throw new Error(`fetch failed: ${response.status}`);
     }
   } catch (error) {
+    if (loadsStopping()) {
+      return;
+    }
     console.warn('[PLY] fetch path failed, requesting postMessage fallback:', error);
     host.vscode.postMessage({
       type: 'plyFetchFailed',

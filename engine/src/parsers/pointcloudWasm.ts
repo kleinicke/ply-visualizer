@@ -16,6 +16,7 @@
  */
 
 import type { DecodedPcd, DecodedPoints } from '../formats/pointSpatialData';
+import { noteExpectedPoints, PLAIN_BYTES_PER_POINT } from '../utils/expectedMemory';
 import { takeConsumable } from '../utils/consumableBytes';
 import { RobustSampler, type RobustExtents } from '../visualization/robustSample';
 import {
@@ -26,6 +27,7 @@ import {
   type RawPlyStream,
 } from './plyRecords';
 import { inspectStl } from './stlContent';
+import { loadSignal, readUntilStopped } from '../utils/loadStop';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
   decodeMesh,
@@ -230,7 +232,9 @@ export function loadPointcloudModule(): Promise<unknown> {
   return loadPointcloudWasm();
 }
 
-function loadPointcloudWasm(): Promise<PointcloudWasm | null> {
+async function loadPointcloudWasm(): Promise<PointcloudWasm | null> {
+  // Also keeps a decode whose worker a stop ended from starting over here.
+  loadSignal().throwIfAborted();
   if (!loaded) {
     loaded = loadRegistrationWasm().then(wasm => {
       const candidate = wasm as unknown as PointcloudWasm | null;
@@ -943,7 +947,7 @@ export async function parsePlyFromResponse(response: Response): Promise<PlyParse
   if (!wasm.memory || !response.body || !Number.isFinite(declared) || declared <= 0) {
     return marshalPly(wasm.parse_ply(new Uint8Array(await response.arrayBuffer())));
   }
-  return parsePlyFromReader(wasm, response.body.getReader(), declared);
+  return parsePlyFromReader(wasm, readUntilStopped(response.body), declared);
 }
 
 async function parsePlyFromReader(
@@ -994,7 +998,7 @@ export async function streamBinaryPlyOrCollect(
   if (!wasm?.memory || !wasm.PlyVertexStream || !response.body) {
     return { bytes: new Uint8Array(await response.arrayBuffer()) };
   }
-  const reader = response.body.getReader();
+  const reader = readUntilStopped(response.body);
   const chunks: Uint8Array[] = [];
   let length = 0;
   let headerEnd = -1;
@@ -1353,6 +1357,7 @@ export async function parsePlyFromRanges(
 ): Promise<PlyParseResult> {
   // One failed range stops the others: the caller fetches the whole file.
   const stop = new AbortController();
+  loadSignal().addEventListener('abort', () => stop.abort(), { once: true });
   const ranged = async (start: number, end: number) => {
     const response = await fetch(uri, {
       headers: { Range: `bytes=${start}-${end}` },
@@ -1413,6 +1418,7 @@ export async function parsePlyFromRanges(
         throw new Error('not a streamable binary point cloud');
       }
       const count = first.vertex_count;
+      noteExpectedPoints(count, PLAIN_BYTES_PER_POINT);
       const stride = first.stride;
       const dataStart = first.data_start;
       if (dataStart + count * stride > size) {

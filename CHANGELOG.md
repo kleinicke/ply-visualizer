@@ -26,6 +26,10 @@
 - Double-clicking a point lists its coordinates, color, intensity and other
   stored values in the Info tab, with a button to copy the coordinates.
   Georeferenced clouds show the real coordinates.
+- Stop a file while it loads with the new **Stop** button, which frees the
+  memory it had taken. Closing the tab stops it too; VS Code used to decode the
+  file to the end. For very large point clouds the loading view shows roughly
+  how much memory they need.
 - Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
   time, classification and the other attributes load when you first use them.
 - Color LAS classes and segmentation labels with one distinct color per value:

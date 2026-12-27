@@ -1,5 +1,6 @@
 import type * as vscode from 'vscode';
 import type { WebviewReadyGate } from './webviewReadyGate';
+import { loadSignal } from './loadCancellation';
 import { PIECE_REF, TRANSPORT_PIECE } from '../../engine/src/hosts/transportPieces';
 
 interface Transport {
@@ -23,6 +24,9 @@ export function registerWebviewTransport(
 /**
  * Explicit readiness/timing boundary; never replaces VS Code's API methods.
  *
+ * A load that was stopped (`loadCancellation.ts`) sends nothing more: this
+ * then resolves to false, as it does for a closed panel.
+ *
  * `whole` posts the message's buffers as they are, for a sender that already
  * posts in pieces of its own and paces them (plyPush.ts): cutting its 16 MB
  * pieces again made a 105 MB cloud open about 10% later.
@@ -38,7 +42,11 @@ export async function sendToWebview(
   { whole = false, owned = false }: { whole?: boolean; owned?: boolean } = {}
 ): Promise<boolean> {
   const transport = transports.get(panel.webview);
+  const stop = loadSignal();
   if (transport && !(await transport.gate.wait())) {
+    return false;
+  }
+  if (stop?.aborted) {
     return false;
   }
   if (
@@ -71,7 +79,7 @@ export async function sendToWebview(
   // A message waits for the pieces of the ones sent before it, so messages
   // keep the order of the calls that sent them.
   const sent = (transport.posting ?? Promise.resolve())
-    .then(() => postPieces(panel, large, outgoing))
+    .then(() => postPieces(panel, large, outgoing, stop))
     .then(delivered => {
       // Undelivered, a caller may still fall back to sending them otherwise.
       if (owned && delivered) {
@@ -107,7 +115,8 @@ export async function sendToWebview(
 async function postPieces(
   panel: vscode.WebviewPanel,
   large: Array<{ id: string; buffer: ArrayBuffer }>,
-  outgoing: unknown
+  outgoing: unknown,
+  stop?: AbortSignal
 ): Promise<boolean> {
   const inFlight: Array<Thenable<boolean>> = [];
   let delivered = true;
@@ -119,6 +128,7 @@ async function postPieces(
       if (inFlight.length >= PIECES_IN_FLIGHT) {
         delivered = (await inFlight.shift()!) && delivered;
       }
+      delivered &&= !stop?.aborted;
       if (!delivered) {
         break;
       }

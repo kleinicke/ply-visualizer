@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import type { ScalarArray } from '../engine/src/interfaces';
 import { takeExtraFields } from '../engine/src/parsers/lasAssembly';
 import { createRequire } from 'module';
+import { throwIfLoadStopped } from './providerHandlers/loadCancellation';
 
 /**
  * Thin loader/wrapper around the Rust/WASM point-cloud parser
@@ -299,6 +300,7 @@ export async function streamParseFile(
     let readP = fh.read(bufs[idx], 0, CHUNK, null);
     for (;;) {
       const { bytesRead } = await readP;
+      throwIfLoadStopped();
       if (bytesRead === 0) {
         break;
       }
@@ -317,6 +319,7 @@ export async function streamParseFile(
     }
     return marshal(sp.finish());
   } catch (error) {
+    throwIfLoadStopped();
     console.warn('[pointcloud-wasm] stream parse failed, falling back:', error);
     return null;
   } finally {

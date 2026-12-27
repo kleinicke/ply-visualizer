@@ -37,6 +37,7 @@ import { filmState } from './state/film.svelte';
 import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
 import { emptyFileMessage } from './utils/loadMessages';
+import { loadSignal, loadsSettled, trackLoad } from './utils/loadStop';
 import { depthImageProblem } from './depth/depthSignature';
 import { depthFailureText } from './depth/depthDecodeError';
 import { uiState } from './state/ui.svelte';
@@ -887,6 +888,17 @@ export async function handleBrowserFiles(
   /** Reads a model's buffers and textures from the host, for hosts that open one file at a time. */
   readResource?: (relative: string) => Promise<ModelResource>
 ): Promise<void> {
+  // While earlier loads are being stopped, a new one waits for their end.
+  await loadsSettled();
+  await trackLoad(openBrowserFiles(host, files, readResource));
+}
+
+async function openBrowserFiles(
+  host: BrowserFileDragDropHost,
+  files: File[],
+  readResource?: (relative: string) => Promise<ModelResource>
+): Promise<void> {
+  const stop = loadSignal();
   // A 0-byte file is a failed copy or download, never a scene. Decoders
   // answer it with their own wording ("missing PLY magic", a DataView range
   // error) or with an empty file row, so name the real problem once here.
@@ -910,6 +922,7 @@ export async function handleBrowserFiles(
     // files in the same selection (a KITTI scan, a depth PNG) still open.
     const consumed = new Set<File>();
     for (const file of modelFiles) {
+      stop.throwIfAborted();
       try {
         const model = await loadSceneModel({
           bytes: await readFileBytes(file),
@@ -962,6 +975,7 @@ export async function handleBrowserFiles(
         file.size >= STREAMED_CLOUD_BYTES &&
         !holdsFileBytes(file)
     )) {
+      stop.throwIfAborted();
       try {
         const data = await decodeCloudFile(file);
         if (data) {
@@ -1017,6 +1031,7 @@ export async function handleBrowserFiles(
     const depthFiles: typeof fileData = [];
     const regularFiles: typeof fileData = [];
 
+    stop.throwIfAborted();
     for (const file of fileData) {
       const fileType = await detectFileTypeWithContent(file.name, file.data);
       if (fileType?.isDepthFile) {
@@ -1080,6 +1095,7 @@ export async function handleBrowserFiles(
       ...unreadLidarFiles.map(file => ({ name: file.name, data: file })),
     ];
     for (const file of lidarSources) {
+      stop.throwIfAborted();
       try {
         const extension = file.name.split('.').pop()!.toLowerCase() as 'las' | 'laz' | 'e57';
         spatialDataArray.push(...(await parseLidarFile(file.data, extension, file.name)));
@@ -1092,6 +1108,7 @@ export async function handleBrowserFiles(
     // Splat-native containers (.spz/.splat/.ksplat/.sog): decoded by Spark,
     // centers join the scene as a point cloud, splat mode turns on after add.
     for (const file of splatContainerFiles) {
+      stop.throwIfAborted();
       try {
         spatialDataArray.push(await host.splatMode.loadContainer(file.name, file.data));
       } catch (error) {
@@ -1140,6 +1157,7 @@ export async function handleBrowserFiles(
         ...readWhenDecoded.map(file => ({ file, entry: undefined })),
       ].sort((a, b) => (pickedOrder.get(a.file) ?? 0) - (pickedOrder.get(b.file) ?? 0));
       for (const item of queue) {
+        stop.throwIfAborted();
         let entry = item.entry;
         if (!entry) {
           try {
@@ -1158,6 +1176,7 @@ export async function handleBrowserFiles(
 
     // Handle depth files using the unified flow
     for (const depthFile of depthFiles) {
+      stop.throwIfAborted();
       console.log(`🖼️ Depth image detected: ${depthFile.name}`);
       // Before the camera form: a file that cannot be this format is not
       // worth anyone's intrinsics.

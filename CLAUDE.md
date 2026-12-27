@@ -239,6 +239,14 @@ and tests rebuilt WASM as well.
   background after loading (`SelectionManager.preparePointPicking`): the Rust
   kernel, and a box per 1,024 points (`chunkBounds.ts`) so that a pick scans
   only points near the cursor.
+- Every load can be stopped (Stop button, closing the tab). In the extension
+  host `runLoad(panel, ...)` (`providerHandlers/loadCancellation.ts`) gives a
+  load an ambient abort signal that `runParseJobs`, `reportFallback` and
+  `sendToWebview` already obey; new loops over files or blocks call
+  `throwIfLoadStopped()`. In the page, `utils/loadStop.ts` does the same:
+  `trackLoad` what loads, pass `loadSignal()` to fetches, and end new worker
+  kinds from `onLoadStop`. A stopped load reports no error and starts no slower
+  fallback.
 - `engine/index.html` is the single source of truth for the UI shell.
   `src/pointCloudEditorProvider.ts` reads and rewrites it at runtime — never
   duplicate HTML between the two hosts.

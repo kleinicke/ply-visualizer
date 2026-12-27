@@ -1,5 +1,6 @@
 import type { CadResult, CadFormat } from './cadTypes';
 import { cadWorkerSource } from './cadWorkerSource';
+import { loadSignal } from '../utils/loadStop';
 
 /**
  * Runs the upstream CAD decoder in a dedicated browser worker built from its
@@ -35,6 +36,7 @@ export async function runCadInBrowserWorker(
         () => reject(new Error('CAD conversion exceeded two minutes.')),
         120_000
       );
+      loadSignal().addEventListener('abort', () => reject(loadSignal().reason), { once: true });
       activeWorker.onmessage = event => {
         if (event.data.error) {
           reject(new Error(event.data.error));

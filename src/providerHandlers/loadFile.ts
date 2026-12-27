@@ -16,6 +16,7 @@ import {
 import { reportFallback } from './decodeFallback';
 import { sourceSize, wholeSource } from './fileRanges';
 import { sendStreamedLas } from './lasStream';
+import { loadSignal, throwIfLoadStopped } from './loadCancellation';
 import {
   containerInfo,
   LoadContext,
@@ -93,6 +94,8 @@ export async function loadFile(
 ): Promise<void> {
   const { fileName } = source;
   try {
+    // Several files loaded one after another are stopped together.
+    throwIfLoadStopped();
     // A 0-byte file is a failed copy or download. Each decoder answers it in
     // its own words ("missing PLY magic", a range error), so it is reported
     // before any of them runs, with the wording every host uses. A file whose
@@ -121,6 +124,10 @@ export async function loadFile(
     }
     await load(new LoadContext(host, panel, source, options));
   } catch (error) {
+    if (loadSignal()?.aborted) {
+      // A consequence of stopping, not something to report.
+      return;
+    }
     console.error(`Loading ${fileName} failed:`, error);
     void sendToWebview(panel, {
       type: 'loadingError',
