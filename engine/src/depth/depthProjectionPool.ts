@@ -29,6 +29,7 @@ import {
 import { combinePositionBoxes, type PositionBoxPart } from '../visualization/positionBounds';
 import { robustSampleStride } from '../visualization/robustBounds';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
+import { loadSignal } from '../utils/loadStop';
 import { BAND_ROWS_MISSING } from './depthBandProtocol';
 
 export interface DepthBandRequest {
@@ -300,16 +301,13 @@ function retireDecodePool(
 const MIN_PIXELS_TO_DECODE_IN_STRIPS = 4_000_000;
 
 /**
- * Decode a large stripped TIFF on the pool, a run of strips per worker.
+ * Read native float depth directly, or decode a large TIFF in full-width bands.
  *
  * The decode was the larger half of opening a big depth TIFF once projection
  * ran in bands: 410 ms of a 930 ms load for 26 megapixels of deflate float.
- * Strips are independent, so each worker gets a contiguous run of them (only
- * those compressed bytes cross) and the runs stack back in order into exactly
- * the samples `decode_tiff_fast` returns - verified byte for byte on every
- * TIFF layout the test data has. Null whenever the file or the page does not
- * suit it (tiles, planes, orientation, a small image, no workers); the caller
- * then decodes in one call as before.
+ * Each worker gets whole bands, including every tile column and plane
+ * the Rust plan groups together. It decodes and clips its own edges. The
+ * returned samples concatenate in order, as in a one-call decode.
  */
 export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   width: number;
@@ -325,24 +323,71 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     return null;
   }
   const plan = tiffStripPlanSync(bytes);
-  if (
-    !plan ||
-    !plan.stackable ||
-    plan.width * plan.height < MIN_PIXELS_TO_DECODE_IN_STRIPS ||
-    plan.counts.length < 8
-  ) {
+  if (!plan || !plan.blocksPerBand || plan.width * plan.height < MIN_PIXELS_TO_DECODE_IN_STRIPS) {
     return null;
+  }
+  const {
+    width,
+    height,
+    channels,
+    bitsPerSample,
+    sampleFormat,
+    compression,
+    predictor,
+    blocksPerBand,
+  } = plan;
+  const samples = width * height * channels;
+  const bands = plan.counts.length / blocksPerBand;
+  if (!Number.isInteger(bands) || !samples || samples > 0x7fffffff / 4) {
+    return null;
+  }
+  const layout = { width, height, channels, bitsPerSample, sampleFormat, compression, predictor };
+  const signal = loadSignal();
+  signal.throwIfAborted();
+
+  // Rust verified every strip, including the last short one. A misaligned
+  // float needs one byte copy. Also copy when a view would pin other pages
+  // in the decoded depth cache. Never shift data over the source header.
+  const start = plan.rawF32Offset;
+  if (start !== undefined && new Uint8Array(Uint16Array.of(1).buffer)[0] === 1) {
+    const end = start + samples * 4;
+    if (end > bytes.length) {
+      return null;
+    }
+    const offset = bytes.byteOffset + start;
+    if (offset % 4 === 0 && bytes.buffer.byteLength - samples * 4 <= 64 * 1024) {
+      return { ...layout, data: new Float32Array(bytes.buffer, offset, samples) };
+    }
+    const data = new Float32Array(samples);
+    new Uint8Array(data.buffer).set(bytes.subarray(start, end));
+    return { ...layout, data };
+  }
+
+  if (bands < 8) {
+    return null;
+  }
+  // Validate all ranges before allocating any jobs or transferring bytes.
+  // Duplicated blocks whose packed size exceeds the file stay on the
+  // ordinary path. The directory can refer to data beyond its own prefix.
+  let packed = 0;
+  for (let i = 0; i < plan.counts.length; i++) {
+    const count = plan.counts[i];
+    packed += count;
+    if (count > 0xffffffff || plan.offsets[i] + count > bytes.length || packed > bytes.length) {
+      return null;
+    }
   }
   const poolPromise = getWorkers();
   const [pool, tiffWasm] = await Promise.all([poolPromise, tiffWasmModule()]);
   if (!pool || pool.length < 2) {
     return null;
   }
-  const strips = plan.counts.length;
-  const perRun = Math.ceil(strips / pool.length);
+  const perRun = Math.ceil(bands / pool.length);
   const jobs: Array<Promise<DepthBandResponse>> = [];
-  for (let first = 0, index = 0; first < strips; first += perRun, index++) {
-    const end = Math.min(strips, first + perRun);
+  for (let firstBand = 0, index = 0; firstBand < bands; firstBand += perRun, index++) {
+    signal.throwIfAborted();
+    const first = firstBand * blocksPerBand;
+    const end = Math.min(bands, firstBand + perRun) * blocksPerBand;
     const counts = new Uint32Array(end - first);
     let length = 0;
     for (let strip = first; strip < end; strip++) {
@@ -354,16 +399,13 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     for (let strip = first; strip < end; strip++) {
       const offset = plan.offsets[strip];
       const count = plan.counts[strip];
-      if (offset + count > bytes.length) {
-        return null; // truncated file: let the whole-file decoder report it
-      }
       blob.set(bytes.subarray(offset, offset + count), at);
       at += count;
     }
     jobs.push(
       runBand(pool[index % pool.length], {
         ...decodeRequest(tiffWasm),
-        strips: { blob: blob.buffer, counts, firstStrip: first, fields: plan.fields },
+        strips: { blob: blob.buffer, counts, firstStrip: firstBand, fields: plan.fields },
       })
     );
   }
@@ -379,19 +421,7 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     responses.map(response => response.samples!),
     length => new Float32Array(length)
   );
-  if (data.length !== plan.width * plan.height * plan.channels) {
-    return null;
-  }
-  return {
-    width: plan.width,
-    height: plan.height,
-    channels: plan.channels,
-    bitsPerSample: plan.bitsPerSample,
-    sampleFormat: plan.sampleFormat,
-    compression: plan.compression,
-    predictor: plan.predictor,
-    data,
-  };
+  return data.length === samples ? { ...layout, data } : null;
 }
 
 /**

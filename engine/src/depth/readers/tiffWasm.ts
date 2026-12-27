@@ -299,7 +299,7 @@ export function projectDepthWasmSync(
  * must also pre-shift the principal point (`cy - rowOffset`), because the rays
  * are computed from row indices within the slice it hands over.
  */
-/** A stripped TIFF's layout and block table (`TiffStripPlan` in the adapter). */
+/** A TIFF's layout and block table (`TiffStripPlan` in the adapter). */
 export interface TiffStripPlanInfo {
   width: number;
   height: number;
@@ -308,7 +308,8 @@ export interface TiffStripPlanInfo {
   sampleFormat: number;
   compression: number;
   predictor: number;
-  stackable: boolean;
+  blocksPerBand: number;
+  rawF32Offset?: number;
   offsets: Float64Array;
   counts: Float64Array;
   fields: Float64Array;
@@ -346,7 +347,9 @@ export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
       sampleFormat: plan.sample_format,
       compression: plan.compression,
       predictor: plan.predictor,
-      stackable: plan.stackable,
+      // An older cached module only supports ordinary strips.
+      blocksPerBand: plan.blocks_per_band ?? (plan.stackable ? 1 : 0),
+      rawF32Offset: plan.raw_f32_offset,
       offsets: new Float64Array(plan.offsets()),
       counts: new Float64Array(plan.counts()),
       fields: new Float64Array(plan.fields()),

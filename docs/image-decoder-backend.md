@@ -19,6 +19,12 @@ lazy heavy-codec retry path. JPEG XR remains disabled.
 
 Local patches to preserve when updating:
 
+- Backports from `tiff-visualizer` in December 2026 include the 8-bit horizontal
+  predictor SIMD path (`062928c3`) and the compact LZW dictionary (`19deebe6`).
+  The 3D adapter consumes the core's existing full-width bands, including tile
+  rows and separate planes. Preserve the block ordering and the raw float offset
+  checks in `wasm/tiff-decoder/src/decoder_bindings.rs`.
+
 - The TIFF-only feature combination enables the JSON metadata module needed by
   GeoTIFF metadata (`feature = "tiff"` in the `json_value` gate of
   `formats/mod.rs`). The upstream all-format build hides this dependency.

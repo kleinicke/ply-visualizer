@@ -1294,7 +1294,7 @@ let wasm_bindgen = (function(exports) {
     exports.TiffResult = TiffResult;
 
     /**
-     * A stripped TIFF's block table and layout, for decoding it in row ranges on
+     * A TIFF's block table and layout, for decoding it in row ranges on
      * several workers (`decode_tiff_strip_range`). Undefined for files the
      * range decoder does not cover; those take `decode_tiff_fast`.
      */
@@ -1323,6 +1323,16 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
+         * One unit always covers complete image rows. The core orders the
+         * blocks by tile column, then component, even for separate planes.
+         * A zero result keeps the single-call decoder.
+         * @returns {number}
+         */
+        get blocks_per_band() {
+            const ret = wasm.tiffstripplan_blocks_per_band(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
          * @returns {number}
          */
         get channels() {
@@ -1337,7 +1347,7 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
-         * Compressed length of each strip.
+         * Compressed length of each block.
          * @returns {Float64Array}
          */
         counts() {
@@ -1364,7 +1374,7 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
-         * Byte offset of each strip within the file.
+         * Byte offset of each block within the file.
          * @returns {Float64Array}
          */
         offsets() {
@@ -1379,6 +1389,16 @@ let wasm_bindgen = (function(exports) {
         get predictor() {
             const ret = wasm.tiffstripplan_predictor(this.__wbg_ptr);
             return ret >>> 0;
+        }
+        /**
+         * Byte offset of an ordinary native depth raster. The plan can come
+         * from a compact copy of the directories, so the caller checks the
+         * final extent against the original file before constructing a view.
+         * @returns {number | undefined}
+         */
+        get raw_f32_offset() {
+            const ret = wasm.tiffstripplan_raw_f32_offset(this.__wbg_ptr);
+            return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
         }
         /**
          * @returns {number}
@@ -1940,9 +1960,8 @@ let wasm_bindgen = (function(exports) {
     exports.decode_tiff_page_fast = decode_tiff_page_fast;
 
     /**
-     * Decode strips `first_strip..first_strip + counts.len()` from their
-     * concatenated compressed bytes, as the f32 samples `decode_tiff_fast`
-     * produces for those rows. `fields` comes from `TiffStripPlan::fields`.
+     * Decode complete bands starting at `first_strip`, one count per block,
+     * as the f32 samples `decode_tiff_fast` produces for those rows. `fields` comes from `TiffStripPlan::fields`.
      * @param {Uint8Array | number[]} blob
      * @param {Uint32Array | number[]} counts
      * @param {number} first_strip
