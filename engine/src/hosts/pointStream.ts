@@ -11,6 +11,7 @@
  */
 
 import { releaseBuffer } from '../parsers/lidarMarshal';
+import { rowScalarFields } from '../parsers/textRanges';
 import { packUnitNormals } from '../utils/normals';
 
 export interface PointStreamPart {
@@ -18,6 +19,8 @@ export interface PointStreamPart {
   colors?: Uint8Array | null;
   normals?: Float32Array | null;
   intensity?: Float32Array | null;
+  /** One array per name in the closing message's `scalarNames` (PLY columns). */
+  scalars?: Float32Array[];
 }
 
 export interface PointStreamArrays {
@@ -26,6 +29,7 @@ export interface PointStreamArrays {
   /** Packed to snorm16 when every value is a unit-range component (utils/normals.ts). */
   normalsArray: Float32Array | Int16Array | null;
   intensityArray: Float32Array | null;
+  scalarFields: Record<string, Float32Array>;
 }
 
 const streams = new Map<string, PointStreamPart[]>();
@@ -107,12 +111,20 @@ function joinNormals(parts: PointStreamPart[]): Float32Array | Int16Array | null
  * buffers are released as they are copied. Null when no part arrived under
  * this id (an empty cloud sends none).
  */
-export function finishPointStream(streamId: string): PointStreamArrays | null {
+export function finishPointStream(
+  streamId: string,
+  scalarNames: string[] = []
+): PointStreamArrays | null {
   const parts = streams.get(streamId);
   streams.delete(streamId);
   if (!parts) {
     return null;
   }
+  const floats = (n: number) => new Float32Array(n);
+  const intensityArray = join(parts, part => part.intensity, floats);
+  const scalars = scalarNames.map((_, index) =>
+    join(parts, part => part.scalars?.[index], floats)!
+  );
   return {
     positionsArray: join(
       parts,
@@ -125,10 +137,7 @@ export function finishPointStream(streamId: string): PointStreamArrays | null {
       n => new Uint8Array(n)
     ),
     normalsArray: joinNormals(parts),
-    intensityArray: join(
-      parts,
-      part => part.intensity,
-      n => new Float32Array(n)
-    ),
+    intensityArray,
+    scalarFields: rowScalarFields({ fields: scalarNames }, intensityArray, scalars),
   };
 }

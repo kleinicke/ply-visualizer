@@ -447,12 +447,12 @@ suite('Parallel LAS decode', function () {
     fs.truncateSync(huge, 2 ** 32);
     const trap = {
       kind: 'text',
-      file: huge,
+      source: await localFile(huge),
       start: 0,
       end: 2 ** 32,
       layout: [0, 1, 2],
       color: 0,
-      rowBytes: 1,
+      rowsHint: 2 ** 32 - 1,
     };
     await assert.rejects(runParseJobs([{ message: trap }]), /decoder stopped|out of memory/);
     fs.rmSync(folder, { recursive: true });

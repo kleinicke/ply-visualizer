@@ -1,6 +1,7 @@
 import { releaseBuffer, sendToWebview } from './webviewTransport';
 import { parallelStreamTextFile } from './parallelTextParse';
 import { streamParseFile, type WasmPointCloud } from '../wasmPointcloud';
+import { rowPartArrays } from '../../engine/src/parsers/textRanges';
 import type { LoadContext } from './loadContext';
 
 /**
@@ -26,10 +27,8 @@ export async function sendStreamedTextCloud(
     await sendToWebview(panel, { type: 'pointStreamPart', streamId, ...part });
     // Delivered, or the panel is gone: free the slice now rather than when the
     // collector next runs. `owned` would only free arrays sent in pieces.
-    for (const array of [part.positions, part.colors, part.normals, part.intensity]) {
-      if (array) {
-        releaseBuffer(array.buffer);
-      }
+    for (const array of rowPartArrays(part)) {
+      releaseBuffer(array.buffer);
     }
   });
   if (!summary) {

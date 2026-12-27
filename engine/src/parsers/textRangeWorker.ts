@@ -29,6 +29,7 @@ import {
   decodeRecordsInto,
   type RawPlyStream,
 } from './plyRecords';
+import { rowPartArrays, takeRowPart, type RowPart } from './textRanges';
 import { decodeNrrd, type NrrdWasm, type WasmNrrdVolume } from './volumeDecode';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
 import { compactLidarScan } from '../utils/scalarFields';
@@ -362,13 +363,7 @@ export interface TextRangeReply {
   error?: string;
   /** The crate trapped or ran out of memory: replace the worker (`isDecoderCrash`). */
   crashed?: boolean;
-  positions?: Float32Array;
-  colors?: Uint8Array | null;
-  normals?: Float32Array | null;
-  intensity?: Float32Array | null;
-  bbox?: Float32Array;
-  /** Rows dropped for a non-finite position (`skipNonFinite`). */
-  skippedRows?: number;
+  rows?: RowPart;
   part?: PcdRangePart;
   mesh?: unknown;
   stlPart?: StlPart;
@@ -790,7 +785,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     const stream = wasm.row_stream(
       Uint8Array.from(message.layout),
       message.color,
-      Math.min(message.rowsHint, 2 ** 32 - 1),
+      message.rowsHint,
       message.skipNonFinite
     );
     let result: wasm.PointCloudResult;
@@ -818,24 +813,11 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     if (message.bytes) {
       releaseBytes(message.bytes);
     }
-    try {
-      const reply: TextRangeReply = {
-        id: message.id,
-        ok: true,
-        positions: result.take_positions(),
-        colors: result.has_colors ? result.take_colors() : null,
-        normals: result.has_normals ? result.take_normals() : null,
-        intensity: result.has_intensity ? result.take_intensity() : null,
-        bbox: result.bbox(),
-        skippedRows: result.skipped_rows,
-      };
-      const transfer = [reply.positions, reply.colors, reply.normals, reply.intensity]
-        .filter((array): array is Float32Array | Uint8Array => !!array)
-        .map(array => array.buffer);
-      workerScope.postMessage(reply, transfer);
-    } finally {
-      result.free();
-    }
+    const rows = takeRowPart(result);
+    workerScope.postMessage(
+      { id: message.id, ok: true, rows } satisfies TextRangeReply,
+      rowPartArrays(rows).map(array => array.buffer)
+    );
   } catch (error) {
     workerScope.postMessage({
       id: message.id,

@@ -3078,11 +3078,12 @@ export class PointCloudVisualizer {
           // handled exactly like one that arrived whole.
           const closing = message.message as { data: Record<string, unknown> };
           const flags = closing.data;
-          const arrays = finishPointStream(message.streamId) ?? {
+          const arrays = finishPointStream(message.streamId, flags.scalarNames as string[]) ?? {
             positionsArray: new Float32Array(0),
             colorsArray: flags.hasColors ? new Uint8Array(0) : null,
             normalsArray: flags.hasNormals ? new Float32Array(0) : null,
             intensityArray: flags.hasIntensity ? new Float32Array(0) : null,
+            scalarFields: {},
           };
           const whole = readViewerMessage({
             ...closing,

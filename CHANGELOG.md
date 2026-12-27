@@ -32,6 +32,9 @@
   how much memory they need.
 - Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
   time, classification and the other attributes load when you first use them.
+- ASCII PLY point clouds opened in VS Code keep every column (confidence, labels
+  and others) for coloring, as the website already did. Float colors stored as 0
+  to 255 are no longer shown as white, and a PLY or PCD that is cut short says so.
 - Color LAS classes and segmentation labels with one distinct color per value:
   choose **(Classes)** in the Color selector.
 - The legend shows a color ramp with the smallest and largest value, or the

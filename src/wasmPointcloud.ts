@@ -32,9 +32,17 @@ export interface WasmPointCloud {
   hasIntensity: boolean;
   /** [minX, minY, minZ, maxX, maxY, maxZ] */
   bbox: Float32Array;
+  /** The intensity and an ASCII PLY's further columns. */
+  scalarFields: Record<string, Float32Array>;
+  /** A PLY header's facts. */
+  version?: string;
+  comments?: string[];
+  /** Rows the header declares, and those the file held (PLY, PCD). */
+  declaredPointCount?: number;
+  rowsRead?: number;
 }
 
-export interface WasmLidarCloud extends Omit<WasmPointCloud, 'intensityArray'> {
+export interface WasmLidarCloud extends Omit<WasmPointCloud, 'intensityArray' | 'scalarFields'> {
   /** The same array as `scalarFields.intensity`. */
   intensityArray: ScalarArray | null;
   name: string;
@@ -86,8 +94,18 @@ function load(): any {
   return mod;
 }
 
-function marshal(r: any): WasmPointCloud {
+/** `declared` rows of a header; 0 when the format has none. */
+function marshal(r: any, declared = 0): WasmPointCloud {
+  const names = r.scalar_field_names as string[];
+  const intensity: Float32Array | null = r.has_intensity ? r.take_intensity() : null;
+  const header = r.metadata_json
+    ? (JSON.parse(r.metadata_json) as { version: string; comments: string[] })
+    : null;
   const out: WasmPointCloud = {
+    ...(header ? { version: header.version, comments: header.comments } : {}),
+    ...(declared
+      ? { declaredPointCount: declared, rowsRead: r.vertex_count + r.skipped_rows }
+      : {}),
     vertexCount: r.vertex_count,
     hasColors: r.has_colors,
     hasNormals: r.has_normals,
@@ -95,7 +113,11 @@ function marshal(r: any): WasmPointCloud {
     positionsArray: r.take_positions(),
     colorsArray: r.has_colors ? r.take_colors() : null,
     normalsArray: r.has_normals ? r.take_normals() : null,
-    intensityArray: r.has_intensity ? r.take_intensity() : null,
+    intensityArray: intensity,
+    scalarFields: {
+      ...(intensity ? { intensity } : {}),
+      ...Object.fromEntries(names.map((name, index) => [name, r.take_scalar_at(index)])),
+    },
     bbox: r.bbox(),
   };
   if (typeof r.free === 'function') {
@@ -259,18 +281,23 @@ export function parseXyzWasm(
  */
 export { detectXyzColorMode } from '../engine/src/parsers/pointcloudWasm';
 
-/** Parse an ASCII PLY point cloud. Returns null on failure (caller falls back). */
-export function parseAsciiPlyWasm(bytes: Uint8Array): WasmPointCloud | null {
+/**
+ * The rows of an ASCII PLY held in memory, by the parser that reads one from
+ * disk (`streamParseFile`). Null for what only the whole-file parser reads
+ * (meshes, Gaussian splats).
+ */
+export function parseAsciiPlyRows(bytes: Uint8Array): WasmPointCloud | null {
   const m = load();
   if (!m) {
     return null;
   }
-  try {
-    return marshal(m.parse_ascii_ply(bytes));
-  } catch (error) {
-    console.warn('[pointcloud-wasm] parse_ascii_ply failed, falling back:', error);
-    return null;
+  const parser = new m.StreamParser('ply', 'auto');
+  // In pieces: wasm memory never shrinks, so it must not hold the whole file.
+  const piece = 4 * 1024 * 1024;
+  for (let at = 0; at < bytes.length && !parser.failed; at += piece) {
+    parser.push(bytes.subarray(at, at + piece));
   }
+  return parser.failed ? null : marshal(parser.finish(), parser.declared_rows);
 }
 
 /**
@@ -317,7 +344,7 @@ export async function streamParseFile(
     if (sp.failed) {
       return null;
     }
-    return marshal(sp.finish());
+    return marshal(sp.finish(), sp.declared_rows);
   } catch (error) {
     throwIfLoadStopped();
     console.warn('[pointcloud-wasm] stream parse failed, falling back:', error);

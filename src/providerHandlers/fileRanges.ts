@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { cutLines } from '../../engine/src/parsers/textRanges';
 import { throwIfLoadStopped } from './loadCancellation';
 
 /**
@@ -48,21 +49,40 @@ export function sharedBytes(bytes: Uint8Array): Uint8Array {
 
 /** The source's first `count` bytes, or all of them if there are fewer. */
 export async function sourceHead(source: DecodeSource, count: number): Promise<Uint8Array> {
+  return withReader(source, read => read(0, count));
+}
+
+/** The lines from `start` on, cut into `count` slices for as many jobs (`cutLines`). */
+export async function cutSourceLines(
+  source: DecodeSource,
+  start: number,
+  count: number
+): Promise<Array<[from: number, to: number]>> {
+  return withReader(source, read => cutLines(read, start, sourceSize(source), count));
+}
+
+/** Runs `use` with reads of up to `length` bytes at a position. */
+async function withReader<T>(
+  source: DecodeSource,
+  use: (read: (at: number, length: number) => Promise<Uint8Array>) => Promise<T>
+): Promise<T> {
   if (source instanceof Uint8Array) {
-    return source.subarray(0, Math.min(count, source.byteLength));
+    return use(async (at, length) => source.subarray(at, at + length));
   }
   const handle = await fs.promises.open(source.path, 'r');
   try {
-    const head = new Uint8Array(Math.min(count, source.size));
-    let filled = 0;
-    while (filled < head.length) {
-      const { bytesRead } = await handle.read(head, filled, head.length - filled, filled);
-      if (bytesRead === 0) {
-        break;
+    return await use(async (at, length) => {
+      const bytes = new Uint8Array(Math.max(0, Math.min(length, source.size - at)));
+      let filled = 0;
+      while (filled < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, at + filled);
+        if (bytesRead === 0) {
+          break;
+        }
+        filled += bytesRead;
       }
-      filled += bytesRead;
-    }
-    return head.subarray(0, filled);
+      return bytes.subarray(0, filled);
+    });
   } finally {
     await handle.close();
   }

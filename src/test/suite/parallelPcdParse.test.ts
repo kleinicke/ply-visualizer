@@ -87,10 +87,40 @@ suite('Parallel binary PCD decode', function () {
     });
   }
 
-  test('ASCII PCD is left to the whole-file decoder', async () => {
+  for (const [label, declared] of [
+    ['every row present', 9_000],
+    ['cut short', 9_500],
+  ] as const) {
+    test(`an ASCII file in line slices reproduces the whole-file payload (${label})`, async () => {
+      const rows = Array.from({ length: 9_000 }, (_, i) =>
+        i % 251 === 3 ? `nan nan nan ${i} 1 2` : `${i * 0.25} ${-i} ${i % 7} ${i} ${i % 5} 0.5`
+      );
+      const bytes = new TextEncoder().encode(
+        'VERSION .7\nFIELDS x y z label curve\nSIZE 4 4 4 4 4\nTYPE F F F U F\nCOUNT 1 1 1 1 2\n' +
+          `WIDTH ${declared}\nHEIGHT 1\nVIEWPOINT 1 2 3 1 0 0 0\nPOINTS ${declared}\nDATA ascii\n` +
+          rows.join('\n')
+      );
+      const whole = await decodeInWorker<Record<string, any>>('pcd', bytes, 'cloud.pcd');
+      assert.deepStrictEqual(Object.keys(whole.scalarFields), ['label', 'curve_0', 'curve_1']);
+      const file = path.join(os.tmpdir(), `parallel-ascii-${process.pid}.pcd`);
+      fs.writeFileSync(file, bytes);
+      try {
+        for (const source of [bytes, await localFile(file)]) {
+          for (const workers of [2, 5]) {
+            const split = await parallelParsePcd(source, { workers, minBytes: 0 });
+            assert.deepStrictEqual(comparable(split!), comparable(whole));
+          }
+        }
+      } finally {
+        fs.rmSync(file);
+      }
+    });
+  }
+
+  test('an ASCII file with rows past its declared count is left to the whole-file decoder', async () => {
     const ascii = new TextEncoder().encode(
-      'FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n1 2 3\n'
+      'FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n1 2 3\n4 5 6\n'
     );
-    assert.strictEqual(await parallelParsePcd(ascii, { workers: 3, minRows: 0 }), null);
+    assert.strictEqual(await parallelParsePcd(ascii, { workers: 3, minBytes: 0 }), null);
   });
 });

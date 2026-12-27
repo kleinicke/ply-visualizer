@@ -202,7 +202,7 @@ pub fn parse_at(ptr: usize, len: usize, format: &str) -> Result<PointCloudResult
     let data = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
     match format {
         "xyz" | "xyzn" | "xyzrgb" => Ok(parse_xyz(data, format, "auto")),
-        "ply" => parse_ascii_ply(data),
+        "ply" => parse_ascii_ply(data).map_err(|e| JsValue::from_str(&e)),
         "pcd" => parse_pcd(data),
         other => Err(JsValue::from_str(&format!("unknown format: {other}"))),
     }
@@ -226,6 +226,8 @@ enum Col {
     Ny,
     Nz,
     Intensity,
+    /// A further numeric column, kept as the scalar field of that index.
+    Extra(u8),
     Skip,
 }
 
@@ -238,16 +240,6 @@ enum ColorMode {
     Byte,
     /// Declared float color (PLY `float`, PCD `TYPE F`): values are 0..1, scale ×255.
     Unit,
-}
-
-/// Map a PLY color property type to a ColorMode. Unknown/exotic integer widths
-/// (ushort/uint…) stay Auto so behavior there is unchanged.
-fn ply_color_mode(ty: &str) -> ColorMode {
-    match ty {
-        "float" | "float32" | "double" | "float64" => ColorMode::Unit,
-        "uchar" | "uint8" | "char" | "int8" => ColorMode::Byte,
-        _ => ColorMode::Auto,
-    }
 }
 
 /// Map a PCD field TYPE char (b'F'/b'U'/b'I') to a ColorMode for separate r/g/b.
@@ -359,7 +351,14 @@ struct Builder {
     /// Rows `skip_nan` dropped.
     skipped: u32,
     metadata: String,
+    /// `(column, name)` of each `Col::Extra`, in index order. Empty names
+    /// when only the column codes are known (`row_stream`).
+    extra_columns: Vec<(usize, String)>,
+    extras: Vec<Vec<f32>>,
 }
+
+/// Most columns a text row is read into (`parse_line`'s `vals`).
+const MAX_ROW_COLUMNS: usize = 16;
 
 impl Builder {
     fn new(layout: Vec<Col>, cap: usize, color_mode: ColorMode) -> Self {
@@ -373,6 +372,23 @@ impl Builder {
             .any(|c| matches!(c, Col::Nx | Col::Ny | Col::Nz));
         let has_intensity = layout.iter().any(|c| *c == Col::Intensity);
         let ncol = layout.len();
+        let mut extra_columns: Vec<(u8, usize)> = layout
+            .iter()
+            .enumerate()
+            .filter_map(|(column, col)| match col {
+                Col::Extra(index) => Some((*index, column)),
+                _ => None,
+            })
+            .collect();
+        extra_columns.sort_unstable();
+        let extra_columns: Vec<(usize, String)> = extra_columns
+            .into_iter()
+            .map(|(_, column)| (column, String::new()))
+            .collect();
+        let extras = extra_columns
+            .iter()
+            .map(|_| Vec::with_capacity(cap))
+            .collect();
         Builder {
             layout,
             ncol,
@@ -402,6 +418,14 @@ impl Builder {
             skip_nan: false,
             skipped: 0,
             metadata: String::new(),
+            extra_columns,
+            extras,
+        }
+    }
+
+    fn name_extras(&mut self, names: Vec<String>) {
+        for ((_, slot), name) in self.extra_columns.iter_mut().zip(names) {
+            *slot = name;
         }
     }
 
@@ -435,7 +459,7 @@ impl Builder {
                 Col::Ny => ny = v as f32,
                 Col::Nz => nz = v as f32,
                 Col::Intensity => inten = v as f32,
-                Col::Skip => {}
+                Col::Extra(_) | Col::Skip => {}
             }
         }
         if self.skip_nan && (!x.is_finite() || !y.is_finite() || !z.is_finite()) {
@@ -499,6 +523,13 @@ impl Builder {
         if self.has_intensity {
             self.intensity.push(inten);
         }
+        for ((column, _), values) in self.extra_columns.iter().zip(&mut self.extras) {
+            values.push(if *column < take {
+                vals[*column] as f32
+            } else {
+                f32::NAN
+            });
+        }
     }
 
     fn finish(mut self) -> PointCloudResult {
@@ -522,7 +553,12 @@ impl Builder {
             min: self.min,
             max: self.max,
             metadata: self.metadata,
-            scalars: Vec::new(),
+            scalars: self
+                .extra_columns
+                .into_iter()
+                .map(|(_, name)| name)
+                .zip(self.extras)
+                .collect(),
             skipped_rows: self.skipped,
         }
     }
@@ -802,86 +838,24 @@ pub fn parse_pts(data: &[u8]) -> PointCloudResult {
     parse_rows(data, 0, &layout, cap, 0, ColorMode::Byte, true)
 }
 
-/// Parse an ASCII PLY: read the header to learn the vertex count + property
-/// order, then parse the vertex rows. Falls back to an error string the JS side
-/// can catch (and use its own parser) on anything unexpected.
-#[wasm_bindgen]
-pub fn parse_ascii_ply(data: &[u8]) -> Result<PointCloudResult, JsValue> {
-    // Find "end_header" and the byte just after its newline.
-    let header_end = find_subslice(data, b"end_header")
-        .ok_or_else(|| JsValue::from_str("missing end_header"))?;
-    let mut data_start = header_end + b"end_header".len();
-    while data_start < data.len() && (data[data_start] == b'\n' || data[data_start] == b'\r') {
-        data_start += 1;
-    }
-
-    let header = std::str::from_utf8(&data[..header_end])
-        .map_err(|_| JsValue::from_str("non-utf8 header"))?;
-
-    let mut format_ascii = false;
-    let mut in_vertex = false;
-    let mut vertex_count = 0usize;
-    let mut face_count = 0usize;
-    let mut layout: Vec<Col> = Vec::new();
-    let mut color_mode = ColorMode::Auto;
-
-    for line in header.lines() {
-        let t = line.trim();
-        let mut it = t.split_whitespace();
-        match it.next() {
-            Some("format") => {
-                format_ascii = it.next() == Some("ascii");
-            }
-            Some("element") => {
-                let name = it.next().unwrap_or("");
-                in_vertex = name == "vertex";
-                let count = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                if in_vertex {
-                    vertex_count = count;
-                } else if name == "face" || name == "tristrips" || layout.is_empty() {
-                    // Polygons make a mesh, and records of another element
-                    // before the vertices would be read as vertices.
-                    face_count += count;
-                }
-            }
-            Some("property") if in_vertex => {
-                // property <type> <name>  (list properties don't occur for vertices)
-                let parts: Vec<&str> = it.collect();
-                let name = parts.last().copied().unwrap_or("");
-                let col = ply_col(name);
-                // Use the declared type of the (first) color channel instead of
-                // guessing from values, so e.g. `property uchar red = 1` isn't
-                // mistaken for a 0..1 float.
-                if matches!(col, Col::R | Col::G | Col::B) && color_mode == ColorMode::Auto {
-                    color_mode = ply_color_mode(parts.first().copied().unwrap_or(""));
-                }
-                layout.push(col);
-            }
-            _ => {}
+/// The rows of an ASCII PLY point cloud (see `ply::ascii_row_header`).
+fn parse_ascii_ply(data: &[u8]) -> Result<PointCloudResult, String> {
+    let HeaderState::Ready(rows) = ply_header_stream(data) else {
+        return Err("not a plain ASCII PLY point cloud".into());
+    };
+    let cap = rows.count.min(data.len() / 6);
+    let mut builder = rows.builder(cap.max(1024));
+    let mut vals = [0f64; MAX_ROW_COLUMNS];
+    let mut pos = rows.data_start;
+    while pos < data.len()
+        && (rows.count == 0 || builder.count() + (builder.skipped as usize) < rows.count)
+    {
+        let n = parse_line(data, &mut pos, &mut vals);
+        if n >= 3 {
+            builder.push_row(&vals, n);
         }
     }
-
-    if !format_ascii {
-        return Err(JsValue::from_str("not ascii ply"));
-    }
-    if face_count > 0 {
-        // Meshes need face handling the JS parser provides — let it take over.
-        return Err(JsValue::from_str("ply has faces; use mesh parser"));
-    }
-    if !layout.iter().any(|c| *c == Col::X) {
-        return Err(JsValue::from_str("no x/y/z properties"));
-    }
-
-    Ok(parse_rows(
-        data,
-        data_start,
-        &layout,
-        vertex_count,
-        vertex_count,
-        color_mode,
-        // PLY drops non-finite vertices, as `parse_ply` does.
-        true,
-    ))
+    Ok(builder.finish())
 }
 
 /// The PCD header, parsed once and shared by all three data encodings.
@@ -1376,7 +1350,7 @@ impl PcdPointSink {
                 continue;
             }
             match d.col {
-                Col::Skip => {}
+                Col::Extra(_) | Col::Skip => {}
                 Col::X => x = pcd_read_num(data, o, d.size, d.ty) as f32,
                 Col::Y => y = pcd_read_num(data, o, d.size, d.ty) as f32,
                 Col::Z => z = pcd_read_num(data, o, d.size, d.ty) as f32,
@@ -1886,22 +1860,6 @@ fn lzf_decompress(input: &[u8], expected_len: usize) -> Result<Vec<u8>, String> 
     Ok(output)
 }
 
-fn ply_col(name: &str) -> Col {
-    match name {
-        "x" => Col::X,
-        "y" => Col::Y,
-        "z" => Col::Z,
-        "red" | "r" | "diffuse_red" => Col::R,
-        "green" | "g" | "diffuse_green" => Col::G,
-        "blue" | "b" | "diffuse_blue" => Col::B,
-        "nx" | "normal_x" => Col::Nx,
-        "ny" | "normal_y" => Col::Ny,
-        "nz" | "normal_z" => Col::Nz,
-        "intensity" | "reflectivity" | "reflectance" | "remission" => Col::Intensity,
-        _ => Col::Skip,
-    }
-}
-
 /// An ASCII PCD column: a packed colour in an integer field is the integer.
 fn pcd_ascii_col(col: Col, ty: u8) -> Col {
     if col == Col::PackedRgb && matches!(ty, b'U' | b'I') {
@@ -1933,62 +1891,44 @@ enum HeaderState {
     NeedMore,
     /// Unsupported (binary, mesh, no xyz, …) — caller falls back to JS.
     Reject,
-    /// (column layout, vertex count, byte offset where data rows begin, color mode)
-    Ready(Vec<Col>, usize, usize, ColorMode),
+    Ready(RowHeader),
+}
+
+/// How the rows after a text cloud's header are read.
+struct RowHeader {
+    layout: Vec<Col>,
+    /// Declared rows; 0 for no limit.
+    count: usize,
+    /// Byte offset of the first data row.
+    data_start: usize,
+    color: ColorMode,
+    /// Names of the `Col::Extra` columns, by index.
+    extra_names: Vec<String>,
+    /// The header's facts as JSON (PLY), else empty.
+    metadata: String,
+}
+
+impl RowHeader {
+    fn builder(&self, capacity: usize) -> Builder {
+        let mut builder = Builder::new(self.layout.clone(), capacity, self.color);
+        builder.skip_nan = true;
+        builder.name_extras(self.extra_names.clone());
+        builder.metadata.clone_from(&self.metadata);
+        builder
+    }
 }
 
 fn ply_header_stream(buf: &[u8]) -> HeaderState {
-    let header_end = match find_subslice(buf, b"end_header") {
-        Some(p) => p,
-        None => return HeaderState::NeedMore,
+    let Some(end) = find_subslice(buf, b"end_header") else {
+        return HeaderState::NeedMore;
     };
-    let mut data_start = header_end + b"end_header".len();
-    while data_start < buf.len() && (buf[data_start] == b'\n' || buf[data_start] == b'\r') {
-        data_start += 1;
+    if !buf[end..].contains(&b'\n') {
+        return HeaderState::NeedMore;
     }
-    let header = match std::str::from_utf8(&buf[..header_end]) {
-        Ok(h) => h,
-        Err(_) => return HeaderState::Reject,
-    };
-    let mut format_ascii = false;
-    let mut in_vertex = false;
-    let mut vertex_count = 0usize;
-    let mut face_count = 0usize;
-    let mut layout: Vec<Col> = Vec::new();
-    let mut color_mode = ColorMode::Auto;
-    for line in header.lines() {
-        let t = line.trim();
-        let mut it = t.split_whitespace();
-        match it.next() {
-            Some("format") => format_ascii = it.next() == Some("ascii"),
-            Some("element") => {
-                let name = it.next().unwrap_or("");
-                in_vertex = name == "vertex";
-                let count = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                if in_vertex {
-                    vertex_count = count;
-                } else if name == "face" || name == "tristrips" || layout.is_empty() {
-                    // Polygons make a mesh; records of another element before the
-                    // vertices would be read as vertices. Either way the file is
-                    // left to `parse_ply`.
-                    face_count += count;
-                }
-            }
-            Some("property") if in_vertex => {
-                let parts: Vec<&str> = it.collect();
-                let col = ply_col(parts.last().copied().unwrap_or(""));
-                if matches!(col, Col::R | Col::G | Col::B) && color_mode == ColorMode::Auto {
-                    color_mode = ply_color_mode(parts.first().copied().unwrap_or(""));
-                }
-                layout.push(col);
-            }
-            _ => {}
-        }
+    match ply::ascii_row_header(buf) {
+        Some(header) => HeaderState::Ready(header),
+        None => HeaderState::Reject,
     }
-    if !format_ascii || face_count > 0 || !layout.iter().any(|c| *c == Col::X) {
-        return HeaderState::Reject;
-    }
-    HeaderState::Ready(layout, vertex_count, data_start, color_mode)
 }
 
 fn pcd_header_stream(buf: &[u8]) -> HeaderState {
@@ -2060,7 +2000,14 @@ fn pcd_header_stream(buf: &[u8]) -> HeaderState {
     if !layout.iter().any(|c| *c == Col::X) {
         return HeaderState::Reject;
     }
-    HeaderState::Ready(layout, vertex_count, data_start, color_mode)
+    HeaderState::Ready(RowHeader {
+        layout,
+        count: vertex_count,
+        data_start,
+        color: color_mode,
+        extra_names: Vec::new(),
+        metadata: String::new(),
+    })
 }
 
 /// Incremental parser for streaming/overlapped loading. JS reads the file in
@@ -2127,6 +2074,13 @@ impl StreamParser {
         self.error
     }
 
+    /// Rows the header declares (PLY, PCD); 0 when it says nothing.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn declared_rows(&self) -> u32 {
+        u32::try_from(self.expected).unwrap_or(u32::MAX)
+    }
+
     pub fn push(&mut self, chunk: &[u8]) {
         if self.error {
             return;
@@ -2151,11 +2105,10 @@ impl StreamParser {
             match state {
                 HeaderState::NeedMore => {}
                 HeaderState::Reject => self.error = true,
-                HeaderState::Ready(layout, count, data_start, color_mode) => {
-                    self.expected = count;
-                    let mut builder = Builder::new(layout, count.max(1024), color_mode);
-                    builder.skip_nan = true;
-                    self.builder = Some(builder);
+                HeaderState::Ready(header) => {
+                    let data_start = header.data_start;
+                    self.expected = header.count;
+                    self.builder = Some(header.builder(header.count.max(1024)));
                     self.header_done = true;
                     let buf = std::mem::take(&mut self.carry);
                     self.process_data(&buf[data_start..]);

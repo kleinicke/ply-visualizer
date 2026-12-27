@@ -3155,6 +3155,14 @@ export class StreamParser {
         wasm.__wbg_streamparser_free(ptr, 0);
     }
     /**
+     * Rows the header declares (PLY, PCD); 0 when it says nothing.
+     * @returns {number}
+     */
+    get declared_rows() {
+        const ret = wasm.streamparser_declared_rows(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * True if a parse error occurred; the caller should discard and use the JS
      * parser (the result from `finish` would be empty/partial).
      * @returns {boolean}
@@ -4432,23 +4440,6 @@ export function off_text_plan(head) {
 }
 
 /**
- * Parse an ASCII PLY: read the header to learn the vertex count + property
- * order, then parse the vertex rows. Falls back to an error string the JS side
- * can catch (and use its own parser) on anything unexpected.
- * @param {Uint8Array | number[]} data
- * @returns {PointCloudResult}
- */
-export function parse_ascii_ply(data) {
-    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.parse_ascii_ply(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return PointCloudResult.__wrap(ret[0]);
-}
-
-/**
  * Parse a buffer already sitting in WASM memory at `ptr`/`len`.
  * @param {number} ptr
  * @param {number} len
@@ -5135,6 +5126,8 @@ export function pick_points_screen_space(positions, first_index, mvp, world, pla
  * `format` is `xyz`, `xyzn`, `xyzrgb`, `pts`, `ply` or `pcd`; `color_mode`
  * is the caller's `byte`/`unit` decision for XYZRGB (ignored elsewhere).
  * Returns JSON - `{"layout":[..],"color":c,"start":offset,"expected":n}` - or
+ * plus, for a PLY, `"fields"` (the names of the layout's scalar columns) and
+ * `"header"` (its format, version and comments) - or
  * an empty string when the sample is not enough to decide (a header longer
  * than the sample) or the file is not a plain point table (binary data, a
  * PLY with faces); the caller then uses the sequential parser.

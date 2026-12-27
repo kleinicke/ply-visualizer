@@ -1,6 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { loadWebGlue } from './pointcloudWebGlue';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { withRanges, type DecodeSource, type ReadRange } from './fileRanges';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import { decoderFailureText, isDecoderCrash } from '../../engine/src/utils/decoderFailure';
@@ -53,6 +52,12 @@ import {
   runStonexStationJob,
   type StonexStationJob,
 } from '../../engine/src/parsers/stonexStationColoring';
+import {
+  rowPartArrays,
+  takeRowPart,
+  type RawRowPart,
+  type RowPart,
+} from '../../engine/src/parsers/textRanges';
 
 /**
  * One worker of the extension host's decoders (see parsePool.ts).
@@ -80,17 +85,15 @@ import {
  *   `stonexStation`: an archive coloured from every station, reporting each
  *   scan as it lands in the shared arrays (parallelStonexColour.ts).
  *
- * LAS, LAZ and binary PCD jobs read their own ranges of a local file
+ * LAS, LAZ, PCD range and text jobs read their own ranges of a local file
  * (fileRanges.ts). Other file bytes arrive in a SharedArrayBuffer
  * (readFileShared), so the jobs of one file share them; each passes only its
  * own part to wasm.
  *
- * For text, each job is a byte range of the file. The worker owns exactly the
- * lines that *start* inside it, which it finds by moving both ends forward to
- * the next line start - the neighbouring worker moves the shared boundary the
- * same way, so every line is parsed once. It reads the range itself (the reads
- * run in parallel too), a few megabytes at a time, and parses it with the plan
- * the main thread derived from the header.
+ * For text, each job is a run of whole lines, cut on the main thread
+ * (`cutLines`). The worker reads it itself (the reads run in parallel too), a
+ * few megabytes at a time, and parses it with the plan the main thread derived
+ * from the header.
  */
 
 // Instantiate the crate from the module the pool compiled once (see
@@ -138,7 +141,8 @@ export interface E57PlanResult {
 
 /**
  * One row range of a `DATA binary` PCD: the header `[0, headEnd)` and the
- * range's records `[bodyStart, bodyEnd)` of the file.
+ * range's records `[bodyStart, bodyEnd)` of the file. With `ascii`, whole lines
+ * of a `DATA ascii` one instead (`firstRow` unused).
  */
 export interface PcdRangeJob {
   kind: 'pcdRange';
@@ -147,30 +151,21 @@ export interface PcdRangeJob {
   bodyStart: number;
   bodyEnd: number;
   firstRow: number;
+  ascii?: boolean;
 }
 
 export interface TextRangeJob {
   kind: 'text';
-  file: string;
+  source: DecodeSource;
+  /** Whole lines (`cutLines`). */
   start: number;
   end: number;
   layout: number[];
   color: number;
   /** Drop rows with a non-finite position (PLY). */
   skipNonFinite?: boolean;
-  /** Average row length in the header sample, to pre-size the output. */
-  rowBytes: number;
-}
-
-export interface TextRangeResult {
-  positions: Float32Array;
-  colors: Uint8Array | null;
-  normals: Float32Array | null;
-  intensity: Float32Array | null;
-  /** [minX, minY, minZ, maxX, maxY, maxZ] of this range. */
-  bbox: Float32Array;
-  /** Rows dropped for a non-finite position. */
-  skippedRows?: number;
+  /** About how many rows the range holds, to pre-size the output. */
+  rowsHint: number;
 }
 
 /**
@@ -218,18 +213,6 @@ export interface E57ScanResult {
 }
 
 /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
-interface RowResult {
-  has_colors: boolean;
-  has_normals: boolean;
-  has_intensity: boolean;
-  take_positions(): Float32Array;
-  take_colors(): Uint8Array;
-  take_normals(): Float32Array;
-  take_intensity(): Float32Array;
-  bbox(): Float32Array;
-  skipped_rows?: number;
-  free(): void;
-}
 interface RowWasm {
   las_plan_ends(head: Uint8Array, last8: Uint8Array, fileLen: number): Float64Array;
   las_range_plan_from_ends(
@@ -240,6 +223,7 @@ interface RowWasm {
     parts: number
   ): string;
   parse_pcd_binary_range(head: Uint8Array, body: Uint8Array, firstRow: number): unknown;
+  parse_pcd_ascii_range(head: Uint8Array, body: Uint8Array): unknown;
   e57_scan_plan_from(file: { read: ReadRange }, fileLen: number, workers: number): string;
   e57_images_from(
     file: { read: ReadRange },
@@ -270,89 +254,31 @@ interface RowWasm {
     color: number,
     rowsHint: number,
     skipNonFinite?: boolean
-  ): { push(chunk: Uint8Array): void; finish(): RowResult; free(): void };
+  ): { push(chunk: Uint8Array): void; finish(): RawRowPart; free(): void };
 }
 /* eslint-enable @typescript-eslint/naming-convention */
-
-/** The first line start at or after `position`. */
-function lineStart(fd: number, position: number, size: number): number {
-  if (position <= 0) {
-    return 0;
-  }
-  if (position >= size) {
-    return size;
-  }
-  const probe = Buffer.allocUnsafe(64 * 1024);
-  let at = position - 1;
-  for (;;) {
-    const read = readSync(fd, probe, 0, probe.length, at);
-    if (read === 0) {
-      return size;
-    }
-    const newline = probe.subarray(0, read).indexOf(10);
-    if (newline >= 0) {
-      return at + newline + 1;
-    }
-    at += read;
-  }
-}
 
 /** Read size per step: small enough that the range never sits in memory whole. */
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
-function parseRange(wasm: RowWasm, fd: number, begin: number, end: number, job: TextRangeJob) {
-  // A little over the sample's rate; a range of shorter rows just grows.
-  const rowsHint = Math.ceil(((end - begin) / Math.max(1, job.rowBytes)) * 1.1);
+function textRange(wasm: RowWasm, job: TextRangeJob): { result: RowPart; transfer: ArrayBuffer[] } {
   const stream = wasm.row_stream(
     Uint8Array.from(job.layout),
     job.color,
-    Math.min(rowsHint, 2 ** 32 - 1),
+    job.rowsHint,
     job.skipNonFinite
   );
-  const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(1, end - begin)));
-  let at = begin;
-  while (at < end) {
-    const read = readSync(fd, chunk, 0, Math.min(chunk.length, end - at), at);
-    if (read === 0) {
-      stream.free();
-      throw new Error(`File ended early while reading bytes ${at}..${end}`);
-    }
-    stream.push(chunk.subarray(0, read));
-    at += read;
-  }
-  const raw = stream.finish();
-  stream.free();
-  return raw;
-}
-
-function textRange(
-  wasm: RowWasm,
-  job: TextRangeJob
-): {
-  result: TextRangeResult;
-  transfer: ArrayBuffer[];
-} {
-  const fd = openSync(job.file, 'r');
-  let raw: RowResult;
+  let raw: RawRowPart;
   try {
-    const size = fstatSync(fd).size;
-    raw = parseRange(wasm, fd, lineStart(fd, job.start, size), lineStart(fd, job.end, size), job);
+    for (let at = job.start; at < job.end; at += CHUNK_BYTES) {
+      withRanges(job.source, read => stream.push(read(at, Math.min(job.end, at + CHUNK_BYTES))));
+    }
+    raw = stream.finish();
   } finally {
-    closeSync(fd);
+    stream.free();
   }
-  const result: TextRangeResult = {
-    positions: raw.take_positions(),
-    colors: raw.has_colors ? raw.take_colors() : null,
-    normals: raw.has_normals ? raw.take_normals() : null,
-    intensity: raw.has_intensity ? raw.take_intensity() : null,
-    bbox: raw.bbox(),
-    skippedRows: raw.skipped_rows ?? 0,
-  };
-  raw.free();
-  const transfer = [result.positions, result.colors, result.normals, result.intensity]
-    .filter((array): array is NonNullable<typeof array> => array !== null)
-    .map(array => array.buffer as ArrayBuffer);
-  return { result, transfer };
+  const result = takeRowPart(raw);
+  return { result, transfer: rowPartArrays(result).map(array => array.buffer as ArrayBuffer) };
 }
 
 function lasRange(
@@ -631,13 +557,13 @@ async function run(
     case 'text':
       return textRange(wasm, job);
     case 'pcdRange': {
-      const raw = withRanges(job.source, read =>
-        wasm.parse_pcd_binary_range(
-          read(0, job.headEnd),
-          read(job.bodyStart, job.bodyEnd),
-          job.firstRow
-        )
-      );
+      const raw = withRanges(job.source, read => {
+        const head = read(0, job.headEnd);
+        const body = read(job.bodyStart, job.bodyEnd);
+        return job.ascii
+          ? wasm.parse_pcd_ascii_range(head, body)
+          : wasm.parse_pcd_binary_range(head, body, job.firstRow);
+      });
       const result = marshalWasmPointCloud(raw as never);
       return { result, transfer: transferables(result) };
     }
