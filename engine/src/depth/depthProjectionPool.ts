@@ -55,6 +55,8 @@ export interface DepthBandRequest {
   measure?: boolean;
   /** Return each point's source pixel (default true); only colouring reads them. */
   pixelCoords?: boolean;
+  /** Original camera centre and point upper bound from the range pass. */
+  projection?: { imageCy: number; valid: number };
   /** Return the band's share of the cloud's box (`positionBoxPart`). */
   measureBox?: boolean;
   /**
@@ -659,9 +661,10 @@ export async function projectDepthInBands(
     sendOrResend(band, {
       depthMin,
       depthMax,
-      // The rays are computed from row indices inside the slice, so the
-      // principal point moves with it.
+      // Older kernels only accept a band-relative principal point. Current
+      // ones use the original cy and absolute rows, as a single call does.
       params: { ...params, cy: params.cy - band.rowOffset },
+      projection: { imageCy: params.cy, valid: (ranges[index] as BandRange).valid },
       pixelCoords,
       measureBox: true,
       robustSample: { at: offsets[index], stride: robustStride },
@@ -674,7 +677,7 @@ export async function projectDepthInBands(
         result.pointCount > (ranges[index] as BandRange).valid ||
         result.vertices.length !== result.pointCount * VERTEX_STRIDE ||
         result.colors.length !== result.pointCount * COLOR_STRIDE ||
-        (pixels && result.pixelCoords?.length !== result.pointCount * PIXEL_STRIDE)
+        (pixels && (result.pixelCoords?.length ?? 0) !== result.pointCount * PIXEL_STRIDE)
       ) {
         return { response: { ...response, ok: false, error: 'band result out of layout' } };
       }
@@ -682,8 +685,9 @@ export async function projectDepthInBands(
       const at = offsets[index];
       vertices.set(result.vertices, at * VERTEX_STRIDE);
       colors.set(result.colors, at * COLOR_STRIDE);
-      if (pixels) {
-        pixels.set(result.pixelCoords!, at * PIXEL_STRIDE);
+      // An empty band has no pixel coordinate buffer.
+      if (pixels && result.pixelCoords) {
+        pixels.set(result.pixelCoords, at * PIXEL_STRIDE);
       }
       copyMs += performance.now() - copyStarted;
       const summary = {
@@ -693,7 +697,7 @@ export async function projectDepthInBands(
         boxPart: response.boxPart,
         robustSample: response.robustSample,
       };
-      if (!onBand?.(valid, at, result.vertices)) {
+      if (!result.pointCount || !onBand?.(valid, at, result.vertices)) {
         release(result.vertices);
       }
       release(result.colors);
@@ -705,13 +709,13 @@ export async function projectDepthInBands(
   );
   // The page can allocate the cloud's GPU buffer while the bands project.
   onCapacity?.(valid);
-  // While the bands project, this thread would only wait: allocate the joined
-  // arrays and write them once, so their pages are mapped before the copies
-  // instead of during them (a third of the copying time on 33M points).
+  // Typed arrays start zeroed. Leave pages untouched until a band lands:
+  // eagerly writing the entire cloud here delays collecting ready bands,
+  // particularly for the hundreds of MB a large depth map can produce.
   const allocateStarted = performance.now();
-  vertices = new Float32Array(valid * VERTEX_STRIDE).fill(0);
-  colors = new Uint8Array(valid * COLOR_STRIDE).fill(0);
-  pixels = pixelCoords ? new Uint16Array(valid * PIXEL_STRIDE).fill(0) : undefined;
+  vertices = new Float32Array(valid * VERTEX_STRIDE);
+  colors = new Uint8Array(valid * COLOR_STRIDE);
+  pixels = pixelCoords ? new Uint16Array(valid * PIXEL_STRIDE) : undefined;
   const allocateMs = performance.now() - allocateStarted;
   const done = await Promise.all(jobs);
   const joinStarted = performance.now();

@@ -657,7 +657,8 @@ export function projectDepthBandSessionInRunsSync(
   depthMax: number,
   params: DepthProjectWasmParams,
   /** Keep each point's source pixel; only a colour pass reads them. */
-  withPixelCoords = true
+  withPixelCoords = true,
+  projection?: { imageCy: number; valid: number }
 ): DepthProjectWasmResult | null {
   const wasmApi = getWasmBindgen();
   if (
@@ -668,9 +669,12 @@ export function projectDepthBandSessionInRunsSync(
   }
   const rowsPerRun = Math.max(1, Math.floor(SESSION_RUN_PIXELS / Math.max(1, width)));
   const coefficients = new Float64Array(params.coefficients);
-  const pixels = width * height;
-  let vertices = new Float32Array(pixels * 3);
-  let colors = new Uint8Array(pixels * 3);
+  // The range pass has already counted finite positive depths. Invalid
+  // pixels never emit points. Size each buffer once, especially for sparse
+  // images where trimming to the actual count can copy the entire result.
+  const capacity = projection?.valid ?? width * height;
+  let vertices = new Float32Array(capacity * 3);
+  let colors = new Uint8Array(capacity * 3);
   let pixelCoords: Uint16Array | undefined;
   let pointCount = 0;
   let rejectedCount = 0;
@@ -691,7 +695,8 @@ export function projectDepthBandSessionInRunsSync(
         params.cx,
         params.cy,
         coefficients,
-        withPixelCoords
+        withPixelCoords,
+        projection?.imageCy
       );
       const points: number = result.point_count;
       if (points > 0) {
@@ -702,7 +707,7 @@ export function projectDepthBandSessionInRunsSync(
         vertices.set(new Float32Array(memory, result.positions_ptr(), points * 3), pointCount * 3);
         colors.set(new Uint8Array(memory, result.colors_ptr(), points * 3), pointCount * 3);
         if (result.has_pixel_coords) {
-          pixelCoords ??= new Uint16Array(pixels * 2);
+          pixelCoords ??= new Uint16Array(capacity * 2);
           pixelCoords.set(
             new Uint16Array(memory, result.pixel_coords_ptr(), points * 2),
             pointCount * 2

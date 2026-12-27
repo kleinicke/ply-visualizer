@@ -201,14 +201,14 @@
     "wasm/tiff-decoder/Cargo.toml": "e32b2e05fa78a86490d256a2e69b44c8aa15daba10b0ccaa14bbc4b003bfc958",
     "wasm/tiff-decoder/src/color_image.rs": "d13416f0f6ca3a4aa2a8cbca049bf8ce6fbf9c4be291b4db831fa1739e6e148f",
     "wasm/tiff-decoder/src/decoder_bindings.rs": "8b07223f5d909e7748060de268bf79336c057a3eefc7c29b27503c935032a7df",
-    "wasm/tiff-decoder/src/depth_camera.rs": "e900bf5b63f7673718082b7747dc49c368f19e52b884c66dcc62be7881fe84b0",
+    "wasm/tiff-decoder/src/depth_camera.rs": "16c8c260cda0225d68e327277fb50f764530f45603115c683c235ffcbc34d9cc",
     "wasm/tiff-decoder/src/depth_raster.rs": "82c377478792c8033234175a1f134ca3c02bbc0164eefc5f1ed7c98031360032",
     "wasm/tiff-decoder/src/lib.rs": "4b5c73dd5152590eb57236dda5ba10fcb4cf9b307987d129b3e33f846441c44a",
     "wasm/tiff-decoder/src/png_depth.rs": "14dee3de78488d38892b75eff29c5c274f7b082558e949121139b1e916537c2c"
   },
   "outputs": {
-    "engine/media/wasm/tiff_wasm.js": "afa4d7d7e75c48043fafb9e42098e90cd3ef8558cf8906804d166877014345d8",
-    "engine/media/wasm/tiff_wasm_bg.wasm": "05b5493387901959f035a9216b1a7e1e2d13cfdf5ad0b502b4d37050ca897b29",
+    "engine/media/wasm/tiff_wasm.js": "7ca081f6554b2c59b11efee904547d9a6cd44758edadc900b2391b48faf19e99",
+    "engine/media/wasm/tiff_wasm_bg.wasm": "d4a927213b8752d7ca74d32f62c644643cb98700d20896768282c6b6c20642ed",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.d.ts": "9c8cd6c75ecda65ee5829ffb1dbb8b352ba9dda2c54668385e46fcdb1464267a",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser.js": "219c0a0b82cfc5868c77bf9a0533cfbf07fcbf6f457cea8ce3871396ba2abcd1",
     "wasm/pointcloud-parser/pkg-web/pointcloud_parser_bg.wasm": "3016a47abecf96c1ba3b021f01e0b1c286c051b6d2ed0bab1ba8f00935fb15d0",

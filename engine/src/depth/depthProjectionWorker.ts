@@ -123,7 +123,8 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
         request.depthMin,
         request.depthMax,
         request.params,
-        request.pixelCoords ?? true
+        request.pixelCoords ?? true,
+        request.projection
       );
     } else {
       band = projectDepthBandWasmSync(
