@@ -1,3 +1,4 @@
+import { loadScalarFields } from './deferredFields';
 import * as THREE from 'three';
 import { SpatialData } from './interfaces';
 import { displayedColorAttribute, uniformOriginalMeshColor } from './colorMode';
@@ -55,8 +56,9 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
 
     const spatialData = host.spatialFiles[fileIndex];
     host.showStatus(`Generating PLY file for ${spatialData.fileName}...`);
+    await loadScalarFields(spatialData);
     const writer = await loadPlyTextWriter();
-    // Files may have been removed while the writer loaded: resolve the index again.
+    // Files may have been removed while the attributes and the writer loaded: resolve the index again.
     fileIndex = host.spatialFiles.indexOf(spatialData);
     if (fileIndex < 0) {
       host.showStatus(`${spatialData.fileName} was closed before it could be saved.`);

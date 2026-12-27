@@ -41,9 +41,14 @@ const LAS_CLASS_NAMES = [
 
 const CLASS_FIELD = /class|label|semantic|instance|segment|cluster|categor/i;
 
+/** Whether a field's name says its values are classes, if they are whole numbers. */
+export function isClassFieldName(name: string): boolean {
+  return CLASS_FIELD.test(name);
+}
+
 /** True for a whole-number field whose name says its values are classes. */
 export function isClassField(name: string, values: ScalarArray | undefined): boolean {
-  return !!values && !(values instanceof Float32Array) && CLASS_FIELD.test(name);
+  return !!values && !(values instanceof Float32Array) && isClassFieldName(name);
 }
 
 /** The colour of one class as sRGB `0xrrggbb`. */
