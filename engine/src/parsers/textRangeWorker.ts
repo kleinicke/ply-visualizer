@@ -6,6 +6,7 @@
  * reads from the same bytes, through the same `row_stream` builder.
  */
 import initWasm, * as wasm from '../../../wasm/pointcloud-parser/pkg-web/pointcloud_parser';
+import { decoderFailureText, isDecoderCrash } from '../utils/decoderFailure';
 import { lasRangeTransferables, takeLasRange, type LasRangePart } from './lasAssembly';
 import {
   decodeMesh,
@@ -348,6 +349,8 @@ export interface TextRangeReply {
   id: number;
   ok: boolean;
   error?: string;
+  /** The crate trapped or ran out of memory: replace the worker (`isDecoderCrash`). */
+  crashed?: boolean;
   positions?: Float32Array;
   colors?: Uint8Array | null;
   normals?: Float32Array | null;
@@ -379,6 +382,7 @@ const workerScope: any = self;
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
 let ready: Promise<{ memory: WebAssembly.Memory }> | null = null;
+let wasmMemory: WebAssembly.Memory | undefined;
 
 async function decodePlyRange(memory: WebAssembly.Memory, message: PlyRangeRequest) {
   const stream = wasm.PlyVertexStream.open(message.head) as unknown as RawPlyStream | undefined;
@@ -632,6 +636,7 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
       throw new Error('text range worker was not initialized');
     }
     const { memory } = await ready;
+    wasmMemory = memory;
     if (message.type === 'plyRange') {
       await decodePlyRange(memory, message);
       return;
@@ -810,7 +815,8 @@ workerScope.onmessage = async (event: MessageEvent<TextRangeInit | PoolRequest>)
     workerScope.postMessage({
       id: message.id,
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: decoderFailureText(error, wasmMemory?.buffer.byteLength),
+      crashed: isDecoderCrash(error),
     } satisfies TextRangeReply);
   }
 };
@@ -832,7 +838,8 @@ function meshPieces(message: MeshPiecesOpenRequest | MeshPiecesRequest): void {
     workerScope.postMessage({
       id: message.id,
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: decoderFailureText(error, wasmMemory?.buffer.byteLength),
+      crashed: isDecoderCrash(error),
     } satisfies TextRangeReply);
   };
   if (message.type === 'meshPiecesOpen') {

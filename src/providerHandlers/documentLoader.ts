@@ -1,3 +1,4 @@
+import { reportFallback } from './decodeFallback';
 import { releaseBuffer, sendToWebview } from './webviewTransport';
 import { plyHeaderText, pushablePly, pushPlyRecords } from './plyPush';
 import { narrowStonexFrames } from '../../engine/src/visualization/stonexColorCorrection';
@@ -766,7 +767,7 @@ export async function loadDocumentContent(
       // anything else, or any failure there, in one worker.
       const parsedData =
         ((await parallelParsePcd(pcdSource).catch(error => {
-          console.warn('[pcd] parallel decode failed, decoding in one worker:', error);
+          reportFallback('Parallel PCD decode', 'one worker', error, documentUri.fsPath);
           return null;
         })) as Record<string, any> | null) ??
         (await decodeInWorker<Record<string, any>>(

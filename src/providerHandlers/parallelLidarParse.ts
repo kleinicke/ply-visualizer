@@ -8,6 +8,7 @@ import {
   toPcdPayload,
   toPointCloudPayload,
 } from '../../engine/src/parsers/pointcloudWasm';
+import { reportFallback } from './decodeFallback';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
 import type {
   DecodeFormat,
@@ -450,7 +451,7 @@ export async function parallelParseE57(
     }
     return scans;
   } catch (error) {
-    console.warn('[pointcloud-wasm] parallel E57 decode failed, using the sequential one:', error);
+    reportFallback('Parallel E57 decode', 'one worker', error, fileName);
     return null;
   }
 }
@@ -524,7 +525,7 @@ export async function decodeInWorker<T>(
       // repeat the error.
       throw error;
     }
-    console.warn('[pointcloud-wasm] decoder worker unavailable, decoding in-process:', error);
+    reportFallback('Decoder worker', 'the extension host', error, fileName);
     return (await decodeInProcess(format, bytes, fileName)) as T;
   }
 }

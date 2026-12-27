@@ -25,6 +25,7 @@ import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { EDLPass } from './postprocessing/EDLPass';
+import { GPU_MEMORY_MESSAGE, ranOutOfGpuMemory } from './rendering/gpuMemoryCheck';
 import { SceneDepthPass, type SceneDraw } from './rendering/sceneDepth';
 import {
   SpatialVertex,
@@ -1880,6 +1881,13 @@ export class PointCloudVisualizer {
     if (this.loopSleep.tick(active, !filmState.recording) && this.animationId !== null) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
+      if (
+        !uiState.fileLoading &&
+        this.webglRenderer &&
+        ranOutOfGpuMemory(this.webglRenderer.getContext())
+      ) {
+        this.showError(GPU_MEMORY_MESSAGE);
+      }
     }
   }
 

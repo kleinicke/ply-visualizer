@@ -86,15 +86,27 @@ function poolSize(): number {
 
 let pool: Promise<Worker[] | null> | undefined;
 let nextId = 1;
-const pending = new Map<number, (reply: TextRangeReply) => void>();
+const pending = new Map<number, { worker: Worker; resolve: (reply: TextRangeReply) => void }>();
+/** Terminated workers: a decode still holding one gets a failed reply, not silence. */
+const ended = new WeakSet<Worker>();
+/** Crashes since a worker last answered; workers that never do are given up. */
+let crashes = 0;
+const MAX_CRASHES = 3;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 /** `decodeMeshWhileDownloading` calls under way: they hold the pool between requests. */
 let downloadsDecoding = 0;
 
-function fail(error: string): void {
-  for (const [id, resolve] of pending) {
-    pending.delete(id);
-    resolve({ id, ok: false, error });
+/** Terminate a worker, failing whatever it has not answered. */
+function endWorker(worker: Worker, reason = 'decoder worker ended'): void {
+  ended.add(worker);
+  busy.delete(worker);
+  retiring.delete(worker);
+  worker.terminate();
+  for (const [id, request] of pending) {
+    if (request.worker === worker) {
+      pending.delete(id);
+      request.resolve({ id, ok: false, error: reason });
+    }
   }
 }
 
@@ -107,6 +119,7 @@ async function startPool(): Promise<Worker[] | null> {
     if (!module) {
       return null;
     }
+    const started = pool;
     const workers = await Promise.all(
       Array.from({ length: poolSize() }, (_, index) =>
         spawnWorker(
@@ -118,24 +131,32 @@ async function startPool(): Promise<Worker[] | null> {
     );
     for (const worker of workers) {
       worker.onmessage = (event: MessageEvent<TextRangeReply>) => {
-        const resolve = pending.get(event.data.id);
-        if (resolve) {
+        const request = pending.get(event.data.id);
+        if (request) {
+          crashes = 0;
           pending.delete(event.data.id);
+          if (event.data.crashed) {
+            // The crate trapped or ran out of memory: later files, and the
+            // slower decode this one falls back to, get fresh workers.
+            retireWorkers(workers, started);
+          }
           settle(worker);
-          resolve(event.data);
+          request.resolve(event.data);
         }
       };
       worker.onerror = event => {
-        // A worker that failed never answers again: give the pool up for
-        // good, and let every waiting slice fail so the caller parses alone.
+        // A worker that failed never answers again: let every waiting slice
+        // fail so the caller parses alone. The next file starts new workers,
+        // unless they keep failing without ever answering.
         event.preventDefault();
-        pool = Promise.resolve(null);
-        for (const other of workers) {
-          busy.delete(other);
-          retiring.delete(other);
-          other.terminate();
+        crashes++;
+        if (started && pool === started) {
+          pool = crashes < MAX_CRASHES ? undefined : Promise.resolve(null);
+          bytesSinceStart = 0;
         }
-        fail('text range worker error');
+        for (const other of workers) {
+          endWorker(other, `decoder worker crashed: ${event.message || 'no reason given'}`);
+        }
       };
       worker.postMessage({ type: 'initialize', module });
     }
@@ -177,7 +198,7 @@ function releaseWhenIdle(): void {
     pool = undefined;
     bytesSinceStart = 0;
     for (const worker of workers) {
-      worker.terminate();
+      endWorker(worker);
     }
   }, delay);
 }
@@ -194,8 +215,8 @@ function settle(worker: Worker): void {
     return;
   }
   busy.delete(worker);
-  if (retiring.delete(worker)) {
-    worker.terminate();
+  if (retiring.has(worker)) {
+    endWorker(worker);
   }
 }
 
@@ -209,7 +230,14 @@ function settle(worker: Worker): void {
  */
 async function retirePool(workers: Worker[]): Promise<void> {
   const current = pool;
-  if (!current || (await current) !== workers || pool !== current) {
+  if (current && (await current) === workers) {
+    retireWorkers(workers, current);
+  }
+}
+
+/** `retirePool` at once, for a caller that knows which pool `workers` are. */
+function retireWorkers(workers: Worker[], current: typeof pool): void {
+  if (!current || pool !== current) {
     return;
   }
   pool = undefined;
@@ -217,8 +245,7 @@ async function retirePool(workers: Worker[]): Promise<void> {
   for (const worker of workers) {
     retiring.add(worker);
     if (!busy.has(worker)) {
-      retiring.delete(worker);
-      worker.terminate();
+      endWorker(worker);
     }
   }
 }
@@ -228,6 +255,9 @@ function run(
   request: PoolRequest,
   nested: ArrayBufferLike[] = []
 ): Promise<TextRangeReply> {
+  if (ended.has(worker)) {
+    return Promise.resolve({ id: request.id, ok: false, error: 'decoder worker ended' });
+  }
   clearTimeout(idleTimer);
   // Every request's arrays are the pool's own copies: hand them over.
   const transfer = new Set<ArrayBuffer>(
@@ -246,7 +276,7 @@ function run(
     }
   }
   return new Promise<TextRangeReply>(resolve => {
-    pending.set(request.id, resolve);
+    pending.set(request.id, { worker, resolve });
     busy.set(worker, (busy.get(worker) ?? 0) + 1);
     worker.postMessage(request, [...transfer]);
   });

@@ -1,3 +1,4 @@
+import { reportFallback } from './decodeFallback';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { lasRangeTransferables } from '../../engine/src/parsers/lasAssembly';
@@ -109,7 +110,7 @@ export async function sendStreamedLas(
     if (started) {
       await sendToWebview(panel, { type: 'cancelLargeFile', transferId, fileName });
     }
-    console.warn('[pointcloud-wasm] parallel LAS decode failed, using the sequential one:', error);
+    reportFallback('Parallel LAS decode', 'one worker', error, fileName);
     return null;
   }
 }

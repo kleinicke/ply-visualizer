@@ -3,6 +3,7 @@ import { loadWebGlue } from './pointcloudWebGlue';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { withRanges, type DecodeSource, type ReadRange } from './fileRanges';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
+import { decoderFailureText, isDecoderCrash } from '../../engine/src/utils/decoderFailure';
 import { decodeNrrd, type NrrdWasm } from '../../engine/src/parsers/volumeDecode';
 import {
   LAS_GPS_PROBE_BYTES,
@@ -769,7 +770,8 @@ parentPort!.on('message', async ({ id, job }: { id: number; job: Job }) => {
     // failures too so the pool retires that worker as well.
     parentPort!.postMessage({
       id,
-      error: error instanceof Error ? error.message : String(error),
+      error: decoderFailureText(error, wasmBytes()),
+      crashed: isDecoderCrash(error),
       wasmBytes: wasmBytes(),
     });
   }
