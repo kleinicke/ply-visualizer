@@ -51,7 +51,8 @@ JSON pose, right-click and choose **Visualizer → Load JSON as 3D Pose**.
 
 Convert depth or disparity images into point clouds. Projection settings include
 `fx`, `fy`, `cx`, `cy`, camera distortion models, mono depth scale and bias, PNG
-int16 scale and disparity offset.
+stored steps per metre (default 1000: one 16-bit step is 1 mm) and disparity
+offset.
 
 ### Eye-Dome Lighting
 

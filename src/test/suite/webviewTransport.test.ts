@@ -1,5 +1,32 @@
 import * as assert from 'assert';
-import { compactTypedArrayViews } from '../../providerHandlers/webviewTransport';
+import type * as vscode from 'vscode';
+import {
+  compactTypedArrayViews,
+  registerWebviewTransport,
+  sendToWebview,
+  splitLargeBuffers,
+} from '../../providerHandlers/webviewTransport';
+import { createWebviewReadyGate } from '../../providerHandlers/webviewReadyGate';
+import { receiveTransportMessage } from '../../../engine/src/hosts/transportPieces';
+
+/** Posts `message`'s large buffers as pieces and assembles them as the page does. */
+function roundTrip<T>(message: T, sizes = { min: 64, piece: 100 }): T {
+  const posted: unknown[] = [];
+  const outgoing = splitLargeBuffers(
+    message,
+    (id, offset, total, data) => posted.push({ type: 'transportPiece', id, offset, total, data }),
+    sizes
+  );
+  posted.push(outgoing);
+  let result: unknown;
+  for (const data of posted) {
+    const received = receiveTransportMessage(data);
+    if (received) {
+      result = received.message;
+    }
+  }
+  return result as T;
+}
 
 suite('Webview transport', () => {
   test('copies views that do not cover their buffer, and nothing else', () => {
@@ -39,5 +66,72 @@ suite('Webview transport', () => {
   test('returns the same object when nothing needs compacting', () => {
     const message = { type: 'spatialData', positions: new Float32Array(6), names: ['a'] };
     assert.strictEqual(compactTypedArrayViews(message), message);
+  });
+
+  test('large buffers cross in pieces and arrive as the same arrays', () => {
+    const positions = Float32Array.from({ length: 1001 }, (_, k) => k * 0.5 - 7);
+    const colors = Uint8Array.from({ length: 333 }, (_, k) => k & 255);
+    const raw = Uint8Array.from({ length: 250 }, (_, k) => (k * 7) & 255).buffer;
+    const small = new Uint16Array([1, 2, 3]);
+    const message = {
+      type: 'pcdData',
+      data: { positionsArray: positions, colorsArray: colors, small, fields: { raw } },
+      clouds: [{ positions }],
+    };
+    const received = roundTrip(message);
+
+    assert.ok(received.data.positionsArray instanceof Float32Array);
+    assert.deepStrictEqual(Array.from(received.data.positionsArray), Array.from(positions));
+    assert.ok(received.data.colorsArray instanceof Uint8Array);
+    assert.deepStrictEqual(Array.from(received.data.colorsArray), Array.from(colors));
+    assert.ok(received.data.fields.raw instanceof ArrayBuffer);
+    assert.deepStrictEqual(
+      Array.from(new Uint8Array(received.data.fields.raw)),
+      Array.from(new Uint8Array(raw))
+    );
+    assert.deepStrictEqual(Array.from(received.clouds[0].positions), Array.from(positions));
+    // Below the threshold, a buffer is posted as it is.
+    assert.strictEqual(received.data.small, small);
+    // The caller's message is not modified.
+    assert.strictEqual(message.data.positionsArray, positions);
+  });
+
+  test('a buffer whose pieces did not all arrive becomes null, not zeros', () => {
+    const posted: unknown[] = [];
+    const outgoing = splitLargeBuffers(
+      { type: 'pcdData', data: new Float32Array(100) },
+      (id, offset, total, data) => posted.push({ type: 'transportPiece', id, offset, total, data }),
+      { min: 64, piece: 100 }
+    );
+    posted.pop();
+    for (const piece of posted) {
+      assert.strictEqual(receiveTransportMessage(piece), null);
+    }
+    const received = receiveTransportMessage(outgoing) as { message: { data: unknown } };
+    assert.strictEqual(received.message.data, null);
+  });
+
+  test('pieces are posted before their message, and messages keep their order', async () => {
+    const sent: string[] = [];
+    const panel = {
+      webview: {
+        postMessage: async (message: { type: string; id?: string }) => {
+          sent.push(message.type);
+          return true;
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    const ready = createWebviewReadyGate();
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    const large = sendToWebview(panel, { type: 'depthData', data: new ArrayBuffer(40 << 20) });
+    const small = sendToWebview(panel, { type: 'backgroundOperationComplete' });
+    assert.strictEqual(await large, true);
+    assert.strictEqual(await small, true);
+    assert.deepStrictEqual(sent, [
+      ...Array<string>(5).fill('transportPiece'),
+      'depthData',
+      'backgroundOperationComplete',
+    ]);
   });
 });

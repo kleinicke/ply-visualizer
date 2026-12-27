@@ -4,6 +4,7 @@
  * file) and `textRangeWorker.ts` (one E57 scan). No loader and no DOM.
  */
 import { E57EmbeddedImage, ScalarArray, SpatialData } from '../interfaces';
+import { takeExtraFields } from './lasAssembly';
 import { compactScalarFields, compactScalarType } from '../utils/scalarFields';
 import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
 
@@ -32,6 +33,9 @@ export function marshalScan(scan: any, fallbackName: string): SpatialData {
       if (value) {
         scalarFields[name] = value;
       }
+    }
+    for (const [name, values] of takeExtraFields(scan)) {
+      scalarFields[name] = values;
     }
     const hasColors = scan.has_colors;
     const metadata = JSON.parse(scan.metadata_json || '{}') as Record<string, unknown>;

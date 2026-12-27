@@ -94,7 +94,7 @@ test('ASCII STL: facets parse and an empty solid loads as an empty mesh', async 
 
   await load(page, 'empty.stl', Buffer.from('solid empty\nendsolid empty\n'));
   const empty = await loaded(page);
-  expect(empty.fileName).toBe('empty_empty.ply');
+  expect(empty.fileName).toBe('empty.stl');
   expect(empty.vertexCount).toBe(0);
 });
 

@@ -15,7 +15,8 @@ import {
   streamBinaryPlyOrCollect,
   type PlyParseResult,
 } from '../parsers/pointcloudWasm';
-import { decodeMeshWhileDownloading } from '../parsers/textRangePool';
+import { decodeMeshWhileDownloading, startTextRangePool } from '../parsers/textRangePool';
+import { predecodeLidarFile } from '../parsers/lidarParser';
 
 /**
  * `bytes` is a whole ArrayBuffer: the bridge leaves it for the viewer to reuse.
@@ -114,7 +115,11 @@ export function claimJetBrainsSource(): void {
   if (!isJetBrainsHost || claimed) {
     return;
   }
-  const work = Promise.all([fetch('../source'), fetch('../filename')]).then(
+  // The plugin's page requests both before its scripts load
+  // (jetbrains/scripts/early-source.js); fetched here otherwise.
+  const early = (window as Window & { jetbrainsEarlySource?: Promise<Response>[] })
+    .jetbrainsEarlySource;
+  const work = Promise.all(early ?? [fetch('../source'), fetch('../filename')]).then(
     async ([source, filename]) => {
       if (!source.ok || !filename.ok) {
         throw new Error(`Source HTTP ${source.status}; filename HTTP ${filename.status}`);
@@ -122,9 +127,17 @@ export function claimJetBrainsSource(): void {
       const name = await filename.text();
       const size = Number(source.headers.get('content-length')) || 0;
       if (FILE_DECODED.test(name) && size >= FILE_DECODED_MIN_BYTES && source.body) {
+        // The page's decode workers take this file: they start while it arrives.
+        startTextRangePool();
         const file = await responseAsFile(source, name);
         if (file.size !== size) {
           throw new Error(`Source ended after ${file.size} of ${size} bytes`);
+        }
+        // Decoded from here rather than once the viewer is ready: the
+        // download usually ends before the viewer has started.
+        const lidar = /\.(las|laz|e57)$/i.exec(name)?.[1].toLowerCase();
+        if (lidar) {
+          predecodeLidarFile(file, lidar as 'las' | 'laz' | 'e57');
         }
         return { name, size, file };
       }

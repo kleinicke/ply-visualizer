@@ -1,5 +1,13 @@
 import * as assert from 'assert';
-import { orderStatistics } from '../../../engine/src/visualization/robustBounds';
+import {
+  forgetRobustExtents,
+  gatherRobustSample,
+  orderStatistics,
+  rememberRobustExtents,
+  robustPointBounds,
+  robustPointExtents,
+  robustSampleStride,
+} from '../../../engine/src/visualization/robustBounds';
 import { packUnitNormals } from '../../../engine/src/utils/normals';
 
 /** Deterministic, so a failure reproduces. */
@@ -40,6 +48,53 @@ suite('orderStatistics', () => {
     const started = Date.now();
     assert.deepStrictEqual(orderStatistics(values, 2000, 198000), [2000, 198000]);
     assert.ok(Date.now() - started < 1000);
+  });
+});
+
+suite('robustPointExtents', () => {
+  test('is robustPointBounds as numbers, and a remembered value stands in for it', () => {
+    const next = random(5);
+    const positions = new Float32Array(3 * 120000).map(() => next() * 20 - 10);
+    positions[0] = 1e6;
+    const count = positions.length / 3;
+    const stride = robustSampleStride(count);
+    // The definition: every stride-th point, sorted per axis, at the 1% ranks.
+    const expected: number[] = [];
+    for (let axis = 0; axis < 3; axis++) {
+      const values = new Float32Array(Math.ceil(count / stride));
+      for (let index = 0; index * stride < count; index++) {
+        values[index] = positions[index * stride * 3 + axis];
+      }
+      values.sort();
+      expected[axis] = values[Math.floor(values.length * 0.01)];
+      expected[axis + 3] = values[Math.min(values.length - 1, Math.ceil(values.length * 0.99))];
+    }
+    const extents = robustPointExtents(positions)!;
+    assert.deepStrictEqual(extents, expected);
+    const box = robustPointBounds(positions)!;
+    assert.deepStrictEqual([...box.min.toArray(), ...box.max.toArray()], expected);
+    assert.strictEqual(robustPointExtents(new Float32Array(30)), null);
+
+    // Bands of any size gather shares that join into the whole sample.
+    const whole = gatherRobustSample(positions, count, 0, stride);
+    const shares: number[] = [];
+    for (const [from, to] of [
+      [0, 1],
+      [1, 4999],
+      [4999, 70001],
+      [70001, count],
+    ]) {
+      const part = positions.subarray(from * 3, to * 3);
+      shares.push(...gatherRobustSample(part, to - from, from, stride));
+    }
+    assert.deepStrictEqual(new Float32Array(shares), whole);
+
+    rememberRobustExtents(positions, [1, 2, 3, 4, 5, 6]);
+    assert.deepStrictEqual(robustPointBounds(positions)!.max.toArray(), [4, 5, 6]);
+    rememberRobustExtents(positions, null);
+    assert.strictEqual(robustPointBounds(positions), null);
+    forgetRobustExtents(positions);
+    assert.deepStrictEqual(robustPointBounds(positions), box);
   });
 });
 

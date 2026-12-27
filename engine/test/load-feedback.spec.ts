@@ -63,6 +63,16 @@ test('a file that decodes to no geometry says so', async ({ page }) => {
   await expect(page.locator('#error-title')).toHaveText('Notice');
 });
 
+test('an STL without triangles keeps its own name in the notice and the file list', async ({
+  page,
+}) => {
+  const stl = Buffer.alloc(84);
+  await open(page, 'part.stl', stl);
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(error(page)).toContainText('part.stl contains no points or faces');
+  await expect(page.locator('#file-list .file-item')).toContainText('part.stl');
+});
+
 test('a file with geometry shows no notice and reports its size', async ({ page }) => {
   await page.goto('/');
   await page.waitForSelector('#three-canvas');

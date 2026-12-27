@@ -83,3 +83,35 @@ fn decode_error_is_a_normal_rust_error() {
     let as_error: &dyn std::error::Error = &error;
     assert_eq!(as_error.to_string(), "bad bytes");
 }
+
+/// 1-bit RGB is valid TIFF but the `tiff` crate refuses it. Every layout must
+/// decode to the stored 0/1 samples: red x & 1, green y & 1, blue (x + y) / 2 & 1.
+#[cfg(feature = "tiff")]
+#[test]
+fn one_bit_rgb_tiffs_decode_to_their_stored_samples() {
+    for (layout, bytes) in [
+        ("strips", &include_bytes!("data/rgb_1bit_strips.tif")[..]),
+        ("tiles", &include_bytes!("data/rgb_1bit_tiles.tif")[..]),
+        ("planar", &include_bytes!("data/rgb_1bit_planar.tif")[..]),
+    ] {
+        let mut decoded = scientific_image_decoders::decode_tiff(bytes)
+            .unwrap_or_else(|error| panic!("{layout}: {error}"));
+        assert_eq!(
+            (decoded.width(), decoded.height(), decoded.channels()),
+            (37, 19, 3),
+            "{layout}"
+        );
+        let samples = decoded.take_data_as_u8();
+        assert_eq!(samples.len(), 37 * 19 * 3, "{layout}");
+        for y in 0..19usize {
+            for x in 0..37usize {
+                let at = (y * 37 + x) * 3;
+                assert_eq!(
+                    &samples[at..at + 3],
+                    &[(x & 1) as u8, (y & 1) as u8, (((x + y) >> 1) & 1) as u8],
+                    "{layout} pixel {x},{y}"
+                );
+            }
+        }
+    }
+}

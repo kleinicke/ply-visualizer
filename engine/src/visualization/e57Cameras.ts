@@ -9,7 +9,7 @@ import {
   withoutExifOrientation,
 } from '../depth/readers/tiffWasm';
 import type { E57EmbeddedImage, SpatialData } from '../interfaces';
-import { createImageBitmapOffThread } from '../utils/imageBitmapDecoder';
+import { createScaledImageBitmapOffThread } from '../utils/imageBitmapDecoder';
 import { filesState } from '../state/files.svelte';
 import { FileEntryRegistry } from '../state/fileEntries';
 import { registerCameraEntry } from '../state/fileEntryState';
@@ -310,12 +310,12 @@ interface E57Preview {
 /**
  * The half-resolution preview of an embedded image.
  *
- * A 40-megapixel panorama used to stall the page for 120-220 ms about half a
+ * A 40-megapixel panorama used to stall the page for 110-250 ms about half a
  * second after the scan appeared - one frozen frame for anyone already turning
  * the camera - because the canvas scaled it on the main thread when it next
- * flushed. The image is now scaled while it decodes, in a worker
- * (`createImageBitmapOffThread`); "low" is the canvas's own default filter,
- * and in VS Code both produced byte-identical pixels. Copying the result into
+ * flushed. The image is now decoded and halved in a worker, by a canvas
+ * `drawImage` on an OffscreenCanvas (`createScaledImageBitmapOffThread`), so
+ * the pixels are the page canvas's own to the byte. Copying the result into
  * the canvas still costs ~20 ms on the page, so that waits until something
  * needs the pixels: the first draw of the image plane, colouring, or a mask.
  */
@@ -324,19 +324,11 @@ async function decodeHalfResolutionTexture(image: E57EmbeddedImage): Promise<E57
   encoded.set(image.data);
   // The pinhole model describes the stored pixels; ignore any Exif orientation.
   const upright = await withoutExifOrientation(encoded);
-  const blob = new Blob([upright as Uint8Array<ArrayBuffer>], { type: image.mimeType });
-  // The camera model's size is the scale reference everywhere else; without
-  // one, decode at full size first, as before.
-  const known = image.width > 0 && image.height > 0;
-  const bitmap = known
-    ? await createImageBitmapOffThread(blob, {
-        resizeWidth: Math.max(1, Math.round(image.width * PREVIEW_SCALE)),
-        resizeHeight: Math.max(1, Math.round(image.height * PREVIEW_SCALE)),
-        resizeQuality: 'low',
-      })
-    : await createImageBitmap(blob);
-  const width = known ? bitmap.width : Math.max(1, Math.round(bitmap.width * PREVIEW_SCALE));
-  const height = known ? bitmap.height : Math.max(1, Math.round(bitmap.height * PREVIEW_SCALE));
+  const bitmap = await createScaledImageBitmapOffThread(
+    new Blob([upright as Uint8Array<ArrayBuffer>], { type: image.mimeType }),
+    PREVIEW_SCALE
+  );
+  const { width, height } = bitmap;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;

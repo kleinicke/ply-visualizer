@@ -33,6 +33,8 @@ export interface LasRangePart {
   gpsTime: Float32Array;
   userData: Uint8Array;
   pointSourceId: Uint16Array;
+  /** The Extra Bytes dimensions, by scalar-field name, in file order. */
+  extra: Array<[string, Float32Array]>;
 }
 
 /** The wasm-bindgen surface of the crate's `LasRangeResult`. */
@@ -52,6 +54,8 @@ export interface RawLasRange {
   take_gps_time(): Float32Array;
   take_user_data(): Uint8Array;
   take_point_source_id(): Uint16Array;
+  readonly extra_field_names_json?: string;
+  take_extra_field?(index: number): Float32Array;
   free(): void;
 }
 /* eslint-enable @typescript-eslint/naming-convention */
@@ -74,6 +78,7 @@ export function takeLasRange(raw: RawLasRange): LasRangePart {
       gpsTime: raw.take_gps_time(),
       userData: raw.take_user_data(),
       pointSourceId: raw.take_point_source_id(),
+      extra: takeExtraFields(raw),
     };
   } finally {
     raw.free();
@@ -82,9 +87,40 @@ export function takeLasRange(raw: RawLasRange): LasRangePart {
 
 /** The buffers of a range, to transfer it between threads without a copy. */
 export function lasRangeTransferables(part: LasRangePart): ArrayBuffer[] {
-  return Object.values(part)
+  return [...Object.values(part), ...part.extra.map(([, values]) => values)]
     .filter((value): value is Float32Array => ArrayBuffer.isView(value))
     .map(array => array.buffer as ArrayBuffer);
+}
+
+/** The scalar fields the decoder names itself; an Extra Bytes name among them is renamed. */
+const STANDARD_LIDAR_FIELDS = new Set([
+  'intensity',
+  'classification',
+  'returnNumber',
+  'numberOfReturns',
+  'scanAngle',
+  'gpsTime',
+  'userData',
+  'pointSourceId',
+  'rowIndex',
+  'columnIndex',
+]);
+
+/**
+ * A LAS file's Extra Bytes dimensions (the crate's `extra_field_names_json`
+ * and `take_extra_field`), moved out of wasm memory as named float fields,
+ * scaled and offset, with no-data values as NaN. A name the standard fields
+ * use gets " (extra)" appended. Empty for E57 scans and files without any.
+ */
+export function takeExtraFields(raw: {
+  readonly extra_field_names_json?: string;
+  take_extra_field?(index: number): Float32Array;
+}): Array<[string, Float32Array]> {
+  const names = JSON.parse(raw.extra_field_names_json || '[]') as string[];
+  return names.map((name, index) => [
+    STANDARD_LIDAR_FIELDS.has(name) ? `${name} (extra)` : name,
+    raw.take_extra_field!(index),
+  ]);
 }
 
 /**
@@ -144,6 +180,7 @@ const FIELDS: Array<[FieldName, new (length: number) => ScalarArray]> = [
 export class LasAssembly {
   private readonly positions: Float32Array;
   private readonly fields = new Map<FieldName, ScalarArray>();
+  private readonly extraFields = new Map<string, Float32Array>();
   private colors: Uint8Array | null = null;
   /** The 8-bit readings, kept until every range has reported its statistics. */
   private lowParts: Array<{ first: number; colors: Uint8Array }> = [];
@@ -187,6 +224,18 @@ export class LasAssembly {
       }
       // A typed-array copy converts each element; every value is in range.
       joined.set(values, first);
+    }
+    for (const [name, values] of part.extra) {
+      if (values.length !== count) {
+        throw new Error(`LAS range has ${values.length} ${name} values for ${count} points`);
+      }
+      let joined = this.extraFields.get(name);
+      if (!joined) {
+        joined = new Float32Array(this.pointCount);
+        this.extraFields.set(name, joined);
+      }
+      joined.set(values, first);
+      releaseBuffer(values.buffer);
     }
     if (part.colorsHigh.length > 0) {
       if (part.colorsHigh.length !== count * 3) {
@@ -252,6 +301,9 @@ export class LasAssembly {
       if (values) {
         scalarFields[name] = values;
       }
+    }
+    for (const [name, values] of this.extraFields) {
+      scalarFields[name] = values;
     }
     const sources = scalarFields.pointSourceId as Uint16Array | undefined;
     if (sources && fitsInBytes(sources)) {

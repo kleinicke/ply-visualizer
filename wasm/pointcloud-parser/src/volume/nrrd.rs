@@ -44,6 +44,18 @@ impl SampleType {
             }
             "int" | "signed int" | "int32" | "int32_t" => int(4, true),
             "uint" | "unsigned int" | "uint32" | "uint32_t" => int(4, false),
+            "longlong"
+            | "long long"
+            | "long long int"
+            | "signed long long"
+            | "signed long long int"
+            | "int64"
+            | "int64_t" => int(8, true),
+            "ulonglong"
+            | "unsigned long long"
+            | "unsigned long long int"
+            | "uint64"
+            | "uint64_t" => int(8, false),
             "float" => Some(SampleType {
                 bytes: 4,
                 signed: true,
@@ -83,6 +95,10 @@ impl SampleType {
             (false, false, 2) => u16::from_le_bytes(bytes!(2)) as f32,
             (false, true, 4) => i32::from_le_bytes(bytes!(4)) as f32,
             (false, false, 4) => u32::from_le_bytes(bytes!(4)) as f32,
+            // Nearest f32, like every other sample here; ITK and Slicer
+            // write 64-bit labels and counts this way.
+            (false, true, 8) => i64::from_le_bytes(bytes!(8)) as f32,
+            (false, false, 8) => u64::from_le_bytes(bytes!(8)) as f32,
             _ => 0.0,
         }
     }
@@ -1052,6 +1068,43 @@ mod tests {
         assert_eq!(volume.sizes, vec![2, 1, 1]);
         assert_eq!(volume.channels, 3);
         assert_eq!(volume.take_samples(), vec![10.0, 40.0]);
+    }
+
+    #[test]
+    fn reads_64_bit_integer_samples() {
+        let signed: Vec<u8> = [-5i64, 1 << 40]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let file = nrrd(
+            &[
+                "type: long long",
+                "dimension: 3",
+                "sizes: 2 1 1",
+                "encoding: raw",
+                "endian: big",
+            ],
+            &signed,
+        );
+        let mut volume = parse_nrrd_inner(&file, &[]).unwrap();
+        assert_eq!(volume.take_samples(), vec![-5.0, (1u64 << 40) as f32]);
+
+        let unsigned: Vec<u8> = [7u64, u64::MAX]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let file = nrrd(
+            &[
+                "type: uint64_t",
+                "dimension: 3",
+                "sizes: 2 1 1",
+                "encoding: raw",
+                "endian: little",
+            ],
+            &unsigned,
+        );
+        let mut volume = parse_nrrd_inner(&file, &[]).unwrap();
+        assert_eq!(volume.take_samples(), vec![7.0, u64::MAX as f32]);
     }
 
     #[test]

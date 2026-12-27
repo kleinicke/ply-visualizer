@@ -403,9 +403,11 @@ struct VertexPlan {
     is_splat: bool,
     /// True when colours arrive as 0..1 floats rather than 0..255 bytes.
     unit_colors: bool,
-    /// Full scale of integer colour channels wider than a byte. Writers use
-    /// such types both for 0..255 values and for full-range 16-bit colour, so
-    /// the body decides: see `VertexSink::finish_colors`.
+    /// Set when the colour channels' scale is ambiguous and the body decides.
+    /// Integer channels wider than a byte hold either 0..255 values or
+    /// full-range colour; float channels hold either 0..1 or 0..255 values.
+    /// The alternative encoding is kept beside the default one until the
+    /// peak is known.
     wide_color_max: Option<f64>,
     stride: Option<usize>,
 }
@@ -470,6 +472,9 @@ fn plan_vertex(element: &Element) -> Result<VertexPlan, String> {
                 // the 0..1 convention; a byte channel is 0..255.
                 if !is_splat && ty.is_float() && !ty.is_byte() {
                     unit_colors = true;
+                    // Some writers store 0..255 in float channels; the body
+                    // decides, as for wide integer channels.
+                    wide_color_max = Some(wide_color_max.map_or(255.0, |m: f64| m.max(255.0)));
                 }
                 if let Some(full) = ty.wide_int_max().filter(|_| !is_splat) {
                     wide_color_max = Some(wide_color_max.map_or(full, |m: f64| m.max(full)));
@@ -800,7 +805,10 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
 
     // Integer colour channels wider than a byte that never exceed 255 hold
     // 8-bit colour in a wide type; anything larger is full-range colour.
-    if sink.color_peak > 255.0 {
+    // Float channels are 0..1 unless they clearly exceed it (a little
+    // headroom keeps HDR-ish values), in which case they hold 0..255.
+    let alternative_above = if sink.plan.unit_colors { 2.0 } else { 255.0 };
+    if sink.color_peak > alternative_above {
         sink.colors = std::mem::take(&mut sink.full_scale_colors);
     }
     sink.full_scale_colors = Vec::new();
@@ -2395,6 +2403,32 @@ mod tests {
         let data = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float red\nproperty float green\nproperty float blue\nend_header\n0 0 0 1 0.5 0\n".to_vec();
         let result = parse_ply_inner(&data).unwrap();
         assert_eq!(result.colors, vec![255, 128, 0]);
+    }
+
+    /// Float colour channels holding 0..255 values keep their colour instead
+    /// of every channel above 1 clamping to white.
+    #[test]
+    fn float_colour_channels_holding_byte_values_are_not_clamped() {
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty float red\nproperty float green\nproperty float blue\nend_header\n0 0 0 200 100 0\n1 0 0 1.4 0.5 255\n".to_vec();
+        assert_eq!(
+            parse_ply_inner(&ascii).unwrap().colors,
+            vec![200, 100, 0, 1, 1, 255]
+        );
+
+        let mut binary = b"ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty float red\nproperty float green\nproperty float blue\nend_header\n".to_vec();
+        for v in [
+            0.0f32, 0.0, 0.0, 200.0, 100.0, 0.0, 1.0, 0.0, 0.0, 1.4, 0.5, 255.0,
+        ] {
+            binary.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(
+            parse_ply_inner(&binary).unwrap().colors,
+            vec![200, 100, 0, 1, 1, 255]
+        );
+
+        // Slightly over 1 is still the 0..1 convention.
+        let hdr = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float red\nproperty float green\nproperty float blue\nend_header\n0 0 0 1.2 0.5 0\n".to_vec();
+        assert_eq!(parse_ply_inner(&hdr).unwrap().colors, vec![255, 128, 0]);
     }
 
     /// A truncated file is rejected rather than being displayed with a count

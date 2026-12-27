@@ -69,6 +69,10 @@ export class LasRangeResult {
      * range alone settles that the file's colours are 16-bit.
      */
     take_colors_low(): Uint8Array;
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     */
+    take_extra_field(index: number): Float32Array;
     take_gps_time(): Float32Array;
     take_intensity(): Uint16Array;
     take_number_of_returns(): Uint8Array;
@@ -78,6 +82,10 @@ export class LasRangeResult {
     take_scan_angle(): Float32Array;
     take_user_data(): Uint8Array;
     readonly color_channels_above_byte: number;
+    /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     */
+    readonly extra_field_names_json: string;
     readonly max_color: number;
 }
 
@@ -105,6 +113,10 @@ export class LidarScanResult {
     take_classification(): Float32Array;
     take_colors(): Uint8Array;
     take_column_index(): Float32Array;
+    /**
+     * The values of Extra Bytes dimension `index`; empty once taken.
+     */
+    take_extra_field(index: number): Float32Array;
     take_gps_time(): Float32Array;
     take_intensity(): Float32Array;
     take_number_of_returns(): Float32Array;
@@ -114,6 +126,10 @@ export class LidarScanResult {
     take_row_index(): Float32Array;
     take_scan_angle(): Float32Array;
     take_user_data(): Float32Array;
+    /**
+     * The names of the file's Extra Bytes dimensions, as a JSON array.
+     */
+    readonly extra_field_names_json: string;
     readonly has_colors: boolean;
     readonly metadata_json: string;
     readonly name: string;
@@ -258,6 +274,51 @@ export class ObjStream {
      * As [`parse_obj`], at the line that fails.
      */
     push(bytes: Uint8Array | number[]): void;
+}
+
+/**
+ * The ranges of a text OFF joined, in file order, into the [`parse_off`]
+ * mesh. Made by [`off_merge`].
+ */
+export class OffMerge {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next range's buffers, as [`OffPart`] gave them.
+     *
+     * # Errors
+     * When `comments_json` is not a JSON list of strings.
+     */
+    add_part(positions: Float32Array | number[], normals: Float32Array | number[], color_tokens: Float64Array | number[], indices: Uint32Array | number[], triangle_colors: Float64Array | number[], flags: number, comments_json: string): void;
+    /**
+     * The joined mesh.
+     *
+     * # Errors
+     * As [`parse_off`].
+     */
+    finish(): MeshResult;
+}
+
+/**
+ * One range of a text OFF ([`off_parse_range`]), for [`OffMerge`]. Vertex
+ * and face colours are kept as written, since their scale is decided over
+ * the whole file.
+ */
+export class OffPart {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    take_color_tokens(): Float64Array;
+    take_indices(): Uint32Array;
+    take_normals(): Float32Array;
+    take_positions(): Float32Array;
+    take_triangle_colors(): Float64Array;
+    /**
+     * Comments the range read (only rows near the header keep them), as JSON.
+     */
+    readonly comments_json: string;
+    readonly flags: number;
 }
 
 /**
@@ -431,6 +492,27 @@ export class RegistrationResult {
 }
 
 /**
+ * [`StlMerge`] for parts whose repeated vertices [`StlVertexRange`] has
+ * found: `firsts` gives each vertex of the parts, in flat order, 0 when it is
+ * new or the flat number plus one of the vertex it repeats. No key is hashed;
+ * the mesh is the same, buffer for buffer.
+ */
+export class StlFirstsMerge {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next part's welded buffers and its stretch of `firsts`; `colors`
+     * is empty for a part without a coloured facet.
+     */
+    add_part(positions: Float32Array | number[], normals: Float32Array | number[], colors: Uint8Array | number[], indices: Uint32Array | number[], firsts: Uint32Array | number[]): void;
+    /**
+     * The welded mesh of the whole file.
+     */
+    finish(): MeshResult;
+}
+
+/**
  * Joins the parts of a binary STL welded by [`stl_part_stream`], in file
  * order, into exactly the mesh [`parse_stl`] makes of the whole file.
  *
@@ -480,6 +562,32 @@ export class StlStream {
      * The next bytes of the file after its header.
      */
     push(bytes: Uint8Array | number[]): void;
+}
+
+/**
+ * One hash range of the vertices of a binary STL's welded parts, deduplicated
+ * across the parts: [`StlMerge`]'s re-weld, split by key so that several
+ * threads share it. A part's vertices are already unique within the part, so
+ * a vertex repeats one in an earlier part or none.
+ *
+ * Every range scans the parts' vertices in file order - part by part, each
+ * part in its own order - and keeps only the keys in its range. The flat
+ * numbering of that order is what [`StlFirstsMerge`] reads: a vertex that
+ * repeats an earlier one is answered with the earlier one's flat number, so
+ * its first occurrence, which is the vertex the sequential merge would give
+ * it, is known without a shared table.
+ */
+export class StlVertexRange {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The next vertices in file order, as xyz triples (any number of whole
+     * vertices at a time). Returns a pair for each of them in this range
+     * that repeats an earlier vertex: its flat number, and the earlier
+     * vertex's flat number plus one.
+     */
+    scan(positions: Float32Array | number[]): Uint32Array;
 }
 
 export class StonexColourResult {
@@ -906,10 +1014,42 @@ export function npy_layout(header: Uint8Array | number[], total_len: number): st
 export function npy_read(data: Uint8Array | number[], name: string): NpyArrayResult;
 
 /**
+ * The rows (lines with data, not only whitespace or a comment) in `range`,
+ * which starts at a line start and ends at one or at the end of the file.
+ */
+export function off_count_rows(range: Uint8Array | number[]): number;
+
+/**
+ * A join for the text OFF of `total_len` bytes whose header is `head`.
+ *
+ * # Errors
+ * When `head` is not a complete OFF header.
+ */
+export function off_merge(head: Uint8Array | number[], total_len: number): OffMerge;
+
+/**
+ * Rows `[first_row, first_row + rows)` of a text OFF's body, parsed on
+ * their own: `head` is the file before its first row and `range` holds
+ * exactly those rows (blank and comment lines included).
+ *
+ * # Errors
+ * When a row is malformed, as [`parse_off`] would at that line.
+ */
+export function off_parse_range(head: Uint8Array | number[], range: Uint8Array | number[], first_row: number, rows: number): OffPart;
+
+/**
  * A stream for a text OFF of `total_len` bytes whose first bytes are `head`,
  * or None for Geomview's binary form, which [`parse_off`] reads whole.
  */
 export function off_stream(head: Uint8Array | number[], total_len: number): OffStream | undefined;
+
+/**
+ * Where the rows of a text OFF start: the byte after the line that completes
+ * its header (keyword and counts), when `head` - the file's first bytes -
+ * holds that line. -1 for a binary OFF, a malformed header or a header that
+ * does not end inside `head`.
+ */
+export function off_text_plan(head: Uint8Array | number[]): number;
 
 /**
  * Parse an ASCII PLY: read the header to learn the vertex count + property
@@ -1186,6 +1326,13 @@ export function select_point_indices(positions: Float32Array | number[], values:
 
 /**
  * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
+ * holds; its parts have `vertices` vertices between them, `unique` of them
+ * new.
+ */
+export function stl_firsts_merge(head: Uint8Array | number[], facets: number, vertices: number, unique: number): StlFirstsMerge;
+
+/**
+ * A merge of a binary STL with `facets` facets whose first 80 bytes `head`
  * holds. `vertices` sizes the buffers: the parts' vertex count between them
  * when all are welded, or 0 to merge parts as they finish, sizing for the
  * whole file from the vertices per facet so far.
@@ -1208,6 +1355,12 @@ export function stl_part_stream(head: Uint8Array | number[], facets: number): St
  * one too short to hold a header.
  */
 export function stl_stream(head: Uint8Array | number[], total_len: number): StlStream | undefined;
+
+/**
+ * Range `bucket` of `buckets` of the vertices of a binary STL's parts, of
+ * which there are `vertices` between them (to size the range's table).
+ */
+export function stl_vertex_range(bucket: number, buckets: number, vertices: number): StlVertexRange;
 
 /**
  * Demosaics one X3I frame.
@@ -1266,6 +1419,8 @@ export interface InitOutput {
     readonly __wbg_nrrdvolume_free: (a: number, b: number) => void;
     readonly __wbg_objresult_free: (a: number, b: number) => void;
     readonly __wbg_objstream_free: (a: number, b: number) => void;
+    readonly __wbg_offmerge_free: (a: number, b: number) => void;
+    readonly __wbg_offpart_free: (a: number, b: number) => void;
     readonly __wbg_offstream_free: (a: number, b: number) => void;
     readonly __wbg_plyresult_free: (a: number, b: number) => void;
     readonly __wbg_plyvertexstream_free: (a: number, b: number) => void;
@@ -1273,8 +1428,10 @@ export interface InitOutput {
     readonly __wbg_registrationresult_free: (a: number, b: number) => void;
     readonly __wbg_set_npycolorrgba_height: (a: number, b: number) => void;
     readonly __wbg_set_npycolorrgba_width: (a: number, b: number) => void;
+    readonly __wbg_stlfirstsmerge_free: (a: number, b: number) => void;
     readonly __wbg_stlmerge_free: (a: number, b: number) => void;
     readonly __wbg_stlstream_free: (a: number, b: number) => void;
+    readonly __wbg_stlvertexrange_free: (a: number, b: number) => void;
     readonly __wbg_stonexcolourresult_free: (a: number, b: number) => void;
     readonly __wbg_stonexcoloursession_free: (a: number, b: number) => void;
     readonly __wbg_stonexpreview_free: (a: number, b: number) => void;
@@ -1320,10 +1477,12 @@ export interface InitOutput {
     readonly las_range_plan_from_ends: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly lasrangeresult_bounds: (a: number) => [number, number];
     readonly lasrangeresult_color_channels_above_byte: (a: number) => number;
+    readonly lasrangeresult_extra_field_names_json: (a: number) => [number, number];
     readonly lasrangeresult_max_color: (a: number) => number;
     readonly lasrangeresult_take_classification: (a: number) => [number, number];
     readonly lasrangeresult_take_colors_high: (a: number) => [number, number];
     readonly lasrangeresult_take_colors_low: (a: number) => [number, number];
+    readonly lasrangeresult_take_extra_field: (a: number, b: number) => [number, number];
     readonly lasrangeresult_take_gps_time: (a: number) => [number, number];
     readonly lasrangeresult_take_intensity: (a: number) => [number, number];
     readonly lasrangeresult_take_number_of_returns: (a: number) => [number, number];
@@ -1338,6 +1497,7 @@ export interface InitOutput {
     readonly lidarcollectionresult_take_image: (a: number, b: number) => [number, number, number];
     readonly lidarcollectionresult_take_scan: (a: number, b: number) => [number, number, number];
     readonly lidarscanresult_bbox: (a: number) => [number, number];
+    readonly lidarscanresult_extra_field_names_json: (a: number) => [number, number];
     readonly lidarscanresult_has_colors: (a: number) => number;
     readonly lidarscanresult_metadata_json: (a: number) => [number, number];
     readonly lidarscanresult_name: (a: number) => [number, number];
@@ -1346,6 +1506,7 @@ export interface InitOutput {
     readonly lidarscanresult_take_classification: (a: number) => [number, number];
     readonly lidarscanresult_take_colors: (a: number) => [number, number];
     readonly lidarscanresult_take_column_index: (a: number) => [number, number];
+    readonly lidarscanresult_take_extra_field: (a: number, b: number) => [number, number];
     readonly lidarscanresult_take_gps_time: (a: number) => [number, number];
     readonly lidarscanresult_take_intensity: (a: number) => [number, number];
     readonly lidarscanresult_take_number_of_returns: (a: number) => [number, number];
@@ -1403,7 +1564,20 @@ export interface InitOutput {
     readonly objstream_finish: (a: number) => [number, number, number];
     readonly objstream_new: (a: number) => number;
     readonly objstream_push: (a: number, b: number, c: number) => [number, number];
+    readonly off_count_rows: (a: number, b: number) => number;
+    readonly off_merge: (a: number, b: number, c: number) => [number, number, number];
+    readonly off_parse_range: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly off_stream: (a: number, b: number, c: number) => number;
+    readonly off_text_plan: (a: number, b: number) => number;
+    readonly offmerge_add_part: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number];
+    readonly offmerge_finish: (a: number) => [number, number, number];
+    readonly offpart_comments_json: (a: number) => [number, number];
+    readonly offpart_flags: (a: number) => number;
+    readonly offpart_take_color_tokens: (a: number) => [number, number];
+    readonly offpart_take_indices: (a: number) => [number, number];
+    readonly offpart_take_normals: (a: number) => [number, number];
+    readonly offpart_take_positions: (a: number) => [number, number];
+    readonly offpart_take_triangle_colors: (a: number) => [number, number];
     readonly offstream_finish: (a: number) => [number, number, number];
     readonly offstream_push: (a: number, b: number, c: number) => [number, number];
     readonly parse_ascii_ply: (a: number, b: number) => [number, number, number];
@@ -1496,13 +1670,18 @@ export interface InitOutput {
     readonly row_stream: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly scalar_summary: (a: number, b: number) => [number, number];
     readonly select_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
+    readonly stl_firsts_merge: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly stl_merge: (a: number, b: number, c: number, d: number) => number;
     readonly stl_part_stream: (a: number, b: number, c: number) => number;
     readonly stl_stream: (a: number, b: number, c: number) => number;
+    readonly stl_vertex_range: (a: number, b: number, c: number) => number;
+    readonly stlfirstsmerge_add_part: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
+    readonly stlfirstsmerge_finish: (a: number) => number;
     readonly stlmerge_add_part: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly stlmerge_finish: (a: number) => number;
     readonly stlstream_finish: (a: number) => number;
     readonly stlstream_push: (a: number, b: number, c: number) => void;
+    readonly stlvertexrange_scan: (a: number, b: number, c: number) => [number, number];
     readonly stonex_decode_frame: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly stonex_decode_scan: (a: number, b: number) => [number, number, number];
     readonly stonex_decode_scan_known_layout: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];

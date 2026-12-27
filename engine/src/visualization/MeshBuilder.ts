@@ -16,6 +16,8 @@ export interface MeshBuilderHost {
     colorMode: string
   ): void;
   fileEntries: FileEntryRegistry;
+  /** The attribute already uploaded with `positions`, if any (positionPreupload.ts). */
+  takePreuploadedPositions?(positions: Float32Array): THREE.BufferAttribute | null;
 }
 
 /**
@@ -53,7 +55,10 @@ export function createGeometryFromSpatialData(
       const normals = (data as any).normalsArray as Float32Array | null;
 
       // Direct assignment - zero copying, zero processing!
-      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute(
+        'position',
+        host.takePreuploadedPositions?.(positions) ?? new THREE.BufferAttribute(positions, 3)
+      );
 
       // NOTE: the 'color' attribute is intentionally NOT built here. The
       // unconditional applyColorModeToGeometry() call below fully determines the

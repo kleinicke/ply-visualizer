@@ -1,6 +1,6 @@
 import { inspectStl } from '../../engine/src/parsers/stlContent';
 import { planStlParts, type StlMesh, type StlPart } from '../../engine/src/parsers/meshDecode';
-import type { StlMergeJob, StlPartJob } from './parseWorker';
+import type { StlMergeJob, StlPartJob, StlRepeatsJob } from './parseWorker';
 import { defaultParallelism, runParseJobs } from './parsePool';
 import { sharedBytes } from './parallelLidarParse';
 
@@ -10,11 +10,15 @@ import { sharedBytes } from './parallelLidarParse';
  * Welding (finding each corner's vertex by its exact coordinates) is almost
  * all of a binary STL's decode, and it ran on one thread: a 4-million-facet
  * file spent most of a second there. Its facets are fixed-size records, so
- * each worker welds one facet range on its own, and one more joins the
- * ranges in file order (`StlMerge` in mesh.rs), which re-welds only each
- * range's vertices - not its three corners per facet - and renumbers its
- * indices. The result is identical to `parse_stl`, buffer for buffer; the
- * Rust tests compare them at one to eight ranges.
+ * each worker welds one facet range on its own. Joining the ranges in file
+ * order re-welds each range's vertices - not its three corners per facet -
+ * and renumbers its indices (`StlMerge` in mesh.rs); on one thread that was
+ * the largest remaining cost. So the workers first split the re-weld by key
+ * hash: each finds, across all ranges, which vertices of its hash range
+ * repeat an earlier one (`StlVertexRange`). One job then numbers the
+ * vertices and joins the ranges with nothing left to hash
+ * (`StlFirstsMerge`). The result is identical to `parse_stl`, buffer for
+ * buffer; the Rust tests compare them at one to eight ranges.
  *
  * Returns null when the sequential decoder should be used instead.
  */
@@ -43,12 +47,29 @@ export async function parallelParseStl(
   const { facets } = plan;
   const shared = sharedBytes(bytes);
   const welded = await runParseJobs<StlPart>(
-    plan.ranges.map(({ first, count }, index) => ({
-      message: { kind: 'stlPart', bytes: shared, first, count } satisfies StlPartJob,
-      // Each welder's wasm memory holds its range's tables and copies: end
-      // all but the first (which merges) instead of holding them through the
-      // merge and the idle delay.
-      retire: index > 0 && bytes.byteLength >= RETIRE_WELDERS_BYTES,
+    plan.ranges.map(({ first, count }) => ({
+      message: {
+        kind: 'stlPart',
+        bytes: shared,
+        first,
+        count,
+        sharePositions: true,
+      } satisfies StlPartJob,
+    }))
+  );
+  const positions = welded.map(part => part.positions);
+  const firsts = new Uint32Array(
+    new SharedArrayBuffer(4 * positions.reduce((sum, part) => sum + part.length / 3, 0))
+  );
+  const buckets = welded.length;
+  const repeats = await runParseJobs<number>(
+    Array.from({ length: buckets }, (_, bucket) => ({
+      message: { kind: 'stlRepeats', positions, bucket, buckets, firsts } satisfies StlRepeatsJob,
+      // The welders scan the hash ranges in the wasm memory their facet
+      // ranges grew, which still holds those tables and copies: then end all
+      // but the first (which merges) instead of holding it through the merge
+      // and the idle delay.
+      retire: bucket > 0 && bytes.byteLength >= RETIRE_WELDERS_BYTES,
     }))
   );
   const [mesh] = await runParseJobs<StlMesh>([
@@ -59,11 +80,12 @@ export async function parallelParseStl(
         head: Uint8Array.from(bytes.subarray(0, 84)),
         facets,
         parts: welded,
+        firsts,
+        repeats: repeats.reduce((sum, count) => sum + count, 0),
       } satisfies StlMergeJob,
+      // The positions are shared, not moved.
       transfer: welded.flatMap(part =>
-        [part.positions, part.normals, part.colors, part.indices].map(
-          array => array.buffer as ArrayBuffer
-        )
+        [part.normals, part.colors, part.indices].map(array => array.buffer as ArrayBuffer)
       ),
     },
   ]);

@@ -1,5 +1,6 @@
 import { sendToWebview } from './webviewTransport';
 import * as vscode from 'vscode';
+import { PNG_SCALE_LABEL, describePngScale } from '../../engine/src/depth/pngScale';
 
 export async function handleCameraParametersRequest(
   context: vscode.ExtensionContext,
@@ -88,7 +89,7 @@ export async function handleCameraParametersWithScaleRequest(
       [
         {
           label: '⚡ Use Default Settings',
-          description: `${defaults.cameraModel}, fx=${defaults.fx}px${defaults.fy ? `, fy=${defaults.fy}px` : ''}, scale=${defaults.pngScaleFactor} (${defaults.pngScaleFactor === 1000 ? 'mm→m' : defaults.pngScaleFactor === 256 ? 'disp÷256' : 'custom'})`,
+          description: `${defaults.cameraModel}, fx=${defaults.fx}px${defaults.fy ? `, fy=${defaults.fy}px` : ''}, PNG ${defaults.pngScaleFactor} steps/m (${describePngScale(defaults.pngScaleFactor)})`,
           value: 'defaults',
         },
         {
@@ -223,17 +224,18 @@ export async function handleCameraParametersWithScaleRequest(
       coefficients = coefficientInput.split(',').map(item => Number(item.trim()));
     }
 
-    // Show scale factor input dialog
+    // PNG stored steps per metre (pngScaleFactor): metres = stored / value.
     const pngScaleFactorInput = await vscode.window.showInputBox({
-      prompt: `Scale factor: depth/disparity is divided to get applied value in meters/disparities (Default: ${defaults.pngScaleFactor})`,
-      placeHolder: `${defaults.pngScaleFactor} (1000 for mm, 256 for disparity, 1 for meters)`,
+      prompt: `${PNG_SCALE_LABEL}: each stored value is divided by this to give metres (or disparity pixels). Default ${defaults.pngScaleFactor}: ${describePngScale(defaults.pngScaleFactor)}`,
+      placeHolder: `${defaults.pngScaleFactor} (1000 = millimetres, 1 = metres, 256 = disparity / 256)`,
       value: defaults.pngScaleFactor.toString(),
       validateInput: (value: string) => {
         const num = parseFloat(value);
         if (isNaN(num) || num <= 0) {
-          return 'Please enter a valid positive number for scale factor';
+          return 'Please enter a positive number of stored steps per metre';
         }
-        return null;
+        // Shown live while typing, without blocking Enter.
+        return { message: describePngScale(num), severity: vscode.InputBoxValidationSeverity.Info };
       },
       ignoreFocusOut: true,
     });

@@ -305,10 +305,10 @@ fn images_text(data: &[u8]) -> Vec<Image> {
     let mut images = Vec::new();
     let mut expect_observations = false;
     for raw in data.split(|&b| b == b'\n') {
-        let Ok(line) = std::str::from_utf8(raw) else {
-            expect_observations = false;
-            continue;
-        };
+        // A name in a legacy code page is not UTF-8. Reading it lossily keeps
+        // the header/observation pairing: skipping the header made its
+        // observation line (ten or more numbers) parse as a bogus image.
+        let line = String::from_utf8_lossy(raw);
         let line = line.trim();
         if line.starts_with('#') {
             continue;
@@ -320,24 +320,26 @@ fn images_text(data: &[u8]) -> Vec<Image> {
         if line.is_empty() {
             continue;
         }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 10 {
+        let mut rest = line;
+        let mut numbers = [0f64; 9];
+        let complete = numbers.iter_mut().all(|slot| {
+            let field = rest.trim_start();
+            let end = field.find(char::is_whitespace).unwrap_or(field.len());
+            rest = &field[end..];
+            number(&field[..end]).map(|value| *slot = value).is_some()
+        });
+        // Names may contain spaces, even several in a row ("front  left/0001.jpg"),
+        // so the name is the rest of the line as written, not rejoined tokens.
+        let name = rest.trim();
+        if !complete || name.is_empty() {
             continue;
         }
-        let Some(numbers) = parts[..9]
-            .iter()
-            .map(|t| number(t))
-            .collect::<Option<Vec<f64>>>()
-        else {
-            continue;
-        };
         images.push(Image {
             id: numbers[0],
             qvec: [numbers[1], numbers[2], numbers[3], numbers[4]],
             tvec: [numbers[5], numbers[6], numbers[7]],
             camera_id: numbers[8],
-            // Names may contain spaces (e.g. "front left/0001.jpg").
-            name: parts[9..].join(" "),
+            name: name.to_string(),
         });
         expect_observations = true;
     }
@@ -553,6 +555,18 @@ mod tests {
         assert_eq!(names, ["a.jpg", "front left/b.jpg", "c.jpg"]);
         assert_eq!(images[1].tvec, [1.0, 2.0, 3.0]);
         assert_eq!(images[2].camera_id, 2.0);
+    }
+
+    #[test]
+    fn image_names_keep_their_spacing_and_survive_a_legacy_encoding() {
+        let mut text =
+            b"1 1 0 0 0 0 0 0 1 front  left/a b.jpg\r\n\r\n2 1 0 0 0 0 0 0 1 caf".to_vec();
+        // "caf\xe9.jpg" in Latin-1, then ten numbers of observations.
+        text.extend_from_slice(b"\xe9.jpg\r\n1 2 3 4 5 6 7 8 9 10 11 12\r\n");
+        let images = images_text(&text);
+        assert_eq!(images.len(), 2, "the observation line is not an image");
+        assert_eq!(images[0].name, "front  left/a b.jpg");
+        assert_eq!(images[1].name, "caf\u{fffd}.jpg");
     }
 
     fn images_file(observations: u64) -> Vec<u8> {

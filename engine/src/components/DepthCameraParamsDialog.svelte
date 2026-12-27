@@ -57,6 +57,14 @@
       validationError = 'Invalid focal length X (fx)';
       return;
     }
+    if (!Number.isFinite(fy) || fy <= 0) {
+      validationError = 'Invalid focal length Y (fy)';
+      return;
+    }
+    if ((cx !== undefined && !Number.isFinite(cx)) || (cy !== undefined && !Number.isFinite(cy))) {
+      validationError = 'Invalid principal point (cx, cy)';
+      return;
+    }
     if (coefficientCount && (coefficients?.length !== coefficientCount || coefficients.some(value => !Number.isFinite(value)))) {
       validationError = `This model requires exactly ${coefficientCount} finite comma-separated coefficients`;
       return;

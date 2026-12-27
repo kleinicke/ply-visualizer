@@ -122,6 +122,13 @@ suite('STL content check', () => {
     assert.deepStrictEqual(inspectStl(text('v 0 0 0\n')), {});
   });
 
+  test('an ASCII STL whose solid name outruns the head is left to the parser', () => {
+    const ascii = text(
+      `solid ${'n'.repeat(1100)}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n`
+    );
+    assert.deepStrictEqual(inspectStl(ascii), {});
+  });
+
   test('a binary file reports declared and present triangles', () => {
     const bytes = new Uint8Array(84 + 4 * 50 + 7);
     new DataView(bytes.buffer).setUint32(80, 10, true);

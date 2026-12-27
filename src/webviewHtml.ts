@@ -1,13 +1,21 @@
 import * as vscode from 'vscode';
+import { VIEWER_INBOX_SCRIPT } from '../engine/src/hosts/viewerInbox';
 
 export function renderWebviewHtml(
   html: string,
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   plyPrefetchUri?: { uri: string; size: number; header?: string },
-  depthPrefetchUri?: string,
-  depthPrefetchSize?: number,
-  webHost = false
+  webHost = false,
+  /**
+   * The host posts `viewVisibility` right after assigning this page and on
+   * every change, so a page opened behind another editor can wait until it
+   * is shown before starting its viewer (engine/src/hosts/viewerInbox.ts).
+   * `'shown'`: the editor is visible as the page is assigned, so a binary PLY
+   * prefetch starts at once instead of after the page's load event; the
+   * viewer itself still waits for the host's word.
+   */
+  startWhenShown: false | 'shown' | 'hidden' = false
 ): string {
   // Get URIs for VSCode webview resources
   const scriptPathOnDisk = vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'main.js');
@@ -71,9 +79,12 @@ export function renderWebviewHtml(
           .toString()
       )};</script>`
     : '';
+  // The page's mailbox: the first script it runs, so nothing the extension
+  // posts is lost while the bundle and renderer start (see viewerInbox.ts).
+  const inboxScript = `\n    <script nonce="${nonce}">${VIEWER_INBOX_SCRIPT}</script>`;
   html = html.replace(
     '<meta name="viewport"',
-    `${cspMeta}${decoderScript}\n    <meta name="viewport"`
+    `${cspMeta}${inboxScript}${decoderScript}\n    <meta name="viewport"`
   );
 
   // 2. Replace resource URLs with webview URIs
@@ -105,23 +116,21 @@ export function renderWebviewHtml(
     .get<boolean>('experimentalWebGPU', false);
   // A local binary PLY is fetched by the page itself; naming it here lets
   // that fetch start while the viewer boots (see startPlyPrefetch).
-  const prefetch =
-    (plyPrefetchUri
-      ? `window.__PLY_PREFETCH__ = ${JSON.stringify(plyPrefetchUri.uri)};\n      ` +
-        `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      ` +
-        (plyPrefetchUri.header !== undefined
-          ? `window.__PLY_PREFETCH_HEADER__ = ${scriptString(plyPrefetchUri.header)};\n      `
-          : '')
-      : '') +
-    (depthPrefetchUri
-      ? `window.__DEPTH_PREFETCH__ = ${JSON.stringify(depthPrefetchUri)};\n      ` +
-        (depthPrefetchSize !== undefined
-          ? `window.__DEPTH_PREFETCH_SIZE__ = ${depthPrefetchSize};\n      `
-          : '')
-      : '');
+  const prefetch = plyPrefetchUri
+    ? `window.__PLY_PREFETCH__ = ${JSON.stringify(plyPrefetchUri.uri)};\n      ` +
+      `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      ` +
+      (plyPrefetchUri.header !== undefined
+        ? `window.__PLY_PREFETCH_HEADER__ = ${scriptString(plyPrefetchUri.header)};\n      `
+        : '')
+    : '';
+  const gate = startWhenShown
+    ? `window.__PLY_START_WHEN_SHOWN__ = true;\n      ${
+        startWhenShown === 'shown' ? 'window.__PLY_PREFETCH_NOW__ = true;\n      ' : ''
+      }`
+    : '';
   html = html.replace(
     /window\.__TIFF_WASM_URL__ = '/,
-    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${prefetch}window.__TIFF_WASM_URL__ = '`
+    `window.__PLY_WEB_HOST__ = ${webHost};\n      window.__PLY_WEBGPU__ = ${useWebGPU};\n      ${gate}${prefetch}window.__TIFF_WASM_URL__ = '`
   );
   html = html.replace(/src="bundle\.js"/, `nonce="${nonce}" src="${scriptUri}"`);
 

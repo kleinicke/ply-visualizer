@@ -2,6 +2,7 @@ import type { StonexCameraBatchProjector } from '../engine/src/parsers/stonexX3a
 import * as path from 'path';
 import * as fs from 'fs';
 import type { ScalarArray } from '../engine/src/interfaces';
+import { takeExtraFields } from '../engine/src/parsers/lasAssembly';
 import { createRequire } from 'module';
 
 /**
@@ -125,6 +126,9 @@ export function marshalLidarScan(r: any): WasmLidarCloud {
     if (values) {
       scalarFields[name] = values;
     }
+  }
+  for (const [name, values] of takeExtraFields(r)) {
+    scalarFields[name] = values;
   }
   const hasColors = r.has_colors;
   const metadata = JSON.parse(r.metadata_json || '{}') as Record<string, unknown>;
