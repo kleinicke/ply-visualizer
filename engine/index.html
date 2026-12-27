@@ -148,12 +148,16 @@
               </select>
             </div>
           </div>
-          <!-- ControlsTabBottom Svelte component mounts here (Performance section) -->
+          <!-- ControlsTabBottom Svelte component mounts here (Advanced section) -->
           <div id="controls-tab-bottom-mount"></div>
         </div>
 
         <!-- Info Tab -->
         <div id="info-tab" class="tab-panel">
+          <nav class="panel-section site-links" aria-label="Help and about">
+            <a href="https://3d.f-kleinicke.de/guide.html" target="_blank" rel="noreferrer">Help</a>
+            <a href="https://f-kleinicke.de/" target="_blank" rel="noreferrer">About</a>
+          </nav>
           <div class="panel-section">
             <h4>Defaults for new files</h4>
             <!-- ViewerDefaults Svelte component mounts here -->
@@ -197,7 +201,7 @@
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">A</span>
-                <span class="shortcut-desc">Toggle axes</span>
+                <span class="shortcut-desc">Show or hide axes</span>
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">V</span>
@@ -233,7 +237,7 @@
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">G</span>
-                <span class="shortcut-desc">Toggle gamma correction (makes point clouds brighter)</span>
+                <span class="shortcut-desc">Gamma correction on or off (makes point clouds brighter)</span>
               </div>
               <div class="shortcut-item">
                 <span class="shortcut-key">U</span>
@@ -276,10 +280,8 @@
     </div>
     <div id="viewer-container" role="main" aria-label="3D view">
       <canvas id="three-canvas"></canvas>
-      <!-- Navigation buttons at bottom right -->
+      <!-- Legal links at bottom right: always on the page, never only in a menu -->
       <div class="bottom-right-nav">
-        <a href="https://3d.f-kleinicke.de/guide.html" class="nav-button">Help</a>
-        <a href="https://f-kleinicke.de/" class="nav-button">About</a>
         <a href="https://f-kleinicke.de/impressum.html" class="nav-button">Impressum</a>
         <a href="https://f-kleinicke.de/datenschutz.html" class="nav-button">Datenschutz</a>
       </div>

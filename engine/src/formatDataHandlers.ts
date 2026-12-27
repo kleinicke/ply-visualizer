@@ -272,6 +272,10 @@ export async function handleObjData(host: FormatDataHandlersHost, message: any):
     } else {
       await host.displayFiles([spatialData]);
     }
+    // The library the host found beside this file, or the user dropped with it.
+    if (message.materials) {
+      handleMtlData(host, { ...message.materials, fileIndex: spatialData.fileIndex });
+    }
 
     const statusParts = [`${obj.vertexCount.toLocaleString()} vertices`];
     if (obj.pointCount > 0) {

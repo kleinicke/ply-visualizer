@@ -170,7 +170,8 @@
       id="film-frustums"
       class="control-button"
       class:active={filmState.frustumsVisible}
-      onclick={onToggleFrustums}>Show Keyframe Cameras</button
+      onclick={onToggleFrustums}
+      >{filmState.frustumsVisible ? 'Hide' : 'Show'} Keyframe Cameras</button
     >
     <div style="display: flex; gap: 4px; width: 100%;">
       <button

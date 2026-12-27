@@ -26,6 +26,8 @@
 - Double-clicking a point lists its coordinates, color, intensity and other
   stored values in the Info tab, with a button to copy the coordinates.
   Georeferenced clouds show the real coordinates.
+- Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
+  time, classification and the other attributes load when you first use them.
 - Color LAS classes and segmentation labels with one distinct color per value:
   choose **(Classes)** in the Color selector.
 - The legend shows a color ramp with the smallest and largest value, or the
@@ -60,6 +62,27 @@
   default: metres, centimetres, millimetres, feet, US survey feet or inches.
 - LAS and LAZ files whose coordinate system is in feet read in feet. Their
   distances used to be labelled as metres.
+- Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
+  **Points** button still shows them as points.
+- PCD files open with the Z axis pointing up, unless another camera orientation
+  is chosen under Defaults for new files.
+- Point Picking, Point Rendering and Performance moved under a closed
+  **Advanced** heading at the end of the Controls tab.
+- The axes and camera buttons say **Show** or **Hide**, whichever they do next,
+  instead of Toggle or always Show.
+- Lighting labels and loading errors say mesh or 3D data instead of PLY, because
+  they apply to every mesh or file format.
+- VS Code: files added with **+ Add Point Cloud**, added by path or dropped onto
+  the viewer now load exactly like opened ones. NRRD volumes and JSON poses can
+  be added every way, NPY point clouds are no longer taken for depth images,
+  dropped XYZN and XYZRGB files load, ASCII Gaussian splat PLYs keep their
+  colours, and an added or dropped OBJ gets its own materials.
+- VS Code: ASCII PCD files keep extra columns such as `ring` when opened, and a
+  file that cannot be added is reported in the viewer instead of a popup.
+- JSON poses may contain `-Infinity`, which reads as a missing coordinate.
+- Reopen LAZ files in about half the time, and E57 files a little faster, from
+  decoded copies on disk. Off by default: set **Decoded Cache: Max Size GB** to
+  the disk space it may use. **Clear Decoded File Cache** deletes the copies.
 
 ## [1.9.0] - 2026-10-21
 

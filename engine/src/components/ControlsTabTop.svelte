@@ -17,8 +17,6 @@
   let gammaEnabled = $state(!host.convertSrgbToLinear);
   // svelte-ignore state_referenced_locally
   let rotationCenterMode = $state(host.rotationCenterManager.getMode());
-  // svelte-ignore state_referenced_locally
-  let pointRenderingImplementation = $state(host.pointRenderingImplementation);
 
   function onBrightnessInput(e: Event) {
     const val = parseFloat((e.target as HTMLInputElement).value);
@@ -134,7 +132,6 @@
   }
   function onToggleAxes() {
     host.toggleAxesVisibility();
-    host.updateAxesButtonState();
     axesVisible = host.axesPermanentlyVisible;
   }
   function onToggleCameras() {
@@ -145,14 +142,6 @@
   function onSetRotationOrigin() {
     host.setRotationCenterToOrigin();
     host.updateRotationOriginButtonState();
-  }
-  function setPointPickingImplementation(implementation: 'cpu' | 'webgpu') {
-    void host.setPointPickingImplementation(implementation);
-  }
-  async function setPointRenderingImplementation(implementation: 'current' | 'webgpu-visibility') {
-    // The first use of WebGPU creates its device before it takes effect.
-    await host.setPointRenderingImplementation(implementation);
-    pointRenderingImplementation = host.pointRenderingImplementation;
   }
 
   function onUndoPathPoint() {
@@ -259,7 +248,7 @@
     host.rebuildAllPlyMaterials();
     host.initSceneLighting();
     host.updateLightingButtonsState();
-    host.showStatus('Using unlit PLY (uniform)');
+    host.showStatus('Using unlit meshes (uniform)');
   }
   function onUseNormalLighting() {
     host.lightingMode = 'normal';
@@ -440,13 +429,13 @@
       Reset Camera <span class="button-shortcut">R</span>
     </button>
     <button id="toggle-axes" class="control-button" class:active={axesVisible} onclick={onToggleAxes}>
-      Toggle Axes <span class="button-shortcut">A</span>
+      {axesVisible ? 'Hide' : 'Show'} Axes <span class="button-shortcut">A</span>
     </button>
     <button
       id="toggle-cameras"
       class="control-button"
       class:active={camerasVisible}
-      onclick={onToggleCameras}>Show Cameras</button
+      onclick={onToggleCameras}>{camerasVisible ? 'Hide' : 'Show'} Cameras</button
     >
     <button id="set-rotation-origin" class="control-button" onclick={onSetRotationOrigin}>
       Set Rotation Center to Origin <span class="button-shortcut">W</span>
@@ -655,64 +644,6 @@
   </p>
 </div>
 <div class="panel-section">
-  <h4>Point Picking</h4>
-  <div class="control-buttons">
-    <button
-      id="point-picking-cpu"
-      class="control-button"
-      class:active={viewerState.pointPickingImplementation === 'cpu'}
-      onclick={() => setPointPickingImplementation('cpu')}
-    >
-      CPU
-    </button>
-    <button
-      id="point-picking-webgpu"
-      class="control-button"
-      class:active={viewerState.pointPickingImplementation === 'webgpu'}
-      disabled={!viewerState.webgpuPickingAvailable}
-      title={viewerState.webgpuPickingAvailable
-        ? 'Use the GPU compute picker'
-        : `WebGPU unavailable: ${viewerState.webgpuPickingUnavailableReason}`}
-      onclick={() => setPointPickingImplementation('webgpu')}
-    >
-      WebGPU
-    </button>
-  </div>
-  <p class="setting-description">
-    CPU needs no extra memory. WebGPU scans the points on the graphics card, which can pick faster
-    in very large clouds, but keeps a second copy of their positions there.
-  </p>
-</div>
-<div class="panel-section">
-  <h4>Point Rendering</h4>
-  <div class="control-buttons">
-    <button
-      id="point-rendering-current"
-      class="control-button"
-      class:active={pointRenderingImplementation === 'current'}
-      onclick={() => setPointRenderingImplementation('current')}
-    >
-      Current
-    </button>
-    <button
-      id="point-rendering-webgpu"
-      class="control-button"
-      class:active={pointRenderingImplementation === 'webgpu-visibility'}
-      disabled={!viewerState.webgpuPointRenderingAvailable}
-      title={viewerState.webgpuPointRenderingAvailable
-        ? 'Resolve opaque one-pixel point visibility with WebGPU compute'
-        : `WebGPU unavailable: ${viewerState.webgpuPointRenderingUnavailableReason}`}
-      onclick={() => setPointRenderingImplementation('webgpu-visibility')}
-    >
-      WebGPU Visibility
-    </button>
-  </div>
-  <p class="setting-description">
-    Keeps every point and resolves the front-most opaque one-pixel point per screen pixel. Enlarged
-    points, transparency, EDL and incompatible scenes automatically use Current.
-  </p>
-</div>
-<div class="panel-section">
   <h4>Color &amp; Lighting</h4>
   <div class="control-buttons">
     <button
@@ -721,11 +652,11 @@
       class:active={gammaEnabled}
       onclick={onToggleGammaCorrection}
     >
-      Toggle Gamma Correction <span class="button-shortcut">G</span>
+      Gamma Correction <span class="button-shortcut">G</span>
     </button>
   </div>
   <p class="setting-description">
-    Gamma affects original vertex colors. Unlit PLY ignores scene lights. Choose Normal or Flat
+    Gamma affects original vertex colors. Unlit meshes ignore scene lights. Choose Normal or Flat
     lighting for scene illumination.
   </p>
   <div class="control-buttons">
@@ -733,7 +664,7 @@
       id="toggle-unlit-ply"
       class="control-button"
       class:active={viewerState.lightingMode === 'unlit'}
-      onclick={onToggleUnlitPly}>Use Unlit PLY (Uniform)</button
+      onclick={onToggleUnlitPly}>Use Unlit Mesh (Uniform)</button
     >
     <button
       id="use-normal-lighting"
@@ -748,5 +679,8 @@
       onclick={onUseFlatLighting}>Use Flat Lighting</button
     >
   </div>
-  <p class="setting-description">Shading options only affect PLY files with faces.</p>
+  <p class="setting-description">
+    Shading only affects meshes, not points. Unlit does not change glTF, FBX, STEP and similar model
+    files.
+  </p>
 </div>

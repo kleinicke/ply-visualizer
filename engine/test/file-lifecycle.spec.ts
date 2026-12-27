@@ -482,3 +482,49 @@ test('failed volume and depth replacements preserve the displayed file and allow
     colorCleared: true,
   });
 });
+
+test("an added OBJ is painted with its own materials, not the first file's", async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as any).visualizer);
+  const colors = await page.evaluate(async () => {
+    const viewer = (window as any).visualizer;
+    const mesh = (fileName: string, kd: { r: number; g: number; b: number }, add: boolean) =>
+      viewer.handleObjData({
+        type: 'objData',
+        fileName,
+        ...(add ? { isAddFile: true } : {}),
+        materials: {
+          fileName: 'paint.mtl',
+          data: { materials: { paint: { name: 'paint', diffuseColor: kd } }, materialCount: 1 },
+        },
+        data: {
+          vertexCount: 3,
+          positionsArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+          normalsArray: null,
+          normalCount: 0,
+          textureCoordCount: 0,
+          hasNormals: false,
+          hasTextures: false,
+          indicesArray: new Uint32Array([0, 1, 2]),
+          faceCount: 1,
+          faceSizes: null,
+          faceMaterials: null,
+          lineIndices: new Uint32Array(0),
+          lineMaterials: null,
+          lineCount: 0,
+          pointIndices: new Uint32Array(0),
+          pointMaterials: null,
+          pointCount: 0,
+          materialNames: ['', 'paint'],
+        },
+      });
+    await mesh('red.obj', { r: 1, g: 0, b: 0 }, false);
+    await mesh('blue.obj', { r: 0, g: 0, b: 1 }, true);
+    return [0, 1].map(index => {
+      const { materialMeshes } = viewer.fileEntries.require(index).resources;
+      const object = materialMeshes?.[0] ?? viewer.meshes[index];
+      return object.material.color.getHexString();
+    });
+  });
+  expect(colors).toEqual(['ff0000', '0000ff']);
+});

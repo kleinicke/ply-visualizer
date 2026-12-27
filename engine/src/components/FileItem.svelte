@@ -155,11 +155,12 @@
     // state here so Shift means "held while choosing this option", regardless
     // of whether it was held when the list was first opened.
     const applyToAll = kind === 'pointcloud' && isShiftPressed();
-    await runWithFileActivity(() => {
+    await runWithFileActivity(async () => {
       if (!applyToAll) {
-        host.onFileColorModeChange(index, value);
+        await host.onFileColorModeChange(index, value);
         return;
       }
+      const changes: (void | Promise<void>)[] = [];
       for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
         const fileData = host.spatialFiles[fileIndex];
         if (
@@ -169,9 +170,10 @@
             (option) => option.value === value,
           )
         ) {
-          host.onFileColorModeChange(fileIndex, value);
+          changes.push(host.onFileColorModeChange(fileIndex, value));
         }
       }
+      await Promise.all(changes);
     });
   }
 

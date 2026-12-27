@@ -359,7 +359,7 @@ export function updateCameraButtonState(host: CameraProfileHost): void {
 
   if (host.cameraVisibility) {
     toggleBtn.classList.add('active');
-    toggleBtn.innerHTML = 'Show Cameras';
+    toggleBtn.innerHTML = 'Hide Cameras';
   } else {
     toggleBtn.classList.remove('active');
     toggleBtn.innerHTML = 'Show Cameras';

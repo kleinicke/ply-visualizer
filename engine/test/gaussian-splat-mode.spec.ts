@@ -3,8 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 // End-to-end splat mode on the standalone page: load a 3DGS PLY, verify the
-// DC-color point preview, toggle into Spark splat rendering and back.
-test('3DGS file previews with DC colors and toggles into splat mode', async ({ page }) => {
+// point data, wait for Spark splat rendering and switch to points and back.
+test('3DGS file opens as splats and switches to DC-colored points', async ({ page }) => {
   page.on('pageerror', error => console.error('Page error:', error.message));
 
   await page.goto('/');
@@ -40,16 +40,9 @@ test('3DGS file previews with DC colors and toggles into splat mode', async ({ p
     hasSource: true,
   });
 
-  // Enter splat mode (first click lazy-loads the ~5 MB Spark chunk).
+  // Splat mode follows by itself (loading the ~5 MB Spark chunk first).
   const splatBtn = page.locator('.splat-btn[data-file-index="0"]');
   const pointsBtn = page.locator('.points-btn[data-file-index="0"]');
-  await expect(splatBtn).toBeVisible();
-  await expect(pointsBtn).toHaveClass(/active/);
-  await expect(page.locator('#max-splat-size-0')).toHaveCount(0);
-  await expect(page.locator('#max-splat-size-value-0')).toHaveCount(0);
-  await expect(page.locator('#size-0')).toBeVisible();
-  await expect(page.locator('#color-0')).toBeVisible();
-  await splatBtn.click();
   await expect(splatBtn).toHaveClass(/active/, { timeout: 60000 });
   await expect(pointsBtn).not.toHaveClass(/active/);
   await expect(page.locator('#size-0')).toHaveCount(0);

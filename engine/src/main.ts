@@ -130,6 +130,12 @@ import * as controlSchemeSwitcher from './controlSchemeSwitcher';
 import * as cameraConvention from './cameraConvention';
 import * as edl from './edl';
 import * as transparency from './transparency';
+import {
+  configureDeferredFields,
+  handleScalarFieldRange,
+  handleScalarFieldsDone,
+  loadForColorMode,
+} from './deferredFields';
 import * as plyExport from './plyExport';
 import * as colorModeModule from './colorMode';
 import * as registrationFeature from './registrationFeature';
@@ -146,7 +152,7 @@ import {
   shouldOrientYDown,
   scannerCapturePointFor,
   shouldApplySavedViewConvention,
-  shouldOrientZUp,
+  opensZUp,
 } from './cameraOrientation';
 import { applyFixedClipPlanes, FIXED_CAMERA_FAR, FIXED_CAMERA_NEAR } from './cameraClipping';
 import * as axesFeature from './axesFeature';
@@ -851,6 +857,7 @@ export class PointCloudVisualizer {
         // VSCode extension environment
         if (!isWebExtension) {
           configureRegistrationExtensionHost(message => this.vscode.postMessage(message));
+          configureDeferredFields(message => this.vscode.postMessage(message));
         }
         this.setupMessageHandler();
         // Boot phases on the webview's own clock (0 = navigation start).
@@ -2842,9 +2849,9 @@ export class PointCloudVisualizer {
             const dataArray = Array.isArray(message.data) ? message.data : [message.data];
             await this.loadWithPerf('ply', message, () => this.displayFiles(dataArray));
           } catch (error) {
-            console.error('Error displaying PLY data:', error);
+            console.error('Error displaying 3D data:', error);
             this.showError(
-              'Failed to display PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
@@ -2855,9 +2862,9 @@ export class PointCloudVisualizer {
             const dataArray = Array.isArray(message.data) ? message.data : [message.data];
             await this.loadWithPerf('ply', message, () => this.displayFiles(dataArray));
           } catch (error) {
-            console.error('Error displaying PLY data:', error);
+            console.error('Error displaying 3D data:', error);
             this.showError(
-              'Failed to display PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
@@ -2903,9 +2910,9 @@ export class PointCloudVisualizer {
             await this.loadWithPerf('ply', message, () => this.handleBinarySpatialData(message));
             stationPipelineFeature.flushPendingLoadTimeColors(this);
           } catch (error) {
-            console.error('Error handling binary PLY data:', error);
+            console.error('Error handling binary 3D data:', error);
             this.showError(
-              'Failed to handle binary PLY data: ' +
+              'Failed to display 3D data: ' +
                 (error instanceof Error ? error.message : String(error))
             );
           }
@@ -2953,6 +2960,12 @@ export class PointCloudVisualizer {
         },
         largeFileComplete: async message => {
           await this.handleLargeFileComplete(message);
+        },
+        scalarFieldRange: async message => {
+          handleScalarFieldRange(message);
+        },
+        scalarFieldsDone: async message => {
+          handleScalarFieldsDone(message);
         },
         cancelLargeFile: async message => {
           largeFileChunking.handleCancelLargeFile(this, message);
@@ -3436,7 +3449,7 @@ export class PointCloudVisualizer {
     // the formats that specify a vertical axis.
     const capturePoint = scannerCapturePointFor(this.spatialFiles);
     if (!capturePoint || !applyScannerStartView(this, capturePoint, this.meshes)) {
-      if (shouldOrientZUp(this.spatialFiles) || viewerDefaultsState.orientation === 'z-up') {
+      if (opensZUp(this.spatialFiles, viewerDefaultsState.orientation)) {
         applyZUpOrientation(this);
       } else if (shouldOrientYDown(this.spatialFiles)) {
         applyYDownOrientation(this);
@@ -3496,9 +3509,26 @@ export class PointCloudVisualizer {
   }
 
   /** Also the entry point for code that switches a mode, not just the picker. */
-  onFileColorModeChange(fileIndex: number, value: string): void {
-    if (this.spatialFiles[fileIndex]?.sceneModel) {
+  onFileColorModeChange(fileIndex: number, value: string): void | Promise<void> {
+    const data = this.spatialFiles[fileIndex];
+    if (data?.sceneModel) {
       return;
+    }
+    // A field not decoded yet: the cloud keeps its colours until it is here.
+    const loading = data && loadForColorMode(data, value);
+    if (loading) {
+      return loading.then(
+        wanted => {
+          const index = this.spatialFiles.indexOf(data);
+          if (wanted && index >= 0) {
+            return this.onFileColorModeChange(index, value);
+          }
+        },
+        error => {
+          this.showError(error instanceof Error ? error.message : String(error));
+          this.updateFileList();
+        }
+      );
     }
     this.fileEntries.require(fileIndex).state.colorMode = value;
 
@@ -3921,8 +3951,7 @@ export class PointCloudVisualizer {
     this.updateFileStats();
     this.showLoading(false);
 
-    // Splat containers (.spz/.splat/…) render as splats right away.
-    this.splatMode.autoEnablePending();
+    this.splatMode.showAsSplats(newFiles);
   }
 
   /**
@@ -4769,7 +4798,7 @@ export class PointCloudVisualizer {
     // applying a generic OpenCV/OpenGL view here would deterministically tip
     // the survey onto its side. Applied before geometry it is still safe: the
     // first fit establishes the format-defined up axis.
-    if (!shouldApplySavedViewConvention(this.spatialFiles)) {
+    if (!shouldApplySavedViewConvention(this.spatialFiles, viewerDefaultsState.orientation)) {
       return;
     }
     const convention = viewerDefaults.defaultViewConvention(lastUsed);
