@@ -26,6 +26,8 @@
 - Double-clicking a point lists its coordinates, color, intensity and other
   stored values in the Info tab, with a button to copy the coordinates.
   Georeferenced clouds show the real coordinates.
+- Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
+  time, classification and the other attributes load when you first use them.
 - Color LAS classes and segmentation labels with one distinct color per value:
   choose **(Classes)** in the Color selector.
 - The legend shows a color ramp with the smallest and largest value, or the
@@ -60,6 +62,10 @@
   default: metres, centimetres, millimetres, feet, US survey feet or inches.
 - LAS and LAZ files whose coordinate system is in feet read in feet. Their
   distances used to be labelled as metres.
+- The axes and camera buttons say **Show** or **Hide**, whichever they do next,
+  instead of Toggle or always Show.
+- Lighting labels and loading errors say mesh or 3D data instead of PLY, because
+  they apply to every mesh or file format.
 
 ## [1.9.0] - 2026-10-21
 
