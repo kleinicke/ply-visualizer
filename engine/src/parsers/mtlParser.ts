@@ -21,6 +21,16 @@ export function mtlPayload(parsed: MtlData) {
   };
 }
 
+/**
+ * Where an OBJ's materials may be, in the order to try: the library its
+ * `mtllib` names, then one with the OBJ's own name.
+ */
+export function companionMaterialNames(objName: string, referenced?: string): string[] {
+  return [...new Set([referenced, objName.replace(/\.[^.]*$/, '') + '.mtl'])].filter(
+    (name): name is string => !!name
+  );
+}
+
 export class MtlParser {
   async parse(data: Uint8Array, timingCallback?: (message: string) => void): Promise<MtlData> {
     const parseStartTime = performance.now();

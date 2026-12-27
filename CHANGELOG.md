@@ -64,6 +64,14 @@
   instead of Toggle or always Show.
 - Lighting labels and loading errors say mesh or 3D data instead of PLY, because
   they apply to every mesh or file format.
+- VS Code: files added with **+ Add Point Cloud**, added by path or dropped onto
+  the viewer now load exactly like opened ones. NRRD volumes and JSON poses can
+  be added every way, NPY point clouds are no longer taken for depth images,
+  dropped XYZN and XYZRGB files load, ASCII Gaussian splat PLYs keep their
+  colours, and an added or dropped OBJ gets its own materials.
+- VS Code: ASCII PCD files keep extra columns such as `ring` when opened, and a
+  file that cannot be added is reported in the viewer instead of a popup.
+- JSON poses may contain `-Infinity`, which reads as a missing coordinate.
 
 ## [1.9.0] - 2026-10-21
 

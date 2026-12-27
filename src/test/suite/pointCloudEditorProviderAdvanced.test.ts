@@ -187,8 +187,6 @@ suite('Point Cloud Editor Provider Advanced Test Suite', () => {
     const host = {
       getShortPath: (value: string) => path.basename(value),
       logPerf: () => undefined,
-      setLoadStartedAt: () => undefined,
-      tryAutoLoadMtl: async () => undefined,
     };
     const webviewPanel = {
       webview: {
@@ -225,8 +223,6 @@ suite('Point Cloud Editor Provider Advanced Test Suite', () => {
     const host = {
       getShortPath: (value: string) => path.basename(value),
       logPerf: () => undefined,
-      setLoadStartedAt: () => undefined,
-      tryAutoLoadMtl: async () => undefined,
     };
     const webviewPanel = {
       webview: {
@@ -263,8 +259,6 @@ suite('Point Cloud Editor Provider Advanced Test Suite', () => {
     const host = {
       getShortPath: (value: string) => path.basename(value),
       logPerf: () => undefined,
-      setLoadStartedAt: () => undefined,
-      tryAutoLoadMtl: async () => undefined,
     };
     const webviewPanel = {
       webview: {
@@ -318,9 +312,7 @@ suite('Point Cloud Editor Provider Advanced Test Suite', () => {
     const host = {
       getShortPath: (value: string) => path.basename(value),
       logPerf: () => undefined,
-      setLoadStartedAt: () => undefined,
-      retainVolumeSession: (_panel: vscode.WebviewPanel, key: string) => retained.push(key),
-      tryAutoLoadMtl: async () => undefined,
+      retainVolumeSession: (_panel: vscode.WebviewPanel, key: string) => void retained.push(key),
     };
     const webviewPanel = {
       webview: {
