@@ -27,14 +27,15 @@ heavy decoding, so files with millions of points open in seconds.
 
 ## Supported formats
 
-| Type                   | Formats                                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------------------------- |
-| Point clouds           | PLY, XYZ, XYZN, XYZRGB, PCD, PTS, NPY, LAS, LAZ, E57, KITTI/nuScenes BIN, Stonex X3A/X3R (experimental) |
-| Meshes                 | PLY, OBJ, STL, OFF, GLTF, GLB, FBX, DAE (Collada), 3DS                                                  |
-| Gaussian splats        | 3DGS PLY, SPZ, SPLAT, KSPLAT, SOG                                                                       |
-| Depth/disparity images | TIFF, PNG, PFM, NPY, NPZ                                                                                |
-| 3D Body Poses          | JSON pose data (experimental)                                                                           |
-| Camera Profiles        | JSON pose data (experimental)                                                                           |
+| Type                   | Formats                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Point clouds           | PLY, XYZ, XYZN, XYZRGB, PCD, PTS, NPY, LAS, LAZ, COPC, E57, KITTI/nuScenes BIN, Stonex X3A/X3R (experimental) |
+| Meshes and CAD         | PLY, OBJ, STL, OFF, GLTF, GLB, FBX, DAE (Collada), 3DS, 3MF, AMF, WRL, STEP, IGES, BREP                       |
+| Volumes                | NRRD                                                                                                          |
+| Gaussian splats        | 3DGS PLY, SPZ, SPLAT, KSPLAT, SOG                                                                             |
+| Depth/disparity images | TIFF, PNG, PFM, NPY, NPZ, EXR                                                                                 |
+| 3D Body Poses          | JSON pose data (experimental)                                                                                 |
+| Camera Profiles        | JSON pose data (experimental)                                                                                 |
 
 Model animation playback and remote URL loading are supported; see
 [model details](docs/models-and-animations.md) and

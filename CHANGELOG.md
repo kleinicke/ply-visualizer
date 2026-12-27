@@ -2,8 +2,26 @@
 
 ## [1.10.0]
 
-- Group all Explorer right-click entries in a **Visualizer** submenu, shared
-  with the Scientific Image Visualizer
+### What works differently now
+
+- **Explorer menu:** all right-click entries are in a **Visualizer** submenu,
+  shared with the Scientific Image Visualizer. One command, **Convert Depth
+  Image to Point Cloud**, replaces the ones per format.
+- **Gaussian splat PLY** files open upright and as splats. The **Points** button
+  shows them as points.
+- **PCD** files open with the Z axis pointing up.
+- **Scans without colors** open in class colors when they have several classes.
+- **Eye Dome Lighting** also shades point clouds without colors in OBJ, glTF and
+  GLB files.
+- **Distances** have no unit for files that name none, except scans, which stay
+  in metres. LAS and LAZ files in feet read in feet.
+- **16-bit PNG depth images** are no longer 1000 times too large. A value you
+  entered to correct for this has to be changed back.
+- Point size, orientation, mouse controls, background and more can be set once
+  for all files under **Info → Defaults for new files**.
+
+### All changes
+
 - Explain what to do when the computer provides no WebGL (VS Code on a machine
   without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
 - Fix 16-bit PNG depth images coming out 1000x too large: stored values are now
