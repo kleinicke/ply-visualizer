@@ -13,6 +13,10 @@
  *   build      = doneAt     - receivedAt        (geometry + GPU upload + 1st frame)
  *   total      = doneAt     - loadStartedAt     (honest end-to-end the user waits)
  *
+ * For a local file streamed from disk, transfer starts before the first
+ * piece is read. Reads and posts overlap. Compare read+parse plus transfer
+ * to measure arrival at the page across the streamed and whole-file paths.
+ *
  * The webview sub-divides its own span with performance.now() marks (e.g. binary
  * PLY: fetch / parse / build) when a finer breakdown is useful.
  *

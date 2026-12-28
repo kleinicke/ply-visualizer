@@ -1,16 +1,26 @@
 import * as assert from 'assert';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import {
   compactTypedArrayViews,
   registerWebviewTransport,
+  releaseBuffer,
   sendToWebview,
   PIECE_BYTES,
   PIECES_IN_FLIGHT,
   splitLargeBuffers,
   transportPieces,
 } from '../../providerHandlers/webviewTransport';
+import { sendLocalFileToWebview } from '../../providerHandlers/filePieces';
 import { createWebviewReadyGate } from '../../providerHandlers/webviewReadyGate';
-import { receiveTransportMessage } from '../../../engine/src/hosts/transportPieces';
+import { runLoad, stopLoads } from '../../providerHandlers/loadCancellation';
+import {
+  PIECE_REF,
+  dropTransportPieces,
+  receiveTransportMessage,
+} from '../../../engine/src/hosts/transportPieces';
 
 /** Posts `message`'s large buffers as pieces and assembles them as the page does. */
 function roundTrip<T>(message: T, sizes = { min: 64, piece: 100 }): T {
@@ -112,6 +122,320 @@ suite('Webview transport', () => {
     }
     const received = receiveTransportMessage(outgoing) as { message: { data: unknown } };
     assert.strictEqual(received.message.data, null);
+  });
+
+  test('consumes private pieces but leaves ordinary message buffers intact', () => {
+    const data = new Uint8Array([5, 6]).buffer;
+    const message = { type: 'fileData', data };
+    assert.strictEqual(receiveTransportMessage(message)?.message, message);
+    assert.strictEqual(data.byteLength, 2);
+    const id = 'disposable';
+    receiveTransportMessage({ type: 'transportPiece', id, total: 2, offset: 0, data });
+    assert.strictEqual(data.byteLength, 0);
+    const ref = { [PIECE_REF]: id, byteLength: 2, view: 'Uint8Array' };
+    assert.deepStrictEqual(receiveTransportMessage(ref)?.message, new Uint8Array([5, 6]));
+  });
+
+  test('out-of-order pieces need distinct coverage of every byte', () => {
+    const sample = Uint8Array.from({ length: 10 }, (_, i) => i + 1);
+    const check = (cuts: [number, number][]) => {
+      const id = 'cuts';
+      for (const [offset, end] of cuts) {
+        const data = sample.slice(offset, end).buffer;
+        assert.strictEqual(
+          receiveTransportMessage({ type: 'transportPiece', id, total: 10, offset, data }),
+          null
+        );
+      }
+      return receiveTransportMessage({ [PIECE_REF]: id, byteLength: 10, view: 'Uint8Array' })
+        ?.message;
+    };
+    assert.deepStrictEqual(
+      check([
+        [5, 9],
+        [9, 10],
+        [0, 3],
+        [3, 5],
+      ]),
+      sample
+    );
+    assert.strictEqual(
+      check([
+        [0, 5],
+        [0, 5],
+      ]),
+      null
+    );
+    assert.strictEqual(
+      check([
+        [5, 10],
+        [5, 10],
+      ]),
+      null
+    );
+    assert.strictEqual(
+      check([
+        [0, 5],
+        [4, 9],
+      ]),
+      null
+    );
+    assert.strictEqual(
+      check([
+        [3, 6],
+        [5, 8],
+        [0, 3],
+        [9, 10],
+      ]),
+      null
+    );
+    assert.strictEqual(check([]), null);
+  });
+
+  test('inconsistent sizes and invalid offsets never throw or fabricate samples', () => {
+    const id = 'malformed';
+    const piece = () => ({
+      type: 'transportPiece',
+      id,
+      total: 8,
+      offset: 0,
+      data: new ArrayBuffer(4),
+    });
+    const ref = { [PIECE_REF]: id, byteLength: 8, view: 'Float32Array' };
+    for (const bad of [
+      { total: 9, offset: 4 },
+      { total: 8.5, offset: 4 },
+      { total: -8 },
+      { total: Infinity },
+      { offset: -1 },
+      { offset: 3.5 },
+      { offset: 4.5 },
+      { offset: NaN },
+      { offset: 8 },
+      { offset: 4, data: 'not bytes' },
+    ]) {
+      receiveTransportMessage(piece());
+      assert.strictEqual(receiveTransportMessage({ ...piece(), ...bad }), null);
+      assert.deepStrictEqual(receiveTransportMessage({ payload: [ref] })?.message, {
+        payload: [null],
+      });
+      assert.strictEqual(receiveTransportMessage({ ...piece(), ...bad }), null);
+      assert.strictEqual(receiveTransportMessage(ref)?.message, null);
+    }
+  });
+
+  test('resolves binary leaves at the sender nesting limit and skips unsearched arrays', () => {
+    let branch: unknown = new Uint8Array(100).fill(7);
+    for (let i = 0; i < 33; i++) {
+      branch = [branch];
+    }
+    assert.deepStrictEqual(roundTrip(branch), branch);
+    const large = new Array(4097).fill(1);
+    Object.defineProperty(large, 0, { get: () => assert.fail('transport walked a large array') });
+    receiveTransportMessage({
+      type: 'transportPiece',
+      id: 'walk',
+      total: 4,
+      offset: 0,
+      data: new ArrayBuffer(4),
+    });
+    assert.strictEqual(receiveTransportMessage(large)?.message, large);
+    dropTransportPieces();
+  });
+
+  test('a refused or rejected final piece suppresses the reference and discards only its load', async () => {
+    for (const failure of ['refuse', 'reject', 'throw', 'refuseReference']) {
+      const sent: string[] = [];
+      const copies: ArrayBuffer[] = [];
+      let id = '';
+      const panel = {
+        webview: {
+          postMessage: (message: { type: string; data?: ArrayBuffer; id?: string }) => {
+            sent.push(message.type);
+            if (message.type === 'transportPiece') {
+              id = message.id!;
+              copies.push(message.data!);
+              if (copies.length === PIECES_IN_FLIGHT && failure !== 'refuseReference') {
+                if (failure === 'throw') {
+                  throw new Error('test throw');
+                }
+                return failure === 'reject'
+                  ? Promise.reject(new Error('test reject'))
+                  : Promise.resolve(false);
+              }
+            }
+            if (message.type === 'depthData' && failure === 'refuseReference') {
+              return Promise.resolve(false);
+            }
+            receiveTransportMessage(message);
+            return new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1));
+          },
+        },
+      } as unknown as vscode.WebviewPanel;
+      const ready = createWebviewReadyGate();
+      registerWebviewTransport(panel, ready, () => 0);
+      ready.markReady();
+      const other = {
+        type: 'transportPiece',
+        id: 'unrelated',
+        total: 1,
+        offset: 0,
+        data: new Uint8Array([9]).buffer,
+      };
+      receiveTransportMessage(other);
+      const data = new ArrayBuffer(PIECES_IN_FLIGHT * PIECE_BYTES);
+      const pending = sendToWebview(panel, { type: 'depthData', data }, { owned: true });
+      const next = sendToWebview(panel, { type: 'next' });
+      if (failure === 'throw' || failure === 'reject') {
+        await assert.rejects(pending, /test (throw|reject)/);
+      } else {
+        assert.strictEqual(await pending, false);
+      }
+      assert.strictEqual(await next, true);
+      assert.strictEqual(sent.includes('depthData'), failure === 'refuseReference');
+      assert.deepStrictEqual(sent.slice(-2), ['transportDiscard', 'next']);
+      assert.ok(copies.every(piece => piece.byteLength === 0));
+      assert.ok(data.byteLength > 0);
+      const ref = { [PIECE_REF]: id, byteLength: data.byteLength, view: 'ArrayBuffer' };
+      assert.strictEqual(receiveTransportMessage(ref)?.message, null);
+      assert.deepStrictEqual(
+        receiveTransportMessage({
+          [PIECE_REF]: 'unrelated',
+          byteLength: 1,
+          view: 'Uint8Array',
+        })?.message,
+        new Uint8Array([9])
+      );
+    }
+  });
+
+  test('stopping a load also suppresses its queued small messages', async () => {
+    const sent: string[] = [];
+    const panel = {
+      webview: {
+        postMessage: async (message: { type: string }) => {
+          sent.push(message.type);
+          await new Promise(resolve => setTimeout(resolve, 1));
+          stopLoads(panel);
+          return true;
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    const ready = createWebviewReadyGate();
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    let results: boolean[] = [];
+    await runLoad(panel, async () => {
+      results = await Promise.all([
+        sendToWebview(panel, {
+          type: 'depthData',
+          data: new ArrayBuffer(PIECES_IN_FLIGHT * PIECE_BYTES),
+        }),
+        sendToWebview(panel, { type: 'stale' }),
+      ]);
+    });
+    assert.deepStrictEqual(results, [false, false]);
+    assert.deepStrictEqual(sent, [
+      ...Array(PIECES_IN_FLIGHT).fill('transportPiece'),
+      'transportDiscard',
+    ]);
+  });
+
+  test('releasing WebAssembly-owned memory is harmless', () => {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    releaseBuffer(memory.buffer);
+    assert.strictEqual(memory.buffer.byteLength, 65536);
+  });
+
+  test('local file messages read exact ranges with bounded lifetimes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ply-transfer-'));
+    const file = path.join(dir, 'depth.tiff');
+    const data = Buffer.alloc(PIECE_BYTES * 10 + 513);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (i * 13 + Math.floor(i / PIECE_BYTES)) & 255;
+    }
+    const chunks: ArrayBuffer[] = [];
+    let active = 0;
+    let peak = 0;
+    let result: unknown;
+    const panel = {
+      webview: {
+        postMessage: async (message: { type: string; data?: ArrayBuffer; offset?: number }) => {
+          if (message.type === 'transportPiece') {
+            chunks.push(message.data!);
+            peak = Math.max(peak, ++active);
+            await new Promise(resolve => setTimeout(resolve, message.offset === 0 ? 8 : 1));
+            active--;
+          }
+          result = receiveTransportMessage(message)?.message;
+          return true;
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    try {
+      await fs.writeFile(file, data);
+      const message = { type: 'depthData', fileName: 'depth.tiff', sceneMetadata: { scale: 42 } };
+      assert.strictEqual(
+        await sendLocalFileToWebview(panel, message, file, data.length),
+        undefined
+      );
+      const ready = createWebviewReadyGate();
+      registerWebviewTransport(panel, ready, () => 11);
+      ready.markReady();
+      assert.strictEqual(await sendLocalFileToWebview(panel, message, file, 100), undefined);
+      assert.strictEqual(await sendLocalFileToWebview(panel, message, file, data.length), true);
+      assert.strictEqual(chunks.length, 11);
+      assert.ok(peak >= 1 && peak <= PIECES_IN_FLIGHT);
+      assert.ok(chunks.every(piece => !piece.byteLength));
+      const received = result as {
+        data: ArrayBuffer;
+        loadStartedAt: number;
+        sceneMetadata: { scale: number };
+      };
+      assert.strictEqual(received.loadStartedAt, 11);
+      assert.deepStrictEqual(received.sceneMetadata, message.sceneMetadata);
+      assert.ok(received.data instanceof ArrayBuffer);
+      assert.ok(Buffer.from(received.data).equals(data));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a truncated or replaced local file never commits mixed data', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ply-transfer-'));
+    const file = path.join(dir, 'depth.tiff');
+    const size = 8 * PIECE_BYTES;
+    try {
+      for (const replace of [false, true]) {
+        await fs.writeFile(file, Buffer.alloc(size, 1));
+        const sent: string[] = [];
+        const panel = {
+          webview: {
+            postMessage: async (message: { type: string }) => {
+              sent.push(message.type);
+              if (sent.length === 1) {
+                if (replace) {
+                  await fs.rename(file, file + '.old');
+                  await fs.writeFile(file, Buffer.alloc(size, 2));
+                } else {
+                  await fs.truncate(file, 0);
+                }
+              }
+              return true;
+            },
+          },
+        } as unknown as vscode.WebviewPanel;
+        const ready = createWebviewReadyGate();
+        registerWebviewTransport(panel, ready, () => 0);
+        ready.markReady();
+        const payload = { type: 'depthData' };
+        await assert.rejects(sendLocalFileToWebview(panel, payload, file, size), /changed while/);
+        assert.strictEqual(sent.includes('depthData'), false);
+        assert.strictEqual(sent[sent.length - 1], 'transportDiscard');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   test('pieces are posted before their message, and messages keep their order', async () => {

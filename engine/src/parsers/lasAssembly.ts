@@ -8,6 +8,7 @@
  * fields come out as `compactScalarFields` would leave the all-float fields
  * the decoder used to return, so the viewer sees the same arrays as before.
  */
+import { releaseBuffer } from '../utils/releaseBuffer';
 import type { ScalarArray } from '../interfaces';
 import {
   allocateScalarArray,
@@ -400,14 +401,6 @@ export class LasAssembly {
       scalarFields,
       bounds: this.bounds,
     };
-  }
-}
-
-/** Free a buffer this thread owns outright, where the runtime can (`transfer`). */
-function releaseBuffer(buffer: ArrayBufferLike): void {
-  const owned = buffer as ArrayBuffer & { transfer?(length: number): ArrayBuffer };
-  if (owned instanceof ArrayBuffer && typeof owned.transfer === 'function') {
-    owned.transfer(0);
   }
 }
 

@@ -1,5 +1,7 @@
 import type * as vscode from 'vscode';
 import type { LoadSource } from './loadSource';
+import { throwIfLoadStopped } from './loadCancellation';
+import { sendLocalFileToWebview } from './filePieces';
 import { sendToWebview } from './webviewTransport';
 import { ownBuffer } from './binaryTransfer';
 
@@ -68,10 +70,31 @@ export class LoadContext {
     );
   }
 
-  /** Send the file's own bytes, for the viewer to decode. */
-  async sendBytes(type: string, bytes: Uint8Array, fields: ViewerFields = {}): Promise<void> {
-    // Dropped bytes may still be read as another file's companion.
-    await this.send(type, { data: ownBuffer(bytes), ...fields }, { owned: !!this.source.uri });
+  /** Files decoded in the viewer can cross from disk in bounded pieces. */
+  async sendFile(type: string, size: number | null, fields: ViewerFields = {}): Promise<void> {
+    const { localPath } = this.source;
+    let delivered: boolean | undefined;
+    if (localPath && size !== null) {
+      delivered = await sendLocalFileToWebview(
+        this.panel,
+        { type, ...this.fields(), ...fields },
+        localPath,
+        size
+      );
+    }
+    if (delivered === undefined) {
+      // Dropped bytes may still be read as another file's companion.
+      const bytes = await this.source.bytes();
+      delivered = await this.send(
+        type,
+        { data: ownBuffer(bytes), ...fields },
+        { owned: !!this.source.uri }
+      );
+    }
+    if (!delivered) {
+      throwIfLoadStopped();
+      throw new Error('The viewer did not receive the file.');
+    }
   }
 
   logDecode(tag: string, vertexCount: number, how: string[] = [], since = this.startedAt): void {
