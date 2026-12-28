@@ -51,6 +51,7 @@ all-formats = [
     "jpeg",
     "pfm",
     "sgi",
+    "bmp",
     "tga",
     "psd",
     "netpbm",
@@ -62,6 +63,8 @@ all-formats = [
     "nd2",
     "lif",
     "sdt",
+    "heif",
+    "camera-raw",
     "demosaic",
 ]
 
@@ -85,82 +88,116 @@ heavy-codecs = [
     "codec-lerc",
     "codec-lzma",
     "codec-webp",
+    "codec-hdf5",
+    "contents",
+    "zarr",
 ]
-codec-jpeg2000 = ["dep:dicom-toolkit-jpeg2000"]
+codec-jpeg2000 = ["dep:hayro-jpeg2000"]
 codec-jpegxr = ["dep:jpegxr-wasm"]
-# JPEG-LS and lossless JPEG, used only by DICOM transfer syntaxes.
-codec-jpegls = ["dep:pure_jpegls", "dep:pure_jpegli"]
-codec-lerc = ["dep:lerc-reader"]
-codec-lzma = ["dep:xz4rust"]
-codec-webp = ["tiff?/webp"]
+# JPEG-LS, lossless, 12-bit and arithmetic-coded JPEG: DICOM transfer syntaxes
+# and the rare standalone `.jpg` a browser cannot draw.
+codec-jpegls = ["jpeg", "dep:pure_jpegls", "dep:pure_jpegli", "zune-jpeg/arith"]
+codec-lerc = ["dep:lerc-reader", "dep:lerc-core"]
+codec-lzma = ["dep:lzma-rust2"]
+codec-webp = ["dep:image-webp"]
+# NetCDF-4, which is HDF5 underneath. About 400 KiB gzipped, so it rides in the
+# codec module; a classic CDF file never loads it.
+codec-hdf5 = ["netcdf", "dep:hdf5-pure", "dep:flate2", "dep:ruzstd"]
+# What a file holds besides its picture: tables, texts, curves and links.
+contents = ["codec-hdf5", "fits", "dicom", "czi", "lif", "nd2"]
+# Zarr folders. They use the chunk filters of HDF5, so they ride along with it.
+zarr = ["codec-hdf5", "npy"]
 
-tiff = ["demosaic", "dep:fdeflate", "dep:zrip-decode", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
-exr = ["dep:exr", "dep:fdeflate", "dep:zune-inflate"]
+tiff = ["demosaic", "dep:fdeflate", "dep:tiff", "dep:ruzstd", "dep:zrip-decode", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
+exr = ["dep:exr", "dep:fdeflate", "dep:ruzstd", "dep:zune-inflate"]
+# The 3D viewer selects a depth plane even beside display channels.
+exr-depth = ["exr"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
-# so this only adds the pixel-format mapping a bare file needs.
-jpegxr = ["codec-jpegxr"]
+# so this only adds the pixel-format mapping a bare file needs, including
+# the RGBE conversion shared with Radiance HDR.
+jpegxr = ["codec-jpegxr", "hdr"]
 # Standalone `.jp2`/`.jpf`/`.jpx`/`.j2k`/`.j2c`/`.jpc` files. As with `jpegxr`,
 # the decoder itself is the heavy `codec-jpeg2000`; this only adds the mapping
 # a bare file needs. Sentinel-2 bands are the reason it exists.
-jpeg2000 = ["codec-jpeg2000"]
+# (`tiff` reads the GeoTIFF inside a GeoJP2 box)
+jpeg2000 = ["codec-jpeg2000", "tiff"]
 # Deliberately NOT in `all-formats`: jxl-rs is large enough that including it
 # would grow the main WebAssembly module by more than a megabyte, which every
 # TIFF open would pay for. `wasm/jxl-decoder` builds this feature on its own.
-jxl = ["dep:jxl"]
+jxl = ["dep:jxl", "dep:brotli-decompressor"]
 jpeg = ["dep:zune-jpeg"]
 sgi = []
+bmp = []
 tga = []
 # The merged image of 8-bit RGB Photoshop documents, in parallel row ranges.
-psd = []
+psd = ["dep:flate2", "dep:zune-inflate"]
 pfm = []
 netpbm = []
-npy = ["dep:flate2"]
-fits = ["dep:flate2"]
+npy = ["dep:flate2", "dep:miniz_oxide", "dep:zune-inflate"]
+fits = ["dep:flate2", "dep:zune-inflate"]
 netcdf = []
 # `jpeg` is not optional here: DICOM's JPEG Baseline transfer syntax is decoded
 # by the same zune-jpeg the TIFF path uses, rather than by a second JPEG crate.
 dicom = ["jpeg", "dep:flate2"]
 czi = ["dep:ruzstd", "dep:weezl", "jpeg"]
-nd2 = []
+nd2 = ["dep:flate2", "dep:zune-inflate"]
 lif = []
 sdt = ["dep:flate2"]
+# HEIC container reading only: the HEVC picture data is decoded by the
+# computer's own decoder, never by this crate.
+heif = []
+# Where a camera raw file keeps its finished JPEG; no sensor values.
+camera-raw = []
 demosaic = []
 
 [dependencies]
-# The crate's own defaults (deflate, fax, jpeg, lzw) are the common codecs and
-# stay on. `webp` is NOT: image-webp is 129 KiB and TIFF compression 34927 is
-# rare, so `codec-webp` turns it on for the codec module only.
-tiff = { version = "0.11.3", features = ["deflate", "fax", "jpeg", "lzw"], default-features = false, optional = true }
+# Only the names of the tags; reading and decoding is this crate's own.
+tiff = { version = "0.11.3", default-features = false, optional = true }
 exr = { version = "1.74", default-features = false, optional = true }
 # The decoder png already uses. Full strips can inflate straight into their destination.
 fdeflate = { version = "0.3.7", optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
 png = { version = "0.18", default-features = false, optional = true }
-# Fast exact Zstandard frames with ruzstd as the compatibility decoder.
-zrip-decode = { version = "0.8", optional = true }
 ruzstd = { version = "0.9", optional = true }
-xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "crc64", "delta", "std"], optional = true }
+# Two to several times faster than ruzstd, which stays for what it refuses.
+zrip-decode = { version = "0.8", optional = true }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"], optional = true }
+# WebP in TIFF (compression 50001, and 34927 in old files).
+image-webp = { version = "0.2", default-features = false, optional = true }
 # LERC decoding only; `default-features = false` drops its ndarray dependency.
 lerc-reader = { version = "0.5", default-features = false, optional = true }
+# The sample types of `lerc-reader`, which does not export them.
+lerc-core = { version = "0.5", default-features = false, optional = true }
 # JPEG 2000 at NATIVE bit depth (`decode_native`). The sibling `pdfluent-jpeg2000`
 # shares the codestream reader but its `decode()` flattens 16-bit samples to 8,
 # which is wrong for scientific data — this is the variant to use.
-dicom-toolkit-jpeg2000 = { version = "0.5", optional = true }
+hayro-jpeg2000 = { path = "../hayro-jpeg2000", optional = true }
 # JPEG-LS and lossless JPEG for DICOM. Both are zero-dependency and touch no
 # filesystem, which matters: the pure-Rust JPEG XR decoder does, and that is
 # exactly why JPEG XR cannot be supported here.
 # Vendored at crates/jpegxr because the published crate decodes only through a
 # temporary file, which WebAssembly has nowhere to put. See its VENDORING.md.
 jpegxr-wasm = { path = "../jpegxr", optional = true }
-jxl = { version = "0.7", optional = true }
-pure_jpegls = { version = "2.0", optional = true }
-pure_jpegli = { version = "2.0", optional = true }
+# libjxl/jxl-rs main until a release ships the opt-in workarounds for files old
+# libjxl wrote outside the specification (legacy gradient property).
+jxl = { git = "https://github.com/libjxl/jxl-rs", rev = "78c214928c2f68e7f443f1b793f0f01b9b050a33", optional = true, features = ["allow-decoding-invalid-files"] }
+# The metadata boxes of a JPEG XL file, which its encoder compresses by default.
+brotli-decompressor = { version = "6", optional = true }
+# Exact versions: the reference streams of scripts/differential/make_jpegfamily.py
+# are the gate for an update. Decoders only, without the encoders.
+pure_jpegls = { version = "=4.1.0", default-features = false, optional = true }
+pure_jpegli = { version = "=4.1.0", default-features = false, optional = true }
 weezl = { version = "0.1.12", optional = true }
 flate2 = { version = "1.1", optional = true }
+# The one inside flate2, whose own interface cannot copy a decoder's state.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 hayro-ccitt = { version = "0.6", default-features = false, optional = true }
+# Pure-Rust HDF5 reader (no libhdf5), for NetCDF-4. `deflate` uses the same
+# flate2/miniz_oxide the other codecs already link.
+hdf5-pure = { version = "0.48", default-features = false, features = ["std", "deflate"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

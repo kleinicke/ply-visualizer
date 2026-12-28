@@ -28,3 +28,7 @@ CHANGELOG.md
 # Generated from MCP server definitions
 docs/mcp-tools.md
 wasm/laz/README.md
+# Keep the vendored decoder documentation and upstream notices intact.
+crates/image-decoders/**/*.md
+crates/hayro-jpeg2000/**/*.md
+crates/jpegxr/**/*.md

@@ -348,6 +348,8 @@ pub struct CWMImageStrCodec {
     pub cBitsDQUANT: u8,
     pub cRow: usize,
     pub cColumn: usize,
+    /// Not in the original: macroblock rows decoded from data the stream holds.
+    pub cRowComplete: usize,
     pub cmbWidth: usize,
     pub cmbHeight: usize,
     pub cbChannel: usize,

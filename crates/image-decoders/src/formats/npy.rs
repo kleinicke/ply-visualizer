@@ -12,11 +12,11 @@
 //! dtype's byte-order prefix.
 
 use super::json_value::{to_json_string, JsonValue};
+use super::npy_header::BFLOAT16;
 use crate::DecodeError;
 use crate::DecodedArray;
 
-/// Intermediate result shared by the single-array (`.npy`) and archive
-/// (`.npz`) entry points, before being assembled into `DecodedArray` by
+/// One decoded array, before being assembled into `DecodedArray` by
 /// `decode_npy_impl` below.
 pub(crate) struct NpyParsed {
     pub width: u32,
@@ -29,6 +29,8 @@ pub(crate) struct NpyParsed {
     pub type_min: f64,
     pub type_max: f64,
     pub data: Vec<f32>,
+    /// `data` at full precision where float32 rounds; see `DecodedArray`.
+    pub exact: Vec<f64>,
     pub source_data_offset: Option<usize>,
     pub source_stats: Option<crate::pipeline::stats::ImageRange>,
 }
@@ -40,6 +42,14 @@ pub(crate) struct NpyParsed {
 /// order, so the derived numeric domain agrees with which bytes were
 /// actually read.
 pub(super) fn numeric_info_from_dtype(dtype: &str) -> (u32, u32, String, f64, f64) {
+    // A boolean mask is one byte per sample like `i1`, but its values are
+    // 0 and 1; the dataset decoder reports it so, and this path must agree.
+    if dtype == BFLOAT16 {
+        return (3, 16, "bfloat16".to_string(), 0.0, 1.0);
+    }
+    if dtype.ends_with("b1") {
+        return (1, 8, "uint8".to_string(), 0.0, 1.0);
+    }
     if dtype == "<f4" || dtype == "=f4" || dtype == ">f4" {
         return (3, 32, "float32".to_string(), 0.0, 1.0);
     }
@@ -99,11 +109,8 @@ pub(super) fn numeric_info_from_dtype(dtype: &str) -> (u32, u32, String, f64, f6
 }
 
 const NPY_MAGIC: [u8; 6] = [0x93, 0x4E, 0x55, 0x4D, 0x50, 0x59];
-const ZIP_LOCAL_HEADER_SIG: u32 = 0x04034b50;
 
-/// Decode either a plain `.npy` buffer or a `.npz` (ZIP) archive, dispatching
-/// on the ZIP local-file-header signature in the first 4 bytes — mirroring
-/// `decodeFormat`'s `case 'npy':` arm in `media/decode-worker.ts`.
+/// Decode a plain `.npy` buffer. Archives open through `NumpyDataset`.
 pub(crate) fn decode_npy_impl(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     decode_npy_impl_with_source_reuse(data, false)
 }
@@ -116,16 +123,7 @@ fn decode_npy_impl_with_source_reuse(
     data: &[u8],
     reuse_plain_native_f32: bool,
 ) -> Result<DecodedArray, DecodeError> {
-    let parsed = if data.len() >= 4 {
-        let sig = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-        if sig == ZIP_LOCAL_HEADER_SIG {
-            decode_npz(data)?
-        } else {
-            decode_npy_single(data, reuse_plain_native_f32)?
-        }
-    } else {
-        decode_npy_single(data, reuse_plain_native_f32)?
-    };
+    let parsed = decode_npy_single(data, reuse_plain_native_f32)?;
 
     let metadata_json = to_json_string(&JsonValue::Obj(vec![(
         "dtype".to_string(),
@@ -146,9 +144,11 @@ fn decode_npy_impl_with_source_reuse(
         sample_kind: 0,
         format_label: String::new(),
         metadata_json,
+        data_exact: crate::exact_if_rounded(parsed.exact, &parsed.data),
         data_f32: parsed.data,
         data_u8: Vec::new(),
         data_u16: Vec::new(),
+        packed_len: None,
         source_data_offset: parsed.source_data_offset.unwrap_or(0),
         can_reuse_source: parsed.source_data_offset.is_some(),
         data_min: 0.0,
@@ -197,6 +197,22 @@ pub(super) fn extract_group(header: &str, key: &str, open: char, close: char) ->
     let after = after.strip_prefix(open)?;
     let end = after.find(close)?;
     Some(after[..end].to_string())
+}
+
+/// A structured (record) dtype, `'descr': [('x', '<f4'), ...]`, names fields
+/// rather than one element type. Reading it as a quoted descr picked up the
+/// first field's name and reported "missing dtype" or "dtype x".
+pub(super) fn reject_structured_descr(header: &str) -> Result<(), DecodeError> {
+    let structured = header
+        .find("'descr':")
+        .or_else(|| header.find("\"descr\":"))
+        .is_some_and(|i| header[i + 8..].trim_start().starts_with('['));
+    if structured {
+        return Err(DecodeError::new(
+            "Structured NPY arrays (named record fields) are not images; numeric arrays only",
+        ));
+    }
+    Ok(())
 }
 
 fn oob() -> DecodeError {
@@ -253,6 +269,11 @@ pub(super) fn read_npy_samples(
             }
         }
         return Ok(out);
+    }
+    if dtype == BFLOAT16 {
+        return convert::<2>(data, off, elems, 2, |b| {
+            f32::from_bits(u32::from(u16::from_le_bytes(b)) << 16)
+        });
     }
     if dtype == ">f4" {
         return convert::<4>(data, off, elems, 4, f32::from_be_bytes);
@@ -324,6 +345,77 @@ pub(super) fn read_npy_samples(
     }
 }
 
+/// The samples of `dtype` that float32 can round (doubles, 32- and 64-bit
+/// integers) at full precision, read as [`read_npy_samples`] reads them;
+/// empty for every dtype float32 holds exactly. Also empty
+/// when it rounds none of them: that is checked before anything is allocated,
+/// so an exact copy costs memory only where a readout would differ.
+// 64-bit integers beyond 2^53 round in f64 too, as the readout shows them.
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn read_npy_exact(
+    data: &[u8],
+    off: usize,
+    elems: usize,
+    dtype: &str,
+) -> Result<Vec<f64>, DecodeError> {
+    fn widen<const N: usize>(
+        data: &[u8],
+        off: usize,
+        elems: usize,
+        step: usize,
+        conv: impl Fn([u8; N]) -> f64,
+    ) -> Result<Vec<f64>, DecodeError> {
+        if elems == 0 {
+            return Ok(Vec::new());
+        }
+        let total = (elems - 1)
+            .checked_mul(step)
+            .and_then(|v| v.checked_add(N))
+            .ok_or_else(oob)?;
+        let src = get_slice(data, off, total)?;
+        let samples = (0..elems).map(|i| {
+            let mut raw = [0u8; N];
+            raw.copy_from_slice(&src[i * step..i * step + N]);
+            conv(raw)
+        });
+        #[allow(clippy::cast_possible_truncation)] // the comparison is the rounding
+        let rounds = |v: f64| !v.is_nan() && f64::from(v as f32) != v;
+        Ok(if samples.clone().any(rounds) {
+            samples.collect()
+        } else {
+            Vec::new()
+        })
+    }
+    let little = !dtype.starts_with('>');
+    if dtype.ends_with("f8") {
+        return if little {
+            widen::<8>(data, off, elems, 8, f64::from_le_bytes)
+        } else {
+            widen::<8>(data, off, elems, 8, f64::from_be_bytes)
+        };
+    }
+    if dtype.contains('f') || dtype.contains('b') {
+        return Ok(Vec::new());
+    }
+    let width = dtype
+        .chars()
+        .last()
+        .and_then(|c| c.to_digit(10))
+        .unwrap_or(0) as usize;
+    let unsigned = dtype.contains('u');
+    match (width, unsigned, little) {
+        (0..=2, _, _) => Ok(Vec::new()),
+        (4, true, true) => widen::<4>(data, off, elems, 4, |b| f64::from(u32::from_le_bytes(b))),
+        (4, true, false) => widen::<4>(data, off, elems, 4, |b| f64::from(u32::from_be_bytes(b))),
+        (4, false, true) => widen::<4>(data, off, elems, 4, |b| f64::from(i32::from_le_bytes(b))),
+        (4, false, false) => widen::<4>(data, off, elems, 4, |b| f64::from(i32::from_be_bytes(b))),
+        (_, true, true) => widen::<8>(data, off, elems, width, |b| u64::from_le_bytes(b) as f64),
+        (_, true, false) => widen::<8>(data, off, elems, width, |b| u64::from_be_bytes(b) as f64),
+        (_, false, true) => widen::<8>(data, off, elems, width, |b| i64::from_le_bytes(b) as f64),
+        (_, false, false) => widen::<8>(data, off, elems, width, |b| i64::from_be_bytes(b) as f64),
+    }
+}
+
 /// Convert `elems` fixed-size records (`N` bytes read at a stride of `step`
 /// bytes) with `conv`. The whole range is bounds-checked once; a short buffer
 /// fails exactly as the per-element reads did.
@@ -361,7 +453,6 @@ fn convert<const N: usize>(
     Ok(out)
 }
 
-/// Decode a single `.npy` buffer (also used per-entry from `.npz`).
 pub(crate) fn decode_npy_single(
     data: &[u8],
     reuse_native_f32: bool,
@@ -370,6 +461,7 @@ pub(crate) fn decode_npy_single(
 
     let shape_str = extract_group(&header, "'shape':", '(', ')')
         .ok_or_else(|| DecodeError::new("NPY missing shape"))?;
+    reject_structured_descr(&header)?;
     let dtype = extract_group(&header, "'descr':", '\'', '\'')
         .ok_or_else(|| DecodeError::new("NPY missing dtype"))?;
 
@@ -385,6 +477,17 @@ pub(crate) fn decode_npy_single(
         // magnitude, real, imaginary and phase views.
         return Err(DecodeError::new(
             "Complex NPY arrays open through the NumPy dataset decoder",
+        ));
+    }
+    if header
+        .split("'fortran_order':")
+        .nth(1)
+        .is_some_and(|rest| rest.trim_start().starts_with("True"))
+    {
+        // Column-major samples read as rows would be scrambled; the dataset
+        // decoder reorders them.
+        return Err(DecodeError::new(
+            "Fortran-ordered NPY arrays open through the NumPy dataset decoder",
         ));
     }
     let (sample_format, bits_per_sample, source_numeric_type, type_min, type_max) =
@@ -412,6 +515,9 @@ pub(crate) fn decode_npy_single(
     if channels == 0 {
         return Err(DecodeError::new("NPY array has no channels"));
     }
+    if width == 0 || height == 0 {
+        return Err(DecodeError::new("NPY array is empty"));
+    }
 
     let elems = width.saturating_mul(height).saturating_mul(channels);
     let reusable_native_f32 = reuse_native_f32
@@ -421,6 +527,12 @@ pub(crate) fn decode_npy_single(
         && off % std::mem::align_of::<f32>() == 0
         && (data.as_ptr() as usize + off).is_multiple_of(std::mem::align_of::<f32>());
 
+    // Only the layouts kept whole (1, 3 or 4 channels) carry an exact copy.
+    let exact = if !reusable_native_f32 && matches!(channels, 1 | 3 | 4) {
+        read_npy_exact(data, off, elems, &dtype)?
+    } else {
+        Vec::new()
+    };
     let (out, source_data_offset, source_stats) = if reusable_native_f32 {
         let byte_len = elems.checked_mul(4).ok_or_else(oob)?;
         let bytes = get_slice(data, off, byte_len)?;
@@ -464,124 +576,11 @@ pub(crate) fn decode_npy_single(
         source_numeric_type,
         type_min,
         type_max,
+        exact,
         data: out,
         source_data_offset,
         source_stats,
     })
-}
-
-fn read_u16_le(data: &[u8], offset: usize) -> Result<u16, DecodeError> {
-    let b = get_slice(data, offset, 2)?;
-    Ok(u16::from_le_bytes([b[0], b[1]]))
-}
-
-fn read_u32_le(data: &[u8], offset: usize) -> Result<u32, DecodeError> {
-    let b = get_slice(data, offset, 4)?;
-    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// Removes the FIRST occurrence of `from` anywhere in `s`, matching JS
-/// `String.prototype.replace(from, to)` with a plain-string (non-regex,
-/// non-global) argument.
-fn replace_first(s: &str, from: &str) -> String {
-    match s.find(from) {
-        Some(idx) => {
-            let mut out = String::with_capacity(s.len());
-            out.push_str(&s[..idx]);
-            out.push_str(&s[idx + from.len()..]);
-            out
-        }
-        None => s.to_string(),
-    }
-}
-
-fn decode_npz(data: &[u8]) -> Result<NpyParsed, DecodeError> {
-    let mut offset = 0usize;
-    // Ordered like a JS object: first-insertion position is kept even when a
-    // later entry overwrites an existing key.
-    let mut arrays: Vec<(String, NpyParsed)> = Vec::new();
-
-    if let Some(limit) = data.len().checked_sub(4) {
-        while offset < limit {
-            let sig = match data.get(offset..offset + 4) {
-                Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                None => break,
-            };
-            if sig != ZIP_LOCAL_HEADER_SIG {
-                offset += 1;
-                continue;
-            }
-
-            let flags = read_u16_le(data, offset + 6)?;
-            let comp = read_u16_le(data, offset + 8)?;
-            let comp_size = read_u32_le(data, offset + 18)? as usize;
-            let name_len = read_u16_le(data, offset + 26)? as usize;
-            let extra_len = read_u16_le(data, offset + 28)? as usize;
-            let name_bytes = get_slice(data, offset + 30, name_len)?;
-            let file_name = String::from_utf8_lossy(name_bytes).into_owned();
-            let data_offset = offset + 30 + name_len + extra_len;
-
-            // When general-purpose flag bit 3 is set, the local header's sizes
-            // are placeholders and the real ones follow the entry in a data
-            // descriptor. numpy writes such archives, with `compSize` left as 0
-            // or 0xFFFFFFFF. Treating that placeholder as a real length would
-            // read past the entry (and, on wasm32's 32-bit `usize`, overflow),
-            // so the extent is unknown and we fall back to "rest of buffer".
-            let has_data_descriptor = (flags & 0x08) != 0;
-            let available = data.len().saturating_sub(data_offset);
-            let size_unknown = has_data_descriptor || comp_size == 0 || comp_size == 0xFFFF_FFFF;
-            let entry_size = if size_unknown {
-                available
-            } else {
-                comp_size.min(available)
-            };
-
-            if file_name.ends_with(".npy") && comp == 0 {
-                // The NPY header inside self-describes its own length, so an
-                // over-long slice is harmless — trailing bytes are ignored.
-                let entry_bytes = get_slice(data, data_offset, entry_size)?;
-                // This offset is relative to an extracted ZIP entry rather
-                // than the caller's original NPZ buffer, so it cannot be reused.
-                let parsed = decode_npy_single(entry_bytes, false)?;
-                let key = replace_first(&file_name, ".npy");
-                match arrays.iter_mut().find(|(k, _)| k == &key) {
-                    Some(existing) => existing.1 = parsed,
-                    None => arrays.push((key, parsed)),
-                }
-            }
-
-            // With a known size, jump straight past the entry. With an unknown
-            // one, resume the byte-wise signature scan at the start of this
-            // entry's data so any FOLLOWING entries are still discovered —
-            // skipping to the end of the buffer would silently find only the
-            // first array in a multi-entry archive. `data_offset > offset`
-            // always, so the loop still makes progress.
-            offset = if size_unknown {
-                data_offset
-            } else {
-                data_offset + entry_size
-            };
-        }
-    }
-
-    if arrays.is_empty() {
-        return Err(DecodeError::new("NPZ contains no uncompressed .npy arrays"));
-    }
-
-    let pick_idx = arrays
-        .iter()
-        .position(|(k, _)| {
-            let lower = k.to_lowercase();
-            lower.contains("depth")
-                || lower.contains("dispar")
-                || lower.contains("inv")
-                || lower.contains('z')
-                || lower.contains("range")
-        })
-        .unwrap_or(0);
-
-    let (_key, parsed) = arrays.swap_remove(pick_idx);
-    Ok(parsed)
 }
 
 /// Shared header reader for the compatibility raster API and dataset navigation.
@@ -637,6 +636,68 @@ pub(super) fn header_extent(data: &[u8], allow_v3: bool) -> Result<(usize, usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn npy(version: u8, header: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = b"\x93NUMPY".to_vec();
+        out.extend([version, 0]);
+        out.extend((header.len() as u16).to_le_bytes());
+        out.extend(header.as_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn fortran_order_is_left_to_the_dataset_decoder() {
+        let body: Vec<u8> = (0u8..6).collect();
+        let c = "{'descr': '|u1', 'fortran_order': False, 'shape': (2, 3), }\n";
+        assert!(decode_npy_single(&npy(1, c, &body), false).is_ok());
+        let f = "{'descr': '|u1', 'fortran_order': True, 'shape': (2, 3), }\n";
+        let error = decode_npy_single(&npy(1, f, &body), false).err().unwrap();
+        assert!(error.to_string().contains("Fortran"), "{error}");
+    }
+
+    /// Doubles and wide integers keep their full-precision values beside the
+    /// float32 carrier; float32 and narrow integers need no copy.
+    #[test]
+    fn rounded_samples_keep_an_exact_copy() {
+        let header = |descr: &str| {
+            format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': (1, 2), }}\n")
+        };
+        let doubles: Vec<u8> = [0.1f64, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let parsed = decode_npy_single(&npy(1, &header("<f8"), &doubles), false).unwrap();
+        assert_eq!(parsed.exact, [0.1, 2.0]);
+        let wide: Vec<u8> = [16_777_217u32, 3]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let parsed = decode_npy_single(&npy(1, &header(">u4"), &wide), false).unwrap();
+        assert_eq!(parsed.exact, [16_777_217.0, 3.0]);
+        let big: Vec<u8> = [-(1i64 << 40) - 1, 5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let parsed = decode_npy_single(&npy(1, &header("<i8"), &big), false).unwrap();
+        assert_eq!(parsed.exact, [-1_099_511_627_777.0, 5.0]);
+        let floats: Vec<u8> = [0.1f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert!(decode_npy_single(&npy(1, &header("<f4"), &floats), false)
+            .unwrap()
+            .exact
+            .is_empty());
+        assert!(
+            decode_npy_single(&npy(1, &header("<i2"), &[1, 0, 2, 0]), false)
+                .unwrap()
+                .exact
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_boolean_mask_has_a_zero_to_one_domain() {
+        let header = "{'descr': '|b1', 'fortran_order': False, 'shape': (1, 3), }\n";
+        let decoded = decode_npy_single(&npy(1, header, &[0, 1, 1]), false).unwrap();
+        assert_eq!(decoded.source_numeric_type, "uint8");
+        assert_eq!((decoded.type_min, decoded.type_max), (0.0, 1.0));
+    }
 
     #[test]
     fn corrupt_shapes_are_errors_before_allocating() {

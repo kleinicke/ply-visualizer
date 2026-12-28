@@ -31,6 +31,7 @@ const sources = [
   ...collect('wasm', path => /\.(rs|toml|lock)$/.test(path)),
   ...collect('crates/image-decoders', path => /\.(rs|toml|lock)$/.test(path)),
   ...collect('crates/jpegxr', path => /\.(rs|toml|lock)$/.test(path)),
+  ...collect('crates/hayro-jpeg2000', path => /\.(rs|toml|lock|icc)$/.test(path)),
   'scripts/build-wasm.mjs',
 ];
 const outputs = [

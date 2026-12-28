@@ -20,13 +20,18 @@
 import {
   exrZipPlanSync,
   initTiffWasm,
-  tiffStripPlanSync,
+  inspectTiff,
+  type TiffStripPlanInfo,
   tiffWasmModule,
   type DepthProjectWasmParams,
   type DepthProjectWasmResult,
   type NormalizeDepthWasmParams,
 } from './readers/tiffWasm';
-import { combinePositionBoxes, type PositionBoxPart } from '../visualization/positionBounds';
+import {
+  combinePositionBoxes,
+  type PositionBox,
+  type PositionBoxPart,
+} from '../visualization/positionBounds';
 import { robustSampleStride } from '../visualization/robustBounds';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { loadSignal } from '../utils/loadStop';
@@ -305,7 +310,10 @@ const MIN_PIXELS_TO_DECODE_IN_STRIPS = 4_000_000;
  * the Rust plan groups together. It decodes and clips its own edges. The
  * returned samples concatenate in order, as in a one-call decode.
  */
-export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
+export async function decodeTiffInStrips(
+  bytes: Uint8Array,
+  prepared?: TiffStripPlanInfo | null
+): Promise<{
   width: number;
   height: number;
   channels: number;
@@ -315,11 +323,8 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   predictor: number;
   data: Float32Array;
 } | null> {
-  if (!(await initTiffWasm())) {
-    return null;
-  }
-  const plan = tiffStripPlanSync(bytes);
-  if (!plan || !plan.blocksPerBand || plan.width * plan.height < MIN_PIXELS_TO_DECODE_IN_STRIPS) {
+  const plan = prepared === undefined ? (await inspectTiff(bytes)).plan : prepared;
+  if (!plan || !plan.blocksPerBand) {
     return null;
   }
   const {
@@ -332,6 +337,12 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     predictor,
     blocksPerBand,
   } = plan;
+  // The size threshold pays for workers. Native float strips need no
+  // workers, and an aligned raster can be viewed directly at any size.
+  const allowWorkers = width * height >= MIN_PIXELS_TO_DECODE_IN_STRIPS;
+  if (!allowWorkers && !plan.rawF32Strips && plan.rawF32Offset === undefined) {
+    return null;
+  }
   const samples = width * height * channels;
   const bands = plan.counts.length / blocksPerBand;
   if (!Number.isInteger(bands) || !samples || samples > 0x7fffffff / 4) {
@@ -377,7 +388,7 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     const blob = gatherBlocks(bytes, plan.offsets, plan.counts, 0, bands, packed);
     return { ...layout, data: new Float32Array(blob.buffer) };
   }
-  if (bands < 8) {
+  if (!allowWorkers || bands < 8) {
     return null;
   }
   return withPool('decode', async (pool, tiffWasm) => {
@@ -518,7 +529,7 @@ export async function projectDepthInBands(
   | (DepthProjectWasmResult & {
       bands: number;
       phases: string;
-      box?: { min: [number, number, number]; max: [number, number, number] };
+      box?: PositionBox;
     })
   | null
 > {

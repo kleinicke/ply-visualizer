@@ -46,6 +46,21 @@ impl Rows {
         &self.changes[start..self.ends[index]]
     }
 
+    /// Fill the black spans of a row in an already white destination. The
+    /// destination starts at column `left` and may cover only part of the row.
+    pub(crate) fn paint_row<T: Copy>(&self, index: usize, left: u32, dst: &mut [T], black: T) {
+        for run in self.row(index).chunks(2) {
+            let from = run[0].saturating_sub(left) as usize;
+            if from >= dst.len() {
+                break;
+            }
+            let to = run.get(1).map_or(dst.len(), |&end| {
+                (end.saturating_sub(left) as usize).min(dst.len())
+            });
+            dst[from..to].fill(black);
+        }
+    }
+
     /// Append a row given as pixels, where `is_black` marks the black value.
     pub(crate) fn push_pixels(&mut self, row: &[u8], is_black: impl Fn(u8) -> bool) {
         let mut black = false;
@@ -103,7 +118,7 @@ static MODES: [u16; 1 << MODE_BITS] = {
 /// The 24-bit end-of-facsimile-block marker: two EOLs.
 const EOFB: u32 = 0x1001;
 
-/// Bits of `data` from `pos`, zero past the end. `data` carries 8 spare bytes.
+/// Bits of `data` from `pos`, zero past the end. `data` carries 4 spare bytes.
 struct Bits<'a> {
     data: &'a [u8],
     /// Number of stream bits (without the spare bytes).
@@ -112,18 +127,12 @@ struct Bits<'a> {
 }
 
 impl Bits<'_> {
-    /// The next `n` (at most 57) bits as a number.
+    /// The next `n` (at most 25) bits fit in four bytes even at bit offset 7.
     #[inline]
-    #[allow(clippy::cast_possible_truncation)] // at most 25 bits are kept
     fn peek(&self, n: u32) -> u32 {
         let at = self.pos >> 3;
-        let word = u64::from_be_bytes(self.data[at..at + 8].try_into().unwrap());
-        ((word << (self.pos & 7)) >> (64 - n)) as u32
-    }
-
-    /// A bit count as a `peek` argument.
-    fn width(zeros: usize) -> u32 {
-        u32::try_from(zeros + 1).unwrap_or(u32::MAX)
+        let word = u32::from_be_bytes(self.data[at..at + 4].try_into().unwrap());
+        (word << (self.pos & 7)) >> (32 - n)
     }
 
     #[inline]
@@ -155,22 +164,21 @@ impl Bits<'_> {
     /// Consume end-of-line codes (with any fill zeros) and count them.
     fn eols(&mut self) -> usize {
         let mut count = 0;
-        loop {
-            let mut zeros = 0;
-            while zeros < 24 && self.has(zeros + 1) && self.peek(Self::width(zeros)) == 0 {
-                zeros += 1;
+        while self.has(12) {
+            // An EOL is 11 to 24 zeros followed by a one. Zero padding past
+            // the end cannot supply that one.
+            let zeros = (self.peek(25) << 7).leading_zeros();
+            if !(11..=24).contains(&zeros) {
+                break;
             }
-            if zeros >= 11 && self.has(zeros + 1) && self.peek(Self::width(zeros)) == 1 {
-                self.pos += zeros + 1;
-                count += 1;
-            } else {
-                return count;
-            }
+            self.pos += zeros as usize + 1;
+            count += 1;
         }
+        count
     }
 
-    fn align(&mut self) {
-        self.pos = (self.pos + 7) & !7;
+    fn align(&mut self, bits: usize) {
+        self.pos = self.pos.next_multiple_of(bits);
     }
 
     fn at_end(&self) -> bool {
@@ -218,15 +226,11 @@ impl Reference<'_> {
     #[inline]
     fn update(&mut self, x: u32, coding_white: bool) {
         let min = if x == 0 { 0 } else { x + 1 };
-        self.b1 = self.changes.len();
-        for i in self.pos..self.changes.len() {
-            if self.changes[i] < min {
-                self.pos = i + 1;
-            } else if (i % 2 == 0) == coding_white {
-                self.b1 = i;
-                break;
-            }
+        while self.pos < self.changes.len() && self.changes[self.pos] < min {
+            self.pos += 1;
         }
+        // Even changes start a black run, odd ones start a white run.
+        self.b1 = self.pos + usize::from(self.pos.is_multiple_of(2) != coding_white);
     }
 
     #[inline]
@@ -257,7 +261,33 @@ fn line_2d(bits: &mut Bits, columns: u32, reference: &[u32], cur: &mut Vec<u32>)
         if bits.pos > bits.len {
             return None;
         }
-        let entry = MODES[bits.peek(MODE_BITS) as usize];
+        let prefix = bits.peek(24);
+        if prefix >= 0b111 << 21 {
+            // Consecutive vertical-zero codes copy consecutive transitions
+            // from b1 onwards. Only real bits can be ones in the lookahead.
+            let ones = (prefix << 8).leading_ones() as usize;
+            let rest = reference.changes.get(reference.b1..).unwrap_or_default();
+            let first = rest.first().copied().unwrap_or(columns);
+            let count = first - x;
+            paint(cur, &mut last_black, &mut x, count, !white);
+            if ones > rest.len() {
+                // One more vertical-zero reaches the edge, ending the row.
+                cur.extend_from_slice(rest);
+                bits.pos += rest.len() + 1;
+                return Some(());
+            }
+            // The final transition starts the next run. It is only painted
+            // if that run has nonzero length.
+            cur.extend_from_slice(&rest[..ones - 1]);
+            bits.pos += ones;
+            x = rest[ones - 1];
+            white ^= !ones.is_multiple_of(2);
+            last_black = white;
+            reference.b1 += ones;
+            reference.pos = reference.b1;
+            continue;
+        }
+        let entry = MODES[(prefix >> (24 - MODE_BITS)) as usize];
         if entry == 0 {
             return None;
         }
@@ -313,18 +343,19 @@ pub(crate) fn decode(
     columns: u32,
     rows: u32,
     scheme: Scheme,
-    byte_aligned: bool,
+    row_alignment: u32,
 ) -> Option<Rows> {
-    if columns == 0 || rows == 0 {
+    // The stream and lookahead must be addressable in bits on wasm32.
+    if columns == 0 || rows == 0 || stream.len() > usize::MAX / 8 - 4 {
         return None;
     }
-    let mut data = Vec::with_capacity(stream.len() + 8);
+    let mut data = Vec::with_capacity(stream.len() + 4);
     if lsb_first {
         data.extend(stream.iter().map(|b| b.reverse_bits()));
     } else {
         data.extend_from_slice(stream);
     }
-    data.resize(stream.len() + 8, 0);
+    data.resize(stream.len() + 4, 0);
     let mut bits = Bits {
         data: &data,
         len: stream.len() * 8,
@@ -339,8 +370,8 @@ pub(crate) fn decode(
             out.ends.push(out.changes.len());
             std::mem::swap(cur, reference);
             cur.clear();
-            if byte_aligned {
-                bits.align();
+            if row_alignment > 1 {
+                bits.align(row_alignment as usize);
             }
         };
     match scheme {
@@ -356,7 +387,7 @@ pub(crate) fn decode(
             // One more advances to the right edge, completing an identical
             // row. The zero-padded lookahead cannot invent a missing 1.
             let ones = (prefix << 8).leading_ones() as usize;
-            if !byte_aligned && ones > reference.len() {
+            if row_alignment == 1 && ones > reference.len() {
                 let width = reference.len() + 1;
                 let repeats = (ones / width).min(rows as usize - out.ends.len());
                 bits.pos += repeats * width;
@@ -638,7 +669,70 @@ const MODE_CODES: [Code; 9] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, Scheme};
+    use super::{decode, line_2d, Bits, Rows, Scheme};
+
+    #[test]
+    fn paint_row_clips_both_ends_and_preserves_polarity() {
+        for white in [0u8, 255] {
+            let black = 255 - white;
+            let source = [
+                black, white, black, black, white, white, black, black, black,
+            ];
+            let mut rows = Rows::default();
+            rows.push_pixels(&source, |pixel| pixel == black);
+            for left in 0..=source.len() {
+                for end in left..=source.len() {
+                    let mut pixels = vec![white; end - left];
+                    rows.paint_row(0, u32::try_from(left).unwrap(), &mut pixels, black);
+                    assert_eq!(pixels, source[left..end]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copies_within_a_row_cross_lookahead_and_resume_at_the_next_code() {
+        for first in [0u32, 1] {
+            let reference: Vec<_> = (0..70).map(|i| first + i * 4).collect();
+            for skip in [2, 3, 5, 23, 24, 25, 47, 48, 69] {
+                // A vertical-right-one (011) among vertical zeros. A second
+                // row starts immediately after this one, also with ones.
+                let mut data = [0xff; 14];
+                data[skip / 8] &= !(1 << (7 - skip % 8));
+                data[10..].fill(0);
+                let mut bits = Bits {
+                    data: &data,
+                    len: 80,
+                    pos: 0,
+                };
+                let mut row = Vec::new();
+                line_2d(&mut bits, 281, &reference, &mut row).unwrap();
+                let mut expected = reference.clone();
+                expected[skip] += 1;
+                assert_eq!(row, expected);
+                assert_eq!(bits.pos, reference.len() + 3);
+            }
+        }
+    }
+
+    #[test]
+    fn end_of_line_fill_and_padding_limits() {
+        for offset in 0..8 {
+            for zeros in [10, 11, 12, 23, 24, 25] {
+                let mut data = [0; 9];
+                let end = offset + zeros;
+                data[end / 8] = 1 << (7 - end % 8);
+                let mut bits = Bits {
+                    data: &data,
+                    len: 40,
+                    pos: offset,
+                };
+                let valid = (11..=24).contains(&zeros);
+                assert_eq!(bits.eols(), usize::from(valid));
+                assert_eq!(bits.pos, if valid { end + 1 } else { offset });
+            }
+        }
+    }
 
     #[test]
     fn group4_vertical_zero_copies_stop_at_markers_and_row_limits() {
@@ -660,7 +754,7 @@ mod tests {
                 }
             }
             for limit in [1, 23, 24, 27, 28, 29, 59, 100] {
-                let rows = decode(&bytes, lsb, 8, limit, Scheme::Group4, false).unwrap();
+                let rows = decode(&bytes, lsb, 8, limit, Scheme::Group4, 1).unwrap();
                 assert_eq!(rows.len(), limit.min(59) as usize);
                 for i in 0..rows.len() {
                     let expected: &[u32] = if i < 27 { &[] } else { &[0] };
@@ -669,7 +763,7 @@ mod tests {
             }
         }
         // No bits in the decoder's lookahead padding may become extra rows.
-        let white = decode(&[0xff], false, 8, 24, Scheme::Group4, false).unwrap();
+        let white = decode(&[0xff], false, 8, 24, Scheme::Group4, 1).unwrap();
         assert_eq!(white.len(), 8);
     }
 }

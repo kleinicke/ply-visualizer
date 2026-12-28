@@ -50,6 +50,111 @@ function png(colorType: number, pixel: (x: number, y: number) => number[], extra
   ]);
 }
 
+declare const wasm_bindgen: any;
+
+// A short first row of colour followed by grey, or the reverse. Many bands
+// would make the opposite RGB24 decision if they sampled just their own rows.
+function bandedRgb(bits: 8 | 16, packed: boolean) {
+  const width = 257;
+  const height = 521;
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = bits;
+  header[9] = 2;
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    const color = (y === 0) === packed;
+    const pixel =
+      bits === 16
+        ? Buffer.from(color ? [3, 69, 2, 136, 1, 2] : [9, 7, 9, 7, 9, 7])
+        : Buffer.from(color ? [3, 2, 1] : [9, 9, 9]);
+    rows.push(Buffer.alloc(1), Buffer.alloc(width * pixel.length, pixel));
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('streamed PNG depth matches the whole raster across RGB changes and the last band', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  for (const bits of [8, 16] as const) {
+    for (const packed of [false, true]) {
+      const result = await page.evaluate(
+        async data => {
+          await wasm_bindgen({ module_or_path: (globalThis as any).__TIFF_WASM_URL__ });
+          const bytes = new Uint8Array(data);
+          const settings = [5000, 9, 'shift', 1000, 0x030201];
+          const whole = wasm_bindgen.decode_png_depth(bytes, ...settings);
+          const expected = whole.take_data();
+          whole.free();
+          let actual = new Float32Array();
+          const raster = wasm_bindgen.decode_png_depth(
+            bytes,
+            ...settings,
+            (w: number, h: number) => {
+              actual = new Float32Array(w * h);
+              return actual;
+            }
+          );
+          return {
+            streamed: !raster,
+            same:
+              actual.length === expected.length &&
+              actual.every((v, i) => Object.is(v, expected[i])),
+            first: actual[0],
+            last: actual.at(-1),
+          };
+        },
+        [...bandedRgb(bits, packed)]
+      );
+      const gray = bits === 16 ? 0x0907 / 5000 : 0;
+      expect(result).toEqual({
+        streamed: true,
+        same: true,
+        first: Math.fround(packed ? 0 : gray),
+        last: Math.fround(packed ? 0x090909 / 1000 : (bits === 16 ? 0x0345 : 3) / 5000),
+      });
+    }
+  }
+});
+
+test('a short target or a truncated PNG cannot return partial depth', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForSelector('#three-canvas');
+  const errors = await page.evaluate(
+    async data => {
+      await wasm_bindgen({ module_or_path: (globalThis as any).__TIFF_WASM_URL__ });
+      const bytes = new Uint8Array(data);
+      return [true, false].map(short => {
+        try {
+          wasm_bindgen.decode_png_depth(
+            short ? bytes : bytes.subarray(0, Math.floor(bytes.length * 0.75)),
+            1000,
+            0,
+            'shift',
+            1000,
+            NaN,
+            (w: number, h: number) => new Float32Array(w * h - Number(short))
+          );
+          return '';
+        } catch (error) {
+          return String(error);
+        }
+      });
+    },
+    [...bandedRgb(16, true)]
+  );
+  expect(errors[0]).toContain('Cannot allocate');
+  expect(errors[1]).toMatch(/PNG/i);
+});
+
 async function depthDistances(page: import('@playwright/test').Page, bytes: Buffer) {
   await page.addInitScript(() => {
     (window as any).acquireVsCodeApi = () => ({

@@ -1,5 +1,5 @@
 import { DepthReader, DepthReaderResult, DepthImage, DepthMetadata } from '../types';
-import { decodeTiffWasm, tiffGdalNodata, tiffSamplesDepthWasm } from './tiffWasm';
+import { decodeTiffWasm, inspectTiff, tiffSamplesDepthWasm } from './tiffWasm';
 import { decodeTiffInStrips } from '../depthProjectionPool';
 
 export interface TifDepthConfig {
@@ -12,7 +12,7 @@ export interface TifDepthConfig {
  * TIFF depth reader backed solely by the Rust/WASM decoder.
  *
  * There is deliberately no geotiff.js fallback: the WASM decoder covers every
- * layout we care about (LZW/Deflate/Zstd/PackBits/CCITT/JPEG/WebP, striped and
+ * layout we care about (LZW/Deflate/Zstd/PackBits/CCITT/JPEG/WebP/LZMA/LERC, striped and
  * tiled, chunky and planar, sub-byte bit depths, predictors 2 and 3) and is an
  * order of magnitude faster on the compressed float depth maps that dominate
  * this extension's workload. A decode failure is a real error, not a cue to
@@ -31,12 +31,11 @@ export class TifReader implements DepthReader {
 
   async read(arrayBuffer: ArrayBuffer): Promise<DepthReaderResult> {
     // Headers only, and before the strip pool may take the buffer.
-    const nodata = await tiffGdalNodata(new Uint8Array(arrayBuffer));
+    const bytes = new Uint8Array(arrayBuffer);
+    const { nodata, plan } = await inspectTiff(bytes);
     // A native depth raster or a run of complete bands per worker. The
     // ordinary decoder covers unsupported layouts and unavailable workers.
-    const wasm =
-      (await decodeTiffInStrips(new Uint8Array(arrayBuffer))) ??
-      (await decodeTiffWasm(arrayBuffer));
+    const wasm = (await decodeTiffInStrips(bytes, plan)) ?? (await decodeTiffWasm(arrayBuffer));
     if (!wasm) {
       throw new Error(
         'Failed to read TIF file: the WASM TIFF decoder is unavailable. ' +

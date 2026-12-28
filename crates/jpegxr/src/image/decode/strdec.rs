@@ -347,6 +347,48 @@ pub unsafe fn read_tile_header_hp(
     Ok(())
 }
 
+/// Original macro: `_ICC_CMYK` at `original/jxrlib/image/decode/strdec.c`.
+#[inline(always)]
+fn icc_cmyk(c: &mut i32, m: &mut i32, y: &mut i32, k: &mut i32) {
+    *k -= (*m + 1) >> 1;
+    *m -= (*c >> 1) - *k;
+    *c -= ((*y + 1) >> 1) - *m;
+    *y += *c;
+}
+
+/// How many of the image's `height` rows were decoded from data the stream
+/// holds. The overlap filters and the chroma interpolation reach into the next
+/// macroblock row, so the last complete one is not counted before the end.
+pub fn complete_lines(sc: &CWMImageStrCodec, height: usize) -> usize {
+    if sc.cRowComplete >= sc.cmbHeight {
+        return height;
+    }
+    (sc.cRowComplete * 16)
+        .saturating_sub(16 + sc.m_param.cExtraPixelsTop)
+        .min(height)
+}
+
+/// Whether the decoder has consumed more bytes than its stream holds. The bit
+/// reader does not fail at the end of the data but goes on with whatever its
+/// packet buffer contains, so this is how a cut file is told from a whole one.
+unsafe fn read_past_end(p_sc: *const CWMImageStrCodec) -> bool {
+    // Only memory streams know their size.
+    let past = |io: NonNull<tagBitIOInfo>| {
+        let Some(stream) = (*io.as_ptr()).pWS else {
+            return false;
+        };
+        let size = (*stream.as_ptr()).state.buf.cbBuf;
+        !(*io.as_ptr()).pbStart.is_null() && size > 0 && get_pos_read(io.as_ptr()) as usize > size
+    };
+    if (*p_sc).cNumBitIO == 0 {
+        return (*p_sc).pIOHeader.is_some_and(past);
+    }
+    let Some(base) = (*p_sc).m_ppBitIO else {
+        return false;
+    };
+    (0..(*p_sc).cNumBitIO).any(|k| (*base.as_ptr().add(k)).is_some_and(past))
+}
+
 /// Original function: `readPackets` at `original/jxrlib/image/decode/strdec.c:201`.
 pub unsafe fn read_packets(p_sc: &mut CWMImageStrCodec) -> Result<(), WmpError> {
     let p_sc = p_sc as *mut CWMImageStrCodec;
@@ -1873,11 +1915,7 @@ pub unsafe fn output_mb_row(pSC: &mut CWMImageStrCodec) -> Result<(), WmpError> 
                         let mut c = *p_u.add(i_idx);
                         let mut y = -*p_v.add(i_idx);
                         let mut k = *p_k.add(i_idx) + i_bias2;
-                        k -= c >> 2;
-                        c += k;
-                        k += m;
-                        c += m;
-                        m += y;
+                        icc_cmyk(&mut c, &mut m, &mut y, &mut k);
                         c >>= i_shift;
                         m >>= i_shift;
                         y >>= i_shift;
@@ -2200,11 +2238,7 @@ pub unsafe fn output_mb_row(pSC: &mut CWMImageStrCodec) -> Result<(), WmpError> 
                         let mut c = *p_u.add(i_idx);
                         let mut y = -*p_v.add(i_idx);
                         let mut k = *p_k.add(i_idx) + i_bias2;
-                        k -= c >> 2;
-                        c += k;
-                        k += m;
-                        c += m;
-                        m += y;
+                        icc_cmyk(&mut c, &mut m, &mut y, &mut k);
                         c = (c >> i_shift) << n_len;
                         m = (m >> i_shift) << n_len;
                         y = (y >> i_shift) << n_len;
@@ -2327,11 +2361,7 @@ pub unsafe fn output_mb_row(pSC: &mut CWMImageStrCodec) -> Result<(), WmpError> 
                         let mut c = *p_u.add(i_idx);
                         let mut y = -*p_v.add(i_idx);
                         let mut k = *p_k.add(i_idx) + i_bias;
-                        k -= c >> 2;
-                        c += k;
-                        k += m;
-                        c += m;
-                        m += y;
+                        icc_cmyk(&mut c, &mut m, &mut y, &mut k);
                         c = (c >> i_shift) << n_len;
                         m = (m >> i_shift) << n_len;
                         y = (y >> i_shift) << n_len;
@@ -3428,13 +3458,9 @@ pub unsafe fn decode_thumbnail(pSC: &mut CWMImageStrCodec) -> Result<(), WmpErro
                         let i_pos = ((i_column >> 4) << 8) + idx_cc[i_row][i_column & 0xf] as usize;
                         let mut m = ((-*p_src_y.add(i_pos) + i_bias1) * c_mul) >> r_shift_y;
                         let mut c = (*p_src_u.add(i_pos) * c_mul) >> r_shift_uv;
-                        let y = -(*p_src_v.add(i_pos) * c_mul) >> r_shift_uv;
+                        let mut y = -(*p_src_v.add(i_pos) * c_mul) >> r_shift_uv;
                         let mut k = ((*p_src_k.add(i_pos) + i_bias2) * c_mul) >> r_shift_uv;
-                        k -= c >> 2;
-                        c += k;
-                        k += m;
-                        c += m;
-                        m += y;
+                        icc_cmyk(&mut c, &mut m, &mut y, &mut k);
                         let p_dst = base
                             .as_ptr()
                             .cast::<u8>()
@@ -3544,11 +3570,7 @@ pub unsafe fn decode_thumbnail(pSC: &mut CWMImageStrCodec) -> Result<(), WmpErro
                         let mut c = (*p_src_u.add(i_pos) * c_mul) >> r_shift_uv;
                         let mut y = -(*p_src_v.add(i_pos) * c_mul) >> r_shift_uv;
                         let mut k = ((*p_src_k.add(i_pos) + i_bias2) * c_mul) >> r_shift_uv;
-                        k -= c >> 2;
-                        c += k;
-                        k += m;
-                        c += m;
-                        m += y;
+                        icc_cmyk(&mut c, &mut m, &mut y, &mut k);
                         let p_dst = base
                             .as_ptr()
                             .cast::<u16>()
@@ -3659,11 +3681,7 @@ pub unsafe fn decode_thumbnail(pSC: &mut CWMImageStrCodec) -> Result<(), WmpErro
                         let mut c = (*p_src_u.add(i_pos) * c_mul) >> r_shift_uv;
                         let mut y = -(*p_src_v.add(i_pos) * c_mul) >> r_shift_uv;
                         let mut k = (*p_src_k.add(i_pos) * c_mul) >> r_shift_uv;
-                        k -= c >> 2;
-                        c += k;
-                        k += m;
-                        c += m;
-                        m += y;
+                        icc_cmyk(&mut c, &mut m, &mut y, &mut k);
                         let p_dst = base
                             .as_ptr()
                             .cast::<i16>()
@@ -5778,6 +5796,8 @@ pub unsafe fn image_str_dec_decode(
     };
 
     (*p_sc).cRow = 0;
+    (*p_sc).cRowComplete = 0;
+    let mut complete = true;
     while (*p_sc).cRow <= c_mb_row {
         (*p_sc).cColumn = 0;
         init_mr_ptr(&mut *p_sc);
@@ -5837,6 +5857,12 @@ pub unsafe fn image_str_dec_decode(
         };
         if process_right_fn(&mut *p_sc).is_err() {
             return Err(WmpError::Fail);
+        }
+
+        // The last pass decodes nothing; it only finishes the row before.
+        complete = complete && !read_past_end(p_sc);
+        if complete {
+            (*p_sc).cRowComplete = (*p_sc).cRow + 1;
         }
 
         if (*p_sc).cRow != 0 {

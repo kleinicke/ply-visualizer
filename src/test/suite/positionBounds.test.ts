@@ -2,6 +2,8 @@ import * as assert from 'assert';
 import {
   boundsAroundBox,
   boundsFromDecoder,
+  combinePositionBoxes,
+  positionBoxPart,
   decoderBox,
   positionBounds,
   sentBounds,
@@ -29,6 +31,51 @@ function comparedBox(values: Float32Array): Float32Array {
 }
 
 suite('Decoder-supplied position bounds', () => {
+  test('block pruning and worker joins give the full scan radius and centre', () => {
+    const n = 130_073;
+    const values = new Float32Array(3 * n);
+    const check = () => {
+      const whole = positionBoxPart(values, n);
+      const full = combinePositionBoxes([whole], n);
+      const expected = boundsAroundBox(values, n, full.min, full.max);
+      identical(positionBounds(values, n), expected);
+      for (const workers of [1, 2, 4, 8]) {
+        const parts = [positionBoxPart(new Float32Array(), 0, true)];
+        for (let i = 0; i < workers; i++) {
+          const start = Math.floor((n * i) / workers);
+          const end = Math.floor((n * (i + 1)) / workers);
+          const run = values.subarray(3 * start, 3 * end);
+          parts.push(positionBoxPart(run, end - start, true));
+        }
+        const { min, max, blocks } = combinePositionBoxes(parts, n);
+        assert.strictEqual(!!blocks, !whole.finite);
+        identical(boundsAroundBox(values, n, min, max, blocks), expected);
+      }
+    };
+    // Empty space, isolated extremes, signed zeros and a final partial group.
+    values.fill(-0);
+    check();
+    for (let i = 0; i < n; ++i) {
+      values[3 * i] = i / n;
+      values[3 * i + 1] = i % 53;
+      values[3 * i + 2] = -(i % 5);
+    }
+    values.set([1e36, 7, -1e36], 3 * 513);
+    values.set([1e35, 0, 1e36], values.length - 3);
+    check();
+    // The box corners can be further away than any point in them.
+    const corners = [1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 0, 0, -1, 0, 0, 0, -1];
+    for (let i = 0; i < values.length; i++) {
+      values[i] = corners[i % corners.length];
+    }
+    check();
+    // The true farthest point is in the tail after the linear fallback.
+    values.set([1, 1, 1], values.length - 3);
+    check();
+    values.set([NaN, 4, -0, 5, Infinity, -Infinity], 256 * 3);
+    check();
+  });
+
   test('a decoder box gives the same bounds as the full pass', () => {
     let seed = 7;
     const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;

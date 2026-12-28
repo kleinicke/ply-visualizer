@@ -76,33 +76,60 @@ pub(crate) struct Rgb24 {
     invalid: f64,
 }
 
-/// Depth from interleaved samples: 24-bit RGB packing when `packable` and the
-/// sampled pixels have unequal channels (`byte` brings a sample to the 8 bits
-/// the packing is defined on), otherwise `first` of each pixel's channel 0.
-pub(crate) fn packed_or_first_channel<T: Copy>(
-    samples: &[T],
-    pixels: usize,
-    channels: usize,
-    packable: bool,
-    byte: impl Fn(T) -> u32,
-    first: impl Fn(T) -> f32,
-    rgb: Rgb24,
-) -> Vec<f32> {
-    let pixel_samples = || samples.chunks_exact(channels).take(pixels);
-    let to_rgb = |px: &[T]| -> [u32; 3] { [byte(px[0]), byte(px[1]), byte(px[2])] };
-    if packable && channels >= 3 && looks_rgb(pixel_samples().map(to_rgb), pixels) {
-        pixel_samples()
-            .map(|px| {
+/// A whole raster or one reusable band. Decide how to interpret RGB from the
+/// first 100 pixels of the file, even if later bands are entirely different.
+#[derive(Default)]
+struct DepthBand {
+    packed: Option<bool>,
+    data: Vec<f32>,
+}
+
+impl DepthBand {
+    fn convert<T: Copy>(
+        &mut self,
+        samples: &[T],
+        channels: usize,
+        packable: bool,
+        byte: impl Fn(T) -> u32,
+        first: impl Fn(T) -> f32,
+        rgb: Rgb24,
+    ) {
+        self.data.clear();
+        let pixels = samples.chunks_exact(channels);
+        let to_rgb = |px: &[T]| [byte(px[0]), byte(px[1]), byte(px[2])];
+        let packed = self.packed.get_or_insert_with(|| {
+            packable && channels >= 3 && looks_rgb(pixels.clone().map(to_rgb), pixels.len())
+        });
+        if *packed {
+            self.data.extend(pixels.map(|px| {
                 let raw = rgb.mode.combine(to_rgb(px));
                 if raw == rgb.invalid {
                     0.0
                 } else {
                     (raw / rgb.scale) as f32
                 }
-            })
-            .collect()
-    } else {
-        pixel_samples().map(|px| first(px[0])).collect()
+            }));
+        } else {
+            self.data.extend(pixels.map(|px| first(px[0])));
+        }
+    }
+}
+
+impl PngDepthOptions<'_> {
+    fn rgb(self) -> Rgb24 {
+        Rgb24 {
+            mode: Rgb24Mode::parse(self.rgb_mode),
+            scale: self.rgb_scale,
+            invalid: self.rgb_invalid,
+        }
+    }
+
+    fn depth(self, raw: f64) -> f32 {
+        if raw == self.invalid {
+            0.0
+        } else {
+            (raw / self.scale) as f32
+        }
     }
 }
 
@@ -124,13 +151,12 @@ pub fn tiff_samples_depth(
     rgb_invalid: f64,
     nodata: f64,
 ) -> Result<Vec<f32>, JsValue> {
-    let pixels = width as usize * height as usize;
     let channels = (channels as usize).max(1);
-    if data.len() < pixels * channels {
-        return Err(JsValue::from_str(
-            "TIFF decoded fewer samples than its size",
-        ));
-    }
+    let samples = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .and_then(|n| data.get(..n))
+        .ok_or_else(|| JsValue::from_str("TIFF decoded fewer samples than its size"))?;
     let rgb = Rgb24 {
         mode: Rgb24Mode::parse(rgb_mode),
         scale: rgb_scale,
@@ -145,8 +171,9 @@ pub fn tiff_samples_depth(
             v.clamp(0.0, 255.0) as u32
         }
     };
-    let mut depth =
-        packed_or_first_channel(data, pixels, channels, divisor > 0.0, byte, |v| v, rgb);
+    let mut band = DepthBand::default();
+    band.convert(samples, channels, divisor > 0.0, byte, |v| v, rgb);
+    let mut depth = band.data;
     if !nodata.is_nan() {
         let sentinel = nodata as f32;
         for value in &mut depth {
@@ -166,6 +193,13 @@ fn ihdr(bytes: &[u8]) -> Result<(u8, u8), String> {
     Ok((bytes[24], bytes[25]))
 }
 
+pub(crate) fn require_all_rows(present: u32, height: u32) -> Result<(), core::DecodeError> {
+    if present != height {
+        return Err(core::DecodeError::new("Incomplete PNG depth image"));
+    }
+    Ok(())
+}
+
 pub(crate) fn png_depth(bytes: &[u8], options: PngDepthOptions<'_>) -> Result<DepthRaster, String> {
     let (bit_depth, color_type) = ihdr(bytes)?;
     // Samples, channels per pixel, and the shift that brings a sample to the
@@ -173,6 +207,7 @@ pub(crate) fn png_depth(bytes: &[u8], options: PngDepthOptions<'_>) -> Result<De
     let (width, height, channels, shift, samples): (u32, u32, usize, u32, Vec<u16>) =
         if bit_depth < 8 {
             let png = core::decode_png_low(bytes).map_err(|e| e.to_string())?;
+            require_all_rows(png.rows_present, png.height).map_err(|e| e.to_string())?;
             let pixels = png.width as usize * png.height as usize;
             let channels = png.data.len().checked_div(pixels).unwrap_or(1);
             let samples = png.data.into_iter().map(u16::from).collect();
@@ -187,6 +222,7 @@ pub(crate) fn png_depth(bytes: &[u8], options: PngDepthOptions<'_>) -> Result<De
                 return Err("Only grayscale or RGB PNG images are supported for depth".into());
             }
             let mut png = core::decode_png_samples_fast(bytes).map_err(|e| e.to_string())?;
+            require_all_rows(png.rows_present(), png.height()).map_err(|e| e.to_string())?;
             let shift = if png.bit_depth() == 16 { 8 } else { 0 };
             let channels = png.channels() as usize;
             (
@@ -197,37 +233,130 @@ pub(crate) fn png_depth(bytes: &[u8], options: PngDepthOptions<'_>) -> Result<De
                 png.take_data_as_u16(),
             )
         };
-    let pixels = width as usize * height as usize;
-    if samples.len() < pixels * channels {
-        return Err("PNG decoded fewer samples than its size".into());
-    }
-    let rgb = Rgb24 {
-        mode: Rgb24Mode::parse(options.rgb_mode),
-        scale: options.rgb_scale,
-        invalid: options.rgb_invalid,
-    };
-    let depth = packed_or_first_channel(
-        &samples,
-        pixels,
+    let samples = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .and_then(|n| samples.get(..n))
+        .ok_or("PNG decoded fewer samples than its size")?;
+    let mut band = DepthBand::default();
+    band.convert(
+        samples,
         channels,
-        channels >= 3,
+        true,
         |v| u32::from(v >> shift),
-        |v| {
-            let raw = f64::from(v);
-            if raw == options.invalid {
-                0.0
-            } else {
-                (raw / options.scale) as f32
-            }
-        },
-        rgb,
+        |v| options.depth(f64::from(v)),
+        options.rgb(),
     );
-    Ok(DepthRaster::single(width, height, depth))
+    Ok(DepthRaster::single(width, height, band.data))
+}
+
+/// The only image-sized allocation for a streamed PNG belongs to the viewer.
+/// Keep enough rows for the RGB24 decision, including for very narrow images.
+/// 256 KiB holds at least 100 pixels (even with four 16-bit channels), or the
+/// entire image when smaller.
+const PNG_BAND_BYTES: usize = 256 * 1024;
+
+struct PngTarget {
+    shape: core::Png16Shape,
+    array: js_sys::Float32Array,
+    depths: Vec<f32>,
+    rgb: Rgb24,
+}
+
+impl PngTarget {
+    fn write<T: Copy + Into<u16>>(
+        &self,
+        band: &mut DepthBand,
+        row: usize,
+        samples: &[T],
+        shift: u32,
+    ) {
+        // A retry after a broken checksum starts again at row zero.
+        if row == 0 {
+            band.packed = None;
+        }
+        band.convert(
+            samples,
+            self.shape.channels as usize,
+            true,
+            |v| u32::from(v.into()) >> shift,
+            |v| self.depths[usize::from(v.into())],
+            self.rgb,
+        );
+        let offset = row as u32 * self.shape.width;
+        self.array
+            .subarray(offset, offset + band.data.len() as u32)
+            .copy_from(&band.data);
+    }
+}
+
+/// Decode ordinary 8/16-bit depth PNGs directly into the caller's Float32Array.
+/// False leaves the caller to use the whole-image decoder for small, indexed,
+/// interlaced, animated or keyed PNGs. An error invalidates all earlier bands.
+fn decode_png_depth_into(
+    bytes: &[u8],
+    options: PngDepthOptions<'_>,
+    allocate: &js_sys::Function,
+) -> Result<bool, core::DecodeError> {
+    let (bits, color) = ihdr(bytes).map_err(core::DecodeError::new)?;
+    if color == 3 || !matches!(bits, 8 | 16) {
+        return Ok(false);
+    }
+    // A small image needs less storage than a conversion table. Only use
+    // these header dimensions to choose a path. The decoder validates them.
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    if u64::from(width) * u64::from(height) < 1 << bits {
+        return Ok(false);
+    }
+    let target = std::cell::OnceCell::new();
+    let start = |shape: core::Png16Shape| {
+        let pixels = u64::from(shape.width) * u64::from(shape.height);
+        let array = allocate
+            .call2(&JsValue::NULL, &shape.width.into(), &shape.height.into())
+            .ok()
+            .and_then(|v| v.dyn_into::<js_sys::Float32Array>().ok())
+            .filter(|array| u64::from(array.length()) == pixels)
+            .ok_or_else(|| core::DecodeError::new("Cannot allocate the PNG depth array"))?;
+        let depths = (0..1u32 << bits)
+            .map(|s| options.depth(f64::from(s)))
+            .collect();
+        target
+            .set(PngTarget {
+                shape,
+                array,
+                depths,
+                rgb: options.rgb(),
+            })
+            .map_err(|_| core::DecodeError::new("Repeated PNG header"))
+    };
+    let destination = || {
+        target
+            .get()
+            .ok_or_else(|| core::DecodeError::new("Missing PNG header"))
+    };
+    let mut band = DepthBand::default();
+    let result = if bits == 16 {
+        core::decode_png16_bands(bytes, PNG_BAND_BYTES, start, |row, samples| {
+            destination()?.write(&mut band, row, samples, 8);
+            Ok(())
+        })
+    } else {
+        core::decode_png8_bands(bytes, PNG_BAND_BYTES, start, |row, samples| {
+            destination()?.write(&mut band, row, samples, 0);
+            Ok(())
+        })
+    }?;
+    if let Some(rows) = result {
+        require_all_rows(rows as u32, destination()?.shape.height)?;
+    }
+    Ok(result.is_some())
 }
 
 /// Decode a PNG depth image. `invalid` and `rgb_invalid` are raw values that
 /// mark missing pixels (NaN for none); `rgb_mode` is `shift`, `multiply`,
-/// `red`, `green` or `blue`.
+/// `red`, `green` or `blue`. When `allocate` is supplied, a successful decode
+/// returns either a whole raster or None after filling the allocated array.
 #[wasm_bindgen]
 pub fn decode_png_depth(
     bytes: &[u8],
@@ -236,18 +365,25 @@ pub fn decode_png_depth(
     rgb_mode: &str,
     rgb_scale: f64,
     rgb_invalid: f64,
-) -> Result<DepthRaster, JsValue> {
-    png_depth(
-        bytes,
-        PngDepthOptions {
-            scale,
-            invalid,
-            rgb_mode,
-            rgb_scale,
-            rgb_invalid,
-        },
-    )
-    .map_err(|e| JsValue::from_str(&e))
+    allocate: Option<js_sys::Function>,
+) -> Result<Option<DepthRaster>, JsValue> {
+    let options = PngDepthOptions {
+        scale,
+        invalid,
+        rgb_mode,
+        rgb_scale,
+        rgb_invalid,
+    };
+    if let Some(allocate) = allocate {
+        if decode_png_depth_into(bytes, options, &allocate)
+            .map_err(|e| JsValue::from_str(e.message()))?
+        {
+            return Ok(None);
+        }
+    }
+    png_depth(bytes, options)
+        .map(Some)
+        .map_err(|e| JsValue::from_str(&e))
 }
 
 #[cfg(test)]
@@ -371,6 +507,23 @@ mod tests {
             tiff_samples_depth(&data, 2, 1, 3, 0.0, "shift", 1000.0, f64::NAN, 9999.0).unwrap();
         assert_eq!(depth[0], 5.0);
         assert!(depth[1].is_nan());
+    }
+
+    #[test]
+    fn a_partial_raster_is_not_a_depth_image() {
+        let data: Vec<u8> = (0..4096u32).map(|i| (i * i / 7).to_le_bytes()[0]).collect();
+        let png = encode(
+            png::ColorType::Grayscale,
+            png::BitDepth::Sixteen,
+            32,
+            &data,
+            None,
+        );
+        let cut = &png[..png.len() * 2 / 3];
+        let partial =
+            core::decode_png_samples_fast(cut).expect("image viewer can recover some rows");
+        assert!(partial.rows_present() < partial.height());
+        assert!(png_depth(cut, options()).is_err());
     }
 
     #[test]

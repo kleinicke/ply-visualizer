@@ -491,6 +491,11 @@ pub struct tagPKImageDecodeWMP {
     pub DecoderCurrAlphaMBRow: usize,
     pub cMarker: usize,
     pub cLinesDecoded: usize,
+    /// Not in the original: the image rows that are whole after a decode, less
+    /// than all of them when the data ends early.
+    pub cLinesComplete: usize,
+    /// Not in the original: whether the last decode wrote an alpha channel.
+    pub bAlphaDecoded: bool,
     pub cLinesCropped: usize,
     pub fFirstNonZeroDecode: bool,
     pub fOrientationFromContainer: bool,

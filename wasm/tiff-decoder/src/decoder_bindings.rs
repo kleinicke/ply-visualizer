@@ -249,11 +249,25 @@ impl PngResult {
     }
 }
 
+// The image viewer can show the surviving rows of a damaged file with
+// a warning. A missing row must never turn into points at a made-up depth.
+fn complete_tiff(inner: core::TiffResult) -> Result<TiffResult, core::DecodeError> {
+    if inner.is_incomplete() {
+        return Err(core::DecodeError::new("Incomplete TIFF depth image"));
+    }
+    Ok(TiffResult { inner })
+}
+
+fn complete_png(inner: core::PngResult) -> Result<PngResult, core::DecodeError> {
+    crate::png_depth::require_all_rows(inner.rows_present(), inner.height())?;
+    Ok(PngResult { inner })
+}
+
 #[wasm_bindgen]
 pub fn decode_tiff(data: &[u8]) -> Result<TiffResult, JsValue> {
     prepare();
     core::decode_tiff(data)
-        .map(|inner| TiffResult { inner })
+        .and_then(complete_tiff)
         .map_err(js_error)
 }
 
@@ -261,7 +275,7 @@ pub fn decode_tiff(data: &[u8]) -> Result<TiffResult, JsValue> {
 pub fn decode_tiff_fast(data: &[u8]) -> Result<TiffResult, JsValue> {
     prepare();
     core::decode_tiff_fast(data)
-        .map(|inner| TiffResult { inner })
+        .and_then(complete_tiff)
         .map_err(js_error)
 }
 
@@ -269,7 +283,7 @@ pub fn decode_tiff_fast(data: &[u8]) -> Result<TiffResult, JsValue> {
 pub fn decode_tiff_page(data: &[u8], page_index: u32) -> Result<TiffResult, JsValue> {
     prepare();
     core::decode_tiff_page(data, page_index)
-        .map(|inner| TiffResult { inner })
+        .and_then(complete_tiff)
         .map_err(js_error)
 }
 
@@ -277,7 +291,7 @@ pub fn decode_tiff_page(data: &[u8], page_index: u32) -> Result<TiffResult, JsVa
 pub fn decode_tiff_page_fast(data: &[u8], page_index: u32) -> Result<TiffResult, JsValue> {
     prepare();
     core::decode_tiff_page_fast(data, page_index)
-        .map(|inner| TiffResult { inner })
+        .and_then(complete_tiff)
         .map_err(js_error)
 }
 
@@ -314,7 +328,7 @@ pub fn decode_exr_fast(data: &[u8]) -> Result<ExrResult, JsValue> {
 pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
     prepare();
     core::decode_png16_fast(data)
-        .map(|inner| PngResult { inner })
+        .and_then(complete_png)
         .map_err(js_error)
 }
 
@@ -322,7 +336,7 @@ pub fn decode_png16_fast(data: &[u8]) -> Result<PngResult, JsValue> {
 pub fn decode_png_samples_fast(data: &[u8]) -> Result<PngResult, JsValue> {
     prepare();
     core::decode_png_samples_fast(data)
-        .map(|inner| PngResult { inner })
+        .and_then(complete_png)
         .map_err(js_error)
 }
 
@@ -379,7 +393,10 @@ impl PngLowResult {
 pub fn decode_png_low_samples(data: &[u8]) -> Result<PngLowResult, JsValue> {
     prepare();
     core::decode_png_low(data)
-        .map(|inner| PngLowResult { inner })
+        .and_then(|inner| {
+            crate::png_depth::require_all_rows(inner.rows_present, inner.height)?;
+            Ok(PngLowResult { inner })
+        })
         .map_err(js_error)
 }
 
@@ -448,8 +465,10 @@ impl TiffStripPlan {
         let p = &self.inner;
         // A header can describe codecs that this depth module omits. Keep
         // their ordinary unsupported-codec error without starting workers.
-        if !matches!(p.compression, 1 | 5 | 7 | 8 | 32946 | 32773 | 50000 | 34933)
-            || p.orientation != 1
+        if !matches!(
+            p.compression,
+            1 | 5 | 7 | 8 | 32946 | 32773 | 50000 | 34933 | 34925 | 34887 | 50001
+        ) || p.orientation != 1
             || p.photometric_interpretation == 5
             || !p.jpeg_tables.is_empty()
             || p.rows_per_strip == 0
@@ -646,14 +665,10 @@ impl ExrZipPlanJs {
     pub fn y_coordinates(&self) -> Vec<i32> {
         self.inner.y_coordinates.clone()
     }
-    /// Block positions in the original file, empty for joined blocks.
+    /// Positions in the original file, in top-down row order.
     #[wasm_bindgen(getter)]
     pub fn offsets(&self) -> Vec<u32> {
         self.inner.offsets.clone()
-    }
-    /// Move the compressed blocks out, back to back in file order.
-    pub fn take_compressed(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.inner.compressed)
     }
 }
 
@@ -680,9 +695,12 @@ impl core::ImageBytes for JsImageBytes<'_> {
 pub fn exr_zip_plan(data: &js_sys::Uint8Array) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
     // The same depth-first channel selection as `decode_exr_fast`.
-    core::exr_zip_f32_depth_plan_from(&JsImageBytes(data))
-        .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
-        .map_err(js_error)
+    let plan = core::exr_depth_plan_from(&JsImageBytes(data)).map_err(js_error)?;
+    // The core can also plan tiles and other codecs. Only ZIP16 scanlines
+    // use the headerless block decoder exposed by this adapter.
+    Ok(plan
+        .filter(|p| p.header.is_empty() && p.lines_per_block == 16 && p.blocks_across == 1)
+        .map(|inner| ExrZipPlanJs { inner }))
 }
 
 /// Blocks `counts` (with `rows` scanlines each) of a ZIP16 EXR, as the

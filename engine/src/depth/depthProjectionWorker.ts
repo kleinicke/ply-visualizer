@@ -148,7 +148,10 @@ workerScope.onmessage = async (event: MessageEvent<DepthBandRequest>) => {
     const response: DepthBandResponse = { id: request.id, ok: true, band };
     if (request.measureBox) {
       // The band's share of the cloud's bounds, measured here in parallel.
-      response.boxPart = positionBoxPart(band.vertices, band.pointCount);
+      response.boxPart = positionBoxPart(band.vertices, band.pointCount, true);
+      if (response.boxPart.blocks) {
+        transfers.push(response.boxPart.blocks.buffer);
+      }
     }
     if (request.robustSample) {
       const { at, stride } = request.robustSample;

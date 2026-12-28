@@ -353,7 +353,14 @@ pub unsafe fn decode_significant_run(
     pIO: *mut tagBitIOInfo,
 ) -> Option<i32> {
     let aRemap: [i32; 15] = [1, 2, 3, 5, 7, 1, 2, 3, 5, 7, 1, 2, 3, 4, 5];
-    let iBin = gSignificantRunBin[iMaxRun as usize];
+    // jvx local patch: a corrupt stream can ask for a run past the table
+    // (C reads out of bounds; the Rust index panicked and trapped WebAssembly).
+    let Some(&iBin) = usize::try_from(iMaxRun)
+        .ok()
+        .and_then(|i| gSignificantRunBin.get(i))
+    else {
+        return None;
+    };
 
     if iMaxRun < 5 {
         if iMaxRun == 1 {
@@ -374,8 +381,9 @@ pub unsafe fn decode_significant_run(
     };
     let mut iIndex = get_huff_short(decode_table, pIO);
     iIndex += iBin * 5;
-    let mut iRun = aRemap[iIndex as usize];
-    let iFLC = gSignificantRunFixedLength[iIndex as usize];
+    let index = usize::try_from(iIndex).ok()?;
+    let mut iRun = *aRemap.get(index)?;
+    let iFLC = *gSignificantRunFixedLength.get(index)?;
     if iFLC != 0 {
         iRun += get_bit16(&mut *pIO, iFLC as u32) as i32;
     }

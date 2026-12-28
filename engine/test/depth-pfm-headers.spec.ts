@@ -67,6 +67,14 @@ test('a PFM header on one line is read with its scale', async ({ page }) => {
   expect(await distances(page, 0)).toEqual([2, 4, 6, 8, 10, 12]);
 });
 
+test('a PFM scale after a long header comment still sets the point distances', async ({ page }) => {
+  await openViewer(page);
+  const bytes = pfm(`Pf\n# ${'x'.repeat(5000)}\n2 2\n-2.5\n`, [1, 2, 3, 4]);
+  await sendDepth(page, bytes, 'long-header.pfm');
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1, { timeout: 15000 });
+  expect(await distances(page, 0)).toEqual([2.5, 5, 7.5, 10]);
+});
+
 test('a PFM claiming an impossible size fails without breaking the next file', async ({ page }) => {
   await openViewer(page);
   await sendDepth(page, pfm('Pf\n1073741824 1\n-1.0\n', [1, 2, 3, 4]), 'corrupt.pfm');
@@ -87,7 +95,7 @@ test('a large big-endian PFM decodes in row runs to the same pixels', async ({ p
   const depthAt = (row: number, col: number) => Math.fround(1 + row * 0.001 + (col % 7) * 0.1);
   await page.evaluate(
     ({ width, height }) => {
-      const header = new TextEncoder().encode(`Pf\n# big-endian\n${width} ${height}\n1.0\n`);
+      const header = new TextEncoder().encode(`Pf\n${width} ${height} # big-endian\n0.5\n`);
       const bytes = new Uint8Array(header.length + width * height * 4);
       bytes.set(header);
       const view = new DataView(bytes.buffer, header.length);
@@ -115,6 +123,6 @@ test('a large big-endian PFM decodes in row runs to the same pixels', async ({ p
   expect(measured.count).toBe(width * height);
   pixels.forEach((pixel, index) => {
     const expected = depthAt(Math.floor(pixel / width), pixel % width);
-    expect(measured.distances[index]).toBeCloseTo(expected, 4);
+    expect(measured.distances[index]).toBeCloseTo(0.5 * expected, 4);
   });
 });

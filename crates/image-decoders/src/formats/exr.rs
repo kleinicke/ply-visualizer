@@ -1,372 +1,177 @@
-use super::compression::{try_inflate_exact, undo_byte_differences};
-use crate::formats::metadata::push_generic_attr_row;
+use crate::formats::exr_table::{self, ExrFile, Incomplete};
+use crate::formats::exr_tags;
 use crate::DecodeError;
 use crate::ExrResult;
 use exr::prelude::FlatSamples;
-use std::io::Cursor;
 use std::mem;
 
-/// Dump every EXR header attribute (image + layer) as JSON, generically:
-/// each named `Option<T>` field on `ImageAttributes`/`LayerAttributes` plus
-/// the crate's own catch-all `other` maps for custom/vendor attributes, so
-/// nothing an EXR file carries is left out.
-pub(crate) fn extract_exr_tags_json(
-    image_attrs: &exr::meta::header::ImageAttributes,
-    layer_attrs: &exr::meta::header::LayerAttributes,
-) -> String {
-    let mut out = Vec::new();
-    const GROUP: &str = "EXR";
-
-    macro_rules! opt_field {
-        ($field:expr, $name:expr) => {
-            if let Some(v) = &$field {
-                push_generic_attr_row(&mut out, GROUP, $name, format!("{:?}", v));
-            }
-        };
-    }
-
-    push_generic_attr_row(
-        &mut out,
-        GROUP,
-        "displayWindow",
-        format!("{:?}", image_attrs.display_window),
-    );
-    push_generic_attr_row(
-        &mut out,
-        GROUP,
-        "pixelAspect",
-        format!("{}", image_attrs.pixel_aspect),
-    );
-    opt_field!(image_attrs.chromaticities, "chromaticities");
-    opt_field!(image_attrs.time_code, "timeCode");
-    for (key, value) in image_attrs.other.iter() {
-        push_generic_attr_row(&mut out, GROUP, &key.to_string(), format!("{:?}", value));
-    }
-
-    opt_field!(layer_attrs.layer_name, "layerName");
-    push_generic_attr_row(
-        &mut out,
-        GROUP,
-        "layerPosition",
-        format!("{:?}", layer_attrs.layer_position),
-    );
-    push_generic_attr_row(
-        &mut out,
-        GROUP,
-        "screenWindowCenter",
-        format!("{:?}", layer_attrs.screen_window_center),
-    );
-    push_generic_attr_row(
-        &mut out,
-        GROUP,
-        "screenWindowWidth",
-        format!("{}", layer_attrs.screen_window_width),
-    );
-    opt_field!(layer_attrs.white_luminance, "whiteLuminance");
-    opt_field!(layer_attrs.adopted_neutral, "adoptedNeutral");
-    opt_field!(
-        layer_attrs.rendering_transform_name,
-        "renderingTransformName"
-    );
-    opt_field!(
-        layer_attrs.look_modification_transform_name,
-        "lookModificationTransformName"
-    );
-    opt_field!(layer_attrs.horizontal_density, "horizontalDensity");
-    opt_field!(layer_attrs.owner, "owner");
-    opt_field!(layer_attrs.comments, "comments");
-    opt_field!(layer_attrs.capture_date, "captureDate");
-    opt_field!(layer_attrs.utc_offset, "utcOffset");
-    opt_field!(layer_attrs.longitude, "longitude");
-    opt_field!(layer_attrs.latitude, "latitude");
-    opt_field!(layer_attrs.altitude, "altitude");
-    opt_field!(layer_attrs.focus, "focus");
-    opt_field!(layer_attrs.exposure, "exposure");
-    opt_field!(layer_attrs.aperture, "aperture");
-    opt_field!(layer_attrs.iso_speed, "isoSpeed");
-    opt_field!(layer_attrs.environment_map, "environmentMap");
-    opt_field!(layer_attrs.film_key_code, "filmKeyCode");
-    opt_field!(layer_attrs.wrap_mode_name, "wrapModeName");
-    opt_field!(layer_attrs.frames_per_second, "framesPerSecond");
-    opt_field!(layer_attrs.multi_view_names, "multiViewNames");
-    opt_field!(layer_attrs.world_to_camera, "worldToCamera");
-    opt_field!(
-        layer_attrs.world_to_normalized_device,
-        "worldToNormalizedDevice"
-    );
-    opt_field!(layer_attrs.deep_image_state, "deepImageState");
-    opt_field!(layer_attrs.original_data_window, "originalDataWindow");
-    opt_field!(layer_attrs.view_name, "viewName");
-    opt_field!(layer_attrs.software_name, "softwareName");
-    opt_field!(layer_attrs.near_clip_plane, "nearClipPlane");
-    opt_field!(layer_attrs.far_clip_plane, "farClipPlane");
-    opt_field!(
-        layer_attrs.horizontal_field_of_view,
-        "horizontalFieldOfView"
-    );
-    opt_field!(layer_attrs.vertical_field_of_view, "verticalFieldOfView");
-    for (key, value) in layer_attrs.other.iter() {
-        push_generic_attr_row(&mut out, GROUP, &key.to_string(), format!("{:?}", value));
-    }
-
-    format!("[{}]", out.join(","))
-}
-
-/// Compressed-block plan for the common scientific EXR shape that can be
-/// decoded by the webview's shared WASM worker pool in parallel.
-///
-/// Keep this deliberately narrow. The ordinary `exr` crate decoder remains
-/// the compatibility path for multipart, tiled, deep, multi-channel, half,
-/// uint, subsampled, and non-ZIP16 images.
-pub(crate) fn zip_f32_plan(data: &[u8]) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
-    zip_f32_plan_with(data, false)
-}
-
-/// [`zip_f32_plan`]; with `depth`, a channel named as depth is selected
-/// alone (see [`select_exr_depth_channel`]).
-pub(crate) fn zip_f32_plan_with(
+/// Where the compressed blocks of an image lie, for the webview's shared WASM
+/// worker pool to decode in parallel. Luminance/chroma, subsampled and
+/// incomplete images, uncompressed ones (which gain nothing) and HTJ2K ones
+/// take the full decode instead.
+pub(crate) fn zip_f32_plan(
     data: &[u8],
-    depth: bool,
+    group: u32,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
-    zip_header(&data, data, depth)
+    zip_f32_plan_labelled(data, group, "")
 }
 
-/// [`crate::exr_zip_f32_depth_plan`] with the original file held outside
-/// the decoder. Only the directory and chunk headers normally cross over.
+/// [`zip_f32_plan`] for the group labelled `label` when the file has one, else
+/// for `group`.
+pub(crate) fn zip_f32_plan_labelled(
+    data: &[u8],
+    group: u32,
+    label: &str,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    plan_blocks(&ExrFile::open(data)?, data, Channels::Display(group, label))
+}
+
+/// Like [`crate::exr_zip_f32_plan_channels`], for a file held by the caller.
 ///
 /// # Errors
 ///
-/// As for [`crate::exr_zip_f32_depth_plan`].
-pub fn exr_zip_f32_depth_plan_from(
-    data: &dyn crate::ImageBytes,
+/// As for [`crate::exr_zip_f32_plan_channels`].
+pub fn exr_zip_plan_from<S: crate::ImageBytes + ?Sized>(
+    data: &S,
+    group: u32,
+    label: &str,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
-    if data.len() > 256 * 1024 {
-        let prefix = data.read(0, 64 * 1024);
-        if let Ok(plan) = zip_header(data, &prefix, true) {
-            return Ok(plan);
-        }
-    }
-    zip_f32_plan_with(&data.read(0, data.len()), true)
+    plan_from(data, Channels::Display(group, label))
 }
 
-fn zip_header(
-    data: &dyn crate::ImageBytes,
-    prefix: &[u8],
-    depth: bool,
+/// A block plan selecting the same channels as [`decode_exr_depth_fast`].
+/// A file with missing blocks has no plan.
+///
+/// # Errors
+///
+/// As for [`crate::exr_zip_f32_plan_channels`].
+#[cfg(feature = "exr-depth")]
+pub fn exr_depth_plan_from<S: crate::ImageBytes + ?Sized>(
+    data: &S,
 ) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
-    use exr::meta::attribute::{LineOrder, SampleType};
-    use exr::prelude::Compression;
+    plan_from(data, Channels::Depth)
+}
 
-    let mut cursor = Cursor::new(prefix);
-    let metadata = exr::block::read(&mut cursor, false)
-        .map_err(|e| DecodeError::new(format!("Failed to read EXR header: {e}")))?
-        .into_meta_data();
-    if metadata.headers.len() != 1 {
-        return Ok(None);
+fn plan_from<S: crate::ImageBytes + ?Sized>(
+    data: &S,
+    channels: Channels<'_>,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    let full = || {
+        let bytes = data.read(0, data.len());
+        plan_blocks(&ExrFile::open(&bytes)?, bytes.as_ref(), channels)
+    };
+    // On small tiled images a single short copy costs less than asking
+    // the host for each tile header separately.
+    if data.len() <= 256 * 1024 {
+        return full();
     }
-    let header = &metadata.headers[0];
-    if header.deep
-        || metadata.requirements.is_single_layer_and_tiled
-        || header.compression != Compression::ZIP16
-        || header.line_order != LineOrder::Increasing
-        || header.channels.list.is_empty()
+    // Headers and offset tables normally fit in the first read. A large
+    // attribute or table needs a longer prefix. Leave truncated files to
+    // the same recovery path as a complete in-memory read.
+    for limit in [64 * 1024, 4 * 1024 * 1024] {
+        if limit >= data.len() {
+            break;
+        }
+        let prefix = data.read(0, limit);
+        if let Ok(file) = ExrFile::open(&prefix) {
+            if file.has_tables() {
+                return plan_blocks(&file, data, channels);
+            }
+        }
+    }
+    full()
+}
+
+fn plan_blocks<S: crate::ImageBytes + ?Sized>(
+    file: &ExrFile<'_>,
+    data: &S,
+    channels: Channels<'_>,
+) -> Result<Option<crate::ExrZipPlan>, DecodeError> {
+    use exr::meta::attribute::SampleType;
+    let headers = file.shown_parts()?;
+    // The same part and channels, in the same order, as `decode_exr_impl` shows.
+    let Some((index, selection, metadata_json)) = channels.choose(&headers) else {
+        return Ok(None);
+    };
+    let part = &file.parts[index];
+    let header = part.header()?;
+    // The plan's caller allocates the whole output before any block is
+    // inflated, so a damaged data window must fail here, as the full decode does.
+    check_exr_part_size(header, part.compression, data.len())?;
+    let shown = || selection.source_indices.iter().flatten();
+    // Integers are returned exactly, which the block workers cannot.
+    let integers = shown().count() > 0
+        && shown().all(|&index| header.channels.list[index].sample_type == SampleType::U32);
+    if selection.luminance_chroma
+        || integers
+        || !matches!(part.compression, 1..=9 | exr_table::ZSTD)
+        || crate::formats::exr_subsampled::has_subsampled_channels(header)
     {
         return Ok(None);
     }
-    // Every channel, displayed or not, must be full resolution: the blocks are
-    // then rows of `width` samples per channel, one channel after another.
-    if header
-        .channels
-        .list
-        .iter()
-        .any(|channel| channel.sampling.0 != 1 || channel.sampling.1 != 1)
-    {
-        return Ok(None);
+    let blocks = file.blocks_from(index, data)?;
+    let data_y = header.own_attributes.layer_position.1;
+    let mut offsets = Vec::with_capacity(blocks.len());
+    let mut counts = Vec::with_capacity(blocks.len());
+    let mut y_coordinates = Vec::with_capacity(blocks.len());
+    for (position, bytes) in blocks.into_iter().enumerate() {
+        let Some((offset, count)) = bytes.and_then(|bytes| {
+            Some((
+                u32::try_from(bytes.start).ok()?,
+                u32::try_from(bytes.len()).ok()?,
+            ))
+        }) else {
+            return Ok(None);
+        };
+        let Some(y) = i32::try_from(part.block(header, position).y)
+            .ok()
+            .and_then(|y| y.checked_add(data_y))
+        else {
+            return Ok(None);
+        };
+        offsets.push(offset);
+        counts.push(count);
+        y_coordinates.push(y);
     }
-    let channel_kinds: Vec<u32> = header
-        .channels
-        .list
-        .iter()
-        .map(|channel| match channel.sample_type {
-            SampleType::U32 => EXR_U32,
-            SampleType::F16 => EXR_F16,
-            SampleType::F32 => EXR_F32,
-        })
-        .collect();
-    let channel = &header.channels.list[0];
-    let channel_names: Vec<String> = header
-        .channels
-        .list
+    let channels = &header.channels.list;
+    let channel_names: Vec<String> = channels
         .iter()
         .map(|channel| channel.name.to_string())
         .collect();
-    // The same channels, in the same order, as `decode_exr_impl` shows.
-    let selection = select_exr_channels(&channel_names, depth);
-    if selection.source_indices.is_empty() {
-        return Ok(None);
-    }
-
-    let width = header.layer_size.0;
-    let height = header.layer_size.1;
-    if width == 0 || height == 0 || width.checked_mul(height).is_none() {
-        return Ok(None);
-    }
-    check_exr_part_size(header, data.len())?;
-    let data_y = header.own_attributes.layer_position.1;
-    let all_tags_json = extract_exr_tags_json(&header.shared_attributes, &header.own_attributes);
-    let channel_name = channel.name.to_string();
-
-    let table = usize::try_from(cursor.position())
-        .map_err(|_| DecodeError::new("EXR table offset does not fit in memory"))?;
-    let direct = if metadata.requirements.is_multilayer() {
-        None
-    } else {
-        scanline_ranges(data, prefix, table, header)
-    };
-    let blocks = match direct {
-        Some(blocks) => blocks,
-        None => {
-            // Keep the crate's compatibility behavior on incomplete tables,
-            // multipart headers, padding, and other unusual layouts.
-            if prefix.len() < data.len() {
-                return zip_f32_plan_with(&data.read(0, data.len()), depth);
-            }
-            let mut cursor = Cursor::new(prefix);
-            let reader = exr::block::read(&mut cursor, false)
-                .map_err(|e| DecodeError::new(format!("Failed to read EXR header: {e}")))?;
-            let Some(joined) = read_zip_blocks(reader)? else {
-                return Ok(None);
-            };
-            joined
-        }
-    };
-    let ZipBlocks {
-        counts,
-        y_coordinates,
-        compressed,
-        offsets,
-    } = blocks;
-    // Pool workers concatenate their runs. The header's line order
-    // alone does not ensure the stored blocks cover these rows in order.
-    if counts.len() != height.div_ceil(16)
-        || y_coordinates
-            .iter()
-            .enumerate()
-            .any(|(i, &y)| i64::from(y) != i64::from(data_y) + 16 * i as i64)
-    {
-        return Ok(None);
-    }
     Ok(Some(crate::ExrZipPlan {
-        width: width as u32,
-        height: height as u32,
+        width: header.layer_size.0 as u32,
+        height: header.layer_size.1 as u32,
         data_y,
-        channel_name,
+        channel_name: channel_names[0].clone(),
         channel_names,
-        channel_kinds,
+        channel_kinds: channels
+            .iter()
+            .map(|channel| match channel.sample_type {
+                SampleType::U32 => EXR_U32,
+                SampleType::F16 => EXR_F16,
+                SampleType::F32 => EXR_F32,
+            })
+            .collect(),
         selection: selection
             .source_indices
             .iter()
             .map(|index| index.map_or(-1, |index| i32::try_from(index).unwrap_or(-1)))
             .collect(),
         displayed_names: selection.displayed_names,
-        compressed,
         offsets,
         counts,
         y_coordinates,
-        all_tags_json,
+        all_tags_json: exr_tags::tags_json(&part.header_bytes),
+        metadata_json,
+        compression: u32::from(part.compression),
+        lines_per_block: part.block_lines() as u32,
+        blocks_across: part.blocks_across(header) as u32,
+        header: if part.compression == exr_table::ZIP16 && !part.is_tiled() {
+            Vec::new()
+        } else {
+            part.header_bytes.clone()
+        },
     }))
-}
-
-struct ZipBlocks {
-    counts: Vec<u32>,
-    y_coordinates: Vec<i32>,
-    offsets: Vec<u32>,
-    /// All compressed blocks joined, only when there are no offsets.
-    compressed: Vec<u8>,
-}
-
-/// The scanline blocks of a single-part file in stored order, or `None` for
-/// any other kind of block.
-fn read_zip_blocks(
-    reader: exr::block::reader::Reader<&mut Cursor<&[u8]>>,
-) -> Result<Option<ZipBlocks>, DecodeError> {
-    use exr::block::chunk::{CompressedBlock, CompressedScanLineBlock};
-
-    let chunks = reader
-        .all_chunks(false)
-        .map_err(|e| DecodeError::new(format!("Failed to read EXR chunk table: {e}")))?;
-    let chunk_capacity = chunks.len();
-    let mut compressed = Vec::new();
-    let mut counts = Vec::with_capacity(chunk_capacity);
-    let mut y_coordinates = Vec::with_capacity(chunk_capacity);
-    for chunk in chunks {
-        let chunk =
-            chunk.map_err(|e| DecodeError::new(format!("Failed to read EXR chunk: {e}")))?;
-        if chunk.layer_index != 0 {
-            return Ok(None);
-        }
-        let CompressedBlock::ScanLine(CompressedScanLineBlock {
-            y_coordinate,
-            compressed_pixels_le,
-        }) = chunk.compressed_block
-        else {
-            return Ok(None);
-        };
-        let count = u32::try_from(compressed_pixels_le.len())
-            .map_err(|_| DecodeError::new("EXR compressed block is too large"))?;
-        y_coordinates.push(y_coordinate);
-        counts.push(count);
-        compressed.extend_from_slice(&compressed_pixels_le);
-    }
-    Ok(Some(ZipBlocks {
-        offsets: Vec::new(),
-        counts,
-        y_coordinates,
-        compressed,
-    }))
-}
-
-/// A plain single-part file. Require exactly the consecutive scanline
-/// payloads the ordinary reader would visit, within its block-size bound.
-/// Never infer a payload size from the gap to the next listed chunk.
-fn scanline_ranges(
-    data: &dyn crate::ImageBytes,
-    prefix: &[u8],
-    table: usize,
-    header: &exr::meta::header::Header,
-) -> Option<ZipBlocks> {
-    if !matches!(header.blocks, exr::meta::BlockDescription::ScanLines)
-        || header.chunk_count != header.layer_size.1.div_ceil(16)
-    {
-        return None;
-    }
-    let table_len = header.chunk_count.checked_mul(8)?;
-    let mut next = table.checked_add(table_len)?;
-    let entries = prefix.get(table..next)?;
-    let mut blocks = ZipBlocks {
-        counts: Vec::with_capacity(header.chunk_count),
-        y_coordinates: Vec::with_capacity(header.chunk_count),
-        offsets: Vec::with_capacity(header.chunk_count),
-        compressed: Vec::new(),
-    };
-    let limit = header.max_block_byte_size();
-    for entry in entries.as_chunks::<8>().0 {
-        if u64::from_le_bytes(*entry) != next as u64 || next.checked_add(8)? > data.len() {
-            return None;
-        }
-        let bytes = data.read(next, 8);
-        let y = i32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
-        let count = u32::from_le_bytes(bytes.get(4..)?.try_into().ok()?);
-        if count == 0 || count > i32::MAX as u32 || count as usize > limit {
-            return None;
-        }
-        let start = next + 8;
-        blocks.y_coordinates.push(y);
-        blocks.counts.push(count);
-        blocks.offsets.push(u32::try_from(start).ok()?);
-        next = start.checked_add(count as usize)?;
-    }
-    (next == data.len()).then_some(blocks)
 }
 
 /// Inflate a contiguous group of one-channel Float32 ZIP16 blocks. The caller
@@ -429,7 +234,7 @@ fn decode_zip_blocks(
         if source.len() == expected {
             output.extend_from_slice(source);
         } else {
-            append_zip_block(source, expected, &mut output)?;
+            exr_table::append_zip_block(source, expected, &mut output)?;
         }
         input_offset = input_end;
     }
@@ -455,6 +260,29 @@ pub(crate) fn decode_zip_f32_blocks_selected(
     kinds: &[u32],
     selection: &[i32],
 ) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    check_exr_selection(kinds, selection)?;
+    let width = width as usize;
+    let (plane_starts, row_bytes) = exr_row_layout(width, kinds)?;
+    let bytes = decode_zip_blocks(blob, counts, rows, row_bytes)?;
+    select_rows(&bytes, row_bytes, &plane_starts, width, kinds, selection)
+}
+
+/// Where each channel's run of `width` samples starts within a decoded row,
+/// and the row's size: channels one after another, as EXR stores them.
+fn exr_row_layout(width: usize, kinds: &[u32]) -> Result<(Vec<usize>, usize), DecodeError> {
+    let mut plane_starts = Vec::with_capacity(kinds.len());
+    let mut row_bytes = 0usize;
+    for &kind in kinds {
+        plane_starts.push(row_bytes);
+        row_bytes = width
+            .checked_mul(exr_sample_bytes(kind))
+            .and_then(|bytes| row_bytes.checked_add(bytes))
+            .ok_or_else(|| DecodeError::new("EXR block output size overflow"))?;
+    }
+    Ok((plane_starts, row_bytes))
+}
+
+fn check_exr_selection(kinds: &[u32], selection: &[i32]) -> Result<(), DecodeError> {
     if selection.is_empty()
         || kinds.iter().any(|&kind| kind > EXR_F32)
         || selection
@@ -463,18 +291,109 @@ pub(crate) fn decode_zip_f32_blocks_selected(
     {
         return Err(DecodeError::new("Invalid EXR channel selection"));
     }
-    let width = width as usize;
-    // Where each channel's run of `width` samples starts within a row.
-    let mut plane_starts = Vec::with_capacity(kinds.len());
-    let mut row_bytes = 0usize;
-    for &kind in kinds {
-        plane_starts.push(row_bytes);
-        row_bytes = width
-            .checked_mul(exr_sample_bytes(kind))
-            .and_then(|bytes| row_bytes.checked_add(bytes))
-            .ok_or_else(|| DecodeError::new("EXR ZIP output size overflow"))?;
+    Ok(())
+}
+
+/// Blocks of any codec, decompressed as the full decode does, then selected
+/// and converted as [`decode_zip_f32_blocks_selected`] does. The blocks are
+/// the consecutive ones starting at `y_coordinates[0]`, for a tiled image in
+/// whole rows of tiles; `header` is the plan's.
+pub(crate) fn decode_blocks_selected(
+    header: &[u8],
+    blob: &[u8],
+    counts: &[u32],
+    y_coordinates: &[i32],
+    width: u32,
+    kinds: &[u32],
+    selection: &[i32],
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
+    check_exr_selection(kinds, selection)?;
+    if counts.len() != y_coordinates.len() || counts.is_empty() {
+        return Err(DecodeError::new("Invalid EXR block range"));
     }
-    let bytes = decode_zip_blocks(blob, counts, rows, row_bytes)?;
+    let file = ExrFile::open(header)?;
+    let part = &file.parts[0];
+    let header = part.header()?;
+    let width = width as usize;
+    let across = part.blocks_across(header);
+    if header.layer_size.0 != width
+        || header.channels.list.len() != kinds.len()
+        || !counts.len().is_multiple_of(across)
+    {
+        return Err(DecodeError::new("EXR blocks do not match their header"));
+    }
+    let (plane_starts, row_bytes) = exr_row_layout(width, kinds)?;
+    let mut decoder = exr_table::BlockDecoder::new(part)?;
+    let lines = part.block_lines();
+    let first_row = i64::from(y_coordinates[0]) - i64::from(header.own_attributes.layer_position.1);
+    let first = usize::try_from(first_row)
+        .ok()
+        .filter(|row| row.is_multiple_of(lines))
+        .map(|row| row / lines * across)
+        .ok_or_else(|| DecodeError::new("EXR block lies outside its data window"))?;
+    let mut bytes = Vec::new();
+    let mut input_offset = 0usize;
+    for (index, (&count, &y)) in counts.iter().zip(y_coordinates).enumerate() {
+        // Consecutive blocks only: the rows are concatenated in this order.
+        let expected_y = i64::from(y_coordinates[0]) + (index / across * lines) as i64;
+        if i64::from(y) != expected_y {
+            return Err(DecodeError::new("EXR blocks are not consecutive"));
+        }
+        if (first + index) / across * lines >= header.layer_size.1 {
+            return Err(DecodeError::new("EXR block lies outside its data window"));
+        }
+        let input_end = input_offset
+            .checked_add(count as usize)
+            .filter(|&end| end <= blob.len())
+            .ok_or_else(|| DecodeError::new("EXR block exceeds its compressed range"))?;
+        let block = part.block(header, first + index);
+        let rows = decoder.decode(block, &blob[input_offset..input_end])?;
+        if across > 1 {
+            // Each line of the tile goes to its place in the full-width rows.
+            let band = if index % across == 0 {
+                bytes.resize(bytes.len() + block.lines * row_bytes, 0);
+                bytes.len() - block.lines * row_bytes
+            } else {
+                (index / across * lines) * row_bytes
+            };
+            let mut rest: &[u8] = &rows;
+            for row in 0..block.lines {
+                for (&start, &kind) in plane_starts.iter().zip(kinds) {
+                    let size = exr_sample_bytes(kind);
+                    let (line, after) = rest
+                        .split_at_checked(block.width * size)
+                        .ok_or_else(|| DecodeError::new("EXR tile is too short"))?;
+                    let at = band + row * row_bytes + start + block.x * size;
+                    bytes[at..at + line.len()].copy_from_slice(line);
+                    rest = after;
+                }
+            }
+        } else if bytes.is_empty() {
+            bytes = rows.into_owned();
+        } else {
+            bytes.extend_from_slice(&rows);
+        }
+        input_offset = input_end;
+    }
+    if input_offset != blob.len() {
+        return Err(DecodeError::new(
+            "EXR range contains trailing compressed bytes",
+        ));
+    }
+    select_rows(&bytes, row_bytes, &plane_starts, width, kinds, selection)
+}
+
+/// Decoded rows (`row_bytes` each, channel runs at `plane_starts`) shown as
+/// `decode_exr_impl` shows them: the `selection` interleaved per pixel as f32,
+/// with `compute_min_max_f32`'s range over them.
+fn select_rows(
+    bytes: &[u8],
+    row_bytes: usize,
+    plane_starts: &[usize],
+    width: usize,
+    kinds: &[u32],
+    selection: &[i32],
+) -> Result<(Vec<f32>, f64, f64), DecodeError> {
     let total_rows = bytes.len() / row_bytes;
     let out_channels = selection.len();
     let mut output = vec![0.0f32; total_rows * width * out_channels];
@@ -525,149 +444,6 @@ pub(crate) fn decode_zip_f32_blocks_selected(
     Ok((output, min, max))
 }
 
-/// Inflate and undo ZIP byte ordering directly into the caller's row
-/// buffer. A multi-block range allocates the destination only once.
-fn append_zip_block(stored: &[u8], size: usize, output: &mut Vec<u8>) -> Result<(), DecodeError> {
-    let mut bytes = vec![0; size];
-    if !try_inflate_exact(stored, &mut bytes) {
-        drop(bytes);
-        let options = zune_inflate::DeflateOptions::default()
-            .set_limit(size)
-            .set_size_hint(size);
-        bytes = zune_inflate::DeflateDecoder::new_with_options(stored, options)
-            .decode_zlib()
-            .map_err(|_| DecodeError::new("Malformed EXR ZIP block"))?;
-        if bytes.len() != size {
-            return Err(DecodeError::new(
-                "EXR ZIP block decompressed to the wrong size",
-            ));
-        }
-    }
-    append_rebuilt(&mut bytes, output);
-    Ok(())
-}
-
-/// EXR puts even bytes before odd bytes, then differences the entire
-/// sequence. The predictor carries across the boundary between the halves.
-fn append_rebuilt(bytes: &mut [u8], output: &mut Vec<u8>) {
-    undo_byte_differences::<true>(bytes);
-    let (even, odd) = bytes.split_at(bytes.len().div_ceil(2));
-    let start = output.len();
-    output.resize(start + bytes.len(), 0);
-    let (pairs, tail) = output[start..].as_chunks_mut::<2>();
-    for ((pair, &a), &b) in pairs.iter_mut().zip(even).zip(odd) {
-        *pair = [a, b];
-    }
-    if let Some(last) = tail.first_mut() {
-        *last = even[odd.len()];
-    }
-}
-
-/// The crate's `first_valid_layer`, but refusing a block that belongs to
-/// another part or is shorter than its header describes. A damaged part
-/// number or attribute lets the crate hand such a block to the chosen layer:
-/// it then slices lines past the block's end and panics (an unrecoverable
-/// trap in WebAssembly), or mixes another part's samples in.
-struct ReadFirstValidLayerChecked<C>(C);
-
-struct FirstValidLayerCheckedReader<R> {
-    channels: R,
-    part: usize,
-    attributes: exr::meta::header::LayerAttributes,
-    size: exr::math::Vec2<usize>,
-    encoding: exr::image::Encoding,
-}
-
-impl<'s, C> exr::image::read::image::ReadLayers<'s> for ReadFirstValidLayerChecked<C>
-where
-    C: exr::image::read::layers::ReadChannels<'s>,
-{
-    type Layers =
-        exr::image::Layer<<C::Reader as exr::image::read::layers::ChannelsReader>::Channels>;
-    type Reader = FirstValidLayerCheckedReader<C::Reader>;
-
-    fn create_layers_reader(
-        &'s self,
-        headers: &[exr::meta::header::Header],
-    ) -> exr::error::Result<Self::Reader> {
-        use exr::image::{Blocks, Encoding};
-        use exr::meta::BlockDescription;
-        headers
-            .iter()
-            .enumerate()
-            .find_map(|(part, header)| {
-                let channels = self.0.create_channels_reader(header).ok()?;
-                Some(FirstValidLayerCheckedReader {
-                    channels,
-                    part,
-                    attributes: header.own_attributes.clone(),
-                    size: header.layer_size,
-                    encoding: Encoding {
-                        compression: header.compression,
-                        line_order: header.line_order,
-                        blocks: match header.blocks {
-                            BlockDescription::ScanLines => Blocks::ScanLines,
-                            BlockDescription::Tiles(tiles) => Blocks::Tiles(tiles.tile_size),
-                        },
-                    },
-                })
-            })
-            .ok_or_else(|| {
-                exr::error::Error::Invalid(
-                    "no layer in the image matched your specified requirements".into(),
-                )
-            })
-    }
-}
-
-impl<R> exr::image::read::image::LayersReader for FirstValidLayerCheckedReader<R>
-where
-    R: exr::image::read::layers::ChannelsReader,
-{
-    type Layers = exr::image::Layer<R::Channels>;
-
-    fn filter_block(
-        &self,
-        _: &exr::meta::MetaData,
-        tile: exr::block::chunk::TileCoordinates,
-        block: exr::block::BlockIndex,
-    ) -> bool {
-        block.layer == self.part && self.channels.filter_block(tile)
-    }
-
-    fn read_block(
-        &mut self,
-        headers: &[exr::meta::header::Header],
-        block: exr::block::UncompressedBlock,
-    ) -> exr::error::UnitResult {
-        let header = &headers[self.part];
-        if block.index.layer != self.part {
-            return Err(exr::error::Error::Invalid(
-                "block names a different part than its offset table".into(),
-            ));
-        }
-        let needed = exr::block::lines::LineIndex::lines_in_block(block.index, &header.channels)
-            .map(|(bytes, _)| bytes.end)
-            .max()
-            .unwrap_or(0);
-        if needed > block.data.len() {
-            return Err(exr::error::Error::Invalid(
-                "block decompressed to fewer bytes than its header describes".into(),
-            ));
-        }
-        self.channels.read_block(header, block)
-    }
-
-    fn into_layers(self) -> Self::Layers {
-        exr::image::Layer {
-            channel_data: self.channels.into_channels(),
-            attributes: self.attributes,
-            size: self.size,
-            encoding: self.encoding,
-        }
-    }
-}
-
 /// Refuse a part whose decoded channels the file could not plausibly hold.
 /// The `exr` reader allocates every channel's samples from the header's data
 /// window before it reads a block, so a damaged 2 KB file declaring a
@@ -676,21 +452,21 @@ where
 /// block before zlib, compresses a flat image by well under 2^17.
 fn check_exr_part_size(
     header: &exr::meta::header::Header,
+    compression: u8,
     file_len: usize,
 ) -> Result<(), DecodeError> {
-    use exr::compression::Compression;
     const FLOOR_BYTES: u64 = 256 << 20;
     // The most each codec can expand its input. Deflate stops near 1032:1;
     // RLE spends two bytes on a run of at most 128; PIZ's Huffman run code
     // spends at least nine bits on 255 repeated 16-bit values; B44 stores a
     // flat 4x4 half block in three bytes. DWA keeps one DC value per 8x8
     // block before deflating it, and newer codecs get the same allowance.
-    let max_ratio: u64 = match header.compression {
-        Compression::Uncompressed => 1,
-        Compression::RLE => 64,
-        Compression::B44 | Compression::B44A => 16,
-        Compression::ZIP1 | Compression::ZIP16 | Compression::PXR24 => 1 << 11,
-        Compression::PIZ => 1 << 10,
+    let max_ratio: u64 = match compression {
+        0 => 1,
+        1 => 64,
+        6 | 7 => 16,
+        2 | 3 | 5 => 1 << 11,
+        4 => 1 << 10,
         _ => 1 << 17,
     };
     // Stored bytes: a subsampled channel keeps one sample per sampling cell.
@@ -719,89 +495,226 @@ fn check_exr_part_size(
     Ok(())
 }
 
-pub(crate) fn decode_exr_impl(data: &[u8], planar: bool) -> Result<ExrResult, DecodeError> {
-    decode_exr_with(data, planar, false)
-}
-
-/// [`decode_exr_impl`]; with `depth`, a channel named as depth is selected
-/// alone (see [`select_exr_depth_channel`]).
-pub(crate) fn decode_exr_with(
+/// Decode an EXR, showing the channel group `group` of
+/// [`exr_choose_part_group`] (clamped; 0 is the default display).
+pub(crate) fn decode_exr_impl(
     data: &[u8],
     planar: bool,
-    depth: bool,
+    group: u32,
 ) -> Result<ExrResult, DecodeError> {
-    use exr::prelude::*;
+    decode_exr_labelled(data, planar, group, "")
+}
+
+/// [`decode_exr_impl`] showing the group labelled `label` when the file has
+/// one (the layer a user was viewing in the previous frame of a sequence),
+/// else group `group`.
+pub(crate) fn decode_exr_labelled(
+    data: &[u8],
+    planar: bool,
+    group: u32,
+    label: &str,
+) -> Result<ExrResult, DecodeError> {
+    decode_selected(data, planar, Channels::Display(group, label))
+}
+
+/// Read the depth plane of a render, even when it sits beside RGB or
+/// in another part. Without a named depth channel, return the same
+/// channels as [`crate::decode_exr_fast`].
+///
+/// # Errors
+///
+/// As for [`crate::decode_exr_fast`]. Also rejects a partial plane:
+/// missing samples must not become measurements in a point cloud.
+#[cfg(feature = "exr-depth")]
+pub fn decode_exr_depth_fast(data: &[u8]) -> Result<ExrResult, DecodeError> {
+    decode_selected(data, false, Channels::Depth)
+}
+
+fn decode_selected(
+    data: &[u8],
+    planar: bool,
+    mode: Channels<'_>,
+) -> Result<ExrResult, DecodeError> {
+    use crate::formats::exr_subsampled::{luminance_chroma_to_rgb, luminance_weights, upsample};
+    use exr::meta::attribute::SampleType;
 
     let start_time = crate::time::now_ms();
-    if let Some(name) = newer_exr_compression(data) {
-        return Err(DecodeError::new(format!(
-            "EXR uses {name} compression (OpenEXR 3.4 or newer), which this viewer cannot decode yet"
-        )));
+    let file = ExrFile::open(data)?;
+    let headers = file.shown_parts()?;
+    let Some((index, selection, metadata_json)) = mode.choose(&headers) else {
+        return Err(DecodeError::new("EXR has no displayable channels"));
+    };
+    let part = &file.parts[index];
+    let header = part.header()?;
+    if let Some(error) = part.unsupported() {
+        return Err(error);
     }
-    let headers = exr::meta::MetaData::read_from_buffered(&mut Cursor::new(data), false)
-        .map_err(|e| DecodeError::new(format!("Failed to decode EXR: {}", e)))?
-        .headers;
-    for header in headers.iter().filter(|header| !header.deep) {
-        check_exr_part_size(header, data.len())?;
+    check_exr_part_size(header, part.compression, data.len())?;
+    let (width, height) = (header.layer_size.0, header.layer_size.1);
+    // Only the shown channels are kept: a 16-channel multilayer render held
+    // all 16 at full resolution to show four of them.
+    let channels = &header.channels.list;
+    let mut wanted = vec![false; channels.len()];
+    for &index in selection.source_indices.iter().flatten() {
+        wanted[index] = true;
     }
-    let mut cursor = Cursor::new(data);
-    let image = ReadFirstValidLayerChecked(
-        read()
-            .no_deep_data()
-            .largest_resolution_level()
-            .all_channels(),
-    )
-    .all_attributes()
-    .from_buffered(&mut cursor)
-    .map_err(|e| DecodeError::new(format!("Failed to decode EXR: {}", e)))?;
+    let (mut decoded, incomplete) = file.decode_channels(index, &wanted)?;
+    #[cfg(feature = "exr-depth")]
+    if matches!(mode, Channels::Depth) && incomplete.is_some() {
+        return Err(DecodeError::new("Incomplete EXR depth plane"));
+    }
     let read_time = crate::time::now_ms() - start_time;
     let pack_start = crate::time::now_ms();
+    let mut take = |index: usize| {
+        decoded[index]
+            .take()
+            .ok_or_else(|| DecodeError::new("EXR channel was not decoded"))
+    };
+    let indices: Vec<usize> = selection.source_indices.iter().flatten().copied().collect();
+    let all = |kind: SampleType| {
+        !indices.is_empty() && indices.iter().all(|&at| channels[at].sample_type == kind)
+    };
+    // The samples are f32 whatever they were; the type names the source's.
+    let data_type = if all(SampleType::F16) {
+        TYPE_HALF
+    } else if all(SampleType::U32) {
+        TYPE_UINT
+    } else {
+        TYPE_FLOAT
+    };
+    // The planes in display order.
+    let samples: Vec<FlatSamples> = if selection.luminance_chroma {
+        let (y, ry, by) = (take(indices[0])?, take(indices[1])?, take(indices[2])?);
+        let a = indices.get(3).map(|&index| take(index)).transpose()?;
+        let yw = luminance_weights(header.shared_attributes.chromaticities);
+        luminance_chroma_to_rgb(width, height, yw, y, ry, by, a)?
+    } else {
+        indices
+            .iter()
+            .map(|&index| Ok(upsample(take(index)?, width, height)))
+            .collect::<Result<_, DecodeError>>()?
+    };
+    let shown = ExrChannelSelection {
+        source_indices: (0..samples.len()).map(Some).collect(),
+        displayed_names: selection.displayed_names,
+        luminance_chroma: false,
+    };
+    let exact_u32 = exact_integers(&samples, width * height);
+    pack_exr_result(
+        samples,
+        &shown,
+        planar,
+        ExrPackInfo {
+            width,
+            height,
+            data_type,
+            exact_u32,
+            channel_names: channels
+                .iter()
+                .map(|channel| channel.name.to_string())
+                .collect(),
+            all_tags_json: exr_tags::tags_json(&part.header_bytes),
+            metadata_json: with_incomplete(metadata_json, incomplete),
+            start_time,
+            read_time,
+            pack_start,
+        },
+    )
+}
 
-    let layer = image.layer_data;
-    let width = layer.size.0;
-    let height = layer.size.1;
-    if width == 0 || height == 0 {
-        return Err(DecodeError::new("EXR has empty dimensions"));
-    }
+/// The `data_type` codes of a result, which are Three.js's.
+const TYPE_UINT: u32 = 1014;
+const TYPE_FLOAT: u32 = 1015;
+const TYPE_HALF: u32 = 1016;
 
-    let mut channels = layer.channel_data.list;
-    if channels.is_empty() {
-        return Err(DecodeError::new("EXR has no flat channels"));
-    }
-
-    let pixel_count = width
-        .checked_mul(height)
-        .ok_or_else(|| DecodeError::new("EXR dimensions overflow"))?;
-    let channel_names: Vec<String> = channels
+/// Integer samples, interleaved, when all channels are integers and some are
+/// too large for an f32 to hold: object ids and hashes that would otherwise
+/// read as their neighbours. Empty when the f32 samples say it all.
+fn exact_integers(channels: &[FlatSamples], pixel_count: usize) -> Vec<u32> {
+    let planes: Option<Vec<&Vec<u32>>> = channels
         .iter()
-        .map(|channel| channel.name.to_string())
+        .map(|channel| match channel {
+            FlatSamples::U32(plane) => Some(plane),
+            _ => None,
+        })
         .collect();
-    let selection = select_exr_channels(&channel_names, depth);
-    if selection.source_indices.is_empty() {
-        return Err(DecodeError::new("EXR has no displayable channels"));
-    }
-
-    for &index in selection.source_indices.iter().flatten() {
-        let channel = &channels[index];
-        if channel.sampling.0 != 1 || channel.sampling.1 != 1 {
-            return Err(DecodeError::new(
-                "Subsampled EXR channels are not supported by the Rust fast path",
-            ));
-        }
-        if channel.sample_data.len() < pixel_count {
-            return Err(DecodeError::new(
-                "EXR channel sample count is smaller than the image dimensions",
-            ));
-        }
-    }
-
-    // The output is always f32; `data_type` reports the source precision so the
-    // viewer can describe a half-float file as half float.
-    let all_half = selection
-        .source_indices
+    let planes = planes.unwrap_or_default();
+    if !planes
         .iter()
-        .flatten()
-        .all(|&index| matches!(channels[index].sample_data, FlatSamples::F16(_)));
+        .any(|plane| plane.iter().any(|&id| id > 1 << 24))
+    {
+        return Vec::new();
+    }
+    (0..pixel_count)
+        .flat_map(|pixel| planes.iter().map(move |plane| plane[pixel]))
+        .collect()
+}
+
+/// The range of exact integer samples; an alpha channel does not count, as in
+/// `compute_min_max_f32`.
+fn exact_range(samples: &[u32], channels: usize) -> Option<(f64, f64)> {
+    let counted = || {
+        samples
+            .chunks_exact(channels)
+            .flat_map(|pixel| &pixel[..channels.min(3)])
+    };
+    Some((f64::from(*counted().min()?), f64::from(*counted().max()?)))
+}
+
+/// Add what the file lacks to the metadata, as every decoder that shows the
+/// readable part of a file reports it.
+fn with_incomplete(mut metadata_json: String, incomplete: Option<Incomplete>) -> String {
+    if let Some(Incomplete {
+        present,
+        total,
+        unit,
+    }) = incomplete
+    {
+        // The metadata is a JSON object with at least one field.
+        metadata_json.pop();
+        metadata_json.push_str(&format!(
+            r#","incomplete":{{"present":{present},"total":{total},"unit":"{unit}"}}}}"#
+        ));
+    }
+    metadata_json
+}
+
+/// What [`pack_exr_result`] reports besides the samples.
+struct ExrPackInfo {
+    width: usize,
+    height: usize,
+    data_type: u32,
+    exact_u32: Vec<u32>,
+    channel_names: Vec<String>,
+    all_tags_json: String,
+    metadata_json: String,
+    start_time: f64,
+    read_time: f64,
+    pack_start: f64,
+}
+
+/// The shown channels of `channels` (indexed like the part's channel list,
+/// each `width * height` samples), interleaved, or kept planar, as an
+/// [`ExrResult`] with their range.
+fn pack_exr_result(
+    mut channels: Vec<FlatSamples>,
+    selection: &ExrChannelSelection,
+    planar: bool,
+    info: ExrPackInfo,
+) -> Result<ExrResult, DecodeError> {
+    let ExrPackInfo {
+        width,
+        height,
+        data_type,
+        exact_u32,
+        channel_names,
+        all_tags_json,
+        metadata_json,
+        start_time,
+        read_time,
+        pack_start,
+    } = info;
+    let pixel_count = width * height;
     let output_channels = selection.source_indices.len();
     let format = if output_channels == 1 { 1028 } else { 1023 };
     if planar && output_channels > 1 {
@@ -819,7 +732,7 @@ pub(crate) fn decode_exr_with(
                         slot
                     } else {
                         held.push(mem::replace(
-                            &mut channels[index].sample_data,
+                            &mut channels[index],
                             FlatSamples::F32(Vec::new()),
                         ));
                         taken.push((index, held.len() - 1));
@@ -833,10 +746,10 @@ pub(crate) fn decode_exr_with(
             sources,
             pixel_count,
         };
-        let (range_min, range_max) = planar.range();
+        let (range_min, range_max) =
+            exact_range(&exact_u32, output_channels).unwrap_or_else(|| planar.range());
         let pack_time = crate::time::now_ms() - pack_start;
         let total_time = crate::time::now_ms() - start_time;
-        let all_tags_json = extract_exr_tags_json(&image.attributes, &layer.attributes);
         return Ok(ExrResult {
             width: width as u32,
             height: height as u32,
@@ -847,11 +760,13 @@ pub(crate) fn decode_exr_with(
             format,
             data_min: range_min,
             data_max: range_max,
-            data_type: if all_half { 1016 } else { 1015 },
+            data_type,
+            exact_u32,
             timing_read_ms: read_time,
             timing_pack_ms: pack_time,
             timing_total_ms: total_time,
             all_tags_json,
+            metadata_json,
             planar: Some(planar),
         });
     }
@@ -859,17 +774,14 @@ pub(crate) fn decode_exr_with(
         let source_index = selection.source_indices[0].ok_or_else(|| {
             DecodeError::new("EXR grayscale selection unexpectedly has no source channel")
         })?;
-        let samples = mem::replace(
-            &mut channels[source_index].sample_data,
-            FlatSamples::F32(Vec::new()),
-        );
+        let samples = mem::replace(&mut channels[source_index], FlatSamples::F32(Vec::new()));
         exr_samples_into_f32_vec(samples, pixel_count)
     } else {
         let mut interleaved = vec![0.0f32; pixel_count * output_channels];
         for (out_channel, source_index) in selection.source_indices.iter().enumerate() {
             if let Some(source_index) = source_index {
                 copy_exr_channel_to_interleaved(
-                    &channels[*source_index].sample_data,
+                    &channels[*source_index],
                     &mut interleaved,
                     out_channel,
                     output_channels,
@@ -891,15 +803,16 @@ pub(crate) fn decode_exr_with(
     // Computed here rather than in the webview: the samples are already hot in
     // cache from the interleave above, and the JS fallback was a second full
     // pass over the whole image (~50ms at 5120x5120).
-    let (range_min, range_max) = crate::pipeline::stats::compute_min_max_f32(
-        &interleaved,
-        width as u32,
-        height as u32,
-        output_channels as u32,
-    );
+    let (range_min, range_max) = exact_range(&exact_u32, output_channels).unwrap_or_else(|| {
+        crate::pipeline::stats::compute_min_max_f32(
+            &interleaved,
+            width as u32,
+            height as u32,
+            output_channels as u32,
+        )
+    });
     let pack_time = crate::time::now_ms() - pack_start;
     let total_time = crate::time::now_ms() - start_time;
-    let all_tags_json = extract_exr_tags_json(&image.attributes, &layer.attributes);
 
     Ok(ExrResult {
         width: width as u32,
@@ -911,152 +824,647 @@ pub(crate) fn decode_exr_with(
         format,
         data_min: range_min,
         data_max: range_max,
-        data_type: if all_half { 1016 } else { 1015 },
+        data_type,
+        exact_u32,
         timing_read_ms: read_time,
         timing_pack_ms: pack_time,
         timing_total_ms: total_time,
         all_tags_json,
+        metadata_json,
         planar: None,
     })
-}
-
-/// The name of a compression method added after the `exr` crate's set
-/// (`HTJ2K`, lossless J2K, `ZSTD`), read from the first header's `compression`
-/// attribute. The crate reports these as an unknown method, which tells the
-/// user nothing about why an otherwise valid file does not open.
-fn newer_exr_compression(data: &[u8]) -> Option<&'static str> {
-    const ATTRIBUTE: &[u8] = b"compression\0compression\0";
-    // Magic and version, then `name\0type\0size value` attributes until an
-    // empty name ends the header.
-    let mut pos = 8;
-    while pos < data.len() && data[pos] != 0 {
-        if data[pos..].starts_with(ATTRIBUTE) {
-            let value = pos + ATTRIBUTE.len() + 4;
-            return match data.get(value)? {
-                10 => Some("HTJ2K (256-line)"),
-                11 => Some("HTJ2K (32-line)"),
-                12 => Some("lossless JPEG 2000"),
-                13 => Some("ZSTD"),
-                _ => None,
-            };
-        }
-        let name_end = pos + data.get(pos..)?.iter().position(|&b| b == 0)?;
-        let type_end = name_end + 1 + data.get(name_end + 1..)?.iter().position(|&b| b == 0)?;
-        let size_bytes: [u8; 4] = data.get(type_end + 1..type_end + 5)?.try_into().ok()?;
-        let size = usize::try_from(i32::from_le_bytes(size_bytes)).ok()?;
-        pos = (type_end + 5).checked_add(size)?;
-    }
-    None
 }
 
 struct ExrChannelSelection {
     source_indices: Vec<Option<usize>>,
     displayed_names: Vec<String>,
+    /// `source_indices` are a luminance/chroma image's Y, RY and BY (and A),
+    /// shown as the RGB(A) they encode.
+    luminance_chroma: bool,
 }
 
-fn select_exr_channels(channel_names: &[String], depth: bool) -> ExrChannelSelection {
-    if depth {
-        if let Some(selection) = select_exr_depth_channel(channel_names) {
-            return selection;
-        }
+/// What a channel's own name says it holds, in any case (`r`, `Red`), as the
+/// letter OpenEXR reserves for it.
+fn exr_component(name: &str) -> Option<&'static str> {
+    const NAMES: [(&str, &str); 9] = [
+        ("R", "red"),
+        ("G", "green"),
+        ("B", "blue"),
+        ("A", "alpha"),
+        ("Y", "luminance"),
+        ("X", ""),
+        ("Z", "depth"),
+        ("RY", ""),
+        ("BY", ""),
+    ];
+    let base = exr_base_channel_name(name);
+    NAMES
+        .into_iter()
+        .find(|(letter, word)| {
+            !base.is_empty()
+                && (base.eq_ignore_ascii_case(letter) || base.eq_ignore_ascii_case(word))
+        })
+        .map(|(letter, _)| letter)
+}
+
+/// The channel among `members` holding `component`, by its reserved letter if
+/// one has it (a layer may hold both `B` and `b`), else by any other name.
+fn exr_find_component(
+    channel_names: &[String],
+    members: &[usize],
+    component: &str,
+) -> Option<usize> {
+    let mut members = members.iter().copied();
+    members
+        .clone()
+        .find(|&index| exr_base_channel_name(&channel_names[index]) == component)
+        .or_else(|| members.find(|&index| exr_component(&channel_names[index]) == Some(component)))
+}
+
+/// The channels of layer `layer`, in file order.
+fn exr_layer_members(channel_names: &[String], layer: &str) -> Vec<usize> {
+    (0..channel_names.len())
+        .filter(|&index| exr_layer_prefix(&channel_names[index]) == layer)
+        .collect()
+}
+
+/// A luminance/chroma image among `members` (channel indices sharing one
+/// layer prefix): its `Y`, `RY` and `BY`, and `A` when present, as OpenEXR's
+/// RGBA interface finds them.
+fn exr_luminance_chroma(channel_names: &[String], members: &[usize]) -> Option<Vec<usize>> {
+    let find = |component| exr_find_component(channel_names, members, component);
+    let (y, ry, by) = (find("Y")?, find("RY")?, find("BY")?);
+    let mut indices = vec![y, ry, by];
+    indices.extend(find("A"));
+    Some(indices)
+}
+
+/// The selection showing a luminance/chroma image as colour, its channels
+/// named as the red, green and blue (and alpha) they become.
+fn exr_luminance_chroma_selection(
+    channel_names: &[String],
+    indices: Vec<usize>,
+) -> ExrChannelSelection {
+    let prefix = exr_layer_prefix(&channel_names[indices[0]]);
+    let displayed_names = ["R", "G", "B", "A"][..indices.len()]
+        .iter()
+        .map(|base| {
+            if prefix.is_empty() {
+                (*base).to_string()
+            } else {
+                format!("{prefix}.{base}")
+            }
+        })
+        .collect();
+    ExrChannelSelection {
+        source_indices: indices.into_iter().map(Some).collect(),
+        displayed_names,
+        luminance_chroma: true,
     }
-    select_exr_display_channels(channel_names)
 }
 
-/// The depth pass of a render: the first channel whose base name is `Z`,
-/// `depth` or `distance` (any case; `ViewLayer.Depth.Z` and `depth.Z` too).
-/// Display selection drops such a channel whenever RGB is present, so a 3D
-/// viewer reading an RGBA+Z file took red as the depth.
-fn select_exr_depth_channel(channel_names: &[String]) -> Option<ExrChannelSelection> {
-    let index = channel_names.iter().position(|name| {
-        let base = exr_base_channel_name(name).to_ascii_lowercase();
-        matches!(base.as_str(), "z" | "depth" | "distance")
-    })?;
-    Some(ExrChannelSelection {
-        source_indices: vec![Some(index)],
-        displayed_names: vec![channel_names[index].clone()],
-    })
+/// The red, green, blue (and alpha) channels a file opens on, all from ONE
+/// layer: the root, else a layer renderers use for the finished picture, else
+/// the first complete one. EXR stores names sorted, so picking each colour on
+/// its own put `DiffuseLighting.R` beside the root `B`, a picture that exists
+/// in no layer of the file, or gave an RGB render a cryptomatte's alpha.
+fn exr_display_rgb(channel_names: &[String]) -> Option<Vec<usize>> {
+    const PICTURE_LAYERS: [&str; 4] = ["combined", "beauty", "rgba", "main"];
+    let layer_rgb = |layer: &str| {
+        let members = exr_layer_members(channel_names, layer);
+        let find = |component| exr_find_component(channel_names, &members, component);
+        let mut indices = vec![find("R")?, find("G")?, find("B")?];
+        indices.extend(find("A"));
+        Some(indices)
+    };
+    if let Some(root) = layer_rgb("") {
+        return Some(root);
+    }
+    let reds = || {
+        channel_names
+            .iter()
+            .filter(|name| exr_component(name) == Some("R"))
+            .map(|name| exr_layer_prefix(name))
+    };
+    reds()
+        .filter(|layer| {
+            let name = exr_base_channel_name(layer);
+            name == "C" || PICTURE_LAYERS.contains(&name.to_ascii_lowercase().as_str())
+        })
+        .find_map(layer_rgb)
+        .or_else(|| reds().find_map(layer_rgb))
 }
 
 fn select_exr_display_channels(channel_names: &[String]) -> ExrChannelSelection {
-    let mut y = None;
-    let mut r = None;
-    let mut g = None;
-    let mut b = None;
-    let mut a = None;
-
-    for (index, name) in channel_names.iter().enumerate() {
-        let base = exr_base_channel_name(name);
-        match base {
-            "Y" => y.get_or_insert(index),
-            "R" => r.get_or_insert(index),
-            "G" => g.get_or_insert(index),
-            "B" => b.get_or_insert(index),
-            "A" => a.get_or_insert(index),
-            "Z" | "z" | "depth" | "Depth" | "DEPTH" => y.get_or_insert(index),
-            _ if channel_names.len() == 1 => y.get_or_insert(index),
-            _ => continue,
-        };
-    }
-
-    if let (Some(r), Some(g), Some(b)) = (r, g, b) {
-        // A file without alpha stays three channels: padding it with a constant
-        // 1.0 cost a quarter more memory for every decoded RGB image. The
-        // viewer reports that implied opaque alpha where it is shown.
-        let mut source_indices = vec![Some(r), Some(g), Some(b)];
-        let mut displayed_names = vec![
-            channel_names[r].clone(),
-            channel_names[g].clone(),
-            channel_names[b].clone(),
-        ];
-        if let Some(a) = a {
-            source_indices.push(Some(a));
-            displayed_names.push(channel_names[a].clone());
-        }
+    // A file without alpha stays three channels: padding it with a constant
+    // 1.0 cost a quarter more memory for every decoded RGB image. The
+    // viewer reports that implied opaque alpha where it is shown.
+    if let Some(indices) = exr_display_rgb(channel_names) {
         return ExrChannelSelection {
-            source_indices,
-            displayed_names,
+            displayed_names: indices
+                .iter()
+                .map(|&index| channel_names[index].clone())
+                .collect(),
+            source_indices: indices.into_iter().map(Some).collect(),
+            luminance_chroma: false,
         };
     }
 
+    // Luminance or depth. Beside an X, Y and Z are the components of a vector.
+    let y = (0..channel_names.len()).find(|&index| {
+        let name = &channel_names[index];
+        channel_names.len() == 1
+            || matches!(exr_component(name), Some("Y" | "Z")) && {
+                let members = exr_layer_members(channel_names, exr_layer_prefix(name));
+                exr_find_component(channel_names, &members, "X").is_none()
+            }
+    });
     if let Some(index) = y {
-        return ExrChannelSelection {
-            source_indices: vec![Some(index)],
-            displayed_names: vec![channel_names[index].clone()],
-        };
+        let members = exr_layer_members(channel_names, exr_layer_prefix(&channel_names[index]));
+        // Luminance with subsampled chroma (OpenEXR's `WRITE_YC`/`WRITE_YCA`):
+        // the colour it encodes, as every OpenEXR-based viewer shows it.
+        if exr_component(&channel_names[index]) == Some("Y") {
+            if let Some(indices) = exr_luminance_chroma(channel_names, &members) {
+                return exr_luminance_chroma_selection(channel_names, indices);
+            }
+        }
+        // Luminance keeps its alpha.
+        let indices = exr_layer_composite(channel_names, &members)
+            .filter(|composite| composite[0] == index)
+            .unwrap_or_else(|| vec![index]);
+        return exr_group(channel_names, indices).selection;
     }
 
-    for (index, name) in channel_names.iter().enumerate() {
-        let base = exr_base_channel_name(name);
-        if base == "R" || base == "G" || base == "B" {
-            return ExrChannelSelection {
-                source_indices: vec![Some(index)],
-                displayed_names: vec![channel_names[index].clone()],
-            };
-        }
+    // Normals or positions: the whole vector.
+    let vector = channel_names.iter().find_map(|name| {
+        exr_layer_composite(
+            channel_names,
+            &exr_layer_members(channel_names, exr_layer_prefix(name)),
+        )
+    });
+    if let Some(indices) = vector {
+        return exr_group(channel_names, indices).selection;
+    }
+
+    let colour = channel_names
+        .iter()
+        .position(|name| matches!(exr_component(name), Some("R" | "G" | "B")));
+    if let Some(index) = colour {
+        return exr_group(channel_names, vec![index]).selection;
     }
 
     // Nothing recognisable (an alpha-only matte, or AOVs with their own names
     // such as `c00`..`c11`): show the alpha channel, else the first channel,
     // as grayscale rather than refusing a file every other viewer opens.
-    match a.or(if channel_names.is_empty() {
-        None
-    } else {
-        Some(0)
-    }) {
-        Some(index) => ExrChannelSelection {
-            source_indices: vec![Some(index)],
-            displayed_names: vec![channel_names[index].clone()],
-        },
-        None => ExrChannelSelection {
-            source_indices: Vec::new(),
-            displayed_names: Vec::new(),
-        },
+    let alpha = channel_names
+        .iter()
+        .position(|name| exr_component(name) == Some("A"));
+    let indices = match alpha {
+        Some(index) => vec![index],
+        None => (0..channel_names.len().min(1)).collect(),
+    };
+    ExrChannelSelection {
+        displayed_names: indices
+            .iter()
+            .map(|&index: &usize| channel_names[index].clone())
+            .collect(),
+        source_indices: indices.into_iter().map(Some).collect(),
+        luminance_chroma: false,
     }
 }
 
 fn exr_base_channel_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
+}
+
+/// The layer a channel belongs to: everything before its last `.`, or ""
+/// for a root channel (`ViewLayer.Normal.X` is in `ViewLayer.Normal`).
+fn exr_layer_prefix(name: &str) -> &str {
+    name.rfind('.').map_or("", |dot| &name[..dot])
+}
+
+/// The name of the "Channels" selector in the plane-navigation metadata.
+pub(crate) const EXR_CHANNELS_SELECTOR: &str = "Channels";
+
+/// One choice of the "Channels" selector: the channels it shows, in display
+/// order, and its label.
+pub(crate) struct ExrChannelGroup {
+    pub(crate) label: String,
+    selection: ExrChannelSelection,
+}
+
+/// Every way of looking at a file's channels, as the viewer's "Channels"
+/// selector lists them.
+///
+/// Group 0 is always `select_exr_display_channels`, so a file opens exactly
+/// as it did before the selector existed. Then, layer by layer (channels
+/// sharing a prefix before their last `.`, in file order), each layer with a
+/// red/green/blue set (plus alpha), a luminance and alpha, or exactly three
+/// one-letter channels (X/Y/Z normals and positions, plus alpha) is offered as one colour group, and every channel neither
+/// group 0 nor such a group covers is offered on its own: the `Z` of an
+/// RGBA+Z render, a Blender `ViewLayer.Depth.Z`, a four-channel motion
+/// vector's components, named AOVs such as `albedo`. A plain RGB(A) file has
+/// only group 0, so its viewer shows no selector.
+pub(crate) fn exr_channel_groups(channel_names: &[String]) -> Vec<ExrChannelGroup> {
+    let display = select_exr_display_channels(channel_names);
+    if display.source_indices.is_empty() {
+        return Vec::new();
+    }
+    let mut covered = vec![false; channel_names.len()];
+    for &index in display.source_indices.iter().flatten() {
+        covered[index] = true;
+    }
+    let display_set: Vec<usize> = display.source_indices.iter().flatten().copied().collect();
+    let mut groups = vec![ExrChannelGroup {
+        label: exr_selection_label(channel_names, &display),
+        selection: display,
+    }];
+
+    let mut layers: Vec<&str> = Vec::new();
+    for name in channel_names {
+        let prefix = exr_layer_prefix(name);
+        if !layers.contains(&prefix) {
+            layers.push(prefix);
+        }
+    }
+    for layer in layers {
+        let members = exr_layer_members(channel_names, layer);
+        let luminance_chroma = exr_layer_composite(channel_names, &members)
+            .is_none()
+            .then(|| exr_luminance_chroma(channel_names, &members))
+            .flatten();
+        let composite = exr_layer_composite(channel_names, &members)
+            .map(|composite| (composite, false))
+            .or_else(|| luminance_chroma.clone().map(|composite| (composite, true)));
+        if let Some((composite, is_luminance_chroma)) = composite {
+            let mut sorted = composite.clone();
+            sorted.sort_unstable();
+            let mut shown = display_set.clone();
+            shown.sort_unstable();
+            if sorted != shown && composite.iter().any(|&index| !covered[index]) {
+                for &index in &composite {
+                    covered[index] = true;
+                }
+                groups.push(if is_luminance_chroma {
+                    let selection = exr_luminance_chroma_selection(channel_names, composite);
+                    ExrChannelGroup {
+                        label: exr_selection_label(channel_names, &selection),
+                        selection,
+                    }
+                } else {
+                    exr_group(channel_names, composite)
+                });
+            }
+        }
+        // The luminance of a luminance/chroma image on its own; its chroma
+        // channels, at half resolution, are only meaningful as colour.
+        if let Some(indices) = luminance_chroma {
+            let y = indices[0];
+            if !groups.iter().any(|group| {
+                !group.selection.luminance_chroma && group.selection.source_indices == [Some(y)]
+            }) {
+                groups.push(exr_group(channel_names, vec![y]));
+            }
+            for index in indices {
+                covered[index] = true;
+            }
+        }
+        for index in members {
+            if !covered[index] {
+                covered[index] = true;
+                groups.push(exr_group(channel_names, vec![index]));
+            }
+        }
+    }
+    groups
+}
+
+/// A layer's channels shown together, in display order: its R, G, B (and A)
+/// when it has them, its luminance and alpha, or the components of a
+/// three-component vector (and its alpha).
+fn exr_layer_composite(channel_names: &[String], members: &[usize]) -> Option<Vec<usize>> {
+    let find = |component| exr_find_component(channel_names, members, component);
+    let alpha = find("A");
+    if let (Some(r), Some(g), Some(b)) = (find("R"), find("G"), find("B")) {
+        let mut composite = vec![r, g, b];
+        composite.extend(alpha);
+        return Some(composite);
+    }
+    if let (Some(y), None, None, Some(a)) = (find("Y"), find("X"), find("RY"), alpha) {
+        return Some(vec![y, a]);
+    }
+    // Three one-letter components (X/Y/Z normals and positions, U/V/W): one
+    // vector, shown as colour. Three named AOVs stay separate.
+    let vector: Vec<usize> = members
+        .iter()
+        .copied()
+        .filter(|&index| Some(index) != alpha)
+        .collect();
+    let one_letter =
+        |&index: &usize| exr_base_channel_name(&channel_names[index]).chars().count() == 1;
+    if vector.len() != 3 || !vector.iter().all(one_letter) {
+        return None;
+    }
+    let mut composite = match (find("X"), find("Y"), find("Z")) {
+        (Some(x), Some(y), Some(z)) => vec![x, y, z],
+        _ => vector,
+    };
+    composite.extend(alpha);
+    Some(composite)
+}
+
+fn exr_group(channel_names: &[String], indices: Vec<usize>) -> ExrChannelGroup {
+    ExrChannelGroup {
+        label: exr_group_label(channel_names, &indices),
+        selection: ExrChannelSelection {
+            displayed_names: indices
+                .iter()
+                .map(|&index| channel_names[index].clone())
+                .collect(),
+            source_indices: indices.into_iter().map(Some).collect(),
+            luminance_chroma: false,
+        },
+    }
+}
+
+/// [`exr_group_label`], with a luminance/chroma image named by the colour it
+/// shows (`RGBA`, `layer.RGB`).
+fn exr_selection_label(channel_names: &[String], selection: &ExrChannelSelection) -> String {
+    if selection.luminance_chroma {
+        let bases: String = selection
+            .displayed_names
+            .iter()
+            .map(|name| exr_base_channel_name(name))
+            .collect();
+        let prefix = exr_layer_prefix(&selection.displayed_names[0]);
+        return if prefix.is_empty() {
+            bases
+        } else {
+            format!("{prefix}.{bases}")
+        };
+    }
+    let indices: Vec<usize> = selection.source_indices.iter().flatten().copied().collect();
+    exr_group_label(channel_names, &indices)
+}
+
+/// A single channel by its full name; several by their shared layer and
+/// their own names (`ViewLayer.Normal.XYZ`, or `RGBA` for root channels).
+fn exr_group_label(channel_names: &[String], indices: &[usize]) -> String {
+    if let [index] = indices {
+        return channel_names[*index].clone();
+    }
+    let prefix = exr_layer_prefix(&channel_names[indices[0]]);
+    let same_layer = indices
+        .iter()
+        .all(|&index| exr_layer_prefix(&channel_names[index]) == prefix);
+    if !same_layer {
+        return indices
+            .iter()
+            .map(|&index| channel_names[index].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let bases: Vec<&str> = indices
+        .iter()
+        .map(|&index| exr_base_channel_name(&channel_names[index]))
+        .collect();
+    let joined = if bases.iter().all(|base| base.chars().count() == 1) {
+        bases.concat()
+    } else {
+        bases.join(", ")
+    };
+    if prefix.is_empty() {
+        joined
+    } else {
+        format!("{prefix}.{joined}")
+    }
+}
+
+/// The name a part is listed under: its `name` attribute, else its position.
+fn exr_part_name(header: &exr::meta::header::Header, index: usize) -> String {
+    header
+        .own_attributes
+        .layer_name
+        .as_ref()
+        .map_or_else(|| format!("part {index}"), ToString::to_string)
+}
+
+/// A display label may itself be "depth". Keep selection by purpose
+/// separate from selection by label all the way through block planning.
+#[derive(Clone, Copy)]
+enum Channels<'a> {
+    Display(u32, &'a str),
+    #[cfg(feature = "exr-depth")]
+    Depth,
+}
+
+impl Channels<'_> {
+    fn choose(
+        self,
+        shown: &[(usize, &exr::meta::header::Header)],
+    ) -> Option<(usize, ExrChannelSelection, String)> {
+        match self {
+            Self::Display(group, label) => exr_choose_part_group(shown, group, label),
+            #[cfg(feature = "exr-depth")]
+            Self::Depth => choose_depth(shown),
+        }
+    }
+}
+
+#[cfg(feature = "exr-depth")]
+fn choose_depth(
+    shown: &[(usize, &exr::meta::header::Header)],
+) -> Option<(usize, ExrChannelSelection, String)> {
+    let mut best = None;
+    let mut priority = u8::MAX;
+    for &(part, header) in shown {
+        let part_name = exr_part_name(header, part);
+        for (index, channel) in header.channels.list.iter().enumerate() {
+            let name = channel.name.to_string();
+            let Some(rank) = depth_priority(&name, &part_name) else {
+                continue;
+            };
+            if rank < priority {
+                priority = rank;
+                best = Some((part, index, name, part_name.clone()));
+            }
+        }
+    }
+    let Some((part, index, name, part_name)) = best else {
+        return exr_choose_part_group(shown, 0, "");
+    };
+    let group = ExrChannelGroup {
+        label: name.clone(),
+        selection: ExrChannelSelection {
+            displayed_names: vec![name],
+            source_indices: vec![Some(index)],
+            luminance_chroma: false,
+        },
+    };
+    let metadata = exr_groups_metadata_json(&[&group], 0, (shown.len() > 1).then_some(&part_name));
+    Some((part, group.selection, metadata))
+}
+
+/// Prefer an explicit depth channel, layer or part. A root Z comes
+/// next, then a layer's Z (which could also belong to a normal).
+#[cfg(feature = "exr-depth")]
+fn depth_priority(name: &str, part: &str) -> Option<u8> {
+    let depth =
+        |name: &str| name.eq_ignore_ascii_case("depth") || name.eq_ignore_ascii_case("distance");
+    let base = exr_base_channel_name(name);
+    let layer = exr_layer_prefix(name);
+    if depth(base) {
+        Some(0)
+    } else if !base.eq_ignore_ascii_case("z") {
+        None
+    } else if depth(exr_base_channel_name(layer)) || depth(exr_base_channel_name(part)) {
+        Some(0)
+    } else if layer.is_empty() {
+        Some(1)
+    } else {
+        Some(2)
+    }
+}
+
+/// Every channel group of the parts a viewer can show (with their position in
+/// the file), the requested one clamped into range, as the header index of
+/// its part, its channels within that part, and the selector metadata.
+///
+/// A single-part file lists exactly [`exr_channel_groups`]. A multi-part file
+/// lists each part's groups in turn, labelled with the part's name unless the
+/// channel names already start with it (`beauty.RGBA`, `depth.Z`, and
+/// `albedo.RGB` for a part `albedo` whose channels are `albedo.R` ...). Group
+/// 0 is the first part's default display: the part a file always opened on.
+/// A non-empty `label` naming one of the groups chooses it instead.
+fn exr_choose_part_group(
+    shown: &[(usize, &exr::meta::header::Header)],
+    requested: u32,
+    label: &str,
+) -> Option<(usize, ExrChannelSelection, String)> {
+    let multi_part = shown.len() > 1;
+    let mut groups: Vec<(usize, ExrChannelGroup)> = Vec::new();
+    for (index, header) in shown {
+        let names: Vec<String> = header
+            .channels
+            .list
+            .iter()
+            .map(|channel| channel.name.to_string())
+            .collect();
+        let mut part_groups = exr_channel_groups(&names);
+        // Only the first part's default display must stay the default. In a
+        // later part it is dropped when other choices already show all of
+        // its channels: a normals part lists `normal.XYZ`, not also its Y
+        // alone as if it were luminance.
+        if !groups.is_empty() && part_groups.len() > 1 {
+            let covered = |index: &usize| {
+                part_groups[1..]
+                    .iter()
+                    .any(|group| group.selection.source_indices.contains(&Some(*index)))
+            };
+            if part_groups[0]
+                .selection
+                .source_indices
+                .iter()
+                .flatten()
+                .all(covered)
+            {
+                part_groups.remove(0);
+            }
+        }
+        for mut group in part_groups {
+            if multi_part {
+                let part = exr_part_name(header, *index);
+                if group.label != part && !group.label.starts_with(&format!("{part}.")) {
+                    group.label = format!("{part}.{}", group.label);
+                }
+            }
+            groups.push((*index, group));
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let chosen = groups
+        .iter()
+        .position(|(_, group)| !label.is_empty() && group.label == label)
+        .unwrap_or_else(|| (requested as usize).min(groups.len() - 1));
+    let part_name = multi_part.then(|| {
+        let chosen = groups[chosen].0;
+        shown
+            .iter()
+            .find(|(index, _)| *index == chosen)
+            .map_or_else(String::new, |(index, header)| exr_part_name(header, *index))
+    });
+    let labels: Vec<&ExrChannelGroup> = groups.iter().map(|(_, group)| group).collect();
+    let metadata = exr_groups_metadata_json(&labels, chosen, part_name.as_deref());
+    let (part, group) = groups.swap_remove(chosen);
+    Some((part, group.selection, metadata))
+}
+
+/// The requested group, clamped into range (as other plane selectors clamp an
+/// out-of-range index), and the plane-navigation metadata describing it.
+#[cfg(test)]
+fn exr_choose_group(
+    channel_names: &[String],
+    requested: u32,
+) -> Option<(ExrChannelSelection, String)> {
+    let mut groups = exr_channel_groups(channel_names);
+    if groups.is_empty() {
+        return None;
+    }
+    let chosen = (requested as usize).min(groups.len() - 1);
+    let metadata = exr_groups_metadata_json(&groups.iter().collect::<Vec<_>>(), chosen, None);
+    Some((groups.swap_remove(chosen).selection, metadata))
+}
+
+/// `{"selectors":[{"name":"Channels",...}],"selectedIndices":{...},
+/// "channelGroup":label}`: the same contract the CZI/ND2/LIF/SDT decoders
+/// publish, so the viewer's plane overlay drives it unchanged.
+fn exr_groups_metadata_json(
+    groups: &[&ExrChannelGroup],
+    chosen: usize,
+    part: Option<&str>,
+) -> String {
+    use super::json_value::{to_json_string, JsonValue};
+    #[allow(clippy::cast_precision_loss, reason = "a handful of channel groups")]
+    let (size, value) = (groups.len() as f64, chosen as f64);
+    let mut fields = vec![
+        (
+            "selectors".to_string(),
+            JsonValue::Arr(vec![JsonValue::Obj(vec![
+                (
+                    "name".to_string(),
+                    JsonValue::Str(EXR_CHANNELS_SELECTOR.to_string()),
+                ),
+                ("size".to_string(), JsonValue::Num(size)),
+                ("value".to_string(), JsonValue::Num(value)),
+                (
+                    "labels".to_string(),
+                    JsonValue::Arr(
+                        groups
+                            .iter()
+                            .map(|group| JsonValue::Str(group.label.clone()))
+                            .collect(),
+                    ),
+                ),
+            ])]),
+        ),
+        (
+            "selectedIndices".to_string(),
+            JsonValue::Obj(vec![(
+                EXR_CHANNELS_SELECTOR.to_string(),
+                JsonValue::Num(value),
+            )]),
+        ),
+        (
+            "channelGroup".to_string(),
+            JsonValue::Str(groups[chosen].label.clone()),
+        ),
+    ];
+    if let Some(part) = part {
+        fields.push(("exrPart".to_string(), JsonValue::Str(part.to_string())));
+    }
+    to_json_string(&JsonValue::Obj(fields))
 }
 
 /// A multi-channel EXR's displayed channels as decoded, interleaved on demand
@@ -1261,166 +1669,7 @@ fn fill_exr_interleaved_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zip_restores_both_halves_across_vector_boundaries() {
-        let mut output = vec![47, 51];
-        let mut expected = output.clone();
-        for n in 0..=513 {
-            let raw: Vec<u8> = (0..n)
-                .map(|i| u8::try_from((i * 197 + i / 5 + n) % 256).unwrap())
-                .collect();
-            let mut coded: Vec<u8> = raw
-                .iter()
-                .step_by(2)
-                .chain(raw.iter().skip(1).step_by(2))
-                .copied()
-                .collect();
-            for i in (1..coded.len()).rev() {
-                coded[i] = coded[i].wrapping_sub(coded[i - 1]).wrapping_add(128);
-            }
-            append_rebuilt(&mut coded, &mut output);
-            expected.extend_from_slice(&raw);
-            assert_eq!(output, expected, "block length {n}");
-        }
-    }
     use exr::prelude::f16;
-
-    #[test]
-    fn damaged_data_windows_fail_instead_of_allocating() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../test-samples/exr_zip_pool_f32.exr"
-        );
-        let mut data = std::fs::read(path).expect("fixture");
-        let key = b"dataWindow\0box2i\0\x10\0\0\0";
-        let at = data
-            .windows(key.len())
-            .position(|window| window == key)
-            .expect("dataWindow")
-            + key.len();
-        // xMax: 738 million pixels per row.
-        data[at + 8..at + 12].copy_from_slice(&738_197_511i32.to_le_bytes());
-        for depth in [false, true] {
-            let error = decode_exr_with(&data, false, depth).err().expect("refused");
-            assert!(error.message().contains("too large"), "{}", error.message());
-        }
-    }
-
-    /// A ZIP file cannot expand past deflate's ratio, so a widened data window
-    /// that would still pass the generic allowance is refused before the
-    /// crate allocates 4.8 GB for it.
-    #[test]
-    fn damaged_data_windows_respect_the_codec_ratio() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../test-samples/exr_zip_rgbaz_f32.exr"
-        );
-        let mut data = std::fs::read(path).expect("fixture");
-        let key = b"dataWindow\0box2i\0\x10\0\0\0";
-        let at = data
-            .windows(key.len())
-            .position(|window| window == key)
-            .expect("dataWindow")
-            + key.len();
-        data[at + 8..at + 12].copy_from_slice(&999_999i32.to_le_bytes());
-        for depth in [false, true] {
-            let error = decode_exr_with(&data, false, depth).err().expect("refused");
-            assert!(error.message().contains("too large"), "{}", error.message());
-        }
-    }
-
-    /// A damaged attribute name in the last part of the image viewer's
-    /// multi-part fixture leaves its blocks shorter than the header
-    /// describes; reading them reports an error where the crate's line
-    /// slicing used to panic.
-    #[test]
-    fn blocks_shorter_than_their_header_are_errors() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../test-samples/exr_multipart_aovs.exr"
-        );
-        let mut data = std::fs::read(path).expect("fixture");
-        let key = b"name\0string\0";
-        let at = data
-            .windows(key.len())
-            .rposition(|window| window == key)
-            .expect("name attribute");
-        data[at + 9..at + 13].copy_from_slice(&[0, 0x10, 0, 0]);
-        for planar in [false, true] {
-            for depth in [false, true] {
-                let _ = decode_exr_with(&data, planar, depth);
-            }
-        }
-    }
-
-    #[test]
-    fn depth_selection_takes_a_named_depth_channel_over_rgb() {
-        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let rgbaz = names(&["A", "B", "G", "R", "Z"]);
-        assert_eq!(
-            select_exr_channels(&rgbaz, true).source_indices,
-            vec![Some(4)]
-        );
-        assert_eq!(select_exr_channels(&rgbaz, false).source_indices.len(), 4);
-        let blender = names(&["ViewLayer.Combined.R", "ViewLayer.Depth.Z"]);
-        assert_eq!(
-            select_exr_channels(&blender, true).displayed_names,
-            names(&["ViewLayer.Depth.Z"])
-        );
-        let plain = names(&["B", "G", "R"]);
-        assert_eq!(select_exr_channels(&plain, true).source_indices.len(), 3);
-    }
-
-    /// An RGB + Z render, written by the exr crate with `compression`.
-    fn rgbz_file(compression: exr::prelude::Compression) -> Vec<u8> {
-        use exr::prelude::*;
-        let channel =
-            |name: &str, values: Vec<f32>| AnyChannel::new(name, FlatSamples::F32(values));
-        let channels = AnyChannels::sort(
-            vec![
-                channel("R", vec![0.25; 1024]),
-                channel("G", vec![0.5; 1024]),
-                channel("B", vec![0.75; 1024]),
-                channel("Z", (0..1024u16).map(|i| f32::from(i) + 0.5).collect()),
-            ]
-            .into(),
-        );
-        let encoding = Encoding {
-            compression,
-            line_order: LineOrder::Increasing,
-            blocks: Blocks::ScanLines,
-        };
-        // 32x32: big enough that ZIP blocks are stored compressed.
-        let layer = Layer::new((32, 32), LayerAttributes::default(), encoding, channels);
-        let mut file = std::io::Cursor::new(Vec::new());
-        Image::from_layer(layer)
-            .write()
-            .to_buffered(&mut file)
-            .expect("writes");
-        file.into_inner()
-    }
-
-    #[test]
-    fn depth_decoding_reads_the_z_channel_of_an_rgbz_render() {
-        use exr::prelude::Compression;
-        for compression in [Compression::Uncompressed, Compression::ZIP16] {
-            let file = rgbz_file(compression);
-            let mut display = decode_exr_impl(&file, false).expect("decodes");
-            assert_eq!(display.displayed_channels_csv, "R,G,B");
-            let mut depth = decode_exr_with(&file, false, true).expect("decodes");
-            assert_eq!(depth.displayed_channels_csv, "Z");
-            let z: Vec<f32> = (0..1024u16).map(|i| f32::from(i) + 0.5).collect();
-            assert_eq!(depth.take_data_as_f32(), z);
-            assert_eq!(display.take_data_as_f32().len(), 3 * 1024);
-        }
-        let file = rgbz_file(Compression::ZIP16);
-        let plan = zip_f32_plan_with(&file, true)
-            .expect("plan")
-            .expect("eligible");
-        assert_eq!(plan.displayed_names, vec!["Z".to_string()]);
-        assert_eq!(plan.selection.len(), 1);
-    }
 
     #[test]
     fn rgb_without_alpha_selects_three_channels() {
@@ -1437,25 +1686,80 @@ mod tests {
     }
 
     #[test]
-    fn newer_compressions_are_named() {
-        let header = |compression: u8| {
-            let mut file = vec![0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0];
-            file.extend_from_slice(b"channels\0chlist\0\x01\0\0\0\0");
-            file.extend_from_slice(b"compression\0compression\0\x01\0\0\0");
-            file.push(compression);
-            file.push(0);
-            file
-        };
-        assert_eq!(newer_exr_compression(&header(13)), Some("ZSTD"));
-        assert_eq!(newer_exr_compression(&header(10)), Some("HTJ2K (256-line)"));
-        assert_eq!(newer_exr_compression(&header(3)), None);
-        assert_eq!(newer_exr_compression(&header(13)[..30]), None);
-        let error = decode_exr_impl(&header(13), false).err().expect("refused");
-        assert!(
-            error.message().contains("ZSTD compression"),
-            "{}",
-            error.message()
-        );
+    fn default_view_never_mixes_layers() {
+        // Channel lists as renderers write them. EXR stores names sorted, so
+        // a layer before `R` in the alphabet comes first.
+        for (channels, expected) in [
+            // Unreal Movie Render Queue
+            (
+                "A ActorHitProxyMask00.A ActorHitProxyMask00.B ActorHitProxyMask00.G \
+                 ActorHitProxyMask00.R B G R",
+                "R G B A",
+            ),
+            // Redshift
+            (
+                "A B DiffuseLighting.B DiffuseLighting.G DiffuseLighting.R G R Z",
+                "R G B A",
+            ),
+            // A lone component of another layer
+            ("AO.R B G R", "R G B"),
+            // RGB render with cryptomatte: its alpha is not the image's
+            (
+                "B G R Z crypto_object00.A crypto_object00.B crypto_object00.G crypto_object00.R",
+                "R G B",
+            ),
+            // Blender with an ambient occlusion pass
+            (
+                "ViewLayer.AO.B ViewLayer.AO.G ViewLayer.AO.R ViewLayer.Combined.A \
+                 ViewLayer.Combined.B ViewLayer.Combined.G ViewLayer.Combined.R",
+                "ViewLayer.Combined.R ViewLayer.Combined.G ViewLayer.Combined.B \
+                 ViewLayer.Combined.A",
+            ),
+            (
+                "Ao.B Ao.G Ao.R beauty.B beauty.G beauty.R",
+                "beauty.R beauty.G beauty.B",
+            ),
+            // No layer that names itself the picture: the first complete one
+            (
+                "A.R Diffuse.B Diffuse.G Diffuse.R Specular.A Specular.B Specular.G Specular.R",
+                "Diffuse.R Diffuse.G Diffuse.B",
+            ),
+        ] {
+            let names: Vec<String> = channels.split_whitespace().map(String::from).collect();
+            let shown = select_exr_display_channels(&names).displayed_names;
+            assert_eq!(shown, expected.split_whitespace().collect::<Vec<_>>());
+            // The rest stays in the selector: every channel is in some group.
+            let groups = exr_channel_groups(&names);
+            for (index, name) in names.iter().enumerate() {
+                assert!(
+                    groups
+                        .iter()
+                        .any(|group| group.selection.source_indices.contains(&Some(index))),
+                    "{name} is offered"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compressions_without_a_decoder_are_named() {
+        let mut data = std::fs::read(format!(
+            "{}/../../test-samples/exr_zip_pool_f32.exr",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("sample");
+        let key = b"compression\0compression\0\x01\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("compression")
+            + key.len();
+        for (code, name) in [(12, "lossless JPEG 2000 compression"), (40, "method 40")] {
+            data[at] = code;
+            let error = decode_exr_impl(&data, false, 0).err().expect("refused");
+            assert!(error.message().contains(name), "{}", error.message());
+            assert!(zip_f32_plan(&data, 0).expect("no error").is_none());
+        }
     }
 
     #[test]
@@ -1480,8 +1784,8 @@ mod tests {
         ] {
             let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
             let data = std::fs::read(path).expect("sample");
-            let mut eager = decode_exr_impl(&data, false).expect("decodes");
-            let mut planar = decode_exr_impl(&data, true).expect("decodes");
+            let mut eager = decode_exr_impl(&data, false, 0).expect("decodes");
+            let mut planar = decode_exr_impl(&data, true, 0).expect("decodes");
             assert_eq!(
                 planar.data_min.to_bits(),
                 eager.data_min.to_bits(),
@@ -1580,7 +1884,7 @@ mod tests {
     fn alpha_only_and_named_aov_files_decode_as_grayscale() {
         let read = |name: &str| {
             let path = format!("{}/../../test-samples/{name}", env!("CARGO_MANIFEST_DIR"));
-            decode_exr_impl(&std::fs::read(path).expect("sample"), false).expect("decodes")
+            decode_exr_impl(&std::fs::read(path).expect("sample"), false, 0).expect("decodes")
         };
         let mut alpha = read("exr_alpha_only.exr");
         assert_eq!((alpha.width, alpha.height, alpha.channels), (4, 3, 1));
@@ -1688,12 +1992,11 @@ mod tests {
 #[cfg(test)]
 mod zip_plan_tests {
     use super::*;
+    use std::io::Cursor;
 
     fn decode_planned(data: &[u8], plan: &crate::ExrZipPlan) -> Vec<u8> {
         let joined;
-        let blocks: &[u8] = if plan.offsets.is_empty() {
-            &plan.compressed
-        } else {
+        let blocks: &[u8] = {
             let mut gathered = Vec::new();
             for (&offset, &count) in plan.offsets.iter().zip(&plan.counts) {
                 gathered.extend_from_slice(&data[offset as usize..(offset + count) as usize]);
@@ -1729,67 +2032,964 @@ mod zip_plan_tests {
         ))
         .expect("sample");
         let mut source = External(file, std::cell::Cell::new(0));
-        let want = zip_f32_plan_with(&source.0, true).unwrap().unwrap();
-        let plan = exr_zip_f32_depth_plan_from(&source).unwrap().unwrap();
-        assert!(source.1.get() < source.0.len() / 4);
-        assert!(plan.compressed.is_empty());
-        assert_eq!(plan.offsets, want.offsets);
-        assert_eq!(plan.counts, want.counts);
-        assert_eq!(plan.selection, want.selection);
-        assert_eq!(plan.y_coordinates, want.y_coordinates);
-        assert_eq!(plan.displayed_names, want.displayed_names);
-        assert_eq!(plan.all_tags_json, want.all_tags_json);
-
+        let want = zip_f32_plan_labelled(&source.0, 0, "Z")
+            .expect("memory plan")
+            .expect("eligible");
         let first = want.offsets[0] as usize - 8;
         let table = first - want.offsets.len() * 8;
-        source.0[table..first].fill(0);
-        let joined = exr_zip_f32_depth_plan_from(&source).unwrap().unwrap();
-        assert!(joined.offsets.is_empty());
-        assert_eq!(joined.counts, want.counts);
-        let mut gathered = Vec::new();
-        for (&offset, &count) in want.offsets.iter().zip(&want.counts) {
-            gathered.extend_from_slice(&source.0[offset as usize..(offset + count) as usize]);
+        for missing_table in [false, true] {
+            if missing_table {
+                // A zero table makes recovery walk the stored chunks.
+                source.0[table..first].fill(0);
+            }
+            source.1.set(0);
+            let plan = exr_zip_plan_from(&source, 0, "Z")
+                .expect("ranged plan")
+                .expect("eligible");
+            assert!(source.1.get() < source.0.len() / 4);
+            assert_eq!(plan.offsets, want.offsets);
+            assert_eq!(plan.counts, want.counts);
+            assert_eq!(plan.y_coordinates, want.y_coordinates);
+            assert_eq!(plan.selection, want.selection);
+            assert_eq!(plan.displayed_names, want.displayed_names);
+            assert_eq!(plan.all_tags_json, want.all_tags_json);
+            assert_eq!(plan.metadata_json, want.metadata_json);
+            #[cfg(feature = "exr-depth")]
+            {
+                source.1.set(0);
+                let depth = exr_depth_plan_from(&source)
+                    .expect("plan")
+                    .expect("eligible");
+                assert!(source.1.get() < source.0.len() / 4);
+                assert_eq!(depth.offsets, want.offsets);
+                assert_eq!(depth.selection, want.selection);
+            }
         }
-        assert_eq!(joined.compressed, gathered);
         source.0.pop();
-        assert!(exr_zip_f32_depth_plan_from(&source).is_err());
-    }
-
-    #[test]
-    fn zip_plan_requires_a_complete_row_sequence() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../test-samples/exr_zip_pool_f32.exr"
-        );
-        let mut file = std::fs::read(path).expect("sample");
-        let plan = zip_f32_plan(&file).expect("plan").expect("eligible");
-        let y = plan.offsets[1] as usize - 8;
-        for invalid in [plan.data_y, plan.data_y + 15, i32::MIN, i32::MAX] {
-            file[y..y + 4].copy_from_slice(&invalid.to_le_bytes());
-            assert!(zip_f32_plan(&file).unwrap().is_none());
+        #[cfg(feature = "exr-depth")]
+        {
+            assert!(exr_depth_plan_from(&source)
+                .expect("truncated file")
+                .is_none());
+            assert!(decode_exr_depth_fast(&source.0).is_err());
         }
+        assert!(exr_zip_plan_from(&source, 0, "Z")
+            .expect("truncated file")
+            .is_none());
     }
 
-    /// The plan locates blocks in a plain file and joins them otherwise; both
-    /// describe the same samples.
+    /// The plan locates blocks with or without trailing bytes.
     #[test]
-    fn zip_plan_locates_blocks_or_joins_them() {
+    fn zip_plan_locates_blocks() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../test-samples/exr_zip_pool_f32.exr"
         );
         let file = std::fs::read(path).expect("sample");
-        let plan = zip_f32_plan(&file).expect("plan").expect("eligible");
+        let plan = zip_f32_plan(&file, 0).expect("plan").expect("eligible");
         assert_eq!(plan.offsets.len(), plan.counts.len());
-        assert!(plan.compressed.is_empty());
         let in_place = decode_planned(&file, &plan);
 
-        // Trailing bytes break the "blocks run to the end of the file" layout.
+        // Trailing bytes do not matter.
         let mut padded = file.clone();
         padded.extend_from_slice(&[0; 9]);
-        let joined_plan = zip_f32_plan(&padded).expect("plan").expect("eligible");
-        assert!(joined_plan.offsets.is_empty());
-        assert_eq!(joined_plan.counts, plan.counts);
-        assert_eq!(decode_planned(&padded, &joined_plan), in_place);
+        let padded_plan = zip_f32_plan(&padded, 0).expect("plan").expect("eligible");
+        assert_eq!(padded_plan.counts, plan.counts);
+        assert_eq!(decode_planned(&padded, &padded_plan), in_place);
+    }
+
+    fn sample_bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+
+    fn group_summary(list: &[&str]) -> Vec<(String, Vec<String>)> {
+        exr_channel_groups(&names(list))
+            .into_iter()
+            .map(|group| (group.label, group.selection.displayed_names))
+            .collect()
+    }
+
+    /// The channels of a Blender multilayer render, as EXR stores them
+    /// (sorted by name).
+    const MULTILAYER: &[&str] = &[
+        "ViewLayer.Combined.A",
+        "ViewLayer.Combined.B",
+        "ViewLayer.Combined.G",
+        "ViewLayer.Combined.R",
+        "ViewLayer.Depth.Z",
+        "ViewLayer.Normal.X",
+        "ViewLayer.Normal.Y",
+        "ViewLayer.Normal.Z",
+        "ViewLayer.Vector.W",
+        "ViewLayer.Vector.X",
+        "ViewLayer.Vector.Y",
+        "ViewLayer.Vector.Z",
+    ];
+
+    #[test]
+    fn channel_groups_keep_the_default_display_first() {
+        // A plain colour file has nothing else to show: no selector.
+        assert_eq!(group_summary(&["A", "B", "G", "R"]).len(), 1);
+        assert_eq!(group_summary(&["B", "G", "R"])[0].0, "RGB");
+        assert_eq!(group_summary(&["Y"]).len(), 1);
+
+        // RGBA + Z: the depth is the second choice.
+        let rgbaz = group_summary(&["A", "B", "G", "R", "Z"]);
+        assert_eq!(
+            rgbaz,
+            vec![
+                ("RGBA".to_string(), names(&["R", "G", "B", "A"])),
+                ("Z".to_string(), names(&["Z"])),
+            ]
+        );
+
+        // Named AOVs: each its own choice, the first being today's display.
+        let aovs = group_summary(&["albedo", "emission", "z"]);
+        assert_eq!(aovs.len(), 3);
+        assert_eq!(aovs[0].1, names(&["z"]));
+        assert_eq!(aovs[1].1, names(&["albedo"]));
+
+        let layers = group_summary(MULTILAYER);
+        let labels: Vec<&str> = layers.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "ViewLayer.Combined.RGBA",
+                "ViewLayer.Depth.Z",
+                "ViewLayer.Normal.XYZ",
+                "ViewLayer.Vector.W",
+                "ViewLayer.Vector.X",
+                "ViewLayer.Vector.Y",
+                "ViewLayer.Vector.Z",
+            ]
+        );
+        assert_eq!(
+            layers[2].1,
+            names(&[
+                "ViewLayer.Normal.X",
+                "ViewLayer.Normal.Y",
+                "ViewLayer.Normal.Z"
+            ])
+        );
+
+        // A second colour layer is offered as colour, not as three channels.
+        let two = group_summary(&[
+            "Diffuse.B",
+            "Diffuse.G",
+            "Diffuse.R",
+            "Glossy.B",
+            "Glossy.G",
+            "Glossy.R",
+        ]);
+        assert_eq!(
+            two.iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["Diffuse.RGB", "Glossy.RGB"]
+        );
+        assert_eq!(two[1].1, names(&["Glossy.R", "Glossy.G", "Glossy.B"]));
+    }
+
+    #[test]
+    fn components_are_found_by_name_in_any_case() {
+        for (channels, first, others) in [
+            ("b g r", "rgb: r g b", ""),
+            ("a b g r", "rgba: r g b a", ""),
+            (
+                "specular.alpha specular.blue specular.green specular.red",
+                "specular.red, green, blue, alpha: specular.red specular.green specular.blue \
+                 specular.alpha",
+                "",
+            ),
+            // The reserved letters win over a lone other spelling.
+            ("B G R b", "RGB: R G B", "b"),
+            ("A Y", "YA: Y A", ""),
+            ("A Y Z", "YA: Y A", "Z"),
+            ("N.X N.Y N.Z", "N.XYZ: N.X N.Y N.Z", ""),
+            ("P.A P.X P.Y P.Z", "P.XYZA: P.X P.Y P.Z P.A", ""),
+            ("N.X N.Y N.Z depth.Z", "depth.Z: depth.Z", "N.XYZ"),
+            ("motion.X motion.Y", "motion.X: motion.X", "motion.Y"),
+        ] {
+            let list: Vec<&str> = channels.split_whitespace().collect();
+            let groups = group_summary(&list);
+            let summary = format!("{}: {}", groups[0].0, groups[0].1.join(" "));
+            assert_eq!(summary, first, "{channels}");
+            let rest: Vec<&str> = groups[1..].iter().map(|group| group.0.as_str()).collect();
+            assert_eq!(rest.join(" "), others, "{channels}");
+        }
+    }
+
+    #[test]
+    fn channel_group_metadata_clamps_and_lists_every_group() {
+        let (selection, metadata) =
+            exr_choose_group(&names(&["A", "B", "G", "R", "Z"]), 9).expect("groups");
+        assert_eq!(selection.displayed_names, names(&["Z"]));
+        assert_eq!(
+            metadata,
+            r#"{"selectors":[{"name":"Channels","size":2,"value":1,"labels":["RGBA","Z"]}],"selectedIndices":{"Channels":1},"channelGroup":"Z"}"#
+        );
+    }
+
+    const MULTILAYER_FIXTURE: &str = "exr_multilayer_aovs.exr";
+    const FIXTURE_SIZE: (usize, usize) = (8, 6);
+
+    /// Channel `k`'s sample at pixel `i` in the multilayer fixture. Every value
+    /// is exact in half precision; the depth (stored as f32) has a far
+    /// background value and a NaN.
+    #[allow(clippy::cast_precision_loss, reason = "small exact fixture values")]
+    fn fixture_sample(k: usize, i: usize) -> f32 {
+        if MULTILAYER[k] == "ViewLayer.Depth.Z" {
+            return match i {
+                0 => 1.0e10,
+                1 => f32::NAN,
+                _ => 2.0 + i as f32 * 0.25,
+            };
+        }
+        (k * 100 + i) as f32 / 8.0 - 20.0
+    }
+
+    fn multilayer_fixture_bytes() -> Vec<u8> {
+        use exr::prelude::*;
+        let (width, height) = FIXTURE_SIZE;
+        let channels: Vec<AnyChannel<FlatSamples>> = MULTILAYER
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let values = (0..width * height).map(|i| fixture_sample(k, i));
+                let samples = if *name == "ViewLayer.Depth.Z" {
+                    FlatSamples::F32(values.collect())
+                } else {
+                    FlatSamples::F16(values.map(f16::from_f32).collect())
+                };
+                AnyChannel::new(*name, samples)
+            })
+            .collect();
+        let layer = Layer::new(
+            (width, height),
+            LayerAttributes::named(""),
+            Encoding {
+                compression: Compression::ZIP16,
+                blocks: Blocks::ScanLines,
+                line_order: LineOrder::Increasing,
+            },
+            AnyChannels::sort(SmallVec::from_vec(channels)),
+        );
+        let mut bytes = Vec::new();
+        Image::from_layer(layer)
+            .write()
+            .to_buffered(Cursor::new(&mut bytes))
+            .expect("fixture writes");
+        bytes
+    }
+
+    fn fixture_path() -> String {
+        format!(
+            "{}/../../test-samples/{MULTILAYER_FIXTURE}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// Rewrites the committed fixture: `cargo test -p scientific-image-decoders
+    /// --all-features write_multilayer_fixture -- --ignored`.
+    #[test]
+    #[ignore = "rewrites test-samples/exr_multilayer_aovs.exr"]
+    fn write_multilayer_fixture() {
+        std::fs::write(fixture_path(), multilayer_fixture_bytes()).expect("fixture written");
+    }
+
+    /// Every group of the committed multilayer fixture decodes to exactly its
+    /// source channels, eagerly, planar and through the ZIP block plan.
+    #[test]
+    fn every_channel_group_decodes_its_own_channels() {
+        let file = std::fs::read(fixture_path()).expect("fixture");
+        let pixels = FIXTURE_SIZE.0 * FIXTURE_SIZE.1;
+        let groups = exr_channel_groups(&names(MULTILAYER));
+        assert_eq!(groups.len(), 7);
+        for (index, group) in groups.iter().enumerate() {
+            let group_index = u32::try_from(index).expect("small");
+            let mut eager = decode_exr_impl(&file, false, group_index).expect("decodes");
+            let mut planar = decode_exr_impl(&file, true, group_index).expect("decodes");
+            let shown = group.selection.displayed_names.len();
+            assert_eq!(eager.channels as usize, shown);
+            assert_eq!(
+                eager.displayed_channels_csv,
+                group.selection.displayed_names.join(",")
+            );
+            assert!(eager
+                .metadata_json
+                .contains(&format!(r#""selectedIndices":{{"Channels":{index}}}"#)));
+            let samples = eager.take_data_as_f32();
+            let mut expected = Vec::with_capacity(pixels * shown);
+            for i in 0..pixels {
+                for name in &group.selection.displayed_names {
+                    let k = MULTILAYER.iter().position(|n| n == name).expect("named");
+                    let value = fixture_sample(k, i);
+                    let stored = if *name == "ViewLayer.Depth.Z" {
+                        value
+                    } else {
+                        exr::prelude::f16::from_f32(value).to_f32()
+                    };
+                    expected.push(stored);
+                }
+            }
+            assert_eq!(
+                sample_bits(&samples),
+                sample_bits(&expected),
+                "group {index}"
+            );
+            assert_eq!(
+                sample_bits(&planar.take_data_as_f32()),
+                sample_bits(&expected)
+            );
+            assert_eq!(
+                (planar.data_min.to_bits(), planar.data_max.to_bits()),
+                (eager.data_min.to_bits(), eager.data_max.to_bits())
+            );
+
+            let plan = zip_f32_plan(&file, group_index)
+                .expect("plan")
+                .expect("eligible");
+            assert_eq!(plan.displayed_names, group.selection.displayed_names);
+            assert_eq!(plan.metadata_json, eager.metadata_json);
+            let blocks: Vec<u8> = {
+                plan.offsets
+                    .iter()
+                    .zip(&plan.counts)
+                    .flat_map(|(&offset, &count)| {
+                        file[offset as usize..(offset + count) as usize].to_vec()
+                    })
+                    .collect()
+            };
+            let rows: Vec<u32> = plan
+                .y_coordinates
+                .iter()
+                .map(|&y| 16.min(plan.height - (y - plan.data_y) as u32))
+                .collect();
+            let (planned, min, max) = decode_zip_f32_blocks_selected(
+                &blocks,
+                &plan.counts,
+                &rows,
+                plan.width,
+                &plan.channel_kinds,
+                &plan.selection,
+            )
+            .expect("blocks decode");
+            assert_eq!(sample_bits(&planned), sample_bits(&expected));
+            assert_eq!(
+                (min.to_bits(), max.to_bits()),
+                (eager.data_min.to_bits(), eager.data_max.to_bits())
+            );
+        }
+        // The default display is unchanged by the selector.
+        let mut default = decode_exr_impl(&file, false, 0).expect("decodes");
+        assert_eq!(
+            default.displayed_channels_csv,
+            "ViewLayer.Combined.R,ViewLayer.Combined.G,ViewLayer.Combined.B,ViewLayer.Combined.A"
+        );
+        assert_eq!(default.take_data_as_f32().len(), pixels * 4);
+    }
+
+    #[test]
+    fn damaged_data_windows_fail_instead_of_allocating() {
+        let mut data = std::fs::read(multipart_path()).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        // xMax of the first part: 738 million pixels per row.
+        data[at + 8..at + 12].copy_from_slice(&738_197_511i32.to_le_bytes());
+        let started = std::time::Instant::now();
+        let error = decode_exr_impl(&data, false, 0).err().expect("refused");
+        assert!(error.message().contains("too large"), "{}", error.message());
+        assert!(started.elapsed().as_secs() < 2);
+    }
+
+    /// A ZIP file cannot expand past deflate's ratio, so a widened data window
+    /// that would still pass the generic allowance is refused before the
+    /// crate allocates 4.8 GB for it.
+    #[test]
+    fn damaged_data_windows_respect_the_codec_ratio() {
+        let path = format!(
+            "{}/../../test-samples/exr_zip_rgbaz_f32.exr",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut data = std::fs::read(path).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        data[at + 8..at + 12].copy_from_slice(&999_999i32.to_le_bytes());
+        let error = decode_exr_impl(&data, false, 0).err().expect("refused");
+        assert!(error.message().contains("too large"), "{}", error.message());
+    }
+
+    /// The block planner's caller allocates the whole output before inflating
+    /// anything, so the planner refuses a widened data window too. It used to
+    /// plan a 30 KB ZIP EXR claiming 100000 x 1250 floats, and the page
+    /// reserved 500 MB before the blocks failed.
+    #[test]
+    fn the_block_planner_refuses_damaged_data_windows() {
+        let path = format!(
+            "{}/../../test-samples/exr_zip_pool_f32.exr",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut data = std::fs::read(path).expect("fixture");
+        let key = b"dataWindow\0box2i\0\x10\0\0\0";
+        let at = data
+            .windows(key.len())
+            .position(|window| window == key)
+            .expect("dataWindow")
+            + key.len();
+        data[at + 8..at + 12].copy_from_slice(&99_999i32.to_le_bytes());
+        let error = zip_f32_plan(&data, 0).err().expect("refused");
+        assert!(error.message().contains("too large"), "{}", error.message());
+    }
+
+    /// A damaged attribute name in the last part leaves its blocks shorter
+    /// than the header describes; reading them reports an error where the
+    /// crate's line slicing used to panic.
+    #[test]
+    fn blocks_shorter_than_their_header_are_errors() {
+        let mut data = std::fs::read(multipart_path()).expect("fixture");
+        let key = b"name\0string\0";
+        let at = data
+            .windows(key.len())
+            .rposition(|window| window == key)
+            .expect("name attribute");
+        data[at + 9..at + 13].copy_from_slice(&[0, 0x10, 0, 0]);
+        for group in 0..8 {
+            let _ = decode_exr_impl(&data, false, group);
+        }
+    }
+
+    /// The writer still produces the committed fixture's samples.
+    #[test]
+    fn multilayer_fixture_matches_its_generator() {
+        let committed = std::fs::read(fixture_path()).expect("fixture");
+        let generated = multilayer_fixture_bytes();
+        for group in 0..7 {
+            let mut a = decode_exr_impl(&committed, false, group).expect("decodes");
+            let mut b = decode_exr_impl(&generated, false, group).expect("decodes");
+            assert_eq!(
+                sample_bits(&a.take_data_as_f32()),
+                sample_bits(&b.take_data_as_f32())
+            );
+        }
+    }
+
+    /// The multi-part fixture: (part name, compression, channels). Part
+    /// `albedo` prefixes its channels with its own name, as Nuke writes them;
+    /// its PIZ compression keeps it off the ZIP block plan.
+    const MULTIPART: &[(&str, bool, &[&str])] = &[
+        ("beauty", true, &["A", "B", "G", "R"]),
+        ("depth", true, &["Z"]),
+        ("normal", true, &["X", "Y", "Z"]),
+        ("albedo", false, &["albedo.B", "albedo.G", "albedo.R"]),
+    ];
+    const MULTIPART_FIXTURE: &str = "exr_multipart_aovs.exr";
+
+    /// Part `p`, channel `c` at pixel `i`; exact in half precision. The depth
+    /// part is f32 and holds a NaN.
+    #[allow(clippy::cast_precision_loss, reason = "small exact fixture values")]
+    fn multipart_sample(p: usize, c: usize, i: usize) -> f32 {
+        if MULTIPART[p].0 == "depth" && i == 3 {
+            return f32::NAN;
+        }
+        (p * 100 + c * 10) as f32 + i as f32 * 0.25 - 50.0
+    }
+
+    fn multipart_fixture_bytes() -> Vec<u8> {
+        use exr::prelude::*;
+        let (width, height) = FIXTURE_SIZE;
+        let layers: Vec<Layer<AnyChannels<FlatSamples>>> = MULTIPART
+            .iter()
+            .enumerate()
+            .map(|(p, (name, zip, channels))| {
+                let list: Vec<AnyChannel<FlatSamples>> = channels
+                    .iter()
+                    .enumerate()
+                    .map(|(c, channel)| {
+                        let values = (0..width * height).map(|i| multipart_sample(p, c, i));
+                        let samples = if *name == "depth" {
+                            FlatSamples::F32(values.collect())
+                        } else {
+                            FlatSamples::F16(values.map(f16::from_f32).collect())
+                        };
+                        AnyChannel::new(*channel, samples)
+                    })
+                    .collect();
+                Layer::new(
+                    (width, height),
+                    LayerAttributes::named(*name),
+                    Encoding {
+                        compression: if *zip {
+                            Compression::ZIP16
+                        } else {
+                            Compression::PIZ
+                        },
+                        blocks: Blocks::ScanLines,
+                        line_order: LineOrder::Increasing,
+                    },
+                    AnyChannels::sort(SmallVec::from_vec(list)),
+                )
+            })
+            .collect();
+        let attributes = ImageAttributes::new(IntegerBounds::from_dimensions((width, height)));
+        let mut bytes = Vec::new();
+        Image::from_layers(attributes, layers)
+            .write()
+            .to_buffered(Cursor::new(&mut bytes))
+            .expect("fixture writes");
+        bytes
+    }
+
+    fn multipart_path() -> String {
+        format!(
+            "{}/../../test-samples/{MULTIPART_FIXTURE}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    /// Rewrites the committed fixture: `cargo test -p scientific-image-decoders
+    /// --all-features write_multipart_fixture -- --ignored`.
+    #[test]
+    #[ignore = "rewrites test-samples/exr_multipart_aovs.exr"]
+    fn write_multipart_fixture() {
+        std::fs::write(multipart_path(), multipart_fixture_bytes()).expect("fixture written");
+    }
+
+    #[cfg(feature = "exr-depth")]
+    #[test]
+    fn depth_reads_and_plans_select_the_same_plane() {
+        let k = MULTILAYER
+            .iter()
+            .position(|&n| n == "ViewLayer.Depth.Z")
+            .unwrap();
+        let pixels = FIXTURE_SIZE.0 * FIXTURE_SIZE.1;
+        for (file, label, expected) in [
+            (
+                multilayer_fixture_bytes(),
+                "ViewLayer.Depth.Z",
+                (0..pixels)
+                    .map(|i| fixture_sample(k, i))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                multipart_fixture_bytes(),
+                "Z",
+                (0..pixels).map(|i| multipart_sample(1, 0, i)).collect(),
+            ),
+        ] {
+            let colour = crate::decode_exr_fast(&file).expect("display");
+            assert_eq!(colour.channels, 4, "depth must not change the default view");
+            let mut depth = crate::decode_exr_depth_fast(&file).expect("depth");
+            assert_eq!(depth.displayed_channels_csv, label);
+            assert_eq!(
+                sample_bits(&depth.take_data_as_f32()),
+                sample_bits(&expected)
+            );
+            let plan = crate::exr_depth_plan_from(file.as_slice())
+                .unwrap()
+                .expect("eligible");
+            assert_eq!(plan.displayed_names, vec![label]);
+            assert_eq!(plan.metadata_json, depth.metadata_json);
+            assert_eq!(plan.offsets.len(), 1);
+            let at = plan.offsets[0] as usize;
+            let (block, _, _) = decode_zip_f32_blocks_selected(
+                &file[at..at + plan.counts[0] as usize],
+                &plan.counts,
+                &[plan.height],
+                plan.width,
+                &plan.channel_kinds,
+                &plan.selection,
+            )
+            .unwrap();
+            assert_eq!(sample_bits(&block), sample_bits(&expected));
+        }
+    }
+
+    #[cfg(feature = "exr-depth")]
+    #[test]
+    fn prefer_depth_to_other_z_components() {
+        assert_eq!(depth_priority("World.DISTANCE", ""), Some(0));
+        assert_eq!(depth_priority("Depth", ""), Some(0));
+        assert_eq!(depth_priority("Z", "depth"), Some(0));
+        assert_eq!(depth_priority("layer.depth.z", ""), Some(0));
+        assert_eq!(depth_priority("Z", ""), Some(1));
+        assert_eq!(depth_priority("normal.Z", ""), Some(2));
+        assert_eq!(depth_priority("Zebra", "depth"), None);
+    }
+
+    /// Every part's groups are listed, and each decodes to exactly its own
+    /// part's channels, eagerly, planar and (for ZIP16 parts) from the plan.
+    #[test]
+    fn every_part_of_a_multipart_file_is_listed_and_decodes() {
+        let file = std::fs::read(multipart_path()).expect("fixture");
+        assert_eq!(
+            sample_bits(
+                &decode_exr_impl(&file, false, 2)
+                    .expect("decodes")
+                    .take_data_as_f32()
+            ),
+            sample_bits(
+                &decode_exr_impl(&multipart_fixture_bytes(), false, 2)
+                    .expect("decodes")
+                    .take_data_as_f32()
+            ),
+            "the committed fixture is the generator's"
+        );
+        // (label, part, channels in display order as (part, channel) indices)
+        let expected: [(&str, usize, &[usize]); 4] = [
+            ("beauty.RGBA", 0, &[3, 2, 1, 0]),
+            ("depth.Z", 1, &[0]),
+            ("normal.XYZ", 2, &[0, 1, 2]),
+            ("albedo.RGB", 3, &[2, 1, 0]),
+        ];
+        let pixels = FIXTURE_SIZE.0 * FIXTURE_SIZE.1;
+        for (group, (label, part, order)) in expected.iter().enumerate() {
+            let group_index = u32::try_from(group).expect("small");
+            let mut eager = decode_exr_impl(&file, false, group_index).expect("decodes");
+            assert!(
+                eager.metadata_json.contains(&format!(
+                    r#""channelGroup":"{label}","exrPart":"{}""#,
+                    MULTIPART[*part].0
+                )),
+                "{}",
+                eager.metadata_json
+            );
+            assert!(
+                eager
+                    .metadata_json
+                    .contains(r#""labels":["beauty.RGBA","depth.Z","normal.XYZ","albedo.RGB"]"#),
+                "{}",
+                eager.metadata_json
+            );
+            let samples = eager.take_data_as_f32();
+            let mut wanted = Vec::with_capacity(pixels * order.len());
+            for i in 0..pixels {
+                for &c in *order {
+                    let value = multipart_sample(*part, c, i);
+                    wanted.push(if MULTIPART[*part].0 == "depth" {
+                        value
+                    } else {
+                        exr::prelude::f16::from_f32(value).to_f32()
+                    });
+                }
+            }
+            assert_eq!(sample_bits(&samples), sample_bits(&wanted), "{label}");
+            let mut planar = decode_exr_impl(&file, true, group_index).expect("decodes");
+            assert_eq!(
+                sample_bits(&planar.take_data_as_f32()),
+                sample_bits(&wanted)
+            );
+
+            let plan = zip_f32_plan(&file, group_index).expect("plan");
+            let Some(plan) = plan else {
+                assert!(!MULTIPART[*part].1, "{label}: a ZIP16 part keeps its plan");
+                continue;
+            };
+            assert_eq!(plan.metadata_json, eager.metadata_json);
+            let rows: Vec<u32> = plan
+                .y_coordinates
+                .iter()
+                .map(|&y| 16.min(plan.height - (y - plan.data_y) as u32))
+                .collect();
+            let blob: Vec<u8> = plan
+                .offsets
+                .iter()
+                .zip(&plan.counts)
+                .flat_map(|(&at, &count)| file[at as usize..][..count as usize].to_vec())
+                .collect();
+            let (planned, min, max) = decode_zip_f32_blocks_selected(
+                &blob,
+                &plan.counts,
+                &rows,
+                plan.width,
+                &plan.channel_kinds,
+                &plan.selection,
+            )
+            .expect("blocks decode");
+            assert_eq!(sample_bits(&planned), sample_bits(&wanted), "{label} plan");
+            assert_eq!(
+                (min.to_bits(), max.to_bits()),
+                (eager.data_min.to_bits(), eager.data_max.to_bits())
+            );
+        }
+        // A label chooses its group in any file that has it, and falls back
+        // to the requested group in one that does not.
+        let labelled = decode_exr_labelled(&file, false, 0, "normal.XYZ").expect("decodes");
+        assert!(labelled
+            .metadata_json
+            .contains(r#""selectedIndices":{"Channels":2}"#));
+        let missing = decode_exr_labelled(&file, false, 1, "ViewLayer.Depth.Z").expect("decodes");
+        assert!(missing
+            .metadata_json
+            .contains(r#""channelGroup":"depth.Z""#));
+        let plan = zip_f32_plan_labelled(&file, 0, "depth.Z")
+            .expect("plan")
+            .expect("eligible");
+        assert_eq!(plan.displayed_names, ["Z"]);
+        let other = std::fs::read(fixture_path()).expect("fixture");
+        let same_layer =
+            decode_exr_labelled(&other, false, 0, "ViewLayer.Depth.Z").expect("decodes");
+        assert_eq!(same_layer.displayed_channels_csv, "ViewLayer.Depth.Z");
+        // A single-part file reports no part name.
+        let single = decode_exr_impl(&std::fs::read(fixture_path()).expect("fixture"), false, 0)
+            .expect("decodes");
+        assert!(!single.metadata_json.contains("exrPart"));
+    }
+
+    /// Every scanline codec the block plan takes decodes, block range by block
+    /// range, to exactly the samples and range of the whole-image decoder.
+    #[test]
+    fn block_plan_matches_the_full_decode_for_every_codec() {
+        use exr::prelude::*;
+        let (width, height) = (301usize, 77usize);
+        #[allow(clippy::cast_precision_loss, reason = "test pattern")]
+        let value = |k: usize, i: usize| -> f32 {
+            match i % 997 {
+                5 => f32::NAN,
+                7 => f32::INFINITY,
+                11 => f32::NEG_INFINITY,
+                _ => {
+                    ((i % width) as f32 * 0.013 + (i / width) as f32 * 0.07 + k as f32).sin() * 40.0
+                }
+            }
+        };
+        for compression in [
+            Compression::PIZ,
+            Compression::RLE,
+            Compression::ZIP1,
+            Compression::PXR24,
+            Compression::B44,
+            Compression::B44A,
+        ] {
+            let half = |k: usize| {
+                FlatSamples::F16(
+                    (0..width * height)
+                        .map(|i| f16::from_f32(value(k, i)))
+                        .collect(),
+                )
+            };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "test pattern"
+            )]
+            let channels = vec![
+                AnyChannel::new("R", half(0)),
+                AnyChannel::new("G", half(1)),
+                AnyChannel::new("B", half(2)),
+                AnyChannel::new(
+                    "Z",
+                    FlatSamples::F32((0..width * height).map(|i| value(3, i)).collect()),
+                ),
+                AnyChannel::new(
+                    "id",
+                    FlatSamples::U32(
+                        (0..width * height)
+                            .map(|i| (i * 2_654_435_761) as u32)
+                            .collect(),
+                    ),
+                ),
+            ];
+            let layer = Layer::new(
+                (width, height),
+                LayerAttributes::named(""),
+                Encoding {
+                    compression,
+                    blocks: Blocks::ScanLines,
+                    line_order: LineOrder::Increasing,
+                },
+                AnyChannels::sort(SmallVec::from_vec(channels)),
+            );
+            let mut file = Vec::new();
+            Image::from_layer(layer)
+                .write()
+                .to_buffered(Cursor::new(&mut file))
+                .expect("writes");
+            let groups = exr_channel_groups(&["B", "G", "R", "Z", "id"].map(String::from));
+            for group in 0..u32::try_from(groups.len()).expect("small") {
+                let label = format!("{compression:?} group {group}");
+                let mut eager = decode_exr_impl(&file, false, group).expect("decodes");
+                let expected = eager.take_data_as_f32();
+                let plan = zip_f32_plan(&file, group).expect("plan");
+                if eager.data_type == TYPE_UINT {
+                    assert!(plan.is_none(), "{label}: integers come back exactly");
+                    continue;
+                }
+                let plan = plan.expect(&label);
+                assert_ne!(plan.compression, 3, "{label}");
+                assert!(
+                    !plan.header.is_empty() && !plan.offsets.is_empty(),
+                    "{label}"
+                );
+                assert_eq!(
+                    plan.lines_per_block as usize,
+                    compression.scan_lines_per_block()
+                );
+                let block = |index: usize| {
+                    let offset = plan.offsets[index] as usize;
+                    &file[offset..offset + plan.counts[index] as usize]
+                };
+                // The whole image in one call, and split across three ranges.
+                let n = plan.counts.len();
+                for cuts in [vec![0, n], vec![0, 1, n / 2, n]] {
+                    let mut samples = Vec::new();
+                    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for range in cuts.windows(2).filter(|range| range[0] < range[1]) {
+                        let blob: Vec<u8> = (range[0]..range[1])
+                            .flat_map(|i| block(i).to_vec())
+                            .collect();
+                        let (part, part_min, part_max) = decode_blocks_selected(
+                            &plan.header,
+                            &blob,
+                            &plan.counts[range[0]..range[1]],
+                            &plan.y_coordinates[range[0]..range[1]],
+                            plan.width,
+                            &plan.channel_kinds,
+                            &plan.selection,
+                        )
+                        .expect(&label);
+                        samples.extend(part);
+                        min = min.min(part_min);
+                        max = max.max(part_max);
+                    }
+                    assert_eq!(sample_bits(&samples), sample_bits(&expected), "{label}");
+                    assert_eq!(
+                        (min.to_bits(), max.to_bits()),
+                        (eager.data_min.to_bits(), eager.data_max.to_bits()),
+                        "{label}"
+                    );
+                }
+                // Blocks out of order or cut short are refused.
+                let blob: Vec<u8> = [1, 0].iter().flat_map(|&i| block(i).to_vec()).collect();
+                assert!(decode_blocks_selected(
+                    &plan.header,
+                    &blob,
+                    &[plan.counts[1], plan.counts[0]],
+                    &[plan.y_coordinates[1], plan.y_coordinates[0]],
+                    plan.width,
+                    &plan.channel_kinds,
+                    &plan.selection,
+                )
+                .is_err());
+                let short = &block(0)[..block(0).len() / 2];
+                assert!(decode_blocks_selected(
+                    &plan.header,
+                    short,
+                    &[u32::try_from(short.len()).expect("small")],
+                    &plan.y_coordinates[..1],
+                    plan.width,
+                    &plan.channel_kinds,
+                    &plan.selection,
+                )
+                .is_err());
+            }
+        }
+    }
+
+    /// Measurement helpers (not tests): `EXR_BENCH=/tmp/x.exr cargo test
+    /// --release -p scientific-image-decoders --all-features bench_ -- --ignored
+    /// --nocapture`. `bench_write_large_multilayer` writes a 2048x2048 PIZ
+    /// file with 16 half channels; `bench_decode_group_zero` decodes its
+    /// default group and reports time and peak resident memory.
+    #[test]
+    #[ignore = "measurement helper"]
+    fn bench_write_large_multilayer() {
+        use exr::prelude::*;
+        let path = std::env::var("EXR_BENCH").expect("EXR_BENCH");
+        let (width, height) = (2048usize, 2048usize);
+        let names = [
+            "L.Combined.A",
+            "L.Combined.B",
+            "L.Combined.G",
+            "L.Combined.R",
+            "L.Depth.Z",
+            "L.Normal.X",
+            "L.Normal.Y",
+            "L.Normal.Z",
+            "L.Vector.W",
+            "L.Vector.X",
+            "L.Vector.Y",
+            "L.Vector.Z",
+            "L.Diff.B",
+            "L.Diff.G",
+            "L.Diff.R",
+            "L.Mist.Z",
+        ];
+        #[allow(clippy::cast_precision_loss, reason = "test pattern")]
+        let channels: Vec<AnyChannel<FlatSamples>> = names
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                AnyChannel::new(
+                    *name,
+                    FlatSamples::F16(
+                        (0..width * height)
+                            .map(|i| f16::from_f32(((i % width) as f32 * 0.01 + k as f32).sin()))
+                            .collect(),
+                    ),
+                )
+            })
+            .collect();
+        let layer = Layer::new(
+            (width, height),
+            LayerAttributes::named(""),
+            Encoding {
+                compression: Compression::PIZ,
+                blocks: Blocks::ScanLines,
+                line_order: LineOrder::Increasing,
+            },
+            AnyChannels::sort(SmallVec::from_vec(channels)),
+        );
+        Image::from_layer(layer)
+            .write()
+            .to_file(&path)
+            .expect("writes");
+    }
+
+    fn peak_rss_kib() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmHWM:"))
+                    .and_then(|line| line.split_whitespace().nth(1)?.parse().ok())
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    #[ignore = "measurement helper"]
+    fn bench_decode_group_zero() {
+        let path = std::env::var("EXR_BENCH").expect("EXR_BENCH");
+        let group: u32 = std::env::var("EXR_GROUP")
+            .ok()
+            .and_then(|g| g.parse().ok())
+            .unwrap_or(0);
+        let file = std::fs::read(path).expect("file");
+        let before = peak_rss_kib();
+        let start = std::time::Instant::now();
+        let mut result = decode_exr_impl(&file, true, group).expect("decodes");
+        let elapsed = start.elapsed();
+        let peak = peak_rss_kib();
+        let samples = result.take_data_as_f32();
+        println!(
+            "BENCH group {group}: {:.1} ms, peak RSS +{} MiB (file {} MiB, {} samples)",
+            elapsed.as_secs_f64() * 1000.0,
+            (peak - before) / 1024,
+            file.len() / (1024 * 1024),
+            samples.len()
+        );
     }
 }

@@ -21,6 +21,17 @@ function addComponent(name, version, license, source, directory) {
     .filter(file => /^(un)?(licen[cs]e|copying|copyright|notice)([.\-_]|$)/i.test(file))
     .sort();
   const texts = files.map(file => readFileSync(path.join(directory, file), 'utf8').trim());
+  // The LERC packages declare the dual licence but publish no licence file.
+  // Include the standard Apache text already vendored in this checkout.
+  if (
+    !texts.length &&
+    (name === 'lerc-reader' || name === 'lerc-core') &&
+    license === 'MIT OR Apache-2.0'
+  ) {
+    texts.push(
+      readFileSync(path.join(root, 'crates/hayro-jpeg2000/LICENSE-APACHE'), 'utf8').trim()
+    );
+  }
   components.set(id, { id, license, source, texts });
 }
 

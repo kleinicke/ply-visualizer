@@ -15,7 +15,14 @@
 /// so no rounding is involved.
 #[inline]
 #[cfg_attr(
-    not(any(feature = "tiff", feature = "nd2", feature = "lif", feature = "npy")),
+    not(any(
+        feature = "tiff",
+        feature = "nd2",
+        feature = "lif",
+        feature = "npy",
+        feature = "pfm",
+        feature = "codec-hdf5"
+    )),
     allow(dead_code)
 )]
 pub(crate) fn f16_to_f32(bits: u16) -> f32 {
@@ -45,9 +52,34 @@ pub(crate) fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(sign | ((exponent + 127 - 15) << 23) | (mantissa << 13))
 }
 
+/// The float16 that a value was widened from. Precision that no float16 has
+/// is cut off, and what is too large for one becomes infinite.
+#[cfg_attr(not(all(feature = "jxl", feature = "tiff")), allow(dead_code))]
+pub(crate) fn f32_to_f16(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = (bits >> 16 & 0x8000) as u16;
+    let mantissa = (bits >> 13 & 0x3ff) as u16;
+    match (bits >> 23 & 0xff) as i32 - 127 {
+        // Infinity, or NaN with its payload.
+        128 => sign | 0x7c00 | mantissa,
+        16.. => sign | 0x7c00,
+        exponent @ -14..=15 => sign | (((exponent + 15) as u16) << 10) | mantissa,
+        // Subnormal: units of 2^-24.
+        _ => sign | (value.abs() * 16_777_216.0) as u16,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::f16_to_f32;
+    use super::{f16_to_f32, f32_to_f16};
+
+    #[test]
+    fn every_half_survives_the_way_there_and_back() {
+        for bits in 0..=u16::MAX {
+            assert_eq!(f32_to_f16(f16_to_f32(bits)), bits);
+        }
+        assert_eq!(f32_to_f16(70_000.0), 0x7c00);
+    }
 
     /// Every one of the 65536 bit patterns, against the arithmetic definition
     /// rather than another implementation: a subnormal is `mantissa * 2^-24`,

@@ -3,6 +3,7 @@
 
 use crate::image::decode::jxrtranscode::wm_photo_transcode;
 use crate::image::decode::strdec::{
+    complete_lines,
     image_str_dec_decode, image_str_dec_get_info, image_str_dec_init, image_str_dec_term,
 };
 use crate::image::encode::strenc::{image_str_enc_encode, image_str_enc_init, image_str_enc_term};
@@ -3030,13 +3031,14 @@ pub unsafe fn pk_image_decode_copy_wmp(
     if rect.Width <= 0 || rect.Height <= 0 || cbStride == 0 {
         return Err(crate::WmpError::InvalidParameter);
     }
-    let bytes_per_pixel = pID.WMP.wmiI.cBitsPerUnit.div_ceil(8);
-    if bytes_per_pixel == 0 {
+    if pID.WMP.wmiI.cBitsPerUnit == 0 {
         return Err(crate::WmpError::UnsupportedFormat);
     }
+    // Bits, not bytes, per pixel: black and white files pack eight into one.
     let row_bytes = (rect.Width as usize)
-        .checked_mul(bytes_per_pixel)
-        .ok_or(crate::WmpError::BufferOverflow)?;
+        .checked_mul(pID.WMP.wmiI.cBitsPerUnit)
+        .ok_or(crate::WmpError::BufferOverflow)?
+        .div_ceil(8);
     if (cbStride as usize) < row_bytes {
         return Err(crate::WmpError::BufferOverflow);
     }
@@ -3074,6 +3076,9 @@ pub unsafe fn pk_image_decode_copy_wmp(
         pID.WMP.wmiI.fPaddedUserBuffer = 1;
     }
 
+    let height = pID.uHeight as usize;
+    pID.WMP.cLinesComplete = height;
+    pID.WMP.bAlphaDecoded = false;
     if !pID.WMP.bHasAlpha
         || AlphaMode::from_u8(pID.WMP.wmiSCP.uAlphaMode) != Some(AlphaMode::Interleaved)
     {
@@ -3102,9 +3107,15 @@ pub unsafe fn pk_image_decode_copy_wmp(
         let Some(ctx_sc) = pID.WMP.ctxSC.as_mut() else {
             return Err(crate::WmpError::Fail);
         };
-        if image_str_dec_decode(ctx_sc.as_mut(), std::ptr::addr_of!(wmi_bi)).is_err() {
+        let decoded = image_str_dec_decode(ctx_sc.as_mut(), std::ptr::addr_of!(wmi_bi));
+        let lines = complete_lines(ctx_sc, height);
+        // A decode that runs into the end of the data keeps the rows before it.
+        if decoded.is_err() && (lines == 0 || lines == height) {
             return Err(crate::WmpError::Fail);
         }
+        pID.WMP.cLinesComplete = lines;
+        pID.WMP.bAlphaDecoded =
+            AlphaMode::from_u8(ctx_sc.WMISCP.uAlphaMode) != Some(AlphaMode::None);
         let Some(ctx_sc) = pID.WMP.ctxSC.take() else {
             return Err(crate::WmpError::Fail);
         };
@@ -3140,9 +3151,30 @@ pub unsafe fn pk_image_decode_copy_wmp(
         }
 
         pID.WMP.wmiSCP_Alpha.fMeasurePerf = 0;
-        err = set_pos(&mut *p_ws, pID.WMP.wmiDEMisc.uAlphaOffset as usize);
+        let alpha_offset = pID.WMP.wmiDEMisc.uAlphaOffset as usize;
+        if (*p_ws).state.buf.cbBuf > 0 && alpha_offset >= (*p_ws).state.buf.cbBuf {
+            // The file ends before its alpha plane; the colours stand alone.
+            return Ok(());
+        }
+        err = set_pos(&mut *p_ws, alpha_offset);
         if err.is_err() {
             return err;
+        }
+        // Both planes are written into the same pixels, so a plane of another
+        // size or depth would write outside of them.
+        let mut alpha_info = pID.WMP.wmiI_Alpha;
+        let mut alpha_param = pID.WMP.wmiSCP_Alpha;
+        if image_str_dec_get_info(
+            std::ptr::addr_of_mut!(alpha_info),
+            std::ptr::addr_of_mut!(alpha_param),
+        )
+        .is_err()
+            || alpha_info.cWidth != pID.uWidth as usize
+            || alpha_info.cHeight != height
+            || alpha_info.bdBitDepth != pID.WMP.wmiI.bdBitDepth
+            || alpha_param.cChannel != 1
+        {
+            return Err(crate::WmpError::UnsupportedFormat);
         }
 
         let mut ctx_sc_alpha = None;
@@ -3162,8 +3194,14 @@ pub unsafe fn pk_image_decode_copy_wmp(
         let Some(ctx_sc_alpha) = pID.WMP.ctxSC_Alpha.as_mut() else {
             return Err(crate::WmpError::Fail);
         };
-        if image_str_dec_decode(ctx_sc_alpha.as_mut(), std::ptr::addr_of!(wmi_bi)).is_err() {
+        let decoded = image_str_dec_decode(ctx_sc_alpha.as_mut(), std::ptr::addr_of!(wmi_bi));
+        let lines = complete_lines(ctx_sc_alpha, height);
+        if decoded.is_err() && lines == height {
             return Err(crate::WmpError::Fail);
+        }
+        if lines > 0 {
+            pID.WMP.cLinesComplete = pID.WMP.cLinesComplete.min(lines);
+            pID.WMP.bAlphaDecoded = true;
         }
         let Some(ctx_sc_alpha) = pID.WMP.ctxSC_Alpha.take() else {
             return Err(crate::WmpError::Fail);

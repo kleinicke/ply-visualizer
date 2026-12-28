@@ -291,14 +291,6 @@ export function projectDepthWasmSync(
   }
 }
 
-/**
- * One band of an image, with the whole image's depth range and its row offset.
- *
- * Same kernel as `projectDepthWasmSync`; the extra arguments are what make a
- * band's output equal to the same rows of a whole-image projection. The caller
- * must also pre-shift the principal point (`cy - rowOffset`), because the rays
- * are computed from row indices within the slice it hands over.
- */
 /** A TIFF's layout and block table (`TiffStripPlan` in the adapter). */
 export interface TiffStripPlanInfo {
   width: number;
@@ -316,26 +308,20 @@ export interface TiffStripPlanInfo {
   fields: Float64Array;
 }
 
-/**
- * The GDAL_NODATA sentinel of a TIFF's first page (headers only), or
- * undefined when there is none or the module predates the binding.
- */
-export async function tiffGdalNodata(bytes: Uint8Array): Promise<number | undefined> {
-  const ok = await initTiffWasm();
-  const wasmApi = getWasmBindgen();
-  if (!ok || typeof wasmApi?.tiff_gdal_nodata !== 'function') {
-    return undefined;
+/** Both header calls use the same compact directory copy. A TIFF can
+ * carry GDAL_NODATA even when it has no parallel strip plan. */
+export async function inspectTiff(bytes: Uint8Array) {
+  if (!(await initTiffWasm())) {
+    return { nodata: undefined, plan: null };
   }
-  return wasmApi.tiff_gdal_nodata(tiffHeaderBytes(bytes)) ?? undefined;
+  const header = tiffHeaderBytes(bytes);
+  const api = getWasmBindgen();
+  const nodata: number | undefined = api?.tiff_gdal_nodata?.(header) ?? undefined;
+  return { nodata, plan: tiffStripPlanSync(header) };
 }
 
-/** Null when the module is not ready or the file is not a plain strip layout. */
-export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
-  const wasmApi = getWasmBindgen();
-  if (!ready || typeof wasmApi?.tiff_strip_plan !== 'function') {
-    return null;
-  }
-  const plan = wasmApi.tiff_strip_plan(tiffHeaderBytes(bytes));
+function tiffStripPlanSync(header: Uint8Array): TiffStripPlanInfo | null {
+  const plan = getWasmBindgen()?.tiff_strip_plan?.(header);
   if (!plan) {
     return null;
   }
@@ -352,9 +338,10 @@ export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
       blocksPerBand: plan.blocks_per_band ?? (plan.stackable ? 1 : 0),
       rawF32Offset: plan.raw_f32_offset,
       rawF32Strips: plan.raw_f32_strips,
-      offsets: new Float64Array(plan.offsets()),
-      counts: new Float64Array(plan.counts()),
-      fields: new Float64Array(plan.fields()),
+      // wasm-bindgen has copied each returned Vec out of WASM memory.
+      offsets: plan.offsets(),
+      counts: plan.counts(),
+      fields: plan.fields(),
     };
   } finally {
     plan.free?.();
@@ -388,12 +375,16 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
     return null;
   }
   try {
-    const counts = new Uint32Array(plan.counts);
-    const yCoordinates = new Int32Array(plan.y_coordinates);
+    const counts: Uint32Array = plan.counts;
+    const yCoordinates: Int32Array = plan.y_coordinates;
     const positions: Uint32Array | undefined = plan.offsets;
     const offsets = positions?.length ? positions : undefined;
-    const source: Uint8Array = offsets ? bytes : plan.take_compressed();
-    if (counts.length !== yCoordinates.length || (offsets && offsets.length !== counts.length)) {
+    const source: Uint8Array | undefined = offsets ? bytes : plan.take_compressed?.();
+    if (
+      !source ||
+      counts.length !== yCoordinates.length ||
+      (offsets && offsets.length !== counts.length)
+    ) {
       return null;
     }
     // Validate the entire run before any transfers. An older cached
@@ -413,8 +404,8 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
       width: plan.width,
       height: plan.height,
       dataY: plan.data_y,
-      kinds: new Uint32Array(plan.channel_kinds),
-      selection: new Int32Array(plan.selection),
+      kinds: plan.channel_kinds,
+      selection: plan.selection,
       displayedChannels: Array.from(plan.displayed_names as string[]),
       counts,
       yCoordinates,
@@ -1070,6 +1061,7 @@ function decodePfmInRuns(bytes: Uint8Array) {
   const height = layout.height as number;
   const channels = layout.channels as number;
   const littleEndian = layout.little_endian as boolean;
+  const scale = layout.scale as number;
   const offset = layout.data_offset as number;
   layout.free();
   const valuesPerRow = width * channels;
@@ -1091,7 +1083,7 @@ function decodePfmInRuns(bytes: Uint8Array) {
     ) as Float32Array;
     data.set(run, (height - end) * valuesPerRow);
   }
-  return { width, height, channels, data };
+  return { width, height, channels, data, scale };
 }
 
 export async function decodeDepthPfmWasm(bytes: Uint8Array) {
@@ -1105,6 +1097,7 @@ export async function decodeDepthPfmWasm(bytes: Uint8Array) {
   const result = getWasmBindgen().decode_depth_pfm(bytes);
   try {
     return {
+      scale: result.scale as number,
       width: result.width as number,
       height: result.height as number,
       channels: result.channels as number,
@@ -1182,14 +1175,27 @@ export async function decodePngDepthWasm(
   if (!(await initTiffWasm())) {
     throw new Error('Depth WASM unavailable');
   }
+  // Keep the frame outside the WASM heap. If a band fails the partially
+  // written array stays local. Older modules ignore the allocator.
+  let image: { width: number; height: number; data: Float32Array } | undefined;
   const result = getWasmBindgen().decode_png_depth(
     bytes,
     options.scale,
     options.invalid ?? NaN,
     options.rgbMode,
     options.rgbScale,
-    options.rgbInvalid ?? NaN
+    options.rgbInvalid ?? NaN,
+    (width: number, height: number) => {
+      image = { width, height, data: new Float32Array(width * height) };
+      return image.data;
+    }
   );
+  if (!result) {
+    if (!image) {
+      throw new Error('PNG depth decoder returned no data');
+    }
+    return image;
+  }
   try {
     return { width: result.width, height: result.height, data: result.take_data() };
   } finally {

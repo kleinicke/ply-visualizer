@@ -661,6 +661,82 @@ const ALL_PIXEL_COORDS: Outputs = Outputs {
     source_indices: false,
 };
 
+/// Positive finite f32 depths sort in the same order as their bit
+/// patterns. Group nearby values by their high bits. A group whose
+/// two ends have the same shade is constant under the logarithmic
+/// colour scale. Evaluate the original formula at every boundary.
+struct DepthShades {
+    first: u32,
+    shift: u32,
+    lookup: Vec<u8>,
+    log_min: f32,
+    inv_denom: Option<f32>,
+}
+
+impl DepthShades {
+    fn new(min: f32, max: f32, pixels: usize) -> Self {
+        let log_min = min.ln();
+        let denom = max.ln() - log_min;
+        let mut shades = Self {
+            first: min.to_bits(),
+            shift: 0,
+            lookup: Vec::new(),
+            log_min,
+            inv_denom: (denom > 0.0).then(|| denom.recip()),
+        };
+        // Small runs, constant depths and empty bands do not repay a table.
+        if pixels < 65_536 || min <= 0.0 || !denom.is_finite() || denom <= 0.0 {
+            return shades;
+        }
+        let span = max.to_bits() - shades.first;
+        shades.shift = (u32::BITS - span.leading_zeros()).saturating_sub(12);
+        let step = 1 << shades.shift;
+        let bins = (span >> shades.shift) + 1;
+        shades.lookup.reserve(bins as usize);
+        let mut low = shades.first;
+        let mut shade = shades.exact(min);
+        for _ in 0..bins {
+            let end = low + step;
+            let high = shades.exact(f32::from_bits(end.min(f32::MAX.to_bits())));
+            // A depth inside the measured range has a shade of at least 51.
+            // A one-value bin needs no check against its neighbour.
+            shades
+                .lookup
+                .push(if step == 1 || shade == high { shade } else { 0 });
+            low = end;
+            shade = high;
+        }
+        shades
+    }
+
+    #[inline]
+    fn exact(&self, value: f32) -> u8 {
+        let s = if let Some(inv_denom) = self.inv_denom {
+            (value.ln() - self.log_min) * inv_denom
+        } else {
+            1.0
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            (51.5 + 204.0 * s) as u8
+        }
+    }
+
+    #[inline]
+    fn get(&self, value: f32) -> u8 {
+        let bin = value.to_bits().wrapping_sub(self.first) >> self.shift;
+        match self.lookup.get(bin as usize) {
+            Some(&gray) if gray != 0 => gray,
+            // Supplied limits can lie inside the data range. The original
+            // formula saturates at white above the last bin. A zero lower
+            // limit makes its normalised value NaN, which casts to black.
+            None if !self.lookup.is_empty() && value.to_bits() >= self.first => 255,
+            None if self.inv_denom == Some(0.0) => 0,
+            _ => self.exact(value),
+        }
+    }
+}
+
 // Pixel indices become f64 exactly: images are far below 2^52 pixels wide.
 #[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 fn project_depth_impl(
@@ -736,12 +812,7 @@ fn project_depth_impl(
 
     let is_z_depth = kind == "z";
     let convention_sign = if convention == "opengl" { -1.0 } else { 1.0 };
-    // Only read for a valid pixel, so only needed when there may be one.
-    let may_have_points = supplied.is_some() || capacity > 0;
-    let log_min = if may_have_points { min_depth.ln() } else { 0.0 };
-    let log_max = if may_have_points { max_depth.ln() } else { 0.0 };
-    let denom = log_max - log_min;
-    let inv_denom = if denom > 0.0 { 1.0 / denom } else { 0.0 };
+    let shades = DepthShades::new(min_depth, max_depth, capacity);
     // Neighbouring pixels often share a depth (always so in quantised images),
     // and the logarithm is most of a pinhole pixel's cost.
     let mut last_depth = f32::NAN;
@@ -822,13 +893,7 @@ fn project_depth_impl(
             let gray = if depth_value == last_depth {
                 last_gray
             } else {
-                let s = if denom > 0.0 {
-                    (depth_value.ln() - log_min) * inv_denom
-                } else {
-                    1.0
-                };
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let gray = (51.5 + 204.0 * s) as u8;
+                let gray = shades.get(depth_value);
                 last_depth = depth_value;
                 last_gray = gray;
                 gray
@@ -1055,6 +1120,58 @@ pub fn camera_unproject(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn large_band_shades_match_logarithms_at_bin_edges_and_between_them() {
+        let smallest = f32::from_bits(1);
+        for (min, max) in [
+            (0.03, 800.0),
+            (1.35, 1.350002),
+            (smallest, f32::MAX),
+            (smallest, f32::MIN_POSITIVE),
+            (7412.0, 7412.0),
+            (2.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+        ] {
+            let shades = DepthShades::new(min, max, 512 * 512);
+            let log_min = min.ln();
+            let denom = max.ln() - log_min;
+            let check = |value: f32| {
+                if value.is_finite() && value > 0.0 {
+                    let s = if denom > 0.0 {
+                        (value.ln() - log_min) * (1.0 / denom)
+                    } else {
+                        1.0
+                    };
+                    let expected = (51.5 + 204.0 * s) as u8;
+                    assert_eq!(shades.get(value), expected, "{value} in {min}..{max}");
+                }
+            };
+            for value in [min, max, smallest, 1.0, f32::MAX] {
+                check(value);
+            }
+            if min > 0.0 && max > min {
+                assert!((1..=4096).contains(&shades.lookup.len()));
+                let step = 1 << shades.shift;
+                let mut edge = min.to_bits();
+                for _ in &shades.lookup {
+                    for bits in [edge - 1, edge, edge + 1, edge + step / 2, edge + step - 1] {
+                        check(f32::from_bits(bits));
+                    }
+                    edge += step;
+                }
+            }
+            // Also cover supplied display limits narrower than the data.
+            let mut state = 17_u32;
+            for _ in 0..100_000 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                check(f32::from_bits(state & 0x7fff_ffff));
+            }
+        }
+        assert!(DepthShades::new(1.0, 2.0, 64).lookup.is_empty());
+    }
 
     fn rows_of(width: u32, height: u32) -> Vec<f32> {
         (0..width * height)
