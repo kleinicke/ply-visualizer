@@ -10,7 +10,7 @@ import { ColorImageLoader } from '../colorImageLoader';
 
 export interface ColorImageForDepthHost extends GeometryReplacementHost {
   vscode: { postMessage(message: any): void };
-  pendingDepthFiles: Map<string, { sceneMetadata?: any }>;
+
   colorImageLoader: ColorImageLoader;
   needsRender: boolean;
   processDepthToPointCloud(
@@ -100,19 +100,6 @@ export async function handleColorImageData(
     host.updateFileStats();
     host.updateFileList();
     host.showStatus(`Color image "${message.fileName}" applied successfully!`);
-
-    // Check if this is part of a dataset workflow
-    const pendingFiles = Array.from(host.pendingDepthFiles.values());
-    const datasetFile = pendingFiles.find(f => f.sceneMetadata && f.sceneMetadata.isDatasetScene);
-
-    if (datasetFile && datasetFile.sceneMetadata) {
-      console.log(
-        `🎯 Dataset workflow complete - all files loaded for ${datasetFile.sceneMetadata.sceneName}`
-      );
-      host.showStatus(
-        `✅ Dataset workflow complete for ${datasetFile.sceneMetadata.sceneName} - ready to apply!`
-      );
-    }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       return;

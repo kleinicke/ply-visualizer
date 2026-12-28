@@ -140,6 +140,12 @@ The depth settings show the distance the image covers ("Depth from 0.4 m to 8.2
 m"), so a wrong scale is easy to see. For PNG depth, pick how the values are
 stored from a list (millimetres, KITTI, TUM RGB-D and others) or enter a number.
 
+**Euclidean** measures the distance along each viewing ray. **Orthogonal**
+measures Z along the camera axis. **Inverse Depth** uses 1/Z. For rectified
+stereo, **Disparity** gives Z in metres as
+`fx × (baseline in mm / 1000) / (disparity + offset)`. Use pixels for fx,
+disparity and offset. A constant disparity should produce a flat plane.
+
 Depth inputs include TIFF, PNG, PFM, DPT, NPY/NPZ, and EXR. Supported camera
 options include pinhole and fisheye variants. A normal color photograph is not a
 depth map. This workflow does not estimate depth from RGB.

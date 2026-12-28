@@ -325,8 +325,8 @@ export async function projectAgentDepth(
     }
   }
   // Disparity, inverse depth, scale, offset and clamping, applied here once:
-  // `depth_value` keeps the result, and disparity and inverse depth project as
-  // planar depth, which the editor's own conversion does not.
+  // `depth_value` keeps the result. Project the converted values as axial
+  // depth, just as the editor does when it converts the bands in place.
   const meta: DepthMetadata = {
     kind: c.kind as DepthMetadata['kind'],
     unit: 'meter',

@@ -52,9 +52,6 @@ const hostSchemas = {
   'sequence:cancelFile': { requestId: string },
   addFileFromPath: { path: string },
   addDroppedFiles: { files },
-  requestDatasetTexture: { sceneName: optional(string) },
-  loadDatasetCalibration: { calibrationPath: string, fileIndex: index },
-  loadDatasetImage: { imagePath: string, fileIndex: index },
 } as const;
 type HostSchemas = typeof hostSchemas;
 export type HostMessage = {

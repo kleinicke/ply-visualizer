@@ -194,6 +194,8 @@ impl DepthNormalization<'_> {
 
         let mut normalized_kind = kind.to_string();
         let mut normalized_unit = unit.to_string();
+        // Stereo disparity and inverse axial depth both recover camera Z.
+        // Only a range image scales a unit ray directly.
         if kind == "disparity" && fx > 0.0 && baseline > 0.0 {
             let eps = 1e-8f32;
             for v in values.iter_mut() {
@@ -204,7 +206,7 @@ impl DepthNormalization<'_> {
                     f32::NAN
                 };
             }
-            normalized_kind = "depth".to_string();
+            normalized_kind = "z".to_string();
             normalized_unit = "meter".to_string();
         } else if kind == "inverse_depth" {
             let inverse_scale = if unit == "millimeter" {
@@ -216,7 +218,7 @@ impl DepthNormalization<'_> {
                 let id = *v * inverse_scale;
                 *v = if id > 0.0 { 1.0 / id } else { f32::NAN };
             }
-            normalized_kind = "depth".to_string();
+            normalized_kind = "z".to_string();
             normalized_unit = "meter".to_string();
         }
 
@@ -1583,6 +1585,10 @@ mod tests {
                 high,
             )
             .unwrap();
+            let converted =
+                kind == "inverse_depth" || (kind == "disparity" && fx > 0.0 && baseline > 0.0);
+            assert_eq!(whole.kind, if converted { "z" } else { kind });
+            assert_eq!(whole.unit, if converted { "meter" } else { unit });
             let mut session = DepthBandSession::new(band.to_vec(), width, rows, first);
             session.normalize(
                 kind,

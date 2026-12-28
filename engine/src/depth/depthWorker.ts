@@ -197,7 +197,12 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
       const response: DepthWorkerSuccess = {
         id: message.id,
         ok: true,
-        result: { vertices: new Float32Array(0), pointCount: 0 },
+        result: {
+          vertices: new Float32Array(0),
+          pointCount: 0,
+          width: decoded.image.width,
+          height: decoded.image.height,
+        },
         evicted: evictedSinceReply,
       };
       evictedSinceReply = [];

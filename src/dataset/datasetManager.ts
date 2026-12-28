@@ -1,13 +1,15 @@
 import * as vscode from 'vscode';
-import { DatasetProvider, DatasetScene, CachedSceneFiles } from './types';
+import * as path from 'path';
+import { readFile } from 'fs/promises';
+import { DatasetProvider, DatasetScene, CachedSceneFiles, DatasetMetadata } from './types';
 import { MiddleburyProvider } from './middleburyProvider';
 import { Eth3dProvider } from './eth3dProvider';
-import { CalibrationParser } from './calibrationParser';
+import { parseStereoCalibration } from './calibrationParser';
 
 export class DatasetManager {
   private providers: Map<string, DatasetProvider> = new Map();
 
-  constructor(private context: vscode.ExtensionContext) {
+  constructor(context: vscode.ExtensionContext) {
     // Register dataset providers
     this.providers.set('middlebury', new MiddleburyProvider(context));
     this.providers.set('eth3d', new Eth3dProvider(context));
@@ -19,12 +21,12 @@ export class DatasetManager {
       const providerItems = Array.from(this.providers.values()).map(provider => ({
         label: provider.displayName,
         description: `${provider.name} dataset`,
-        provider: provider
+        provider: provider,
       }));
 
       const selectedProvider = await vscode.window.showQuickPick(providerItems, {
         placeHolder: 'Select a dataset',
-        title: 'Dataset Selection'
+        title: 'Dataset Selection',
       });
 
       if (!selectedProvider) {
@@ -33,7 +35,6 @@ export class DatasetManager {
 
       // Step 2: Choose scene from provider
       await this.showScenePicker(selectedProvider.provider);
-
     } catch (error) {
       vscode.window.showErrorMessage(
         `Failed to load dataset: ${error instanceof Error ? error.message : String(error)}`
@@ -47,7 +48,7 @@ export class DatasetManager {
       {
         location: vscode.ProgressLocation.Notification,
         title: `Loading ${provider.displayName} scenes...`,
-        cancellable: false
+        cancellable: false,
       },
       async () => {
         return await provider.getScenes();
@@ -59,12 +60,12 @@ export class DatasetManager {
       label: `${scene.cached ? '$(check)' : '$(cloud-download)'} ${scene.displayName}`,
       description: scene.cached ? 'Cached locally' : 'Download required',
       detail: scene.name,
-      scene: scene
+      scene: scene,
     }));
 
     const selectedItem = await vscode.window.showQuickPick(sceneItems, {
       placeHolder: 'Select a scene to load',
-      title: `${provider.displayName} Scenes`
+      title: `${provider.displayName} Scenes`,
     });
 
     if (!selectedItem) {
@@ -90,18 +91,21 @@ export class DatasetManager {
           {
             location: vscode.ProgressLocation.Notification,
             title: `Downloading ${scene.displayName} scene`,
-            cancellable: false
+            cancellable: false,
           },
-          async (progress) => {
-            return await provider.downloadScene(scene, (downloadProgress) => {
-              const percentage = downloadProgress.total > 0 
-                ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100)
-                : 0;
-              
-              console.log(`📊 Progress: ${downloadProgress.stage} - ${downloadProgress.file} (${percentage}%)`);
+          async progress => {
+            return await provider.downloadScene(scene, downloadProgress => {
+              const percentage =
+                downloadProgress.total > 0
+                  ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100)
+                  : 0;
+
+              console.log(
+                `📊 Progress: ${downloadProgress.stage} - ${downloadProgress.file} (${percentage}%)`
+              );
               progress.report({
                 message: `${downloadProgress.stage}: ${downloadProgress.file} (${percentage}%)`,
-                increment: percentage
+                increment: percentage,
               });
             });
           }
@@ -111,7 +115,9 @@ export class DatasetManager {
         vscode.window.showInformationMessage(`Successfully downloaded ${scene.displayName} scene`);
       } catch (error) {
         console.error(`❌ Download failed for ${scene.displayName}:`, error);
-        throw new Error(`Download failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(
+          `Download failed: ${error instanceof Error ? error.message : String(error)}`
+        );
       }
     }
 
@@ -119,28 +125,18 @@ export class DatasetManager {
     await this.openSceneInVisualizer(sceneFiles, scene);
   }
 
-  private async openSceneInVisualizer(sceneFiles: CachedSceneFiles, scene: DatasetScene): Promise<void> {
+  private async openSceneInVisualizer(
+    sceneFiles: CachedSceneFiles,
+    scene: DatasetScene
+  ): Promise<void> {
     try {
       // Open the disparity file as the main file
       const disparityUri = vscode.Uri.file(sceneFiles.disparityPath);
       await vscode.commands.executeCommand('vscode.openWith', disparityUri, 'plyViewer.plyEditor');
 
-      // Store scene metadata for the webview to use
-      const sceneMetadata = {
-        sceneName: scene.displayName,
-        calibration: CalibrationParser.convertToDepthParameters(sceneFiles.calibration),
-        calibrationPath: sceneFiles.calibrationPath,
-        texturePath: sceneFiles.imagePath,
-        isDatasetScene: true
-      };
-
-      // Store in extension context for the webview to retrieve
-      await this.context.globalState.update(`dataset_scene_${disparityUri.fsPath}`, sceneMetadata);
-
       vscode.window.showInformationMessage(
         `Opened ${scene.displayName} scene. Camera parameters will be automatically applied.`
       );
-
     } catch (error) {
       vscode.window.showErrorMessage(
         `Failed to open scene in visualizer: ${error instanceof Error ? error.message : String(error)}`
@@ -148,12 +144,27 @@ export class DatasetManager {
     }
   }
 
-  async getSceneMetadata(filePath: string): Promise<any> {
-    return this.context.globalState.get(`dataset_scene_${filePath}`);
-  }
-
-  async clearSceneMetadata(filePath: string): Promise<void> {
-    await this.context.globalState.update(`dataset_scene_${filePath}`, undefined);
+  /** Resolve the companions during the open itself. The editor can begin
+   * reading before vscode.openWith returns, including on the very first open.
+   * Only the provider's own cached disparity files opt in. */
+  async getSceneMetadata(filePath: string): Promise<DatasetMetadata | undefined> {
+    if (!/\.pfm$/i.test(filePath)) {
+      return undefined;
+    }
+    for (const provider of this.providers.values()) {
+      const scene = provider.sceneForDisparity(filePath);
+      if (!scene) {
+        continue;
+      }
+      const parent = path.dirname(filePath);
+      const text = await readFile(path.join(parent, scene.files.calibration), 'utf8');
+      return {
+        sceneName: scene.displayName,
+        calibration: parseStereoCalibration(text),
+        imagePath: path.join(parent, scene.files.image),
+      };
+    }
+    return undefined;
   }
 
   async clearAllCache(): Promise<void> {
@@ -170,7 +181,7 @@ export class DatasetManager {
         // Implementation would depend on provider-specific cache clearing
         // For now, just show a message
       }
-      
+
       vscode.window.showInformationMessage('Dataset cache cleared successfully.');
     }
   }

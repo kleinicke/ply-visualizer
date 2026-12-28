@@ -28,6 +28,7 @@ export type BenchmarkStep =
 import type { LoadTimeColorUpdate, StationPipelineUpdate } from './stationPipelineTypes';
 import type { SpatialData, PointDataPayload } from '../interfaces';
 import { readFileDataMessage } from '../formats/fileMessage';
+import { isStereoScene } from '../depth/datasetWorkflow';
 
 const spatial: Guard<SpatialData> = (v): v is SpatialData => {
   validateSpatialData(v);
@@ -140,6 +141,7 @@ const schemas = {
     fileUri: optional(string),
     fileName: string,
     initialCamera: optional(initialCamera),
+    sceneMetadata: optional(isStereoScene),
   },
   objData: { data: object, fileName: string },
   stlData: { data: object, fileName: string },
@@ -160,7 +162,6 @@ const schemas = {
   pointStreamEnd: { streamId: string, message: object },
   cameraParams: { fx: number, cameraModel: string, depthType: string, requestId: optional(string) },
   cameraParamsCancelled: { requestId: optional(string) },
-  datasetTexture: { data: binary, fileName: string },
   cameraParamsError: { error: string, requestId: optional(string) },
   savePlyFileResult: { success: boolean },
   colorImageData: { fileIndex: index, fileName: string, data: binary },

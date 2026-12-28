@@ -13,6 +13,7 @@ import { LoadSource } from '../../providerHandlers/loadSource';
 import { handleCameraParametersRequest } from '../../providerHandlers/cameraParamsHandlers';
 import { initialDepthCamera } from '../../../engine/src/depth/savedDepthSettings';
 import { clearVolume } from '../../providerHandlers/volumeSessions';
+import { DatasetManager } from '../../dataset/datasetManager';
 
 /** Opening, adding by path and dropping must hand the viewer the same data. */
 suite('One loader for every way a file arrives', () => {
@@ -77,6 +78,56 @@ suite('One loader for every way a file arrives', () => {
       return { way, message: messages[0] };
     });
   }
+
+  test('cached stereo pairs travel with the first open and stay scoped to their dataset', async () => {
+    const manager = new DatasetManager({
+      globalStorageUri: vscode.Uri.file(folder),
+      globalState: { get: () => undefined },
+    } as unknown as vscode.ExtensionContext);
+    for (const [dir, name] of [
+      ['middlebury/Playroom-perfect', 'disp0.pfm'],
+      ['eth3d/two_view_training/terrace_1s', 'disp0GT.pfm'],
+    ]) {
+      const location = path.join(folder, 'datasets', dir);
+      fs.mkdirSync(location, { recursive: true });
+      const file = path.join(location, name);
+      const image = path.join(location, 'im0.png');
+      fs.writeFileSync(file, 'Pf\n3 2\n-1\n' + '\0'.repeat(24));
+      fs.writeFileSync(image, 'test');
+      fs.writeFileSync(
+        path.join(location, 'calib.txt'),
+        [
+          'cam0=[1000 0 1; 0 1000 1; 0 0 1]',
+          'cam1=[1000 0 3; 0 1000 1; 0 0 1]',
+          'baseline=20',
+          'doffs=2',
+          'width=3',
+          'height=2',
+        ].join('\n')
+      );
+      const [opened] = await messagesFrom(panel =>
+        loadFile(
+          { ...host, getSceneMetadata: p => manager.getSceneMetadata(p) },
+          panel,
+          LoadSource.file(vscode.Uri.file(file), name),
+          { mode: 'open', loadStartedAt: 1 }
+        )
+      );
+      assert.strictEqual(opened.type, 'depthData');
+      assert.strictEqual(opened.sceneMetadata?.isDatasetScene, true);
+      assert.strictEqual(opened.sceneMetadata.textureUri, vscode.Uri.file(image).toString());
+      assert.strictEqual(opened.sceneMetadata.calibration.cam0.f, 1000);
+      assert.strictEqual(opened.sceneMetadata.calibration.baseline, 20);
+      assert.strictEqual(opened.sceneMetadata.calibration.doffs, 2);
+      assert.strictEqual(opened.sceneMetadata.calibrationPath, undefined);
+      assert.strictEqual(opened.sceneMetadata.texturePath, undefined);
+      assert.strictEqual(await manager.getSceneMetadata(path.join(folder, name)), undefined);
+      assert.strictEqual(
+        await manager.getSceneMetadata(path.join(location, 'disp1.pfm')),
+        undefined
+      );
+    }
+  });
 
   test('the camera sent with the file agrees with a separate host reply', async () => {
     const saved = { fx: 521, fy: 517, pngScaleFactor: 5000, depthBias: 0.25, depthScale: 2 };

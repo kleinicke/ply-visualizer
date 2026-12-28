@@ -178,10 +178,19 @@ export class DepthWorkerClient {
    * asks for, so that conversion does not decode it again. The form offers no
    * setting that changes the decoded image, hence none here.
    */
-  async checkDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void> {
-    await this.enqueue(undefined, combined =>
+  async checkDecodes(
+    depthData: ArrayBuffer | DepthBytes,
+    fileName: string,
+    expected?: { width: number; height: number }
+  ): Promise<void> {
+    const result = await this.enqueue(undefined, combined =>
       this.process(depthData, fileName, {} as CameraParams, undefined, combined, undefined, true)
     );
+    if (expected && (expected.width !== result.width || expected.height !== result.height)) {
+      throw new Error(
+        `The calibration is for ${expected.width}×${expected.height}, but ${fileName} is ${result.width}×${result.height}.`
+      );
+    }
   }
 
   /**
@@ -292,6 +301,19 @@ export class DepthWorkerClient {
     }
   }
 
+  private cacheKey(
+    source: ArrayBuffer | DepthBytes,
+    fileName: string,
+    cameraParams: CameraParams
+  ): string {
+    let sourceId = this.sourceIds.get(source);
+    if (sourceId === undefined) {
+      sourceId = this.nextSourceId++;
+      this.sourceIds.set(source, sourceId);
+    }
+    return `${sourceId}:${decodeConfigKey(fileName, cameraParams)}`;
+  }
+
   private async process(
     depthData: ArrayBuffer | DepthBytes | null,
     fileName: string,
@@ -323,9 +345,14 @@ export class DepthWorkerClient {
     const onMainThread = () =>
       given
         ? this.projectOnMainThread(given, fileName, cameraParams, signal)
-        : decodeOnly
-          ? this.decodeOnMainThread(depthData!, fileName, cameraParams, signal)
-          : this.processOnMainThread(depthData!, fileName, cameraParams, colorImageData, signal);
+        : this.processOnMainThread(
+            depthData!,
+            fileName,
+            cameraParams,
+            colorImageData,
+            signal,
+            decodeOnly
+          );
     if (!worker || this.brokenWorkers.has(worker)) {
       return onMainThread();
     }
@@ -346,20 +373,15 @@ export class DepthWorkerClient {
       });
     }
     const source = depthData!;
-    const configKey = decodeConfigKey(fileName, cameraParams);
-    let sourceId = this.sourceIds.get(source);
-    if (sourceId === undefined) {
-      sourceId = this.nextSourceId++;
-      this.sourceIds.set(source, sourceId);
-    }
-    const cacheKey = `${sourceId}:${configKey}`;
+    const cacheKey = this.cacheKey(source, fileName, cameraParams);
     // An image the worker parked goes back instead of the source: no decode.
     const parkedImage = this.primedCacheKeys.has(cacheKey) ? undefined : this.parked.get(cacheKey);
     this.parked.delete(cacheKey);
-    // Moved back unless another parked image still shares its buffer; that
-    // one would be left detached, so this one is copied instead.
+    // A native float view decoded here may borrow its source. Don't detach
+    // the source or a second image sharing its backing store.
     const transferParked =
       parkedImage &&
+      parkedImage.image.data.buffer !== source &&
       ![...this.parked.values()].some(
         other => other.image.data.buffer === parkedImage.image.data.buffer
       );
@@ -535,51 +557,71 @@ export class DepthWorkerClient {
     );
   }
 
-  private async decodeOnMainThread(
-    depthData: ArrayBuffer | DepthBytes,
+  /** A worker can be unavailable for an entire session. Use the same
+   * bounded cache as a parked worker, including for the decode check
+   * before the camera dialog. A second read may no longer be possible. */
+  private async processOnMainThread(
+    source: ArrayBuffer | DepthBytes,
     fileName: string,
     cameraParams: CameraParams,
-    signal: AbortSignal
+    colorImageData: ImageData | undefined,
+    signal: AbortSignal,
+    decodeOnly: boolean
   ): Promise<DepthConversionResult> {
     if (!(await initTiffWasm())) {
       throw new Error('Depth conversion requires the Rust/WASM kernel, which failed to load');
     }
-    const bytes = depthData instanceof ArrayBuffer ? depthData : await depthData.load();
     signal.throwIfAborted();
-    try {
-      await this.fallbackConverter.decodeDepthImage(bytes, fileName, cameraParams);
-    } catch (error) {
-      throw new DepthDecodeError(fileName, error);
+    const cacheKey = this.cacheKey(source, fileName, cameraParams);
+    const decodeStart = performance.now();
+    let decoded = this.parked.get(cacheKey);
+    const decodeCached = !!decoded;
+    if (!decoded) {
+      try {
+        const bytes = source instanceof ArrayBuffer ? source : await source.load();
+        signal.throwIfAborted();
+        decoded = await this.fallbackConverter.decodeDepthImage(bytes, fileName, cameraParams);
+      } catch (error) {
+        signal.throwIfAborted();
+        throw new DepthDecodeError(fileName, error);
+      }
     }
-    return { vertices: new Float32Array(0), pointCount: 0 };
-  }
+    signal.throwIfAborted();
+    if (this.sourceIds.has(source)) {
+      this.parked.delete(cacheKey);
+      this.parked.set(cacheKey, decoded);
+      this.trimParked();
+    }
+    if (decodeOnly) {
+      return {
+        vertices: new Float32Array(0),
+        pointCount: 0,
+        width: decoded.image.width,
+        height: decoded.image.height,
+      };
+    }
 
-  private async processOnMainThread(
-    depthData: ArrayBuffer | DepthBytes,
-    fileName: string,
-    cameraParams: CameraParams,
-    colorImageData: ImageData | undefined,
-    signal: AbortSignal
-  ): Promise<DepthConversionResult> {
-    // Every camera model needs the kernel now, not only the distorted ones:
-    // the JavaScript projection that used to cover pinhole and equidistant
-    // fisheye is gone.
-    if (!(await initTiffWasm())) {
-      throw new Error(`${cameraParams.cameraModel} requires the Rust/WASM camera-model kernel`);
-    }
-    signal.throwIfAborted();
-    const bytes = depthData instanceof ArrayBuffer ? depthData : await depthData.load();
-    signal.throwIfAborted();
-    const result = await this.fallbackConverter.processDepthToPointCloud(
-      bytes,
+    const projectStart = performance.now();
+    const result = await this.fallbackConverter.projectDecodedDepthImage(
+      decoded,
       fileName,
       cameraParams,
-      signal
+      signal,
+      { pixelCoords: !!colorImageData }
     );
     signal.throwIfAborted();
     if (colorImageData) {
       applyColorToDepthResult(result, colorImageData, cameraParams);
     }
+    result.timings = {
+      decodeMs: projectStart - decodeStart,
+      decodeCached,
+      projectMs: performance.now() - projectStart,
+      thread: 'main',
+      info: decoded.meta.decodeInfo,
+      bands: (result as { bands?: number }).bands,
+      phases: (result as { phases?: string }).phases,
+    };
     return result;
   }
 }

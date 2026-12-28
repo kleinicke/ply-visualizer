@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as https from 'https';
 import { DatasetProvider, DatasetScene, CachedSceneFiles, DownloadProgress } from './types';
-import { CalibrationParser } from './calibrationParser';
+import { parseStereoCalibration } from './calibrationParser';
 
 import { extract7z } from './sevenZip';
 
@@ -191,6 +191,14 @@ export class Eth3dProvider implements DatasetProvider {
     },
   ];
 
+  sceneForDisparity(filePath: string): DatasetScene | undefined {
+    return this.scenes.find(
+      scene =>
+        path.join(this.cacheDir, 'two_view_training', scene.name, scene.files.disparity) ===
+        filePath
+    );
+  }
+
   async getScenes(): Promise<DatasetScene[]> {
     // Check cached status for each scene
     const updatedScenes = await Promise.all(
@@ -214,7 +222,7 @@ export class Eth3dProvider implements DatasetProvider {
 
     try {
       const calibContent = await fs.promises.readFile(calibrationPath, 'utf8');
-      const calibration = CalibrationParser.parseMiddleburyCalib(calibContent); // ETH3D uses same format
+      const calibration = parseStereoCalibration(calibContent); // ETH3D uses same format
 
       return {
         calibrationPath,
@@ -268,7 +276,7 @@ export class Eth3dProvider implements DatasetProvider {
     // Parse calibration
     const calibrationPath = path.join(sceneDir, scene.files.calibration);
     const calibContent = await fs.promises.readFile(calibrationPath, 'utf8');
-    const calibration = CalibrationParser.parseMiddleburyCalib(calibContent); // ETH3D uses same format
+    const calibration = parseStereoCalibration(calibContent); // ETH3D uses same format
 
     onProgress?.({
       file: 'complete',

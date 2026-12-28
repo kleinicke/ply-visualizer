@@ -35,7 +35,7 @@ async function project(
         throw new Error('tiff wasm did not initialize');
       }
       const image = { width, height, data: new Float32Array(depth) };
-      const normalized = normalizeDepth(image, { ...meta });
+      const normalized = normalizeDepth(image, meta);
       const result = projectToPointCloud(normalized, meta);
       return {
         vertices: Array.from(result.vertices as Float32Array),
@@ -163,7 +163,9 @@ test('disparity becomes metric depth through fx and the baseline', async ({ page
   });
 
   expect(result.pointCount).toBe(2);
-  expect(result.vertices[2]).toBeCloseTo(2, 4);
+  // A fixed disparity describes a plane. Its second point must stay
+  // two metres along the camera axis even away from the principal point.
+  expect(result.vertices).toEqual([0, 0, 2, Math.fround(0.02), 0, 2]);
 });
 
 test('inverse depth is inverted before projection', async ({ page }) => {
@@ -180,7 +182,7 @@ test('inverse depth is inverted before projection', async ({ page }) => {
   });
 
   expect(result.pointCount).toBe(2);
-  expect(result.vertices[2]).toBeCloseTo(4, 4);
+  expect(result.vertices).toEqual([0, 0, 4, Math.fround(0.02), 0, 2]);
 });
 
 test('millimetre depth is converted to metres', async ({ page }) => {

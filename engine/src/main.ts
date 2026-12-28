@@ -170,7 +170,7 @@ import * as colorImageForDepth from './depth/colorImageForDepth';
 import * as largeFileChunking from './largeFileChunking';
 import type { LargeFileChunkingHost } from './largeFileChunking';
 import * as binaryDataHandlers from './binaryDataHandlers';
-import * as datasetWorkflow from './depth/datasetWorkflow';
+
 import { mountSvelteSmokeTest } from './svelteSmokeTestMount';
 import { mountErrorOverlay } from './errorOverlayMount';
 import { setupContextRecovery, type ContextResidency } from './visualization/contextRecovery';
@@ -642,17 +642,6 @@ export class PointCloudVisualizer {
   // Depth processing state - support multiple pending Depth files
   pendingDepthFiles: depthConversionPipeline.DepthConversionPipelineHost['pendingDepthFiles'] =
     new Map();
-
-  // Dataset texture storage for later application to point clouds
-  datasetTextures: Map<
-    string,
-    {
-      fileName: string;
-      sceneName: string;
-      data: ArrayBuffer;
-      arrayBuffer: ArrayBuffer;
-    }
-  > = new Map();
 
   // Depth conversion tracking
   originalDepthFileName: string | null = null;
@@ -1340,7 +1329,7 @@ export class PointCloudVisualizer {
     disposeObjects([...(this.scene?.children ?? [])]);
     this.volumeSources.clear();
     this.pendingDepthFiles.clear();
-    this.datasetTextures.clear();
+
     uiState.sequenceMode = false;
     // Clean up ResizeObserver
     if (this.resizeObserver) {
@@ -3096,9 +3085,6 @@ export class PointCloudVisualizer {
         cameraParamsCancelled: async message => {
           this.handleCameraParamsCancelled(message.requestId);
         },
-        datasetTexture: async message => {
-          this.handleDatasetTexture(message);
-        },
         cameraParamsError: async message => {
           this.handleCameraParamsError(message.error, message.requestId);
         },
@@ -4336,8 +4322,12 @@ export class PointCloudVisualizer {
     this.depthWorkerClient.prepare(fileName);
   }
 
-  checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void> {
-    return this.depthWorkerClient.checkDecodes(depthData, fileName);
+  checkDepthDecodes(
+    depthData: ArrayBuffer | DepthBytes,
+    fileName: string,
+    expected?: { width: number; height: number }
+  ): Promise<void> {
+    return this.depthWorkerClient.checkDecodes(depthData, fileName, expected);
   }
 
   forgetDepthSource(depthData: ArrayBuffer | DepthBytes): void {
@@ -4994,18 +4984,6 @@ export class PointCloudVisualizer {
   async promptForCameraParameters(fileName: string): Promise<CameraParams | null> {
     this.prepareDepthConversion(fileName);
     return depthCameraParamsPrompt.promptForCameraParameters(fileName);
-  }
-
-  async triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void> {
-    await datasetWorkflow.triggerDatasetCalibrationLoading(this, sceneMetadata);
-  }
-
-  async triggerDatasetImageLoading(sceneMetadata: any): Promise<void> {
-    await datasetWorkflow.triggerDatasetImageLoading(this, sceneMetadata);
-  }
-
-  private async handleDatasetTexture(message: any): Promise<void> {
-    await datasetWorkflow.handleDatasetTexture(this, message);
   }
 }
 

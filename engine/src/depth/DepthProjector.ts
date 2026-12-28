@@ -195,7 +195,7 @@ export function depthNormalization(meta: DepthMetadata): {
     params.kind === 'inverse_depth';
   return {
     params,
-    kind: (converts ? 'depth' : params.kind) as DepthMetadata['kind'],
+    kind: (converts ? 'z' : params.kind) as DepthMetadata['kind'],
     unit: (converts ? 'meter' : params.unit) as DepthMetadata['unit'],
   };
 }

@@ -6,6 +6,15 @@ import { depthFailureText } from './depthDecodeError';
 import { emptyFileMessage } from '../utils/loadMessages';
 import { PerfTimer } from '../utils/perfLog';
 import { depthSpatialData } from './depthResultArrays';
+import { getDepthForm } from './panelState';
+import {
+  isStereoScene,
+  stereoCalibration,
+  stereoCamera,
+  stereoColor,
+  stereoImageName,
+  type StereoScene,
+} from './datasetWorkflow';
 import { loadSignal } from '../utils/loadStop';
 import {
   collectCameraParamsForBrowserPrompt,
@@ -26,7 +35,7 @@ export interface DepthConversionPipelineHost {
       shortPath?: string;
       requestId: string;
       processing?: boolean;
-      sceneMetadata?: any;
+
       /** Load epochs carried from the extension for the single PERF line. */
       loadStartedAt?: number;
       postedAt?: number;
@@ -36,10 +45,7 @@ export interface DepthConversionPipelineHost {
   >;
   vscode: { postMessage(message: any): void };
   spatialFiles: readonly SpatialData[];
-  datasetTextures: Map<
-    string,
-    { fileName: string; sceneName: string; data: ArrayBuffer; arrayBuffer: ArrayBuffer }
-  >;
+  colorImageLoader: import('../colorImageLoader').ColorImageLoader;
   defaultDepthSettings: CameraParams;
   originalDepthFileName: string | null;
   currentCameraParams: CameraParams | null;
@@ -50,11 +56,14 @@ export interface DepthConversionPipelineHost {
     depthData: ArrayBuffer | DepthBytes,
     fileName: string,
     cameraParams: CameraParams,
-    colorImageData?: any
+    colorImageData?: ImageData
   ): Promise<DepthConversionResult>;
-  triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
   /** Rejects with a `DepthDecodeError` when the image's pixels cannot be read. */
-  checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void>;
+  checkDepthDecodes(
+    depthData: ArrayBuffer | DepthBytes,
+    fileName: string,
+    expected?: { width: number; height: number }
+  ): Promise<void>;
   forgetDepthSource(data: ArrayBuffer | DepthBytes): void;
   /** Warm the conversion path while the camera parameters are being chosen. */
   prepareDepthConversion?(fileName: string): void;
@@ -155,23 +164,34 @@ export async function handleDepthData(
       byteLength: message.byteLength ?? message.data?.byteLength ?? 0,
     });
 
-    // Check if this is a dataset scene - store metadata but let UI load normally
-    if (message.sceneMetadata && message.sceneMetadata.isDatasetScene) {
-      console.log(
-        '🎯 Dataset scene detected - will auto-load calibration and image after UI loads...'
+    const scene = message.sceneMetadata;
+    if (isStereoScene(scene)) {
+      // Decode the disparity and its companion together. The projection
+      // reuses the worker's decoded pixels and runs once with cam0.
+      const signal = loadSignal();
+      const pending = host.pendingDepthFiles.get(requestId);
+      host.prepareDepthConversion?.(message.fileName);
+      const companion = new AbortController();
+      const [, color] = await Promise.all([
+        host.checkDepthDecodes(message.data, message.fileName, scene.calibration),
+        stereoColor(host.colorImageLoader, scene, AbortSignal.any([signal, companion.signal])),
+      ]).catch((error: unknown) => {
+        companion.abort();
+        throw error;
+      });
+      if (signal.aborted || host.pendingDepthFiles.get(requestId) !== pending) {
+        return;
+      }
+      const camera = stereoCamera(
+        scene,
+        message.initialCamera?.convention ?? host.defaultDepthSettings.convention
       );
-
-      // Store dataset metadata for step-by-step processing
-      host.pendingDepthFiles.get(requestId)!.sceneMetadata = message.sceneMetadata;
-
-      console.log('📋 Will show depth UI normally, then auto-trigger calibration loading...');
-      // Continue to normal depth handling to show UI
+      await processDepthWithParams(host, requestId, camera, { scene, color });
+      return;
     }
 
-    // Determine how to handle depth conversion based on environment
-    // For dataset scenes, always use local UI to enable calibration auto-loading
-    const isDatasetScene = message.sceneMetadata && message.sceneMetadata.isDatasetScene;
-    const depthHandling = isDatasetScene ? 'local' : shouldRequestDepthParams(isVSCode);
+    // Hosts without the stereo calibration can still collect parameters locally.
+    const depthHandling = scene?.isDatasetScene ? 'local' : shouldRequestDepthParams(isVSCode);
 
     if (depthHandling !== 'defaults') {
       host.prepareDepthConversion?.(message.fileName);
@@ -192,12 +212,6 @@ export async function handleDepthData(
       });
       return; // Exit early - extension will respond with camera params
     } else if (depthHandling === 'local') {
-      // Show local UI to collect camera parameters
-      console.log(
-        isDatasetScene
-          ? '📋 Showing local UI for dataset scene (enables auto-calibration)...'
-          : '📋 Showing local camera parameter UI...'
-      );
       await host.checkDepthDecodes(message.data, message.fileName);
       await showDepthConversionUI(host, message.fileName, requestId);
       return;
@@ -233,12 +247,6 @@ export async function showDepthConversionUI(
   }
 
   try {
-    if (depthFileData.sceneMetadata?.isDatasetScene) {
-      setTimeout(() => {
-        void host.triggerDatasetCalibrationLoading(depthFileData.sceneMetadata);
-      }, 500);
-    }
-
     // The converter knows the decoded dimensions and computes the principal
     // point for this image. A dialog cannot infer it from a fixed canvas size.
     const params = await collectCameraParamsForBrowserPrompt(host.defaultDepthSettings);
@@ -298,7 +306,8 @@ export async function processDepthWithDefaults(
 export async function processDepthWithParams(
   host: DepthConversionPipelineHost,
   requestId: string,
-  cameraParams: CameraParams
+  cameraParams: CameraParams,
+  stereo?: { scene: StereoScene; color: ImageData | null }
 ): Promise<void> {
   const depthFileData = host.pendingDepthFiles.get(requestId);
   if (!depthFileData || depthFileData.processing) {
@@ -329,7 +338,7 @@ export async function processDepthWithParams(
   // but it is not work. Shown as its own phase so the phases still sum to the
   // total instead of silently inflating `decode`.
   if (depthFileData.receivedAt) {
-    perf.add('params', Date.now() - depthFileData.receivedAt);
+    perf.add(stereo ? 'depth+color' : 'params', Date.now() - depthFileData.receivedAt);
   }
 
   // Store original data for re-processing
@@ -341,7 +350,8 @@ export async function processDepthWithParams(
   const result = await host.processDepthToPointCloud(
     depthFileData.data,
     depthFileData.fileName,
-    cameraParams
+    cameraParams,
+    stereo?.color ?? undefined
   );
   if (host.pendingDepthFiles.get(requestId) !== depthFileData) {
     return;
@@ -376,33 +386,17 @@ export async function processDepthWithParams(
 
   const spatialData = depthSpatialData(
     result,
-    { fileName: depthFileData.fileName, originalData: depthFileData.data, cameraParams },
+    {
+      fileName: depthFileData.fileName,
+      originalData: depthFileData.data,
+      cameraParams,
+      ...(stereo?.color ? { colorImageData: stereo.color, colorImageName: stereoImageName } : {}),
+    },
     depthFileData.shortPath
   );
   perf.mark('build-colors');
 
   console.log(`${fileType} to PLY conversion complete: ${result.pointCount} points`);
-
-  // Check for dataset texture to apply
-  if (depthFileData.sceneMetadata && depthFileData.sceneMetadata.isDatasetScene) {
-    const sceneName = depthFileData.sceneMetadata.sceneName;
-    const textureData = host.datasetTextures.get(sceneName);
-
-    if (textureData) {
-      console.log(`🖼️ Applying dataset texture ${textureData.fileName} to point cloud`);
-
-      // Add texture info to spatial data
-      (spatialData as any).datasetTexture = {
-        fileName: textureData.fileName,
-        data: textureData.arrayBuffer,
-        sceneName: sceneName,
-      };
-
-      host.showStatus(
-        `📷 Applied dataset texture: ${textureData.fileName} to ${depthFileData.fileName}`
-      );
-    }
-  }
 
   await host.displayFiles([spatialData]);
   const assignedIndex = spatialData.fileIndex!;
@@ -421,8 +415,15 @@ export async function processDepthWithParams(
   // produced it are the ones most likely to need changing. Recorded as state
   // rather than poked into the DOM, so the panel's own toggle stays in step.
   host.fileEntries.require(assignedIndex).state.depthPanelOpen = true;
+  if (stereo) {
+    getDepthForm(host, assignedIndex).calibration = stereoCalibration(stereo.scene);
+  }
 
   // Clean up
   host.pendingDepthFiles.delete(requestId);
-  host.showStatus(`${fileType} to point cloud conversion complete: ${result.pointCount} points`);
+  host.showStatus(
+    stereo && !stereo.color
+      ? `Opened ${stereo.scene.sceneName} with calibrated depth. Could not load ${stereoImageName}.`
+      : `${fileType} to point cloud conversion complete: ${result.pointCount} points`
+  );
 }
