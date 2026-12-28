@@ -1,5 +1,6 @@
 import { readHostMessage } from '../../engine/src/hosts/viewerProtocol';
 import { sendToWebview } from '../providerHandlers/webviewTransport';
+import { sendLocalAssets, type LocalAsset } from './localAssets';
 /* eslint-disable @typescript-eslint/naming-convention -- Shared agent wire protocol. */
 import * as vscode from 'vscode';
 import { randomUUID } from 'crypto';
@@ -46,13 +47,17 @@ export class NativeAgentPanels {
     sceneId: string,
     operation: string,
     args: Record<string, any>,
-    token: vscode.CancellationToken
+    token: vscode.CancellationToken,
+    assets?: readonly LocalAsset[]
   ): Promise<any> {
     const scene = this.get(sceneId);
-    const run = scene.queue.then(async () => {
+    const checkCancelled = () => {
       if (token.isCancellationRequested) {
         throw new vscode.CancellationError();
       }
+    };
+    const run = scene.queue.then(async () => {
+      checkCancelled();
       if (scene.failed) {
         throw new Error(
           'Viewer connection timed out; reload the tab before sending more commands. The previous operation may have completed.'
@@ -99,14 +104,11 @@ export class NativeAgentPanels {
         }, 120000);
         // Keep the queue locked until acknowledgement, even if the caller cancels:
         // interrupting a GPU operation cannot safely roll it back.
-        void Promise.resolve(
-          sendToWebview(scene.panel, {
-            type: 'nativeAgentRequest',
-            id,
-            operation,
-            arguments: args,
-          })
-        ).then(
+        const message = { type: 'nativeAgentRequest', id, operation, arguments: args };
+        const posted = assets?.length
+          ? sendLocalAssets(scene.panel, message, assets, checkCancelled)
+          : sendToWebview(scene.panel, message);
+        void posted.then(
           sent => {
             if (!sent) {
               finish(new Error('Viewer did not accept the request'));
