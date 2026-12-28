@@ -62,7 +62,11 @@ function tiffProblem(fileName: string, bytes: Uint8Array): string | null {
   return null;
 }
 
-function pngProblem(fileName: string, bytes: Uint8Array): string | null {
+export function pngProblem(
+  fileName: string,
+  bytes: Uint8Array,
+  size?: { width: number; height: number }
+): string | null {
   if (!startsWith(bytes, PNG_SIGNATURE)) {
     return notA(fileName, 'PNG');
   }
@@ -70,10 +74,22 @@ function pngProblem(fileName: string, bytes: Uint8Array): string | null {
   if (bytes.length < 33) {
     return cutShort(fileName, 'it ends inside the PNG header');
   }
+  if (size) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(16) !== size.width || view.getUint32(20) !== size.height) {
+      return `${fileName} dimensions do not match the calibration.`;
+    }
+  }
   return null;
 }
 
-function pfmProblem(fileName: string, bytes: Uint8Array): string | null {
+/** A cache can check just the prefix when the file size is known. */
+export function pfmProblem(
+  fileName: string,
+  bytes: Uint8Array,
+  length = bytes.length,
+  size?: { width: number; height: number }
+): string | null {
   if (!(ascii(bytes, 0, 'PF') || ascii(bytes, 0, 'Pf')) || bytes.length < 3 || bytes[2] > 0x20) {
     return notA(fileName, 'PFM');
   }
@@ -82,10 +98,16 @@ function pfmProblem(fileName: string, bytes: Uint8Array): string | null {
   const head = String.fromCharCode(...bytes.subarray(0, Math.min(bytes.length, 512)));
   const match = /^P([Ff])\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+(-?[\d.eE+-]+)\s/.exec(head);
   if (!match) {
-    return null;
+    return size ? `${fileName} has an incomplete PFM header.` : null;
+  }
+  if (size && (match[1] !== 'f' || !Number.isFinite(Number(match[4])) || !Number(match[4]))) {
+    return `${fileName} must be a grayscale PFM with a nonzero scale.`;
   }
   const expected = Number(match[2]) * Number(match[3]) * 4 * (match[1] === 'F' ? 3 : 1);
-  const present = bytes.length - match[0].length;
+  if (size && (Number(match[2]) !== size.width || Number(match[3]) !== size.height)) {
+    return `${fileName} dimensions do not match the calibration.`;
+  }
+  const present = length - match[0].length;
   if (Number.isFinite(expected) && present < expected) {
     return cutShort(
       fileName,

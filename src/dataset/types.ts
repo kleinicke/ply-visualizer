@@ -24,7 +24,8 @@ export interface DatasetProvider {
   sceneForDisparity(filePath: string): DatasetScene | undefined;
   downloadScene(
     scene: DatasetScene,
-    onProgress?: (progress: DownloadProgress) => void
+    onProgress?: (progress: DownloadProgress) => void,
+    signal?: AbortSignal
   ): Promise<CachedSceneFiles>;
   getCachedScene(scene: DatasetScene): Promise<CachedSceneFiles | null>;
 }
@@ -40,5 +41,5 @@ export interface DownloadProgress {
   file: string;
   loaded: number;
   total: number;
-  stage: 'downloading' | 'parsing' | 'complete' | 'extracting' | 'merging' | 'cleanup';
+  stage: 'downloading' | 'extracting' | 'merging';
 }

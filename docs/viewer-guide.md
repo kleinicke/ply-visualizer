@@ -156,6 +156,19 @@ camera parameters. The file contains one float32 depth in metres per pixel, with
 no camera intrinsics. Optical flow (`.flo`) uses the same signature but stores
 two components per pixel and cannot be opened as depth.
 
+### Open a stereo example in VS Code
+
+Run **Select Dataset Scene** from the Command Palette, choose Middlebury or
+ETH3D, then choose a scene. The viewer uses the calibration and left image that
+belong to the disparity map. A check mark means the files are cached locally.
+You can reopen those scenes offline.
+
+Middlebury downloads the three files for the selected scene. ETH3D distributes
+the images and disparity maps in two archives, so the first download also caches
+the other available training scenes. You can cancel the download from the
+progress notification. To remove both datasets from extension storage, run
+**Clear Dataset Cache** and confirm **Clear Cache**.
+
 ## Alignment
 
 Load overlapping point clouds, then open **Tools → Align point clouds**. Choose
