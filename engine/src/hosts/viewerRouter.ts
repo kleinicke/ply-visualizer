@@ -24,6 +24,7 @@ const BACKGROUND_CHANGE_MESSAGES = new Set([
   'largeFileChunk',
   'largeFileComplete',
   'depthData',
+  'cameraParams',
   'objData',
   'stlData',
   'fileData',

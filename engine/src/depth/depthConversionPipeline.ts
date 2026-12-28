@@ -5,7 +5,8 @@ import { depthImageProblem } from './depthSignature';
 import { depthFailureText } from './depthDecodeError';
 import { emptyFileMessage } from '../utils/loadMessages';
 import { PerfTimer } from '../utils/perfLog';
-import { colorsToUint8 } from './depthResultArrays';
+import { depthSpatialData } from './depthResultArrays';
+import { loadSignal } from '../utils/loadStop';
 import {
   collectCameraParamsForBrowserPrompt,
   generateDepthRequestId,
@@ -24,6 +25,7 @@ export interface DepthConversionPipelineHost {
       fileName: string;
       shortPath?: string;
       requestId: string;
+      processing?: boolean;
       sceneMetadata?: any;
       /** Load epochs carried from the extension for the single PERF line. */
       loadStartedAt?: number;
@@ -53,16 +55,31 @@ export interface DepthConversionPipelineHost {
   triggerDatasetCalibrationLoading(sceneMetadata: any): Promise<void>;
   /** Rejects with a `DepthDecodeError` when the image's pixels cannot be read. */
   checkDepthDecodes(depthData: ArrayBuffer | DepthBytes, fileName: string): Promise<void>;
+  forgetDepthSource(data: ArrayBuffer | DepthBytes): void;
   /** Warm the conversion path while the camera parameters are being chosen. */
   prepareDepthConversion?(fileName: string): void;
   /** Resolves when the frame showing the new file is on screen (see presentedFrame.ts). */
   presentedFrame?(): Promise<void>;
 }
 
+/** Drop only the failed or cancelled request, including any predecoded raster. */
+export function discardPendingDepth(
+  host: Pick<DepthConversionPipelineHost, 'pendingDepthFiles' | 'forgetDepthSource'>,
+  requestId: string
+): string | undefined {
+  const pending = host.pendingDepthFiles.get(requestId);
+  if (!pending) {
+    return undefined;
+  }
+  host.pendingDepthFiles.delete(requestId);
+  host.forgetDepthSource(pending.data);
+  return pending.fileName;
+}
+
 /** A depth image named only by its URI; null when the page cannot fetch it. */
-async function fetchDepthBytes(uri: string): Promise<ArrayBuffer | null> {
+async function fetchDepthBytes(uri: string, signal: AbortSignal): Promise<ArrayBuffer | null> {
   try {
-    const response = await fetch(uri);
+    const response = await fetch(uri, { signal });
     return response.ok ? await response.arrayBuffer() : null;
   } catch {
     return null;
@@ -75,7 +92,11 @@ export async function handleDepthData(
 ): Promise<void> {
   let firstBytes: Uint8Array | null = null;
   if (!message.data && typeof message.fileUri === 'string') {
-    const bytes = await fetchDepthBytes(message.fileUri);
+    const signal = loadSignal();
+    const bytes = await fetchDepthBytes(message.fileUri, signal);
+    if (signal.aborted) {
+      return;
+    }
     if (!bytes) {
       // The extension reads the file and sends the bytes instead.
       host.vscode.postMessage({ type: 'depthFetchFailed', fileName: message.fileName });
@@ -116,11 +137,9 @@ export async function handleDepthData(
       return;
     }
   }
+  const requestId = generateDepthRequestId();
   try {
     console.log('Received depth data for processing:', message.fileName);
-
-    // Generate unique request ID for this depth file using shared function
-    const requestId = generateDepthRequestId();
 
     // Store depth data in the map, along with the load epochs so the PERF line
     // emitted after conversion can cover the whole load (extension read,
@@ -158,6 +177,12 @@ export async function handleDepthData(
       host.prepareDepthConversion?.(message.fileName);
     }
     if (depthHandling === 'extension') {
+      // Desktop sends the saved settings with the file. Other hosts
+      // can answer the existing request when they do not have them yet.
+      if (message.initialCamera) {
+        await processDepthWithParams(host, requestId, message.initialCamera);
+        return;
+      }
       // Request camera parameters from VS Code extension
       console.log('🔄 Requesting camera parameters from VS Code extension...');
       host.vscode.postMessage({
@@ -174,8 +199,8 @@ export async function handleDepthData(
           : '📋 Showing local camera parameter UI...'
       );
       await host.checkDepthDecodes(message.data, message.fileName);
-      showDepthConversionUI(host, message.fileName, requestId);
-      return; // Exit early - UI will call processDepthWithParams when ready
+      await showDepthConversionUI(host, message.fileName, requestId);
+      return;
     } else {
       // Use defaults immediately
       console.log('⚡ Using default camera parameters...');
@@ -183,15 +208,10 @@ export async function handleDepthData(
       return; // Exit early - processing complete
     }
   } catch (error) {
-    console.error('Error handling depth data:', error);
-    // Clean up any pending depth files for this fileName
-    for (const [id, fileData] of host.pendingDepthFiles.entries()) {
-      if (fileData.fileName === message.fileName) {
-        host.pendingDepthFiles.delete(id);
-        break;
-      }
+    if (discardPendingDepth(host, requestId) !== undefined) {
+      console.error('Error handling depth data:', error);
+      host.showError(depthFailureText('Failed to process depth data', error));
     }
-    host.showError(depthFailureText('Failed to process depth data', error));
   }
 }
 
@@ -212,39 +232,26 @@ export async function showDepthConversionUI(
     return;
   }
 
-  // Use shared prompt-based UI to collect camera parameters in browser mode
-  (async () => {
-    try {
-      // Check if this is a dataset scene and trigger step-by-step loading
-      if (depthFileData.sceneMetadata && depthFileData.sceneMetadata.isDatasetScene) {
-        console.log('🎯 Dataset scene detected - starting step-by-step calibration loading...');
-
-        // Trigger calibration loading after a short delay to let UI settle
-        setTimeout(async () => {
-          await host.triggerDatasetCalibrationLoading(depthFileData.sceneMetadata);
-        }, 500);
-
-        // Continue with normal UI flow - don't return early
-      }
-
-      // Probe image size to center cx/cy (quick path: read header via depth pipeline)
-      // We don't have direct readers here; rely on defaults for cx/cy and let processing update
-      const params = await collectCameraParamsForBrowserPrompt(
-        1024,
-        768,
-        host.defaultDepthSettings
-      );
-      if (!params) {
-        console.warn('Camera parameter collection cancelled, using defaults.');
-        await processDepthWithDefaults(host, fileName, depthFileData.data, requestId);
-        return;
-      }
-      await processDepthWithParams(host, requestId, params as any);
-    } catch (e) {
-      console.warn('Camera parameter prompt failed, using defaults:', e);
-      await processDepthWithDefaults(host, fileName, depthFileData.data, requestId);
+  try {
+    if (depthFileData.sceneMetadata?.isDatasetScene) {
+      setTimeout(() => {
+        void host.triggerDatasetCalibrationLoading(depthFileData.sceneMetadata);
+      }, 500);
     }
-  })();
+
+    // The converter knows the decoded dimensions and computes the principal
+    // point for this image. A dialog cannot infer it from a fixed canvas size.
+    const params = await collectCameraParamsForBrowserPrompt(host.defaultDepthSettings);
+    if (!params) {
+      await processDepthWithDefaults(host, fileName, depthFileData.data, requestId);
+    } else {
+      await processDepthWithParams(host, requestId, params as CameraParams);
+    }
+  } catch (error) {
+    if (discardPendingDepth(host, requestId) !== undefined) {
+      host.showError(depthFailureText('Depth conversion failed', error));
+    }
+  }
 }
 
 /**
@@ -271,6 +278,10 @@ export async function processDepthWithDefaults(
     baseline: host.defaultDepthSettings.baseline,
     convention: host.defaultDepthSettings.convention || 'opengl',
     pngScaleFactor: isPng ? host.defaultDepthSettings.pngScaleFactor || 1000 : undefined,
+    coefficients: host.defaultDepthSettings.coefficients,
+    imageRectified: host.defaultDepthSettings.imageRectified,
+    depthScale: host.defaultDepthSettings.depthScale,
+    depthBias: host.defaultDepthSettings.depthBias,
   };
 
   const fileTypeLabel = depthFormatLabel(fileName);
@@ -290,10 +301,10 @@ export async function processDepthWithParams(
   cameraParams: CameraParams
 ): Promise<void> {
   const depthFileData = host.pendingDepthFiles.get(requestId);
-  if (!depthFileData) {
-    console.error('Depth file data not found for requestId:', requestId);
+  if (!depthFileData || depthFileData.processing) {
     return;
   }
+  depthFileData.processing = true;
 
   console.log('Processing depth with camera params:', cameraParams);
   host.showStatus('Converting depth image to point cloud...');
@@ -332,6 +343,9 @@ export async function processDepthWithParams(
     depthFileData.fileName,
     cameraParams
   );
+  if (host.pendingDepthFiles.get(requestId) !== depthFileData) {
+    return;
+  }
   const convertMs = performance.now() - convertStart;
 
   // Split the conversion span using the breakdown the converter reported, so
@@ -360,54 +374,12 @@ export async function processDepthWithParams(
 
   const fileType = depthFormatLabel(depthFileData.fileName);
 
-  // Store dimensions FIRST before creating spatial data
-  const dimensions = {
-    width: (result as any).width || 0,
-    height: (result as any).height || 0,
-  };
-
-  // Typed-array fast path: the projector already produced Float32 position
-  // and color arrays, so attach them directly (zero-copy) instead of
-  // materializing N vertex objects and then rebuilding typed arrays inside
-  // createGeometryFromSpatialData. The useTypedArrays geometry path expects
-  // colors as Uint8 (0-255); convert once if the projector gave 0-1 floats.
-  const colorsU8 = colorsToUint8(result.colors);
+  const spatialData = depthSpatialData(
+    result,
+    { fileName: depthFileData.fileName, originalData: depthFileData.data, cameraParams },
+    depthFileData.shortPath
+  );
   perf.mark('build-colors');
-
-  const spatialData: SpatialData = {
-    vertices: [],
-    faces: [],
-    vertexCount: result.pointCount,
-    hasColors: !!result.colors,
-    hasNormals: false,
-    faceCount: 0,
-    fileName: depthFileData.fileName,
-    shortPath: depthFileData.shortPath,
-    format: 'binary_little_endian',
-    version: '1.0',
-    comments: [
-      `Converted from ${fileType} depth image: ${depthFileData.fileName}`,
-      `Camera: ${cameraParams.cameraModel}`,
-      `Depth type: ${cameraParams.depthType}`,
-      `fx: ${cameraParams.fx}px${cameraParams.fy ? `, fy: ${cameraParams.fy}px` : ''}`,
-      ...(cameraParams.baseline ? [`Baseline: ${cameraParams.baseline}mm`] : []),
-      ...(cameraParams.pngScaleFactor
-        ? [`PNG stored steps per metre: scale=${cameraParams.pngScaleFactor}`]
-        : []),
-    ],
-  };
-  (spatialData as any).useTypedArrays = true;
-  (spatialData as any).positionsArray = result.vertices;
-  spatialData.positionBounds = result.positionBounds;
-  (spatialData as any).colorsArray = colorsU8;
-  (spatialData as any).normalsArray = null;
-  (spatialData as any).intensityArray = null;
-  (spatialData as any).scalarFields = {};
-
-  // Mark explicitly as depth-derived so the UI always shows the depth panel later
-  (spatialData as any).isDepthDerived = true;
-  // Attach dimensions so they're available when rendering UI
-  (spatialData as any).depthDimensions = dimensions;
 
   console.log(`${fileType} to PLY conversion complete: ${result.pointCount} points`);
 
@@ -432,12 +404,6 @@ export async function processDepthWithParams(
     }
   }
 
-  spatialData.depthSource = {
-    originalData: depthFileData.data,
-    fileName: depthFileData.fileName,
-    cameraParams,
-    depthDimensions: dimensions,
-  };
   await host.displayFiles([spatialData]);
   const assignedIndex = spatialData.fileIndex!;
   perf.mark('geometry+display');

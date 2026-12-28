@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import {
   dialogDepthDefaults,
+  initialDepthCamera,
   viewerDepthDefaults,
 } from '../../../engine/src/depth/savedDepthSettings';
 import { MtlParser, mtlPayload } from '../../../engine/src/parsers/mtlParser';
@@ -32,6 +33,32 @@ suite('Shared host replies', () => {
       fy: 500,
       pngScaleFactor: 5000,
     });
+  });
+
+  test('each depth open carries its scale and lens, never another image centre', () => {
+    const saved = {
+      fx: 495,
+      fy: 499,
+      cx: 257,
+      cy: 201,
+      cameraModel: 'pinhole-opencv' as const,
+      coefficients: [0.02, -0.01, 0, 0, 0],
+      pngScaleFactor: 5000,
+      depthScale: 1.5,
+      depthBias: -0.25,
+      rgb24InvalidValue: 0,
+    };
+    const png = initialDepthCamera(saved, 'depth.PNG');
+    assert.strictEqual(png.pngScaleFactor, 5000);
+    assert.deepStrictEqual(png.coefficients, saved.coefficients);
+    assert.strictEqual(png.rgb24InvalidValue, 0);
+    assert.strictEqual(png.cx, undefined);
+    assert.strictEqual(png.cy, undefined);
+    const tif = initialDepthCamera(saved, 'depth.tiff');
+    assert.strictEqual(tif.pngScaleFactor, undefined);
+    assert.strictEqual(tif.depthScale, 1.5);
+    assert.strictEqual(tif.depthBias, -0.25);
+    assert.strictEqual(initialDepthCamera(undefined, 'depth.png').pngScaleFactor, 1000);
   });
 
   test('materials survive as a plain object', async () => {

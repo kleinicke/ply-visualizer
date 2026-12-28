@@ -3,10 +3,10 @@
  * Provides unified file type detection, parsing, and error handling
  */
 
-import type { DepthConversionResult } from './interfaces';
+import type { CameraParams as DepthCamera, DepthConversionResult } from './interfaces';
 import { loadSignal } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
-import { depthFormatLabel } from './depth/commentSettings';
+import { depthSpatialData } from './depth/depthResultArrays';
 import { describePngScale } from './depth/pngScale';
 import { exportWithStatus } from './hosts/exportFile';
 import { formats } from './formats/formatRegistry';
@@ -503,8 +503,6 @@ export function createBrowserFileHandler(
  * closely mirroring the VSCode flow (defaults vs customize).
  */
 export async function collectCameraParamsForBrowserPrompt(
-  imageWidth: number,
-  imageHeight: number,
   defaults?: Partial<CameraParams> & { depthScale?: number; depthBias?: number }
 ): Promise<(CameraParams & { depthScale?: number; depthBias?: number }) | null> {
   try {
@@ -526,8 +524,8 @@ export async function collectCameraParamsForBrowserPrompt(
       return {
         fx: base.fx,
         fy: base.fy ?? base.fx,
-        cx: (imageWidth - 1) / 2,
-        cy: (imageHeight - 1) / 2,
+        coefficients: base.coefficients,
+        imageRectified: base.imageRectified,
         cameraModel: base.cameraModel,
         depthType: base.depthType,
         convention: base.convention || 'opengl',
@@ -607,8 +605,8 @@ export async function collectCameraParamsForBrowserPrompt(
     return {
       fx,
       fy,
-      cx: (imageWidth - 1) / 2,
-      cy: (imageHeight - 1) / 2,
+      coefficients: cameraModel === base.cameraModel ? base.coefficients : undefined,
+      imageRectified: base.imageRectified,
       cameraModel,
       depthType,
       convention,
@@ -631,7 +629,7 @@ export async function collectCameraParamsForBrowserPrompt(
 export async function convertDepthToUnified(
   fileName: string,
   data: ArrayBuffer,
-  cameraParams: CameraParams & { depthScale?: number; depthBias?: number },
+  cameraParams: DepthCamera,
   /**
    * The viewer's depth worker (`processDepthToPointCloud`): decode and
    * projection then run off the main thread, in parallel bands, like a depth
@@ -640,7 +638,7 @@ export async function convertDepthToUnified(
   convert?: (
     data: ArrayBuffer,
     fileName: string,
-    cameraParams: CameraParams
+    cameraParams: DepthCamera
   ) => Promise<DepthConversionResult>
 ): Promise<ParseResult> {
   // One PERF line for this path too (the extension path builds its own in
@@ -675,46 +673,7 @@ export async function convertDepthToUnified(
     result = await projectDepthHere(fileName, data, cameraParams, perf);
   }
 
-  const fileType = depthFormatLabel(fileName);
-
-  // Typed arrays, like the extension's depth path: one JavaScript object per
-  // point cost ~76 bytes of heap each (285 MB for a 3.7M-point TIFF).
-  const { colorsToUint8 } = await import('./depth/depthResultArrays');
-  const unified: UnifiedFileData = {
-    vertices: [],
-    faces: [],
-    useTypedArrays: true,
-    positionsArray: result.vertices.subarray(0, result.pointCount * 3),
-    colorsArray: colorsToUint8(result.colors?.subarray(0, result.pointCount * 3)),
-    normalsArray: null,
-    intensityArray: null,
-    scalarFields: {},
-    format: 'binary_little_endian',
-    version: '1.0',
-    comments: [
-      `Converted from ${fileType} depth image: ${fileName}`,
-      `Camera: ${cameraParams.cameraModel}`,
-      `Depth type: ${cameraParams.depthType}`,
-      `fx: ${cameraParams.fx}px${cameraParams.fy ? ', fy: ' + cameraParams.fy + 'px' : ''}`,
-      ...(cameraParams.baseline ? [`Baseline: ${cameraParams.baseline}mm`] : []),
-      ...(cameraParams.pngScaleFactor
-        ? [`PNG stored steps per metre: scale=${cameraParams.pngScaleFactor}`]
-        : []),
-    ],
-    vertexCount: result.pointCount,
-    faceCount: 0,
-    hasColors: !!result.colors,
-    hasNormals: false,
-    fileName,
-  };
-
-  // Provide extra metadata helpful for UI/rehydration
-  (unified as any).isDepthDerived = true;
-  // Both converters report the image size, outside the declared result type.
-  const { width, height } = result as DepthConversionResult & { width?: number; height?: number };
-  if (width && height) {
-    (unified as any).depthDimensions = { width, height };
-  }
+  const unified = depthSpatialData(result, { fileName, originalData: data, cameraParams });
 
   perf.note('verts', result.pointCount);
   perf.summary();

@@ -10,6 +10,8 @@ import {
 import type { LoadHost } from '../../providerHandlers/loadContext';
 import { loadFile } from '../../providerHandlers/loadFile';
 import { LoadSource } from '../../providerHandlers/loadSource';
+import { handleCameraParametersRequest } from '../../providerHandlers/cameraParamsHandlers';
+import { initialDepthCamera } from '../../../engine/src/depth/savedDepthSettings';
 import { clearVolume } from '../../providerHandlers/volumeSessions';
 
 /** Opening, adding by path and dropping must hand the viewer the same data. */
@@ -75,6 +77,32 @@ suite('One loader for every way a file arrives', () => {
       return { way, message: messages[0] };
     });
   }
+
+  test('the camera sent with the file agrees with a separate host reply', async () => {
+    const saved = { fx: 521, fy: 517, pngScaleFactor: 5000, depthBias: 0.25, depthScale: 2 };
+    const context = {
+      globalState: { get: (key: string) => (key === 'defaultDepthSettings' ? saved : undefined) },
+    } as unknown as vscode.ExtensionContext;
+    const source = LoadSource.bytes('scale.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    const [opened] = await messagesFrom(panel =>
+      loadFile(
+        { ...host, initialDepthCamera: name => initialDepthCamera(saved, name) },
+        panel,
+        source,
+        { mode: 'open', loadStartedAt: 1 }
+      )
+    );
+    const [reply] = await messagesFrom(panel =>
+      handleCameraParametersRequest(context, panel, { fileName: source.fileName, requestId: 'req' })
+    );
+    assert.strictEqual(opened.type, 'depthData');
+    assert.strictEqual(opened.initialCamera.pngScaleFactor, 5000);
+    assert.deepStrictEqual(reply, {
+      type: 'cameraParams',
+      ...opened.initialCamera,
+      requestId: 'req',
+    });
+  });
 
   const npyPoints = () => {
     const header = "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }".padEnd(117) + '\n';

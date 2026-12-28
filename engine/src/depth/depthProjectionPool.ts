@@ -35,6 +35,7 @@ import {
 import { robustSampleStride } from '../visualization/robustBounds';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
 import { loadSignal } from '../utils/loadStop';
+import { LITTLE_ENDIAN, nativeFloat32 } from '../utils/nativeFloat32';
 import { BAND_ROWS_MISSING } from './depthBandProtocol';
 
 export interface DepthBandRequest {
@@ -356,19 +357,12 @@ export async function decodeTiffInStrips(
   // float needs one byte copy. Also copy when a view would pin other pages
   // in the decoded depth cache. Never shift data over the source header.
   const start = plan.rawF32Offset;
-  const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
-  if (start !== undefined && littleEndian) {
+  if (start !== undefined && LITTLE_ENDIAN) {
     const end = start + samples * 4;
     if (end > bytes.length) {
       return null;
     }
-    const offset = bytes.byteOffset + start;
-    if (offset % 4 === 0 && bytes.buffer.byteLength - samples * 4 <= 64 * 1024) {
-      return { ...layout, data: new Float32Array(bytes.buffer, offset, samples) };
-    }
-    const data = new Float32Array(samples);
-    new Uint8Array(data.buffer).set(bytes.subarray(start, end));
-    return { ...layout, data };
+    return { ...layout, data: nativeFloat32(bytes, start, samples, true) };
   }
 
   // Validate all ranges before allocating any jobs or transferring bytes.
@@ -384,7 +378,7 @@ export async function decodeTiffInStrips(
   }
   // Gaps between native strips prevent a single view. Copy them once
   // into their final positions, without sending the samples through WASM.
-  if (plan.rawF32Strips && littleEndian && packed === samples * 4) {
+  if (plan.rawF32Strips && LITTLE_ENDIAN && packed === samples * 4) {
     const blob = gatherBlocks(bytes, plan.offsets, plan.counts, 0, bands, packed);
     return { ...layout, data: new Float32Array(blob.buffer) };
   }

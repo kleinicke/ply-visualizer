@@ -12,6 +12,7 @@
  * decode failure on an available module is a genuine error and propagates.
  */
 
+import { LITTLE_ENDIAN } from '../../utils/nativeFloat32';
 import { tiffHeaderBytes } from './tiffDirectories';
 
 // Provided by media/wasm/tiff_wasm.js (no-modules build). Lexical global.
@@ -1072,6 +1073,17 @@ function decodePfmInRuns(bytes: Uint8Array) {
     return null;
   }
   const data = new Float32Array(valuesPerRow * height);
+  // A native row is already in its final format. Copy the whole row once
+  // to its top-down destination, even if the header ends on an odd byte.
+  // Very short rows stay batched to avoid millions of tiny subarrays.
+  if (littleEndian === LITTLE_ENDIAN && rowBytes >= 256) {
+    const target = new Uint8Array(data.buffer);
+    for (let row = 0; row < height; row++) {
+      const at = offset + row * rowBytes;
+      target.set(bytes.subarray(at, at + rowBytes), (height - 1 - row) * rowBytes);
+    }
+    return { width, height, channels, data, scale };
+  }
   const rowsPerRun = Math.max(1, Math.floor(PFM_RUN_BYTES / rowBytes));
   // Stored bottom row first; each run comes back top-down.
   for (let first = 0; first < height; first += rowsPerRun) {

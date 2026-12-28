@@ -1,6 +1,6 @@
 import { sendToWebview } from './webviewTransport';
 import * as vscode from 'vscode';
-import { dialogDepthDefaults } from '../../engine/src/depth/savedDepthSettings';
+import { dialogDepthDefaults, initialDepthCamera } from '../../engine/src/depth/savedDepthSettings';
 import { PNG_SCALE_LABEL, describePngScale } from '../../engine/src/depth/pngScale';
 
 export async function handleCameraParametersRequest(
@@ -9,19 +9,9 @@ export async function handleCameraParametersRequest(
   message: any
 ): Promise<void> {
   try {
-    const defaults = dialogDepthDefaults(context.globalState.get('defaultDepthSettings'));
-
-    console.log('🎯 Using default settings for camera parameters dialog:', defaults);
-
-    // Always use saved defaults without showing a customization dialog.
-    sendToWebview(webviewPanel, {
+    await sendToWebview(webviewPanel, {
       type: 'cameraParams',
-      cameraModel: defaults.cameraModel,
-      fx: defaults.fx,
-      fy: defaults.fy,
-      depthType: defaults.depthType,
-      baseline: defaults.baseline,
-      convention: defaults.convention,
+      ...initialDepthCamera(context.globalState.get('defaultDepthSettings'), message.fileName),
       requestId: message.requestId,
     });
   } catch (error) {
@@ -73,15 +63,9 @@ export async function handleCameraParametersWithScaleRequest(
 
     if (useDefaults.value === 'defaults') {
       // Use saved defaults without showing additional dialogs
-      sendToWebview(webviewPanel, {
+      await sendToWebview(webviewPanel, {
         type: 'cameraParams',
-        cameraModel: defaults.cameraModel,
-        fx: defaults.fx,
-        fy: defaults.fy,
-        depthType: defaults.depthType,
-        baseline: defaults.baseline,
-        convention: defaults.convention,
-        pngScaleFactor: defaults.pngScaleFactor,
+        ...initialDepthCamera(context.globalState.get('defaultDepthSettings'), 'depth.png'),
         requestId: message.requestId,
       });
       return;

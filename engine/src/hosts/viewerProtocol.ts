@@ -78,6 +78,15 @@ const volume: Guard<SpatialData & { metadata: { volumeSessionId: string } }> = (
   v
 ): v is SpatialData & { metadata: { volumeSessionId: string } } =>
   spatial(v) && object(v.metadata) && string(v.metadata.volumeSessionId);
+const initialCamera: Guard<Record<string, unknown>> = (v): v is Record<string, unknown> =>
+  object(v) &&
+  number(v.fx) &&
+  string(v.cameraModel) &&
+  string(v.depthType) &&
+  optional(number)(v.pngScaleFactor) &&
+  optional(number)(v.depthScale) &&
+  optional(number)(v.depthBias) &&
+  (v.coefficients === undefined || (Array.isArray(v.coefficients) && v.coefficients.every(number)));
 const schemas = {
   browserFiles: { files: namedFiles },
   nativeAgentRequest: { id: string, operation: string, arguments: object },
@@ -126,7 +135,12 @@ const schemas = {
   scalarFieldRange: { requestId: string, startIndex: index, vertexCount: index, lasRange: object },
   scalarFieldsDone: { requestId: string, error: optional(string) },
   // The bytes (with the URI to read the file again), or only a URI to fetch.
-  depthData: { data: optional(binary), fileUri: optional(string), fileName: string },
+  depthData: {
+    data: optional(binary),
+    fileUri: optional(string),
+    fileName: string,
+    initialCamera: optional(initialCamera),
+  },
   objData: { data: object, fileName: string },
   stlData: { data: object, fileName: string },
   pcdData: { data: object, fileName: string },

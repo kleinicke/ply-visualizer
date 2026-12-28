@@ -416,8 +416,9 @@ async function loadDepthImage(context: LoadContext, size: number | null): Promis
   // later settings change reads the file again instead of the page holding the
   // bytes (depthBytes.ts).
   const rereadable =
-    !adding && source.localPath && /^(tiff?|pfm|dpt|exr|png)$/.test(source.extension);
+    !adding && source.localPath && /^(tiff?|pfm|dpt|exr|png|npy|npz)$/.test(source.extension);
   await context.sendFile('depthData', size, {
+    initialCamera: host.initialDepthCamera?.(source.fileName),
     ...(rereadable ? { fileUri: panel.webview.asWebviewUri(source.uri!).toString() } : {}),
     sceneMetadata:
       (!adding && source.uri && (await host.getSceneMetadata?.(source.uri.fsPath))) || undefined,

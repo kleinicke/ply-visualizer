@@ -221,6 +221,7 @@ import { SectionPlaneManager } from './visualization/sectionPlanes';
 import type { VolumeData } from './parsers/nrrdParser';
 import { normalizeDepth, projectToPointCloud } from './depth/DepthProjector';
 import {
+  decodeDepthPfmWasm,
   decodeExrWasm,
   decodeTiffWasm,
   initTiffWasm,
@@ -639,16 +640,8 @@ export class PointCloudVisualizer {
   // Adaptive decimation tracking
 
   // Depth processing state - support multiple pending Depth files
-  pendingDepthFiles: Map<
-    string,
-    {
-      data: ArrayBuffer;
-      fileName: string;
-      shortPath?: string;
-      requestId: string;
-      sceneMetadata?: any;
-    }
-  > = new Map();
+  pendingDepthFiles: depthConversionPipeline.DepthConversionPipelineHost['pendingDepthFiles'] =
+    new Map();
 
   // Dataset texture storage for later application to point clouds
   datasetTextures: Map<
@@ -2997,7 +2990,7 @@ export class PointCloudVisualizer {
           largeFileChunking.handleCancelLargeFile(this, message);
         },
         depthData: async message => {
-          this.handleDepthData(message);
+          await this.handleDepthData(message);
         },
         objData: async message => {
           await this.loadWithPerf('obj', message, () =>
@@ -3098,7 +3091,7 @@ export class PointCloudVisualizer {
           );
         },
         cameraParams: async message => {
-          this.handleCameraParams(message);
+          await this.handleCameraParams(message);
         },
         cameraParamsCancelled: async message => {
           this.handleCameraParamsCancelled(message.requestId);
@@ -4843,45 +4836,22 @@ export class PointCloudVisualizer {
         pngScaleFactor: message.settings.pngScaleFactor || 1000,
         depthScale: message.settings.depthScale !== undefined ? message.settings.depthScale : 1.0,
         depthBias: message.settings.depthBias !== undefined ? message.settings.depthBias : 0.0,
+        coefficients: message.settings.coefficients,
+        imageRectified: message.settings.imageRectified,
+        rgb24ConversionMode: message.settings.rgb24ConversionMode,
+        rgb24ScaleFactor: message.settings.rgb24ScaleFactor,
+        rgb24InvalidValue: message.settings.rgb24InvalidValue,
       };
       console.log('✅ Loaded default depth settings from extension:', this.defaultDepthSettings);
 
       this.applyDefaultViewConvention(message.viewConvention);
 
-      // Update any existing depth file forms to use new defaults
-      this.refreshDepthFileFormsWithDefaults();
+      // An open file keeps the calibration that produced its points.
+      // Reset to defaults remains an explicit per-file action.
       this.updateDefaultButtonState();
     } else {
       console.log('⚠️ No settings in default depth settings message');
     }
-  }
-
-  private refreshDepthFileFormsWithDefaults(): void {
-    // Update existing depth file forms to use the new default settings
-    for (const [i, entry] of this.fileEntries.ofKind('spatial').entries()) {
-      const data = entry.spatial!.data;
-      if (commentSettings.isDepthDerivedFile(data)) {
-        console.log(`🔄 Refreshing depth form ${i} with new defaults`);
-        this.updateDepthFormWithDefaults(i);
-      }
-    }
-  }
-
-  private updateDepthFormWithDefaults(fileIndex: number): void {
-    depthPanelState.resetFormDefaults(
-      depthPanelState.getDepthForm(this, fileIndex),
-      this.defaultDepthSettings
-    );
-  }
-
-  updatePrinciplePointFields(
-    fileIndex: number,
-    dimensions: { width: number; height: number }
-  ): void {
-    Object.assign(depthPanelState.getDepthForm(this, fileIndex), {
-      cx: (dimensions.width - 1) / 2,
-      cy: (dimensions.height - 1) / 2,
-    });
   }
 
   private updateDefaultButtonState(): void {
@@ -5009,6 +4979,9 @@ export class PointCloudVisualizer {
 
   stopLoading(): void {
     void stopLoading(this);
+    for (const id of this.pendingDepthFiles.keys()) {
+      depthConversionPipeline.discardPendingDepth(this, id);
+    }
     this.depthWorkerClient.stop();
   }
 
@@ -5134,6 +5107,7 @@ export class PointCloudVisualizer {
   decodeTiffInStrips,
   decodeTiffWasm,
   decodeExrInBlocks,
+  decodeDepthPfmWasm,
   decodeExrWasm,
 };
 // The picking workflow's live counters, so a test can assert what a real

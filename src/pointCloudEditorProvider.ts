@@ -21,7 +21,7 @@ import {
 } from '../engine/src/formats/colmap/colmapFiles';
 import { PlyParser } from '../engine/src/parsers/plyParser';
 import { MtlParser, mtlPayload } from '../engine/src/parsers/mtlParser';
-import { viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
+import { initialDepthCamera, viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
 import { imageMimeType } from '../engine/src/utils/imageMimeType';
 import { saveExport } from './providerHandlers/saveExport';
 import {
@@ -63,6 +63,8 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
   private readonly loadHost: LoadHost = {
     getShortPath: filePath => this.getShortPath(filePath),
     logPerf: line => this.logPerf(line),
+    initialDepthCamera: fileName =>
+      initialDepthCamera(this.context.globalState.get('defaultDepthSettings'), fileName),
     getSceneMetadata: fsPath => this.datasetManager.getSceneMetadata(fsPath),
     retainVolumeSession: (webviewPanel, key) => {
       this.panelVolumeSessions.get(webviewPanel)?.add(key);

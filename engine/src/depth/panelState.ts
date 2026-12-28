@@ -51,26 +51,33 @@ export function getDepthForm(host: DepthFormHost, index: number): DepthForm {
 }
 
 export function createDepthForm(host: DepthFormHost, data: SpatialData, index: number): DepthForm {
+  // Read the calibration that produced this cloud. Comments are a fallback
+  // for older entries and can omit fields or round their values.
+  const source = data.depthSource?.cameraParams;
   const model = normalizeToOfferedCameraModel(
-    comments.getDepthSetting(host, data, 'camera') as CameraModel,
-    data.depthSource?.cameraParams.coefficients ?? host.defaultDepthSettings.coefficients ?? []
+    source?.cameraModel ?? (comments.getDepthSetting(host, data, 'camera') as CameraModel),
+    (source ?? host.defaultDepthSettings).coefficients ?? []
   );
   return {
     ...host.defaultDepthSettings,
     cameraModel: model.model as import('../interfaces').CameraParams['cameraModel'],
-    depthType: comments.getDepthSetting(host, data, 'depth') as CameraParams['depthType'],
-    fx: comments.getDepthFx(host, data),
-    fy: optionalNumber(comments.getDepthFy(host, data)),
-    cx: optionalNumber(comments.getDepthCx(host, data, index)),
-    cy: optionalNumber(comments.getDepthCy(host, data, index)),
-    baseline: comments.getDepthBaseline(host, data),
-    convention: comments.getDepthConvention(host, data),
-    pngScaleFactor: comments.getPngScaleFactor(data),
-    rgb24ScaleFactor: comments.getRgb24ScaleFactor(data),
-    rgb24ConversionMode: comments.getRgb24ConversionMode(data),
-    disparityOffset: 0,
-    depthScale: host.defaultDepthSettings.depthScale ?? 1,
-    depthBias: host.defaultDepthSettings.depthBias ?? 0,
+    depthType:
+      source?.depthType ??
+      (comments.getDepthSetting(host, data, 'depth') as CameraParams['depthType']),
+    fx: source?.fx ?? comments.getDepthFx(host, data),
+    fy: source ? source.fy : optionalNumber(comments.getDepthFy(host, data)),
+    cx: source?.cx ?? optionalNumber(comments.getDepthCx(host, data, index)),
+    cy: source?.cy ?? optionalNumber(comments.getDepthCy(host, data, index)),
+    baseline: source?.baseline ?? comments.getDepthBaseline(host, data),
+    convention: source?.convention ?? comments.getDepthConvention(host, data),
+    pngScaleFactor: source?.pngScaleFactor ?? comments.getPngScaleFactor(data),
+    rgb24ScaleFactor: source?.rgb24ScaleFactor ?? comments.getRgb24ScaleFactor(data),
+    rgb24ConversionMode: source?.rgb24ConversionMode ?? comments.getRgb24ConversionMode(data),
+    rgb24InvalidValue: (source ?? host.defaultDepthSettings).rgb24InvalidValue,
+    imageRectified: (source ?? host.defaultDepthSettings).imageRectified,
+    disparityOffset: source?.disparityOffset ?? 0,
+    depthScale: (source ?? host.defaultDepthSettings).depthScale ?? 1,
+    depthBias: (source ?? host.defaultDepthSettings).depthBias ?? 0,
     coefficientGroups: groupsFromCoefficients(model.model, model.coefficients),
   };
 }

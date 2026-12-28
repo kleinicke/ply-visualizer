@@ -94,7 +94,6 @@ export interface BrowserFileDragDropHost {
   onFileColorModeChange(fileIndex: number, value: string): void;
   setOpenGLCameraConvention(): void;
   loadMeasurementPathProject(jsonText: string): boolean;
-  updatePrinciplePointFields(fileIndex: number, dims: { width: number; height: number }): void;
   splatMode: {
     loadContainer(fileName: string, bytes: Uint8Array): Promise<SpatialData>;
   };
@@ -1045,16 +1044,6 @@ async function openBrowserFiles(
     }
 
     const spatialDataArray: SpatialData[] = [...streamedClouds];
-    // Remember starting index to map newly added files
-    const baseIndexStart = host.spatialFiles.length;
-    // Retain source metadata on each decoded depth file after display
-    const depthMetaRecords: Array<{
-      localIndex: number;
-      fileName: string;
-      buffer: ArrayBuffer;
-      params: CameraParams;
-      dims?: { width: number; height: number };
-    }> = [];
 
     // A COLMAP sparse model arrives as several files at once (cameras/images/
     // points3D). They are recognised as a set and consumed together, so they
@@ -1204,42 +1193,13 @@ async function openBrowserFiles(
           depthFile.name,
           depthFile.data.buffer,
           {
-            fx: params.fx,
+            ...params,
             fy: params.fy ?? params.fx,
-            cx: params.cx ?? undefined,
-            cy: params.cy ?? undefined,
-            cameraModel: params.cameraModel,
-            depthType: params.depthType,
             convention: params.convention ?? 'opengl',
-            baseline: params.baseline,
-            pngScaleFactor: params.pngScaleFactor,
-            depthScale: params.depthScale,
-            depthBias: params.depthBias,
           },
-          // The worker gets the dialog's full parameters, distortion included.
-          (bytes, name) =>
-            host.processDepthToPointCloud(bytes, name, {
-              ...params,
-              fy: params.fy ?? params.fx,
-              convention: params.convention ?? 'opengl',
-            })
+          (bytes, name, camera) => host.processDepthToPointCloud(bytes, name, camera)
         );
-        const data = parse.data as SpatialData;
-        (data as any).isDepthDerived = true;
-        // Record dimensions if provided
-        const dims = (parse.data as any).depthDimensions;
-        if (dims) {
-          (data as any).depthDimensions = dims;
-        }
-        const localIndex = spatialDataArray.length;
-        spatialDataArray.push(data);
-        depthMetaRecords.push({
-          localIndex,
-          fileName: depthFile.name,
-          buffer: depthFile.data.buffer,
-          params,
-          dims,
-        });
+        spatialDataArray.push(parse.data as SpatialData);
       } catch (error) {
         console.error(`❌ Error processing depth image ${depthFile.name}:`, error);
         host.showError(depthFailureText(`Failed to process depth image ${depthFile.name}`, error));
@@ -1294,28 +1254,6 @@ async function openBrowserFiles(
         mtlFiles,
         readResource ?? (isJetBrainsHost ? readJetBrainsCompanion : undefined)
       );
-
-      // Attach the source to each newly added depth-derived file.
-      // The key is the index addNewFiles() actually assigned, read back off the
-      // object - never `baseIndexStart + localIndex`. That sum was computed
-      // before the camera-parameter prompt, and anything loaded while the
-      // prompt was open (another drop, an example cloud) pushes this batch
-      // further down, so the guess would file the depth data under a different
-      // file and leave the real one with no cache to reproject from.
-      for (const rec of depthMetaRecords) {
-        const fileIndex =
-          spatialDataArray[rec.localIndex]?.fileIndex ?? baseIndexStart + rec.localIndex;
-        host.spatialFiles[fileIndex].depthSource = {
-          originalData: rec.buffer,
-          fileName: rec.fileName,
-          cameraParams: rec.params,
-          depthDimensions: rec.dims || { width: 0, height: 0 },
-        };
-        if (rec.dims) {
-          // Ensure cx/cy fields are populated correctly in UI
-          host.updatePrinciplePointFields(fileIndex, rec.dims);
-        }
-      }
     }
   } catch (error) {
     console.error('Error loading files:', error);
