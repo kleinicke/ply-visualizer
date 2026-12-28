@@ -19,24 +19,9 @@ export class ExrReader implements DepthReader {
   }
 
   async read(arrayBuffer: ArrayBuffer): Promise<DepthReaderResult> {
-    // ZIP16 files decode on the projection pool, a run of blocks per worker.
-    const exr =
-      (await decodeExrInBlocks(new Uint8Array(arrayBuffer))) ?? (await decodeExrWasm(arrayBuffer));
-    if (!exr) {
-      throw new Error(
-        'Failed to read EXR file: the WASM decoder is unavailable. ' +
-          'Check that tiff_wasm_bg.wasm is reachable from the webview.'
-      );
-    }
-
+    const exr = await readExrSamples(arrayBuffer);
     const { width, height, channels, data, displayedChannels } = exr;
     const pixelCount = width * height;
-    if (pixelCount === 0 || data.length < pixelCount * channels) {
-      throw new Error(
-        `Failed to read EXR file: truncated decode (${width}x${height}x${channels}, ` +
-          `got ${data.length} samples)`
-      );
-    }
 
     const channelIndex = this.pickDepthChannel(displayedChannels, channels);
 
@@ -71,4 +56,28 @@ export class ExrReader implements DepthReader {
     }
     return 0;
   }
+}
+
+/** Decode and validate the original samples before choosing a depth channel. */
+export async function readExrSamples(arrayBuffer: ArrayBuffer) {
+  // ZIP16 files decode on the projection pool, a run of blocks per worker.
+  const exr =
+    (await decodeExrInBlocks(new Uint8Array(arrayBuffer))) ?? (await decodeExrWasm(arrayBuffer));
+  if (!exr) {
+    throw new Error(
+      'Failed to read EXR file: the WASM decoder is unavailable. ' +
+        'Check that tiff_wasm_bg.wasm is reachable from the webview.'
+    );
+  }
+
+  const { width, height, channels, data } = exr;
+  const pixelCount = width * height;
+  if (pixelCount === 0 || data.length < pixelCount * channels) {
+    throw new Error(
+      `Failed to read EXR file: truncated decode (${width}x${height}x${channels}, ` +
+        `got ${data.length} samples)`
+    );
+  }
+
+  return exr;
 }

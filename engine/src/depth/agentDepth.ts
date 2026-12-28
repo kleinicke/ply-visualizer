@@ -9,14 +9,15 @@ import { inspectNpyWasm, readNpyWasm } from '../parsers/pointcloudWasm';
 import {
   decodeDepthPfmWasm,
   decodeColmapDepthWasm,
-  decodeExrWasm,
   decodePng16Wasm,
-  decodeTiffWasm,
   initTiffWasm,
   normalizeDepthWasmSync,
 } from './readers/tiffWasm';
 import { parseColmapCameras, parseColmapImages } from '../formats/colmap/colmapModel';
 import { placementFor } from '../formats/colmap/colmapPose';
+import { colorsToUint8 } from './depthResultArrays';
+import { readTiffSamples } from './readers/TifReader';
+import { readExrSamples } from './readers/ExrReader';
 import { depthNormalization } from './DepthProjector';
 import type { DepthMetadata } from './types';
 
@@ -49,7 +50,7 @@ interface Raster {
   width: number;
   height: number;
   channels: number;
-  data: Float32Array | Uint16Array;
+  data: Float32Array | Uint16Array | Uint8Array;
 }
 export interface DepthJob {
   version: number;
@@ -88,7 +89,10 @@ export async function readAgentRaster(file: AgentAsset, arrayKey?: string): Prom
         `Choose array_key explicitly; available arrays: ${arrays.map(a => a.name).join(', ')}`
       );
     }
-    const array = await readNpyWasm(new Uint8Array(bytes), arrayKey ?? arrays[0].name);
+    const array = await readNpyWasm(new Uint8Array(bytes), arrayKey ?? arrays[0].name, {
+      borrow: true,
+      keepBytes: true,
+    });
     if (array.shape.length < 2 || array.shape.length > 3) {
       throw new Error('Expected raster shape HxW or HxWxC');
     }
@@ -115,9 +119,9 @@ export async function readAgentRaster(file: AgentAsset, arrayKey?: string): Prom
     return decodeDepthPfmWasm(new Uint8Array(bytes));
   }
   const decoded = /\.tiff?$/i.test(file.name)
-    ? await decodeTiffWasm(bytes)
+    ? (await readTiffSamples(bytes)).samples
     : /\.exr$/i.test(file.name)
-      ? await decodeExrWasm(bytes)
+      ? await readExrSamples(bytes)
       : /\.png$/i.test(file.name)
         ? await decodePng16Wasm(bytes, true)
         : null;
@@ -127,6 +131,25 @@ export async function readAgentRaster(file: AgentAsset, arrayKey?: string): Prom
     );
   }
   return decoded;
+}
+
+/** Validate every RGB sample, including pixels removed by a mask. */
+function rgbSamples(raster: Raster): Raster['data'] {
+  const { data, width, height, channels } = raster;
+  const message = 'RGB must contain three aligned channels, integer samples 0..255';
+  if (channels !== 3 || data.length !== width * height * 3) {
+    throw new Error(message);
+  }
+  if (data instanceof Uint8Array) {
+    return data;
+  }
+  for (let i = 0; i < data.length; i++) {
+    const sample = data[i];
+    if (!Number.isInteger(sample) || sample < 0 || sample > 255) {
+      throw new Error(message);
+    }
+  }
+  return data;
 }
 
 function channel(raster: Raster, selected?: number): Float32Array {
@@ -210,6 +233,8 @@ export async function projectAgentDepth(
   if (
     job.version !== 1 ||
     job.asset_count !== files.length ||
+    !Number.isInteger(job.roles?.depth) ||
+    !files[job.roles.depth] ||
     Object.values(job.roles).some(i => !Number.isInteger(i) || !files[i])
   ) {
     throw new Error('Invalid depth job asset references');
@@ -297,33 +322,13 @@ export async function projectAgentDepth(
       companions[role] = companion;
     }
   }
+  const rgb = companions.rgb ? rgbSamples(companions.rgb) : undefined;
   const mask = companions.mask ? channel(companions.mask) : undefined;
   const confidence = companions.confidence ? channel(companions.confidence) : undefined;
   if (c.min_confidence !== undefined && c.min_confidence !== null && !confidence) {
     throw new Error('min_confidence requires a confidence raster');
   }
   const minConfidence = c.min_confidence ?? undefined;
-  // Rejected pixels become NaN in a copy, made only once a pixel is rejected
-  // that is not NaN already: `raw` stays the source values.
-  let filtered = raw;
-  for (let i = 0; i < raw.length; i++) {
-    const value = raw[i];
-    let rejected =
-      !Number.isFinite(value) ||
-      (mask !== undefined && (!Number.isFinite(mask[i]) || mask[i] === 0)) ||
-      (confidence !== undefined &&
-        (!Number.isFinite(confidence[i]) ||
-          (minConfidence !== undefined && confidence[i] < minConfidence)));
-    for (let j = 0; !rejected && j < c.invalid_values.length; j++) {
-      rejected = value === c.invalid_values[j];
-    }
-    if (rejected && !Number.isNaN(filtered[i])) {
-      if (filtered === raw) {
-        filtered = raw.slice();
-      }
-      filtered[i] = NaN;
-    }
-  }
   // Disparity, inverse depth, scale, offset and clamping, applied here once:
   // `depth_value` keeps the result. Project the converted values as axial
   // depth, just as the editor does when it converts the bands in place.
@@ -338,8 +343,34 @@ export async function projectAgentDepth(
     disparityOffset: c.disparity_offset,
     depthClamp: { min: c.min_depth ?? undefined, max: c.max_depth ?? undefined },
   };
-  let depth = filtered;
   const normalization = depthNormalization(meta);
+  let filtered = raw;
+  // Projection already skips non-finite and non-positive depths. A bias
+  // or disparity offset can make zero valid, so any conversion must
+  // still reject source sentinels before it transforms the samples.
+  if (normalization || mask || confidence || c.invalid_values.some(value => value > 0)) {
+    // Rejected pixels become NaN in a copy, made only once a pixel is rejected
+    // that is not NaN already: `raw` stays the source values.
+    for (let i = 0; i < raw.length; i++) {
+      const value = raw[i];
+      let rejected =
+        !Number.isFinite(value) ||
+        (mask !== undefined && (!Number.isFinite(mask[i]) || mask[i] === 0)) ||
+        (confidence !== undefined &&
+          (!Number.isFinite(confidence[i]) ||
+            (minConfidence !== undefined && confidence[i] < minConfidence)));
+      for (let j = 0; !rejected && j < c.invalid_values.length; j++) {
+        rejected = value === c.invalid_values[j];
+      }
+      if (rejected && !Number.isNaN(filtered[i])) {
+        if (filtered === raw) {
+          filtered = raw.slice();
+        }
+        filtered[i] = NaN;
+      }
+    }
+  }
+  let depth = filtered;
   if (normalization) {
     const normalized = normalizeDepthWasmSync(filtered, c.width, c.height, normalization.params);
     if (!normalized) {
@@ -396,6 +427,10 @@ export async function projectAgentDepth(
   const pixelV = new Float32Array(count);
   const rawValues = new Float32Array(count);
   const depthValues = new Float32Array(count);
+  const confidences = confidence ? new Float32Array(count) : undefined;
+  const picked = rgb ? new Uint8Array(count * 3) : undefined;
+  // Gather fields and colours in source-pixel order. Avoid creating a
+  // typed-array view of every individual RGB triplet.
   for (let i = 0; i < count; i++) {
     const u = pixels[2 * i],
       v = pixels[2 * i + 1],
@@ -405,6 +440,15 @@ export async function projectAgentDepth(
     pixelV[i] = v;
     rawValues[i] = raw[pixel];
     depthValues[i] = depth[pixel];
+    if (confidence && confidences) {
+      confidences[i] = confidence[pixel];
+    }
+    if (rgb && picked) {
+      const offset = 3 * pixel;
+      picked[3 * i] = rgb[offset];
+      picked[3 * i + 1] = rgb[offset + 1];
+      picked[3 * i + 2] = rgb[offset + 2];
+    }
   }
   const scalarFields: Record<string, Float32Array> = {
     pixel_u: pixelU,
@@ -412,25 +456,10 @@ export async function projectAgentDepth(
     raw_depth_value: rawValues,
     depth_value: depthValues,
   };
-  if (confidence) {
-    const values = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      values[i] = confidence[indices[i]];
-    }
-    scalarFields.confidence = values;
+  if (confidences) {
+    scalarFields.confidence = confidences;
   }
-  let colors = projected.colors as Uint8Array | undefined;
-  if (companions.rgb) {
-    const rgb = companions.rgb;
-    if (rgb.channels !== 3 || rgb.data.some(v => !Number.isInteger(v) || v < 0 || v > 255)) {
-      throw new Error('RGB must contain three aligned channels, integer samples 0..255');
-    }
-    const picked = new Uint8Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      picked.set(rgb.data.subarray(indices[i] * 3, indices[i] * 3 + 3), i * 3);
-    }
-    colors = picked;
-  }
+  const colors = picked ?? colorsToUint8(projected.colors);
   let positions = projected.vertices;
   let positionBounds = projected.positionBounds;
   if (c.camera_to_world) {

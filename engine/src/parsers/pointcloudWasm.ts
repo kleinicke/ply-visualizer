@@ -1874,7 +1874,7 @@ export interface NpyArrayInfo {
   dtype: string;
 }
 
-/** A decoded array. Every dtype arrives as f32 - both callers want floats. */
+/** A decoded array for geometry and depth projection. Every dtype arrives as f32. */
 export interface NpyArray extends NpyArrayInfo {
   values: Float32Array;
   /** RGB bytes per point, from the colour fields of a record array. */
@@ -1926,13 +1926,24 @@ export async function inspectNpyWasm(data: Uint8Array): Promise<NpyArrayInfo[]> 
  * Decode one array. `name` selects a member of an `.npz`; it is ignored for a
  * plain `.npy`, and an empty name takes the archive's first array.
  * A read-only depth image may borrow its source. Mutable geometry and
- * general callers always get their own buffer.
+ * general callers always get their own buffer. With keepBytes the original
+ * bytes of an unsigned 8-bit C-order raster can be borrowed as well.
  */
+export function readNpyWasm(
+  data: Uint8Array,
+  name: string,
+  options: { borrow: true; keepBytes: true }
+): Promise<NpyArrayInfo & { values: Float32Array | Uint8Array }>;
+export function readNpyWasm(
+  data: Uint8Array,
+  name?: string,
+  options?: { borrow?: boolean }
+): Promise<NpyArray>;
 export async function readNpyWasm(
   data: Uint8Array,
   name = '',
-  { borrow = false } = {}
-): Promise<NpyArray> {
+  { borrow = false, keepBytes = false }: { borrow?: boolean; keepBytes?: boolean } = {}
+): Promise<NpyArrayInfo & { values: Float32Array | Uint8Array }> {
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
@@ -1958,6 +1969,12 @@ export async function readNpyWasm(
   if (layout && !layout.fortranOrder && !layout.structured && wasm.npy_convert) {
     const count = layout.shape.reduce((product, size) => product * size, 1);
     // npy_layout checked the shape, dtype and complete body length in Rust.
+    // Unsigned byte colour images can stay in their original representation.
+    // Converting an RGB image to floats would quadruple its size.
+    if (keepBytes && borrow && layout.dtype === '|u1') {
+      const values = data.subarray(layout.dataStart, layout.dataStart + count);
+      return { name: '', shape: layout.shape, dtype: layout.dtype, values };
+    }
     if (LITTLE_ENDIAN && layout.dtype === '<f4') {
       const values = nativeFloat32(data, layout.dataStart, count, borrow);
       return { name: '', shape: layout.shape, dtype: layout.dtype, values };
