@@ -210,7 +210,15 @@ export function changeViewerDefaults(
   if (save) {
     host.vscode.postMessage({
       type: 'saveViewerDefaults',
-      defaults: { ...viewerDefaultsState },
+      // Send only the edited controls. The point size and unit travel together.
+      defaults:
+        'pointSize' in changes || 'pointSizeMode' in changes
+          ? {
+              ...changes,
+              pointSize: viewerDefaultsState.pointSize,
+              pointSizeMode: viewerDefaultsState.pointSizeMode,
+            }
+          : { ...changes },
     });
   }
   if ('pointSize' in changes || 'pointSizeMode' in changes) {

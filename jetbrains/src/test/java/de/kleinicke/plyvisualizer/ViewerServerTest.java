@@ -42,6 +42,41 @@ public class ViewerServerTest {
         } finally { ViewerSessionStorage.clear(); Files.deleteIfExists(source); }
     }
 
+    @Test public void aStaleEditorGetsTheCurrentSnapshotAndCanRetry() throws Exception {
+        Path source = Files.createTempFile("settings", ".ply");
+        ViewerSessionStorage.clear();
+        try (ViewerServer a = new ViewerServer(source, "ply");
+             ViewerServer b = new ViewerServer(source, "ply")) {
+            HttpClient client = HttpClient.newHttpClient();
+            var first = URI.create(a.url()).resolve("../storage");
+            var second = URI.create(b.url()).resolve("../storage");
+            var initial = client.send(update(first, "{}", null), HttpResponse.BodyHandlers.ofString());
+            String etag = initial.headers().firstValue("ETag").orElseThrow();
+            String camera = "{\"camera\":\"µ\"}";
+            var changed = client.send(update(first, camera, etag), HttpResponse.BodyHandlers.ofString());
+            assertEquals(204, changed.statusCode());
+
+            var conflict = client.send(update(second, "{\"theme\":\"dark\"}", etag), HttpResponse.BodyHandlers.ofString());
+            assertEquals(412, conflict.statusCode());
+            assertEquals(camera, conflict.body());
+            assertEquals(camera, ViewerSessionStorage.snapshot());
+            String current = conflict.headers().firstValue("ETag").orElseThrow();
+            assertNotEquals(etag, current);
+            assertEquals(changed.headers().firstValue("ETag").orElseThrow(), current);
+
+            String merged = "{\"camera\":\"µ\",\"theme\":\"dark\"}";
+            var retry = client.send(update(second, merged, current), HttpResponse.BodyHandlers.ofString());
+            assertEquals(204, retry.statusCode());
+            assertEquals(merged, ViewerSessionStorage.snapshot());
+        } finally { ViewerSessionStorage.clear(); Files.deleteIfExists(source); }
+    }
+
+    private static HttpRequest update(URI storage, String body, String tag) {
+        var request = HttpRequest.newBuilder(storage).header("Sec-Fetch-Site", "same-origin");
+        if (tag != null) request.header("If-Match", tag);
+        return request.PUT(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
     @Test public void restoresPreferencesSavedBeforeAnIdeRestart() {
         String[] settings = { null };
         ViewerSessionStorage.clear();

@@ -1,3 +1,4 @@
+import { preferenceStorage } from './hosts/preferenceStorage';
 import { mount, unmount } from 'svelte';
 import { CameraParams } from './interfaces';
 import { loadSignal, loadsStopping } from './utils/loadStop';
@@ -49,7 +50,7 @@ export async function promptForCameraParameters(
 
 export function saveCameraParams(params: CameraParams): void {
   try {
-    localStorage.setItem('SpatialVisualizerCameraParams', JSON.stringify(params));
+    preferenceStorage().setItem('SpatialVisualizerCameraParams', JSON.stringify(params));
     console.log('Camera parameters saved for future use');
   } catch (error) {
     console.warn('Failed to save camera parameters:', error);

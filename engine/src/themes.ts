@@ -1,3 +1,4 @@
+import { preferenceStorage } from './hosts/preferenceStorage';
 import darkModern from './themes/dark-modern.json';
 import lightModern from './themes/light-modern.json';
 
@@ -108,7 +109,7 @@ export function applyTheme(theme: VSCodeTheme): void {
   // Persistence is optional: embedded viewers may be denied storage entirely.
   sessionThemeName = theme.name;
   try {
-    localStorage.setItem('ply-visualizer-theme', theme.name);
+    preferenceStorage().setItem('ply-visualizer-theme', theme.name);
   } catch {
     // Keep the selected theme for this viewer session.
   }
@@ -117,11 +118,11 @@ export function applyTheme(theme: VSCodeTheme): void {
 }
 
 /**
- * Get the currently active theme name from localStorage
+ * Get the currently active theme name from storage
  */
 export function getCurrentThemeName(): string {
   try {
-    return localStorage.getItem('ply-visualizer-theme') || sessionThemeName;
+    return preferenceStorage().getItem('ply-visualizer-theme') || sessionThemeName;
   } catch {
     return sessionThemeName;
   }

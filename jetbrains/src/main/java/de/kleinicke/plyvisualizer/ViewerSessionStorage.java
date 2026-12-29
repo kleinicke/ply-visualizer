@@ -13,6 +13,7 @@ import java.util.function.Supplier;
 final class ViewerSessionStorage {
     static final int MAX_BYTES = 256 * 1024;
     private static String snapshot;
+    private static long revision;
     private static Consumer<String> save = json -> { };
 
     /**
@@ -23,35 +24,44 @@ final class ViewerSessionStorage {
     static synchronized void persistWith(Supplier<String> load, Consumer<String> saver) {
         save = saver;
         String saved = snapshot == null ? load.get() : null;
-        if (saved != null && acceptable(saved)) snapshot = saved;
+        if (saved != null && acceptable(saved)) {
+            snapshot = saved;
+            revision++;
+        }
     }
 
     static synchronized String snapshot() { return snapshot; }
-    static synchronized void snapshot(String json) { snapshot = json; save.accept(json); }
-    static synchronized void clear() { snapshot = null; }
+    static synchronized void snapshot(String json) {
+        if (json.equals(snapshot)) return;
+        save.accept(json);
+        snapshot = json;
+        revision++;
+    }
+    static synchronized void clear() { snapshot = null; revision++; }
+
+    record Update(String tag, String conflict) {}
+
+    /** Compare and replace while holding the same lock across all editors. */
+    static synchronized Update update(String expected, String json) {
+        if (expected != null && !expected.equals(tag())) {
+            return new Update(tag(), snapshot == null ? "{}" : snapshot);
+        }
+        snapshot(json);
+        return new Update(tag(), null);
+    }
+
+    private static String tag() { return "\"" + revision + "\""; }
 
     static boolean acceptable(String json) {
         String trimmed = json.strip();
         return trimmed.length() <= MAX_BYTES && trimmed.startsWith("{") && trimmed.endsWith("}");
     }
 
-    /**
-     * Restores the snapshot into localStorage before the viewer's scripts run,
-     * then saves the whole store (debounced) whenever the page changes it.
-     */
-    static String script() {
-        String saved = snapshot();
-        String json = (saved == null ? "{}" : saved).replace("<", "\\u003c");
-        return "<script>(()=>{const saved=" + json + ";"
-            + "try{for(const [k,v] of Object.entries(saved))if(typeof v==='string')localStorage.setItem(k,v);}catch(e){}"
-            + "const S=Storage.prototype,set=S.setItem,remove=S.removeItem,clear=S.clear;let timer=0;"
-            + "const flush=()=>{timer=0;const all={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);all[k]=localStorage.getItem(k);}"
-            + "fetch('../storage',{method:'PUT',body:JSON.stringify(all),keepalive:true}).catch(()=>{});};"
-            + "function changed(store){if(store===localStorage&&!timer)timer=setTimeout(flush,250);}"
-            + "S.setItem=function(k,v){set.call(this,k,v);changed(this);};"
-            + "S.removeItem=function(k){remove.call(this,k);changed(this);};"
-            + "S.clear=function(){clear.call(this);changed(this);};"
-            + "addEventListener('pagehide',()=>{if(timer){clearTimeout(timer);flush();}});})();</script>";
+    /** Data for session-storage.js, restored before the engine reads its preferences. */
+    static synchronized String script() {
+        String json = (snapshot == null ? "{}" : snapshot).replace("<", "\\u003c");
+        return "<script id=\"viewer-storage\" type=\"application/json\" data-revision=\"" + revision
+            + "\">" + json + "</script>";
     }
 
     private ViewerSessionStorage() { }
