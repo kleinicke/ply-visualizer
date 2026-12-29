@@ -4,10 +4,14 @@ import { JETBRAINS_CLASSPATH, startExternalHost } from './externalHost';
 
 test.skip(!JETBRAINS_CLASSPATH, 'Run with npm run test:jetbrains:formats');
 
+test('a missing JetBrains file reports the startup error', async () => {
+  await expect(
+    startExternalHost([path.join(__dirname, 'fixtures/missing-host-file.ply')])
+  ).rejects.toThrow(/NoSuchFileException: .*missing-host-file\.ply/);
+});
+
 test('saving from another JetBrains editor preserves existing preferences', async ({ browser }) => {
-  const host = await startExternalHost([
-    path.resolve(__dirname, '../../testfiles/ply/test_ascii.ply'),
-  ]);
+  const host = await startExternalHost([path.join(__dirname, 'fixtures/agent-mesh.ply')]);
   const pages: Page[] = [];
   // Independent browser contexts reproduce the separate browser
   // origins of editors sharing one IDE session.
