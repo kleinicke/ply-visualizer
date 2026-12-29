@@ -6,15 +6,16 @@
  * transfer, the decode and the viewer's start-up overlap, and the file never
  * exists as a whole JavaScript buffer (let alone the bridge's `File` copy).
  *
- * `window.jetbrainsSource` is the hand-off: the bridge takes `{ name, bytes }`
- * from it for every other file, and only marks `{ name, handled }` delivered.
+ * Large ASCII clouds start on the same row workers as a picked file, with
+ * one input buffer available for fallback. The bridge only marks a parsed
+ * cloud delivered. It sends other sources to the input as a File.
  */
 import { collectBytes } from '../utils/collectBytes';
 import { loadSignal, readUntilStopped, trackLoad } from '../utils/loadStop';
 import { isJetBrainsHost } from './ideEnvironment';
 import {
   holdPredecodedMesh,
-  streamBinaryPlyOrCollect,
+  streamPlyOrCollect,
   type PlyParseResult,
 } from '../parsers/pointcloudWasm';
 import { decodeMeshWhileDownloading, startTextRangePool } from '../parsers/textRangePool';
@@ -121,7 +122,7 @@ export function claimJetBrainsSource(): void {
   // The plugin's page requests both before its scripts load
   // (jetbrains/scripts/early-source.js); fetched here otherwise.
   const host = window as Window & {
-    jetbrainsEarlySource?: Promise<Response>[];
+    jetbrainsEarlySource?: Promise<Response>[] & { ownsSourceChunks?: boolean };
     jetbrainsSource?: Promise<SourceResult>;
   };
   const early = host.jetbrainsEarlySource;
@@ -171,7 +172,7 @@ export function claimJetBrainsSource(): void {
           : await source.arrayBuffer();
         return { name, size, bytes };
       }
-      const result = await streamBinaryPlyOrCollect(source);
+      const result = await streamPlyOrCollect(source, early?.ownsSourceChunks);
       if ('parsed' in result) {
         return { name, size, parsed: result.parsed };
       }
@@ -241,7 +242,10 @@ export async function displayClaimedJetBrainsSource(host: {
       messageType: 'multiSpatialData',
       // Splat mode re-reads the file from here when it is switched on.
       fileUri: new URL('../source', location.href).href,
-      parseMode: 'binary-rust-jetbrains-stream',
+      parseMode:
+        result.parsed.format === 'ascii'
+          ? 'ascii-rust-jetbrains-stream'
+          : 'binary-rust-jetbrains-stream',
     },
     result.parsed
   );

@@ -40,7 +40,7 @@ export class PlyParser {
   }
 
   /**
-   * A binary point cloud decoded straight from a file on disk
+   * A binary or ASCII point cloud decoded straight from a file on disk
    * (`parsePlyFromBlob`), so the page never reads it whole. Null for any
    * other PLY; the caller then reads its bytes and calls `parse`.
    */

@@ -3,10 +3,9 @@ import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 /**
- * The JetBrains host serves the viewer's file at `../source`. A binary point
- * cloud PLY is claimed by the page and decoded while it downloads
- * (`hosts/jetbrainsSource.ts`); every other file still goes through
- * `bridge.js` and the page's file input. Both routes must show the same cloud.
+ * The JetBrains host serves the viewer's file at `../source`. The page can
+ * decode binary and large ASCII clouds while they arrive. Both that route and
+ * the ordinary bridge file input must display the same cloud.
  */
 const bridge = readFileSync(
   resolve(__dirname, '../../jetbrains/src/main/resources/bridge.js'),
@@ -115,6 +114,167 @@ test('anything else still arrives through the bridge', async ({ page }) => {
   });
   expect(file).toEqual({ count: 3, faces: 1, name: 'triangle.ply' });
 });
+
+/** Pause a large ASCII file after a few worker ranges, partway through a row. */
+async function startAsciiDownload(
+  page: import('@playwright/test').Page,
+  failWorker: false | 'reply' | 'post' = false
+) {
+  await page.addInitScript(fail => {
+    const state = window as any;
+    const rows = 640_000;
+    const header =
+      'ply\nformat ascii 1.0\ncomment cloud in pieces\n' +
+      `element vertex ${rows}\n` +
+      'property float x\nproperty float y\nproperty float z\n' +
+      'property uchar red\nproperty uchar green\nproperty uchar blue\n' +
+      'property float intensity\nproperty float confidence\nend_header\n';
+    const group = Array.from(
+      { length: 1_000 },
+      (_, i) => `${i}.0000000 -0.0000000 ${1000 - i}.5000000 ${i % 256} 22 33 ${i}.25 0.7500000\r\n`
+    ).join('');
+    const bytes = new TextEncoder().encode(header + group.repeat(rows / 1_000).trimEnd());
+    const middle = 13 * 1024 * 1024 + 17;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: any[]) {
+      const message = args[0];
+      if (message?.type === 'parse') {
+        state.startedRows = true;
+        if (fail) {
+          const mode = fail;
+          fail = false;
+          if (mode === 'post') {
+            throw new Error('test worker failure during post');
+          }
+          const data = { id: message.id, ok: false, error: 'test worker failure' };
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
+          return;
+        }
+      }
+      post.apply(this, args as [any]);
+    };
+    const source = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, header.length - 4));
+        controller.enqueue(bytes.subarray(header.length - 4, middle));
+        state.finishSource = (delta: number) => {
+          for (let at = middle; at < bytes.length + Math.min(delta, 0); at += 999_979) {
+            controller.enqueue(bytes.subarray(at, Math.min(at + 999_979, bytes.length + delta)));
+          }
+          if (delta > 0) {
+            controller.enqueue(new Uint8Array(delta));
+          }
+          controller.close();
+        };
+      },
+      cancel() {
+        state.downloadStopped = true;
+      },
+    });
+    state.originalBytes = bytes;
+    state.jetbrainsEarlySource = [
+      Promise.resolve(
+        new Response(source, { headers: { 'Content-Length': String(bytes.length) } })
+      ),
+      Promise.resolve(new Response('rows.ply')),
+    ];
+  }, failWorker);
+  await page.goto('/?host=jetbrains');
+  // A decoder that waits for the entire file cannot pass this check.
+  await page.waitForFunction(() => (window as any).startedRows, undefined, { timeout: 10_000 });
+  expect(await page.evaluate(() => (window as any).visualizer?.spatialFiles?.length || 0)).toBe(0);
+}
+
+for (const fail of [false, 'reply', 'post'] as const) {
+  test(
+    'JetBrains ASCII PLY ' +
+      (fail ? `recovers from a failed worker ${fail}` : 'decodes during transfer'),
+    async ({ page }) => {
+      const logs: string[] = [];
+      page.on('console', message => logs.push(message.text()));
+      await serve(page, 'rows.ply', '');
+      await startAsciiDownload(page, fail);
+      await page.evaluate(() => (window as any).finishSource(0));
+      await page.waitForFunction(
+        () => (window as any).visualizer?.spatialFiles?.[0]?.vertexCount > 0
+      );
+      const result = await page.evaluate(async () => {
+        const state = window as any;
+        const file = state.visualizer.spatialFiles[0];
+        const reference = await state.__plyTextRows.parsePlyWasm(state.originalBytes);
+        const same = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+          if (!a || !b || a.length !== b.length) {
+            return false;
+          }
+          for (let i = 0; i < a.length; i++) {
+            if (!Object.is(a[i], b[i])) {
+              return false;
+            }
+          }
+          return true;
+        };
+        return {
+          count: file.vertexCount,
+          files: state.visualizer.spatialFiles.length,
+          size: file.fileSizeInBytes === state.originalBytes.length,
+          positions: same(file.positionsArray, reference.positionsArray),
+          colors: same(file.colorsArray, reference.colorsArray),
+          intensity: same(file.intensityArray, reference.intensityArray),
+          confidence: same(file.scalarFields.confidence, reference.scalarFields.confidence),
+          comments: file.comments,
+        };
+      });
+      expect(result).toEqual({
+        count: 640_000,
+        files: 1,
+        size: true,
+        positions: true,
+        colors: true,
+        intensity: true,
+        confidence: true,
+        comments: ['cloud in pieces'],
+      });
+      expect(logs.some(line => line.includes('ascii-rust-jetbrains-stream'))).toBe(!fail);
+      expect(logs.some(line => line.includes('test worker failure'))).toBe(Boolean(fail));
+    }
+  );
+}
+
+test('Stop cancels the JetBrains ASCII PLY stream while workers await more bytes', async ({
+  page,
+}) => {
+  await serve(page, 'rows.ply', '');
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await startAsciiDownload(page);
+  await page.locator('#stop-loading').click();
+  await expect(page.locator('#loading-stopped')).toContainText('Stopped loading rows.ply.');
+  await expect(page.locator('#error')).toBeHidden();
+  expect(await page.evaluate(() => (window as any).downloadStopped)).toBe(true);
+  expect(await page.evaluate(() => (window as any).visualizer.spatialFiles.length)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+for (const delta of [-1, 1]) {
+  test(
+    'JetBrains ASCII PLY rejects a ' +
+      (delta < 0 ? 'short' : 'long') +
+      ' transfer after decoding starts',
+    async ({ page }) => {
+      await startAsciiDownload(page);
+      const error = await page.evaluate(async change => {
+        const state = window as any;
+        state.finishSource(change);
+        return state.jetbrainsSource.then(
+          () => '',
+          (reason: Error) => reason.message
+        );
+      }, delta);
+      expect(error).toContain(delta < 0 ? 'Source ended after' : 'Source exceeded');
+      expect(await page.evaluate(() => (window as any).visualizer.spatialFiles.length)).toBe(0);
+    }
+  );
+}
 
 /** A binary STL grid of `n`×`n` quads; every other facet carries a VisCAM colour. */
 function stlGrid(n: number): Buffer {

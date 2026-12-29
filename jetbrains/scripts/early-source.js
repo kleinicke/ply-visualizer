@@ -112,6 +112,9 @@
   });
   worker.postMessage(new URL('../source', location.href).href);
   const early = [source, fetch('../filename')];
+  // Every source piece arrives by transfer from this worker. The decoder
+  // can release each buffer once it has copied that piece.
+  early.ownsSourceChunks = true;
   // Reported where they are awaited, not as unhandled rejections.
   for (const request of early) {
     request.catch(() => {});

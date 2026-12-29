@@ -286,6 +286,7 @@ export const pointcloudresult_has_colors: (a: number) => number;
 export const pointcloudresult_has_intensity: (a: number) => number;
 export const pointcloudresult_has_normals: (a: number) => number;
 export const pointcloudresult_metadata_json: (a: number) => [number, number];
+export const pointcloudresult_ply_byte_colors: (a: number) => number;
 export const pointcloudresult_scalar_field_names: (a: number) => [number, number];
 export const pointcloudresult_skipped_rows: (a: number) => number;
 export const pointcloudresult_source_count: (a: number) => number;

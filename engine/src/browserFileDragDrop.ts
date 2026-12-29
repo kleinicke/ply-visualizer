@@ -782,7 +782,7 @@ const READ_WHEN_DECODED = /\.(stl|off|pcd|xyz|xyzn|xyzrgb|pts)$/i;
 const READ_WHEN_DECODED_MIN_BYTES = 16 * 1024 * 1024;
 
 /**
- * From this size a binary PLY or PCD point cloud, or an XYZ or PTS text cloud,
+ * From this size a PLY or PCD point cloud, or an XYZ or PTS text cloud,
  * is decoded straight from the file. Smaller ones are read whole: the gain is too small to notice.
  */
 const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;

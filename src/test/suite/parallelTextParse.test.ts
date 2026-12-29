@@ -266,6 +266,34 @@ suite('Parallel text point-cloud parse', function () {
     }
   });
 
+  test('a late float RGB peak makes PLY workers defer the scale decision to the file parser', async () => {
+    const file = path.join(dir, 'late-colour.ply');
+    const header =
+      'ply\nformat ascii 1.0\nelement vertex 8501\n' +
+      'property float x\nproperty float y\nproperty float z\n' +
+      'property float red\nproperty float green\nproperty float blue\nend_header\n';
+    const bytes = Buffer.from(header + '1 2 3 0.5 1 0\n'.repeat(8500) + '1 2 3 20 130 40');
+    fs.writeFileSync(file, bytes);
+    const full = await new PlyParser().parse(bytes, () => undefined);
+    const sequential = await streamParseFile(file, 'ply');
+    assert.deepStrictEqual(sequential?.colorsArray, full.colorsArray);
+    assert.deepStrictEqual(Array.from(sequential!.colorsArray!.slice(0, 3)), [1, 1, 0]);
+    assert.deepStrictEqual(Array.from(sequential!.colorsArray!.slice(-3)), [20, 130, 40]);
+    for (const workers of [1, 2, 4, 8]) {
+      const options = { workers, minParallelBytes: 0, minSliceBytes: 1 };
+      const split = await parallelParseTextFile(file, 'ply', 'auto', options);
+      assert.strictEqual(split, null);
+      const summary = await parallelStreamTextFile(
+        file,
+        'ply',
+        'auto',
+        async () => undefined,
+        options
+      );
+      assert.strictEqual(summary, null);
+    }
+  });
+
   test('an ASCII PLY that declares far more rows than it holds shows those it has', async () => {
     const file = path.join(dir, 'huge.ply');
     fs.writeFileSync(

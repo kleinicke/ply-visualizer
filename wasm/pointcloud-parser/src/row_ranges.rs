@@ -11,9 +11,9 @@
 //! make - the same header readers, the same first-row layout detection, the
 //! same colour interpretation - and ranges go through the same `Builder`, so
 //! the concatenated result is identical to a sequential parse. The caller
-//! applies the one rule that needs the whole file: a declared vertex count
-//! (PLY, PCD) stops the parse after that many points, which across ranges is a
-//! truncation of the concatenated arrays.
+//! stops at the declared PLY or PCD count, including dropped non-finite
+//! points. It retries the file as a whole if a later range changes the PLY
+//! float colour scale.
 
 use super::{
     parse_line, pcd_header_stream, ply_header_stream, Builder, Col, ColorMode, HeaderState,
@@ -67,6 +67,7 @@ fn color_code(mode: ColorMode) -> u8 {
         ColorMode::Auto => 0,
         ColorMode::Byte => 1,
         ColorMode::Unit => 2,
+        ColorMode::PlyFloat => 3,
     }
 }
 
@@ -74,6 +75,7 @@ fn color_from_code(code: u8) -> ColorMode {
     match code {
         1 => ColorMode::Byte,
         2 => ColorMode::Unit,
+        3 => ColorMode::PlyFloat,
         _ => ColorMode::Auto,
     }
 }
@@ -249,7 +251,7 @@ pub fn parse_row_range(data: &[u8], layout: &[u8], color: u8) -> PointCloudResul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{parse_pts, parse_xyz, StreamParser};
+    use crate::{parse_pts, parse_xyz, short_decimal, StreamParser};
 
     struct Plan {
         layout: Vec<u8>,
@@ -326,6 +328,77 @@ mod tests {
             r.take_normals(),
             r.take_intensity(),
         )
+    }
+
+    #[test]
+    fn short_decimals_match_fast_float_including_signed_zero() {
+        for text in [
+            "0",
+            "-0",
+            "0.",
+            "-0.000",
+            "1.25",
+            "-42.75",
+            "255",
+            "000042",
+            "1.23456789012345",
+            "-0.00000000000001",
+            "999999999999999",
+            "000000000000001.",
+            "0.49999999999999",
+            "12345678901234.5",
+        ] {
+            for separator in [" ", "\r\n", "\t", "\n"] {
+                let input = format!("{text}{separator}91");
+                let (value, n) = short_decimal(input.as_bytes()).unwrap();
+                let (expected, len) =
+                    fast_float::parse_partial::<f64, _>(input.as_bytes()).unwrap();
+                assert_eq!((value.to_bits(), n), (expected.to_bits(), len), "{text}");
+            }
+        }
+        for other in [
+            "",
+            " ",
+            "-",
+            "-.",
+            ".",
+            "1.2.3 ",
+            "12e-8 ",
+            "1E2 ",
+            "0x0 ",
+            "-inf ",
+            "NaN ",
+            "9999999999999999 ",
+            "1.234567890123456 ",
+        ] {
+            assert!(short_decimal(other.as_bytes()).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn streamed_rows_preserve_tokens_at_every_split() {
+        let data = b"\xef\xbb\xbf-0 1.23456789012345 3 10 20 30\r\n\
+                     \t// 2026 12 29\r\n# 1 2 3\n\
+                     0.0000001 3e-8 -4.743630325063273312e-01 1 2 255\n\
+                     nan 3 4 11 22 33\n\
+                     1.0 2 3 44 55 66 77 88 99 0 1 2 3 4 5 6 7 8\n\
+                     +5 6 7 9";
+        let p = plan(data, "xyzrgb", "byte").unwrap();
+        let mut reference = parse_xyz(data, "xyzrgb", "byte");
+        let positions = reference.take_positions();
+        let colors = reference.take_colors();
+        assert_eq!(positions.len(), 12);
+        assert!(positions[0].is_sign_negative());
+        assert_eq!(&colors[9..], &[9, 0, 0]);
+        for split in 0..=data.len() {
+            let mut parser = row_stream(&p.layout, p.color, 4, Some(true));
+            parser.push(&data[..split]);
+            parser.push(&data[split..]);
+            let mut cloud = parser.finish();
+            assert_eq!(cloud.skipped_rows(), 1, "split {split}");
+            assert_eq!(cloud.take_positions(), positions, "split {split}");
+            assert_eq!(cloud.take_colors(), colors, "split {split}");
+        }
     }
 
     #[test]
@@ -490,6 +563,62 @@ mod tests {
             let whole: serde_json::Value = serde_json::from_str(&whole.metadata_json()).unwrap();
             whole.to_string().replace(' ', "")
         });
+    }
+
+    #[test]
+    fn ply_late_colour_peak_changes_every_row_even_when_the_peak_is_dropped() {
+        for last in ["4 5 6 20 130 40", "nan 5 6 20 130 40"] {
+            let header = "ply\nformat ascii 1.0\nelement vertex 8501\nproperty float x\nproperty float y\nproperty float z\nproperty float red\nproperty float green\nproperty float blue\nend_header\n";
+            let text = format!("{header}{}{last}", "1 2 3 0.5 1 0\n".repeat(8500));
+            let bytes = text.as_bytes();
+            let p = plan(&bytes[..65536], "ply", "auto").unwrap();
+            let mut reference = crate::ply::parse_ply_inner(bytes).unwrap();
+            let expected = reference.take_colors();
+            assert_eq!(&expected[..3], &[1, 1, 0]);
+            let mut file = StreamParser::new("ply", "auto");
+            for chunk in bytes.chunks(13) {
+                file.push(chunk);
+            }
+            assert!(!file.failed());
+            let mut parsed = file.finish();
+            assert_eq!(parsed.take_colors(), expected);
+            let mut rows = row_stream(&p.layout, p.color, 0, Some(true));
+            rows.push(&bytes[p.start..]);
+            let mut range = rows.finish();
+            assert_eq!(range.take_colors(), expected);
+            assert!(range.ply_byte_colors());
+            // The final row alone must flag the global scale decision.
+            let mut tail = row_stream(&p.layout, p.color, 0, Some(true));
+            tail.push(last.as_bytes());
+            assert!(tail.finish().ply_byte_colors());
+        }
+    }
+
+    #[test]
+    fn ply_late_scale_preserves_rounding_boundaries() {
+        let header = "ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nproperty double red\nproperty double green\nproperty double blue\nend_header\n";
+        let first =
+            "1 2 3 0.49999999999999994 0.5 0.5000000000000001\n1 2 3 -0.5 1 1.4999999999999998\n";
+        for middle in ["1 1.5 2", "0 0 0", "nan 1 0.2"] {
+            for last in ["0 2 0", "0 2.0000000000000004 0", "20 130 40"] {
+                let text = format!("{header}{first}1 2 3 {middle}\n1 2 3 0 1.9 1.2\n1 2 3 {last}");
+                let mut stream = StreamParser::new("ply", "auto");
+                stream.push(header.as_bytes());
+                stream.push(&text.as_bytes()[header.len()..]);
+                let mut reference = crate::ply::parse_ply_inner(text.as_bytes()).unwrap();
+                assert_eq!(stream.finish().take_colors(), reference.take_colors());
+            }
+        }
+    }
+
+    #[test]
+    fn unit_rgb_outside_the_ply_format_stays_unit_scaled() {
+        let p = plan(b"1 2 3 0.5 1 0\n", "xyzrgb", "unit").unwrap();
+        let mut rows = row_stream(&p.layout, p.color, 0, Some(true));
+        rows.push(b"1 2 3 0.5 1 0\n4 5 6 20 130 40");
+        let mut result = rows.finish();
+        assert_eq!(result.take_colors(), &[128, 255, 0, 255, 255, 255]);
+        assert!(!result.ply_byte_colors());
     }
 
     #[test]

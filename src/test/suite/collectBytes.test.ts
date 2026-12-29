@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { collectBytes } from '../../../engine/src/utils/collectBytes';
+import { collectBytes, downloadBytes } from '../../../engine/src/utils/collectBytes';
 import { loadSignal, readUntilStopped, stopLoads } from '../../../engine/src/utils/loadStop';
 import { getEventListeners } from 'node:events';
 
@@ -35,6 +35,63 @@ suite('Streaming file collection', () => {
     });
     await assert.rejects(collectBytes(stream.getReader(), 2), /exceeded/);
     assert.ok(stopped);
+  });
+
+  test('a download wakes each requested range only when it is present and still checks EOF', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+      },
+    });
+    const { until, complete, bytes } = downloadBytes(stream.getReader(), 5, Uint8Array.of(1));
+    let finished = false;
+    const tail = until(5).then(() => {
+      finished = true;
+    });
+    source.enqueue(Uint8Array.of(2, 3));
+    await Promise.all([until(3), until(3), until(1)]);
+    assert.deepStrictEqual(bytes.slice(0, 3), Uint8Array.of(1, 2, 3));
+    assert.strictEqual(finished, false);
+    source.enqueue(Uint8Array.of(4, 5));
+    await tail;
+    // A final chunk must still be rejected after every planned row is ready.
+    source.enqueue(Uint8Array.of(6));
+    await assert.rejects(complete, /exceeded/);
+  });
+
+  test('only an explicitly transferred source can give up its chunks', async () => {
+    for (const owned of [false, true]) {
+      const prefix = Uint8Array.of(1, 2);
+      const chunk = Uint8Array.of(3, 4);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.close();
+        },
+      });
+      const result = await downloadBytes(stream.getReader(), 4, prefix, owned).complete;
+      assert.deepStrictEqual(result, Uint8Array.of(1, 2, 3, 4));
+      const detached = owned && 'transfer' in chunk.buffer;
+      assert.strictEqual(chunk.length, detached ? 0 : 2);
+      assert.strictEqual(prefix.length, detached ? 0 : 2);
+    }
+  });
+
+  test('interrupted downloads also release pending and late ranges', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1, 2));
+        controller.close();
+      },
+    });
+    const data = downloadBytes(stream.getReader(), 6);
+    await Promise.all(
+      [data.complete, data.until(4), data.until(6)].map(read =>
+        assert.rejects(read, /ended after 2 of 6/)
+      )
+    );
+    await assert.rejects(data.until(5), /ended after 2 of 6/);
   });
 
   test('releases completed and failed readers while keeping pending reads stoppable', async () => {

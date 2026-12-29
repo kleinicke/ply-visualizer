@@ -60,7 +60,7 @@ const toFile = (bytes, name) => {
   return file;
 };
 // The 3D viewer may already have claimed the source (window.jetbrainsSource) to
-// decode a binary PLY while it downloads; it then displays that file itself.
+// decode a PLY while it downloads. It then displays that file itself.
 let sourceRequest = window.jetbrainsSource
   ? window.jetbrainsSource.then(source =>
       source.handled || source.file ? source.file || source : toFile(source.bytes, source.name)
