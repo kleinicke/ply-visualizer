@@ -1,9 +1,17 @@
 import { releaseBuffer, sendToWebview } from './webviewTransport';
-import { parallelStreamTextFile } from './parallelTextParse';
+import { parallelStreamTextFile, type ParallelParseOptions } from './parallelTextParse';
 import { streamParseFile, type WasmPointCloud } from '../wasmPointcloud';
 import { rowPartArrays } from '../../engine/src/parsers/textRanges';
 import { textCloudKind } from '../../engine/src/utils/perfLog';
+import { throwIfLoadStopped } from './loadCancellation';
 import type { LoadContext } from './loadContext';
+
+function requireDelivery(delivered: boolean): void {
+  if (!delivered) {
+    throwIfLoadStopped();
+    throw new Error('The viewer did not receive the point cloud.');
+  }
+}
 
 /**
  * Parse a large local text cloud on the decoder pool and send it to the
@@ -18,61 +26,89 @@ export async function sendStreamedTextCloud(
   context: LoadContext,
   localPath: string,
   format: string,
-  colorMode: string
+  colorMode: string,
+  options?: ParallelParseOptions
 ): Promise<boolean> {
   const { panel, source } = context;
   const streamId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let parts = 0;
   context.pointsSent = 0;
-  const summary = await parallelStreamTextFile(localPath, format, colorMode, async part => {
-    parts++;
-    const count = part.positions.length / 3;
-    if (await sendToWebview(panel, { type: 'pointStreamPart', streamId, ...part })) {
-      context.pointsSent = (context.pointsSent ?? 0) + count;
+  let complete = false;
+  try {
+    const summary = await parallelStreamTextFile(
+      localPath,
+      format,
+      colorMode,
+      async part => {
+        parts++;
+        const count = part.positions.length / 3;
+        try {
+          requireDelivery(
+            await sendToWebview(panel, {
+              type: 'pointStreamPart',
+              streamId,
+              pointOffset: context.pointsSent,
+              ...part,
+            })
+          );
+          context.pointsSent = (context.pointsSent ?? 0) + count;
+        } finally {
+          // The post settled. Nothing reads this slice again, even if delivery failed.
+          for (const array of rowPartArrays(part)) {
+            releaseBuffer(array.buffer);
+          }
+        }
+      },
+      options
+    );
+    if (!summary) {
+      return false;
     }
-    // Delivered, or the panel is gone: free the slice now rather than when the
-    // collector next runs. `owned` would only free arrays sent in pieces.
-    for (const array of rowPartArrays(part)) {
-      releaseBuffer(array.buffer);
+    const size = await source.size();
+    requireDelivery(
+      await sendToWebview(panel, {
+        type: 'pointStreamEnd',
+        streamId,
+        // The transport does not stamp this message type.
+        message: {
+          ...context.fields(size),
+          data: summary,
+          variant: format,
+          parseMode: 'wasm-parallel',
+          postedAt: Date.now(),
+        },
+      })
+    );
+    complete = true;
+    context.logDecode(textCloudKind(format), summary.vertexCount, [
+      'wasm-parallel',
+      `${parts} parts`,
+    ]);
+    return true;
+  } finally {
+    if (!complete) {
+      context.pointsSent = undefined;
+      // The page can already hold parts when a later post, the closing
+      // stat or the parse itself fails. Keep the original error on close.
+      if (parts > 0) {
+        await sendToWebview(panel, { type: 'pointStreamCancel', streamId }).catch(() => undefined);
+      }
     }
-  });
-  if (!summary) {
-    context.pointsSent = undefined;
-    if (parts > 0) {
-      void sendToWebview(panel, { type: 'pointStreamCancel', streamId });
-    }
-    return false;
   }
-  context.logDecode(textCloudKind(format), summary.vertexCount, [
-    'wasm-parallel',
-    `${parts} parts`,
-  ]);
-  await sendToWebview(panel, {
-    type: 'pointStreamEnd',
-    streamId,
-    // This message type is not stamped by the transport; the PERF line needs
-    // the load's own epochs.
-    message: {
-      ...context.fields(await source.size()),
-      data: summary,
-      variant: format,
-      parseMode: 'wasm-parallel',
-      postedAt: Date.now(),
-    },
-  });
-  return true;
 }
 
 /** Send a text cloud the Rust row parsers decoded in one go. */
-export function sendTextCloud(
+export async function sendTextCloud(
   context: LoadContext,
   data: WasmPointCloud,
   variant: string,
   parseMode: string,
   fileSizeInBytes: number
-): Promise<boolean> {
+): Promise<void> {
   context.logDecode(textCloudKind(variant), data.vertexCount, [parseMode]);
-  return context.send('xyzVariantData', { data, variant, parseMode }, { fileSizeInBytes });
+  requireDelivery(
+    await context.send('xyzVariantData', { data, variant, parseMode }, { fileSizeInBytes })
+  );
 }
 
 /**

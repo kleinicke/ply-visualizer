@@ -12,6 +12,7 @@ import {
   binary,
   optional,
 } from './protocolGuards';
+import type { PointStreamSummary } from './pointStream';
 import { validateSpatialData } from '../visualization/validateSpatialData';
 export type BenchmarkStep =
   | 'alignAll'
@@ -48,6 +49,16 @@ const oneOrMany: Guard<SpatialData | SpatialData[]> = (v): v is SpatialData | Sp
 // Each discriminant declares the fields the router needs. Format-specific
 // parsers and command validators validate the content of opaque payloads.
 const boolean: Guard<boolean> = (v): v is boolean => typeof v === 'boolean';
+type PointStreamEnd = { fileName: string; data: PointStreamSummary };
+const pointStreamEnd: Guard<PointStreamEnd> = (v): v is PointStreamEnd =>
+  object(v) &&
+  string(v.fileName) &&
+  object(v.data) &&
+  index(v.data.vertexCount) &&
+  boolean(v.data.hasColors) &&
+  boolean(v.data.hasNormals) &&
+  boolean(v.data.hasIntensity) &&
+  strings(v.data.scalarNames);
 const step: Guard<BenchmarkStep> = (v): v is BenchmarkStep =>
   string(v) &&
   [
@@ -157,9 +168,13 @@ const schemas = {
   fileData: { data: binary, fileName: string },
   xyzVariantData: { data: points, fileName: string, variant: optional(string) },
   // A text cloud sent in parts while it is still being parsed (pointStream.ts).
-  pointStreamPart: { streamId: string, positions: float32 },
+  pointStreamPart: {
+    streamId: string,
+    positions: float32,
+    pointOffset: optional(index),
+  },
   pointStreamCancel: { streamId: string },
-  pointStreamEnd: { streamId: string, message: object },
+  pointStreamEnd: { streamId: string, message: pointStreamEnd },
   cameraParams: { fx: number, cameraModel: string, depthType: string, requestId: optional(string) },
   cameraParamsCancelled: { requestId: optional(string) },
   cameraParamsError: { error: string, requestId: optional(string) },

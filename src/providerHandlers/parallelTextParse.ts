@@ -9,6 +9,7 @@ import {
   MIN_SLICE_BYTES,
   RowBounds,
   RowCounter,
+  rowPartArrays,
   rowScalarFields,
   rowsHint,
   type RowPart,
@@ -34,7 +35,7 @@ import { defaultParallelism, runParseJobs } from './parsePool';
  * The splitting and joining are the page's too (`engine/src/parsers/textRanges.ts`);
  * only the threads are the extension host's.
  *
- * Anything unexpected returns null and the caller uses its sequential path.
+ * A parse failure returns null. A failed transfer rejects the load.
  */
 
 async function planRows(
@@ -82,7 +83,8 @@ async function parseSlices(
   colorMode: string,
   options: ParallelParseOptions,
   slicesPerWorker: number,
-  emit: (part: RowPart) => void
+  emit: (part: RowPart) => void,
+  drain?: () => Promise<void> | undefined
 ): Promise<{ plan: RowPlan; rows: number } | null> {
   const file = await localFile(filePath);
   const head = await sourceHead(file, 64 * 1024);
@@ -119,7 +121,10 @@ async function parseSlices(
       } satisfies TextRangeJob,
     })),
     workers,
-    inFileOrder,
+    (index, part) => {
+      inFileOrder(index, part);
+      return drain?.();
+    },
     // `emit` holds what is still needed; the runner's own list would keep
     // every slice until the last one is parsed.
     true
@@ -178,7 +183,8 @@ export async function parallelParseTextFile(
  * slice before it are done - so the caller can send it on while the rest is
  * still parsing. The file is cut into more slices than there are workers for
  * that overlap. The concatenated parts equal `parallelParseTextFile`'s arrays.
- * A part is `onPart`'s to release: nothing here reads it again.
+ * A part is `onPart`'s to release: nothing here reads it again. A delivery
+ * failure rejects the load since re-parsing cannot repair a broken post.
  *
  * Returns null - and the caller must discard any parts it already received -
  * when the file should take the sequential path or the parse fails.
@@ -190,14 +196,29 @@ export async function parallelStreamTextFile(
   onPart: (part: TextCloudPart) => Promise<unknown>,
   options: ParallelParseOptions = {}
 ): Promise<TextCloudSummary | null> {
-  let sending: Promise<unknown> = Promise.resolve();
+  let sending: Promise<void> = Promise.resolve();
+  // A slow webview can otherwise leave the entire parsed file queued
+  // behind its first few posts. Above this mark let those posts finish
+  // before assigning another range to the worker. Other ranges already
+  // in flight can still finish, including any needed to restore order.
+  const queueLimit = 64 * 1024 * 1024;
+  let queued = 0;
+  let deliveryFailure: { error: unknown } | undefined;
   // Only what the summary needs. The arrays belong to `onPart` from here on:
   // keeping them until the end held a second copy of the whole cloud.
   let first: Pick<TextCloudSummary, 'hasColors' | 'hasNormals' | 'hasIntensity'> | null = null;
   let vertexCount = 0;
   const bounds = new RowBounds();
-  try {
-    const parsed = await parseSlices(filePath, format, colorMode, options, 4, part => {
+  const parsed = await parseSlices(
+    filePath,
+    format,
+    colorMode,
+    options,
+    4,
+    part => {
+      if (deliveryFailure) {
+        throw deliveryFailure.error;
+      }
       const { bbox: _bbox, skippedRows: _skippedRows, ...arrays } = part;
       first ??= {
         hasColors: part.colors !== null,
@@ -206,22 +227,41 @@ export async function parallelStreamTextFile(
       };
       vertexCount += part.positions.length / 3;
       bounds.add(part);
-      sending = sending.then(() => onPart(arrays));
-    });
-    await sending;
-    if (!parsed) {
-      return null;
+      // Observe rejection immediately. More slices can finish while this one
+      // is in flight, long before the caller can await the last post.
+      const bytes = rowPartArrays(arrays).reduce((sum, a) => sum + a.byteLength, 0);
+      queued += bytes;
+      sending = sending.then(async () => {
+        try {
+          if (!deliveryFailure) {
+            await onPart(arrays);
+          }
+        } catch (error) {
+          deliveryFailure = { error };
+        } finally {
+          queued -= bytes;
+        }
+      });
+    },
+    () => (queued >= queueLimit ? sending : undefined)
+  ).catch(error => {
+    if (!deliveryFailure) {
+      reportFallback('Parallel parse', 'the sequential parser', error, filePath);
     }
-    return {
-      ...headerFacts(parsed),
-      vertexCount,
-      ...(first ?? { hasColors: false, hasNormals: false, hasIntensity: false }),
-      scalarNames: parsed.plan.fields ?? [],
-      bbox: bounds.get(),
-    };
-  } catch (error) {
-    reportFallback('Parallel parse', 'the sequential parser', error, filePath);
-    await sending.catch(() => undefined);
+    return null;
+  });
+  await sending;
+  if (deliveryFailure) {
+    throw deliveryFailure.error;
+  }
+  if (!parsed) {
     return null;
   }
+  return {
+    ...headerFacts(parsed),
+    vertexCount,
+    ...(first ?? { hasColors: false, hasNormals: false, hasIntensity: false }),
+    scalarNames: parsed.plan.fields ?? [],
+    bbox: bounds.get(),
+  };
 }

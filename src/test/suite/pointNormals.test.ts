@@ -40,6 +40,13 @@ suite('compactPointNormals', () => {
 });
 
 suite('streamed point normals', () => {
+  const summary = {
+    vertexCount: 2,
+    hasColors: false,
+    hasNormals: true,
+    hasIntensity: false,
+    scalarNames: [],
+  };
   const part = (normals: number[]) => ({
     positions: new Float32Array(normals.length),
     normals: new Float32Array(normals),
@@ -48,7 +55,7 @@ suite('streamed point normals', () => {
   test('parts are packed while they are joined', () => {
     addPointStreamPart('unit', part([0, 0, 1]));
     addPointStreamPart('unit', part([1, 0, 0]));
-    const joined = finishPointStream('unit')!;
+    const joined = finishPointStream('unit', summary)!;
     assert.ok(joined.normalsArray instanceof Int16Array);
     assert.deepStrictEqual(Array.from(joined.normalsArray), [0, 0, 32767, 32767, 0, 0]);
   });
@@ -56,7 +63,7 @@ suite('streamed point normals', () => {
   test('one non-unit part keeps every normal as a float', () => {
     addPointStreamPart('mixed', part([0, 0, 1]));
     addPointStreamPart('mixed', part([0, 0, 5]));
-    const joined = finishPointStream('mixed')!;
+    const joined = finishPointStream('mixed', summary)!;
     assert.ok(joined.normalsArray instanceof Float32Array);
     assert.deepStrictEqual(Array.from(joined.normalsArray), [0, 0, 1, 0, 0, 5]);
   });

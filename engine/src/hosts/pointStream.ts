@@ -12,15 +12,27 @@
 
 import { releaseBuffer } from '../parsers/lidarMarshal';
 import { rowScalarFields } from '../parsers/textRanges';
+import { loadFailureMessage } from '../utils/loadMessages';
 import { packUnitNormals } from '../utils/normals';
 
 export interface PointStreamPart {
+  /** Position in the decoded cloud, independent of skipped source rows. */
+  pointOffset?: number;
   positions: Float32Array;
   colors?: Uint8Array | null;
   normals?: Float32Array | null;
   intensity?: Float32Array | null;
   /** One array per name in the closing message's `scalarNames` (PLY columns). */
   scalars?: Float32Array[];
+}
+
+/** Facts declared on close, after the parser has skipped unusable source rows. */
+export interface PointStreamSummary {
+  vertexCount: number;
+  hasColors: boolean;
+  hasNormals: boolean;
+  hasIntensity: boolean;
+  scalarNames: string[];
 }
 
 export interface PointStreamArrays {
@@ -113,10 +125,52 @@ function joinNormals(parts: PointStreamPart[]): Float32Array | Int16Array | null
  */
 export function finishPointStream(
   streamId: string,
-  scalarNames: string[] = []
+  summary: PointStreamSummary,
+  fileName?: string
 ): PointStreamArrays | null {
   const parts = streams.get(streamId);
   streams.delete(streamId);
+  // A successful post need not mean every message reached a reloaded
+  // webview. Validate actual decoded points, never a PLY header's count.
+  const { vertexCount, scalarNames, hasColors, hasNormals, hasIntensity } = summary;
+  let received = 0;
+  for (const part of parts ?? []) {
+    const n = part.positions.length / 3;
+    if (part.pointOffset !== undefined && part.pointOffset !== received) {
+      throw new Error(loadFailureMessage(fileName, 'The point cloud arrived out of order.'));
+    }
+    if (
+      !Number.isInteger(n) ||
+      (hasColors
+        ? !(part.colors instanceof Uint8Array) || part.colors.length !== 3 * n
+        : part.colors != null) ||
+      (hasNormals
+        ? !(part.normals instanceof Float32Array) || part.normals.length !== 3 * n
+        : part.normals != null) ||
+      (hasIntensity
+        ? !(part.intensity instanceof Float32Array) || part.intensity.length !== n
+        : part.intensity != null) ||
+      (part.scalars != null && !Array.isArray(part.scalars)) ||
+      (part.scalars?.length ?? 0) !== scalarNames.length ||
+      scalarNames.some((_, index) => {
+        const values = part.scalars?.[index];
+        return !(values instanceof Float32Array) || values.length !== n;
+      })
+    ) {
+      throw new Error(
+        loadFailureMessage(fileName, 'The point cloud arrived with incomplete columns.')
+      );
+    }
+    received += n;
+  }
+  if (received !== vertexCount) {
+    throw new Error(
+      loadFailureMessage(
+        fileName,
+        `The point cloud arrived incomplete (${received} of ${vertexCount} points).`
+      )
+    );
+  }
   if (!parts) {
     return null;
   }

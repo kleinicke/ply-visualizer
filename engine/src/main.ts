@@ -3061,9 +3061,9 @@ export class PointCloudVisualizer {
           // The closing message is an ordinary xyzVariantData without its
           // arrays; with the joined parts filled in it is validated and
           // handled exactly like one that arrived whole.
-          const closing = message.message as { data: Record<string, unknown> };
+          const closing = message.message;
           const flags = closing.data;
-          const arrays = finishPointStream(message.streamId, flags.scalarNames as string[]) ?? {
+          const arrays = finishPointStream(message.streamId, flags, closing.fileName) ?? {
             positionsArray: new Float32Array(0),
             colorsArray: flags.hasColors ? new Uint8Array(0) : null,
             normalsArray: flags.hasNormals ? new Float32Array(0) : null,

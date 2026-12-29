@@ -11,6 +11,7 @@ import {
 import { addPointStreamPart, finishPointStream } from '../../../engine/src/hosts/pointStream';
 import { PlyParser } from '../../../engine/src/parsers/plyParser';
 import { textCloudSpatialData } from '../../../engine/src/formats/pointSpatialData';
+import { sendStreamedTextCloud } from '../../providerHandlers/textCloudLoad';
 import { streamParseFile } from '../../wasmPointcloud';
 import { releaseParseWorkers } from '../../providerHandlers/parsePool';
 import { loadRegistrationWasm } from '../../../engine/src/registration/wasmLoader';
@@ -190,15 +191,20 @@ suite('Parallel text point-cloud parse', function () {
 
         // The same parse sent in parts and joined by the webview's assembler.
         const streamId = `${fixture.name}-${workers}`;
+        let sent = 0;
         const summary = await parallelStreamTextFile(
           file,
           fixture.format,
           fixture.colorMode,
-          async part => addPointStreamPart(streamId, part),
+          async part => {
+            const points = part.positions.length / 3;
+            addPointStreamPart(streamId, { ...part, pointOffset: sent });
+            sent += points;
+          },
           { workers, minParallelBytes: 0, minSliceBytes: 1 }
         );
         assert.ok(summary, `${workers} workers streamed a result`);
-        const joined = finishPointStream(streamId)!;
+        const joined = finishPointStream(streamId, summary)!;
         // The assembler packs unit normals to snorm16 (utils/normals.ts): equal
         // within half a step once decoded.
         const normals = joined.normalsArray
@@ -250,7 +256,7 @@ suite('Parallel text point-cloud parse', function () {
       async part => addPointStreamPart('fields', part),
       options
     ))!;
-    const streamed = finishPointStream('fields', summary.scalarNames)!;
+    const streamed = finishPointStream('fields', summary)!;
     const split = (await parallelParseTextFile(file, 'ply', 'auto', options))!;
     const sequential = (await streamParseFile(file, 'ply'))!;
     for (const parsed of [split, sequential, { ...summary, ...streamed }]) {
@@ -323,6 +329,97 @@ suite('Parallel text point-cloud parse', function () {
       null
     );
     assert.strictEqual((await sequential(file, 'ply', 'auto')).positions.length / 3, 18_000 - 72);
+  });
+
+  for (const failed of ['part', 'end', 'throw', 'stat']) {
+    test(`an undelivered cloud is discarded when delivery fails (${failed})`, async () => {
+      const file = path.join(dir, 'delivery.xyz');
+      fs.writeFileSync(file, fixtures[0].text);
+      const posts: string[] = [];
+      let parts = 0;
+      const context = {
+        source: {
+          size: async () => {
+            if (failed === 'stat') {
+              throw new Error('size unavailable');
+            }
+            return fs.statSync(file).size;
+          },
+        },
+        fields: () => ({}),
+        logDecode() {},
+        panel: {
+          webview: {
+            postMessage: async (message: { type: string }) => {
+              posts.push(message.type);
+              if (message.type === 'pointStreamPart' && ++parts === 2) {
+                if (failed === 'throw') {
+                  throw new Error('post rejected');
+                }
+                if (failed === 'part') {
+                  return false;
+                }
+              }
+              return !(message.type === 'pointStreamEnd' && failed === 'end');
+            },
+          },
+        },
+      } as unknown as Parameters<typeof sendStreamedTextCloud>[0];
+
+      await assert.rejects(
+        sendStreamedTextCloud(context, file, 'xyz', 'auto', {
+          workers: 2,
+          minParallelBytes: 0,
+          minSliceBytes: 1,
+        }),
+        failed === 'throw'
+          ? /post rejected/
+          : failed === 'stat'
+            ? /size unavailable/
+            : /did not receive/
+      );
+      assert.strictEqual(posts[posts.length - 1], 'pointStreamCancel');
+      assert.strictEqual(posts.includes('pointStreamEnd'), failed === 'end');
+      if (failed === 'part' || failed === 'throw') {
+        assert.strictEqual(parts, 2);
+      }
+    });
+  }
+
+  test('the viewer refuses a lost, repeated or out-of-order part even if the host saw successful posts', () => {
+    const id = 'incomplete';
+    const close = (vertexCount: number) => ({
+      vertexCount,
+      scalarNames: [],
+      hasColors: false,
+      hasNormals: false,
+      hasIntensity: false,
+    });
+    const send = (pointOffset: number) =>
+      addPointStreamPart(id, { positions: new Float32Array(3), pointOffset });
+    for (const [offsets, expected] of [
+      [[], 1],
+      [[0], 2],
+      [[0, 2], 3],
+      [[1, 0], 2],
+      [[0, 0], 2],
+    ] as const) {
+      offsets.forEach(send);
+      assert.throws(() => finishPointStream(id, close(expected)), /incomplete|out of order/);
+      assert.equal(finishPointStream(id, close(0)), null);
+    }
+    send(0);
+    addPointStreamPart(id, { positions: new Float32Array(3), colors: new Uint8Array(2) });
+    assert.throws(() => finishPointStream(id, { ...close(2), hasColors: true }), /incomplete/);
+    send(0);
+    assert.throws(
+      () => finishPointStream(id, { ...close(1), scalarNames: ['value'] }),
+      /incomplete/
+    );
+    for (const column of ['hasColors', 'hasNormals', 'hasIntensity']) {
+      send(0);
+      assert.throws(() => finishPointStream(id, { ...close(1), [column]: true }), /incomplete/);
+    }
   });
 
   test('a streamed part can be released once delivered', async () => {
