@@ -307,7 +307,10 @@ export const DEFAULT_DEPTH_SETTINGS = {
 /**
  * Camera parameter interface for depth conversion
  */
-export interface CameraParams {
+export interface CameraParams extends Pick<
+  DepthCamera,
+  'rgb24ConversionMode' | 'rgb24ScaleFactor' | 'rgb24InvalidValue'
+> {
   fx: number;
   fy?: number;
   cx?: number;
@@ -520,19 +523,25 @@ export async function collectCameraParamsForBrowserPrompt(
         `Click OK to use defaults, or Cancel to customize.`
     );
 
+    const calibration = {
+      rgb24ConversionMode: base.rgb24ConversionMode,
+      rgb24ScaleFactor: base.rgb24ScaleFactor,
+      rgb24InvalidValue: base.rgb24InvalidValue,
+      imageRectified: base.imageRectified,
+      depthScale: defaults?.depthScale,
+      depthBias: defaults?.depthBias,
+    };
     if (useDefaults) {
       return {
+        ...calibration,
         fx: base.fx,
         fy: base.fy ?? base.fx,
         coefficients: base.coefficients,
-        imageRectified: base.imageRectified,
         cameraModel: base.cameraModel,
         depthType: base.depthType,
         convention: base.convention || 'opengl',
         baseline: base.baseline,
         pngScaleFactor: base.pngScaleFactor,
-        depthScale: (defaults as any)?.depthScale,
-        depthBias: (defaults as any)?.depthBias,
       };
     }
 
@@ -605,15 +614,13 @@ export async function collectCameraParamsForBrowserPrompt(
     return {
       fx,
       fy,
+      ...calibration,
       coefficients: cameraModel === base.cameraModel ? base.coefficients : undefined,
-      imageRectified: base.imageRectified,
       cameraModel,
       depthType,
       convention,
       baseline,
       pngScaleFactor,
-      depthScale: (defaults as any)?.depthScale,
-      depthBias: (defaults as any)?.depthBias,
     };
   } catch (err) {
     console.error('Camera parameter collection error:', err);

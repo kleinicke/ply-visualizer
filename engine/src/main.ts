@@ -297,6 +297,7 @@ import { buildVolumeMeshAsync } from './visualization/isosurface';
 import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
+import { initialDepthCamera } from './depth/savedDepthSettings';
 import { fitDistance } from './cameraFit';
 import * as viewerDefaults from './viewerDefaultsFeature';
 import { viewerDefaultsState } from './state/viewerDefaults.svelte';
@@ -4323,7 +4324,12 @@ export class PointCloudVisualizer {
     fileName: string,
     expected?: { width: number; height: number }
   ): Promise<void> {
-    return this.depthWorkerClient.checkDecodes(depthData, fileName, expected);
+    return this.depthWorkerClient.checkDecodes(
+      depthData,
+      fileName,
+      initialDepthCamera(this.defaultDepthSettings, fileName),
+      expected
+    );
   }
 
   forgetDepthSource(depthData: ArrayBuffer | DepthBytes): void {
@@ -4785,6 +4791,10 @@ export class PointCloudVisualizer {
     if (saved && Object.keys(saved.settings).length > 0) {
       this.handleDefaultDepthSettings(saved);
     } else {
+      // Preserve the original browser dialog for first-time users. Use
+      // the same values for its defaults button and for the next file.
+      this.defaultDepthSettings.fx = 525;
+      this.defaultDepthSettings.baseline = 120;
       this.applyDefaultViewConvention(saved?.viewConvention);
     }
   }
@@ -4979,7 +4989,10 @@ export class PointCloudVisualizer {
 
   async promptForCameraParameters(fileName: string): Promise<CameraParams | null> {
     this.prepareDepthConversion(fileName);
-    return depthCameraParamsPrompt.promptForCameraParameters(fileName);
+    return depthCameraParamsPrompt.promptForCameraParameters(
+      fileName,
+      initialDepthCamera(this.defaultDepthSettings, fileName)
+    );
   }
 }
 

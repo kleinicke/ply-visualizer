@@ -1,5 +1,6 @@
 import { CameraParams, DepthBytes, DepthConversionResult } from '../interfaces';
 import { DecodedDepthImage, DepthConverter } from './DepthConverter';
+import { depthDecodeSettings } from './savedDepthSettings';
 import { DepthDecodeError } from './depthDecodeError';
 import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { initTiffWasm, tiffWasmModule } from './readers/tiffWasm';
@@ -42,24 +43,9 @@ interface ParkedResponse {
   parked: { cacheKey: string; decoded: DecodedDepthImage }[];
 }
 
-/**
- * The settings that change the decoded image, and nothing else: anything more
- * and a parameter change that only touches the projection decodes the file
- * again. Only PNG reads its scale factor (the depth panel sends one for every
- * file, the first load does not), and only PNG and TIFF read the RGB24 ones.
- */
 function decodeConfigKey(fileName: string, cameraParams: CameraParams): string {
-  const isPng = /\.png$/i.test(fileName);
-  if (!isPng && !/\.tiff?$/i.test(fileName)) {
-    return '';
-  }
-  // Defaulted exactly as DepthConverter.decodeDepthImage defaults them.
-  return JSON.stringify({
-    pngScaleFactor: isPng ? cameraParams.pngScaleFactor || 1000 : null,
-    rgb24ConversionMode: cameraParams.rgb24ConversionMode || 'shift',
-    rgb24ScaleFactor: cameraParams.rgb24ScaleFactor || 1000,
-    rgb24InvalidValue: cameraParams.rgb24InvalidValue ?? null,
-  });
+  const settings = depthDecodeSettings(fileName, cameraParams);
+  return settings ? JSON.stringify(settings) : '';
 }
 
 export class DepthWorkerClient {
@@ -175,16 +161,17 @@ export class DepthWorkerClient {
    * Decode the image before anyone fills in the camera form for it; rejects
    * with a `DepthDecodeError` when its pixels cannot be read. The worker keeps
    * the decoded image under the key the conversion of the same `depthData`
-   * asks for, so that conversion does not decode it again. The form offers no
-   * setting that changes the decoded image, hence none here.
+   * asks for. Saved PNG scales and RGB modes affect the pixels themselves,
+   * so use the same calibration for this check as for the dialog.
    */
   async checkDecodes(
     depthData: ArrayBuffer | DepthBytes,
     fileName: string,
+    cameraParams: CameraParams,
     expected?: { width: number; height: number }
   ): Promise<void> {
     const result = await this.enqueue(undefined, combined =>
-      this.process(depthData, fileName, {} as CameraParams, undefined, combined, undefined, true)
+      this.process(depthData, fileName, cameraParams, undefined, combined, undefined, true)
     );
     if (expected && (expected.width !== result.width || expected.height !== result.height)) {
       throw new Error(

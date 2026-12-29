@@ -1,89 +1,105 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { CameraParams } from '../interfaces';
+  import {
+    ACCEPTED_COEFFICIENT_COUNTS,
+    parseCoefficientList,
+    fitCoefficientsToModel,
+    normalizeToOfferedCameraModel,
+  } from '../depth/cameraModels';
   import { modalDialog } from '../utils/modalDialog';
 
   let {
     fileName,
+    initial,
     onSubmit,
     onCancel,
   }: {
     fileName: string;
+    initial: CameraParams;
     onSubmit: (params: CameraParams) => void;
     onCancel: () => void;
   } = $props();
 
-  // Shown in the dialog: a browser alert() is silently blocked in VS Code webviews.
-  let validationError = $state('');
-  let depthType = $state<'euclidean' | 'orthogonal' | 'disparity' | 'inverse_depth'>('euclidean');
+  // Each file gets a fresh form. Later defaults must not overwrite edits.
+  const defaults = untrack(() => initial);
+  const lens = normalizeToOfferedCameraModel(defaults.cameraModel, defaults.coefficients);
+  let fx = $state<number | undefined>(defaults.fx);
+  let fy = $state(defaults.fy);
+  let cx = $state<number>();
+  let cy = $state<number>();
+  let depthType = $state(defaults.depthType);
+  let baseline = $state<number | undefined>(defaults.baseline ?? 120);
+  let disparityOffset = $state<number | undefined>(0);
+  let imageRectified = $state(defaults.imageRectified ?? false);
+  let cameraModel = $state<'pinhole-opencv' | 'fisheye624'>(
+    lens.model === 'fisheye624' ? 'fisheye624' : 'pinhole-opencv'
+  );
 
+  // The models use different slots. Keep both drafts if the user switches.
+  const coefficients = $state({
+    'pinhole-opencv': (lens.model === 'pinhole-opencv' ? lens.coefficients : Array(14).fill(0)).join(','),
+    fisheye624: (lens.model === 'fisheye624' ? lens.coefficients : Array(12).fill(0)).join(','),
+  });
+  const layouts = {
+    'pinhole-opencv': ACCEPTED_COEFFICIENT_COUNTS['pinhole-opencv'],
+    // OpenCV and Kannala-Brandt use the first four radial slots.
+    fisheye624: [...ACCEPTED_COEFFICIENT_COUNTS['fisheye-opencv'], ...ACCEPTED_COEFFICIENT_COUNTS.fisheye624],
+  };
+
+  let validationError = $state('');
   let fxInputEl: HTMLInputElement;
 
   $effect(() => {
-    setTimeout(() => fxInputEl?.focus(), 100);
+    const timer = setTimeout(() => fxInputEl?.focus(), 100);
+    return () => clearTimeout(timer);
   });
 
   function submit() {
-    const fx = parseFloat((document.getElementById('depth-fx') as HTMLInputElement).value);
-    const fyRaw = (document.getElementById('depth-fy') as HTMLInputElement).value;
-    const fy = fyRaw ? parseFloat(fyRaw) : fx;
-    const cxRaw = (document.getElementById('depth-cx') as HTMLInputElement).value;
-    const cyRaw = (document.getElementById('depth-cy') as HTMLInputElement).value;
-    const cx = cxRaw ? parseFloat(cxRaw) : undefined;
-    const cy = cyRaw ? parseFloat(cyRaw) : undefined;
-    const cameraModel = (document.getElementById('camera-model') as HTMLSelectElement).value as
-      | 'pinhole-ideal'
-      | 'pinhole-opencv'
-      | 'fisheye-equidistant'
-      | 'fisheye-opencv'
-      | 'fisheye-kb3'
-      | 'fisheye624';
-    const coefficientCounts: Record<string, number> = {
-      'pinhole-opencv': 14,
-      'fisheye-opencv': 4,
-      'fisheye-kb3': 4,
-      fisheye624: 12,
-    };
-    const coefficientText = (document.getElementById('camera-coefficients') as HTMLInputElement).value;
-    const coefficientCount = coefficientCounts[cameraModel] ?? 0;
-    const coefficients = coefficientCount
-      ? coefficientText.split(',').slice(0, coefficientCount).map(value => Number(value.trim()))
-      : undefined;
-    const baseline = parseFloat((document.getElementById('depth-baseline') as HTMLInputElement).value);
-    const disparityOffset = parseFloat(
-      (document.getElementById('depth-disparity-offset') as HTMLInputElement).value
-    );
-
-    if (isNaN(fx) || fx <= 0) {
+    if (fx === undefined || !Number.isFinite(fx) || fx <= 0) {
       validationError = 'Invalid focal length X (fx)';
       return;
     }
-    if (!Number.isFinite(fy) || fy <= 0) {
+    // A cleared number input is null in Svelte. Treat it exactly like
+    // an optional field left empty when the form opened.
+    const focalY = fy ?? fx;
+    if (!Number.isFinite(focalY) || focalY <= 0) {
       validationError = 'Invalid focal length Y (fy)';
       return;
     }
-    if ((cx !== undefined && !Number.isFinite(cx)) || (cy !== undefined && !Number.isFinite(cy))) {
+    if (!Number.isFinite(cx ?? 0) || !Number.isFinite(cy ?? 0)) {
       validationError = 'Invalid principal point (cx, cy)';
       return;
     }
-    if (coefficientCount && (coefficients?.length !== coefficientCount || coefficients.some(value => !Number.isFinite(value)))) {
-      validationError = `This model requires exactly ${coefficientCount} finite comma-separated coefficients`;
+    const terms = parseCoefficientList(coefficients[cameraModel]);
+    const lengths = layouts[cameraModel];
+    if (!terms || !lengths.includes(terms.length)) {
+      const counts = lengths.slice(0, -1).join(', ') + ' or ' + lengths.at(-1);
+      validationError = `Enter ${counts} coefficients separated by commas. Use 0 for unused terms.`;
       return;
     }
-    if (depthType === 'disparity' && (isNaN(baseline) || baseline <= 0)) {
+    if (depthType === 'disparity' && (baseline === undefined || !Number.isFinite(baseline) || baseline <= 0)) {
       validationError = 'Invalid baseline for disparity mode';
       return;
     }
 
+    if (depthType === 'disparity' && !Number.isFinite(disparityOffset ?? 0)) {
+      validationError = 'Enter a finite disparity offset.';
+      return;
+    }
+
     onSubmit({
+      ...defaults,
       fx,
-      fy,
-      cx,
-      cy,
+      fy: focalY,
+      cx: cx ?? undefined,
+      cy: cy ?? undefined,
       depthType,
       cameraModel,
       baseline: depthType === 'disparity' ? baseline : undefined,
-      disparityOffset: depthType === 'disparity' ? disparityOffset : undefined,
-      coefficients,
+      disparityOffset: depthType === 'disparity' ? disparityOffset ?? 0 : undefined,
+      coefficients: fitCoefficientsToModel(cameraModel, terms),
+      imageRectified,
     });
   }
 </script>
@@ -110,7 +126,7 @@
           type="number"
           id="depth-fx"
           step="0.1"
-          value="525"
+          bind:value={fx}
           style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
         />
       </div>
@@ -119,6 +135,7 @@
         <input
           type="number"
           id="depth-fy"
+          bind:value={fy}
           step="0.1"
           placeholder="Same as fx"
           style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
@@ -130,7 +147,8 @@
           type="number"
           id="depth-cx"
           step="0.1"
-          placeholder="Auto (width/2)"
+          bind:value={cx}
+          placeholder="Auto (image centre)"
           style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
         />
       </div>
@@ -140,7 +158,8 @@
           type="number"
           id="depth-cy"
           step="0.1"
-          placeholder="Auto (height/2)"
+          bind:value={cy}
+          placeholder="Auto (image centre)"
           style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
         />
       </div>
@@ -173,7 +192,7 @@
             type="number"
             id="depth-baseline"
             step="0.1"
-            value="120"
+            bind:value={baseline}
             style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
           />
         </div>
@@ -183,7 +202,7 @@
             type="number"
             id="depth-disparity-offset"
             step="0.1"
-            value="0"
+            bind:value={disparityOffset}
             style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
           />
         </div>
@@ -194,6 +213,7 @@
       <label for="camera-model" style="display: block; margin-bottom: 5px;">Camera Model:</label>
       <select
         id="camera-model"
+        bind:value={cameraModel}
         style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;"
       >
         <!-- Two general models; every other one is a special case with
@@ -203,8 +223,18 @@
         <option value="fisheye624">Fisheye</option>
       </select>
       <label for="camera-coefficients" style="display: block; margin: 8px 0 5px;">Ordered distortion coefficients:</label>
-      <input id="camera-coefficients" value="0,0,0,0,0,0,0,0,0,0,0,0,0,0" style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;" />
-      <div style="font-size: 10px; color: var(--vscode-descriptionForeground); margin-top: 3px;">All zero is an ideal pinhole or an equidistant fisheye. Pinhole: k1,k2,p1,p2,k3,k4,k5,k6,s1,s2,s3,s4,tauX,tauY · Fisheye: k0..k5,p0,p1,s0..s3 — OpenCV fisheye k1..k4 and Kannala-Brandt k0..k3 are the first four of these</div>
+      <input id="camera-coefficients" bind:value={coefficients[cameraModel]} style="width: 100%; padding: 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 4px;" />
+      <div style="font-size: 11px; color: var(--vscode-descriptionForeground); margin-top: 3px;">
+        {#if cameraModel === 'pinhole-opencv'}
+          OpenCV accepts 4, 5, 8, 12 or 14 terms in order k1,k2,p1,p2,k3,k4,k5,k6,s1,s2,s3,s4,tauX,tauY.
+        {:else}
+          Enter the four OpenCV or Kannala-Brandt radial terms, or all 12 Fisheye624 terms in order k0..k5,p0,p1,s0..s3.
+        {/if}
+      </div>
+      <label style="display: block; margin-top: 10px;">
+        <input id="depth-rectified" type="checkbox" bind:checked={imageRectified} />
+        Image already rectified (use a pinhole and ignore distortion)
+      </label>
     </div>
 
     {#if validationError}

@@ -1,5 +1,6 @@
 import { CameraParams, DepthBytes, DepthConversionResult, SpatialData } from '../interfaces';
 import { depthBytesFromUri } from './depthBytes';
+import { initialDepthCamera } from './savedDepthSettings';
 import { depthFormatLabel } from './commentSettings';
 import { depthImageProblem } from './depthSignature';
 import { depthFailureText } from './depthDecodeError';
@@ -249,7 +250,9 @@ export async function showDepthConversionUI(
   try {
     // The converter knows the decoded dimensions and computes the principal
     // point for this image. A dialog cannot infer it from a fixed canvas size.
-    const params = await collectCameraParamsForBrowserPrompt(host.defaultDepthSettings);
+    const params = await collectCameraParamsForBrowserPrompt(
+      initialDepthCamera(host.defaultDepthSettings, fileName)
+    );
     if (!params) {
       await processDepthWithDefaults(host, fileName, depthFileData.data, requestId);
     } else {
@@ -273,27 +276,13 @@ export async function processDepthWithDefaults(
 ): Promise<void> {
   console.log('⚡ Processing depth with defaults for:', fileName);
 
-  const isPng = /\.png$/i.test(fileName);
-
-  // Create default camera parameters
-  const defaultSettings: CameraParams = {
-    cameraModel: host.defaultDepthSettings.cameraModel,
-    fx: host.defaultDepthSettings.fx,
-    fy: host.defaultDepthSettings.fy,
-    cx: undefined, // Will be auto-calculated from image dimensions
-    cy: undefined, // Will be auto-calculated from image dimensions
-    depthType: host.defaultDepthSettings.depthType,
-    baseline: host.defaultDepthSettings.baseline,
-    convention: host.defaultDepthSettings.convention || 'opengl',
-    pngScaleFactor: isPng ? host.defaultDepthSettings.pngScaleFactor || 1000 : undefined,
-    coefficients: host.defaultDepthSettings.coefficients,
-    imageRectified: host.defaultDepthSettings.imageRectified,
-    depthScale: host.defaultDepthSettings.depthScale,
-    depthBias: host.defaultDepthSettings.depthBias,
-  };
+  const defaultSettings = initialDepthCamera(host.defaultDepthSettings, fileName);
 
   const fileTypeLabel = depthFormatLabel(fileName);
-  const scaleInfo = isPng ? `, ${defaultSettings.pngScaleFactor} stored steps per metre` : '';
+  const scaleInfo =
+    defaultSettings.pngScaleFactor !== undefined
+      ? `, ${defaultSettings.pngScaleFactor} stored steps per metre`
+      : '';
   const fyInfo = defaultSettings.fy ? ` / fy=${defaultSettings.fy}` : '';
   host.showStatus(
     `Converting ${fileTypeLabel} depth image: ${defaultSettings.cameraModel} camera, fx=${defaultSettings.fx}${fyInfo}px, ${defaultSettings.depthType} depth${scaleInfo}...`

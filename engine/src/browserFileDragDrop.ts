@@ -38,6 +38,7 @@ import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
 import { emptyFileMessage } from './utils/loadMessages';
 import { loadSignal, loadsSettled, trackLoad } from './utils/loadStop';
+import { initialDepthCamera } from './depth/savedDepthSettings';
 import { depthImageProblem } from './depth/depthSignature';
 import { depthFailureText } from './depth/depthDecodeError';
 import { uiState } from './state/ui.svelte';
@@ -1182,7 +1183,7 @@ async function openBrowserFiles(
         }
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
-          ? { ...host.defaultDepthSettings }
+          ? initialDepthCamera(host.defaultDepthSettings, depthFile.name)
           : await host.promptForCameraParameters(depthFile.name);
         if (!params) {
           console.log(`⏭️ Skipping ${depthFile.name} - camera parameters cancelled`);
