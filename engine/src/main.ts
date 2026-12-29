@@ -1693,17 +1693,13 @@ export class PointCloudVisualizer {
       if (this.lifetime.disposed || !renderer || this.contextLost) {
         return;
       }
-      for (const cloud of sources) {
-        if (this.adaptivePointRenderer.hasView(cloud)) {
-          this.adaptivePointRenderer.spread.prewarm(
-            renderer,
-            cloud,
-            this.scene,
-            this.camera,
-            this.sceneDraws()
-          );
-        }
-      }
+      this.adaptivePointRenderer.spread.prewarm(
+        renderer,
+        sources.filter(cloud => this.adaptivePointRenderer.hasView(cloud)),
+        this.scene,
+        this.camera,
+        this.sceneDraws()
+      );
     };
     if (typeof requestIdleCallback === 'function') {
       requestIdleCallback(prewarm, { timeout: 2000 });

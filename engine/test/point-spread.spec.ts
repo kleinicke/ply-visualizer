@@ -146,6 +146,78 @@ for (const { strays, cut } of [
   });
 }
 
+// Chromium can report an invalid program in the GPU process when a settings
+// change releases a linked but unsubmitted program. The page's getError()
+// stays clear, so observe submission at the end of the idle callback.
+for (const width of [256, 768]) {
+  const large = width === 768;
+  test(
+    large
+      ? 'a depth change can retire the idle spread programs after submission'
+      : 'a small depth map never needs spread programs',
+    async ({ page }) => {
+      await page.goto('/');
+      await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+      await page.evaluate(() => {
+        const viewer = (window as any).visualizer;
+        const renderer = viewer.webglRenderer;
+        const gl = renderer.getContext();
+        const flush = gl.flush.bind(gl);
+        let submissions = 0;
+        gl.flush = () => {
+          submissions++;
+          flush();
+        };
+        const spread = viewer.adaptivePointRenderer.spread;
+        const warm = spread.prewarm.bind(spread);
+        const batches: { linked: number; flushes: number }[] = [];
+        (window as any).spreadBatches = batches;
+        spread.prewarm = (...args: any[]) => {
+          const before = renderer.info.programs.length;
+          const prior = submissions;
+          warm(...args);
+          const linked = renderer.info.programs.length - before;
+          queueMicrotask(() => batches.push({ linked, flushes: submissions - prior }));
+        };
+      });
+      const height = 512;
+      const depth = Buffer.alloc(12 + width * height * 4);
+      depth.write('PIEH');
+      depth.writeUInt32LE(width, 4);
+      depth.writeUInt32LE(height, 8);
+      depth.fill(Buffer.from([0, 0, 128, 63]), 12);
+      await page.locator('#hiddenFileInput').setInputFiles({
+        name: 'plane.dpt',
+        mimeType: 'application/octet-stream',
+        buffer: depth,
+      });
+      await page.locator('#depth-ok').click();
+      const batches = () =>
+        page.evaluate(() => (window as any).spreadBatches as { linked: number; flushes: number }[]);
+      await expect.poll(async () => (await batches()).length).toBeGreaterThan(0);
+      const initial = await batches();
+      expect(initial[0].linked > 0).toBe(large);
+      expect(initial[0].flushes).toBe(large ? 1 : 0);
+      const points = await page.evaluate(async () => {
+        const viewer = (window as any).visualizer;
+        const previous = viewer.spatialFiles[0].positionsArray;
+        await viewer.applyDepthSettings(0);
+        await viewer.presentedFrame();
+        const current = viewer.spatialFiles[0];
+        return current.positionsArray === previous ? 0 : current.vertexCount;
+      });
+      expect(points).toBe(width * height);
+      await expect.poll(async () => (await batches()).length).toBeGreaterThan(initial.length);
+      for (const batch of await batches()) {
+        if (!large) {
+          expect(batch.linked).toBe(0);
+        }
+        expect(batch.flushes).toBe(batch.linked > 0 ? 1 : 0);
+      }
+    }
+  );
+}
+
 // The spread's composite and the draw around its rectangle are compiled in an
 // idle moment after the cloud is added, even while it is close enough to draw
 // only discs:
