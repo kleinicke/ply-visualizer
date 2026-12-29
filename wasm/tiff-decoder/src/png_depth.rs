@@ -110,7 +110,19 @@ impl DepthBand {
                 }
             }));
         } else {
-            self.data.extend(pixels.map(|px| first(px[0])));
+            // Avoid forming a dynamically sized slice for every pixel of
+            // common grayscale or grayscale-in-RGB depth images. Two-channel
+            // and wider scientific images still use the general stride.
+            match channels {
+                1 => self.data.extend(samples.iter().copied().map(first)),
+                3 => self
+                    .data
+                    .extend(samples.as_chunks::<3>().0.iter().map(|px| first(px[0]))),
+                4 => self
+                    .data
+                    .extend(samples.as_chunks::<4>().0.iter().map(|px| first(px[0]))),
+                _ => self.data.extend(pixels.map(|px| first(px[0]))),
+            }
         }
     }
 }
@@ -465,6 +477,36 @@ mod tests {
             None,
         );
         assert_eq!(depth(&gray, options()), vec![0.007, 0.009]);
+    }
+
+    #[test]
+    fn grayscale_depth_keeps_the_first_sample_across_bands() {
+        let options = options();
+        for channels in 1..=5 {
+            let mut band = DepthBand::default();
+            let first = vec![257u16; 100 * channels];
+            // Later RGB samples differ. The first band's decision still
+            // applies, and neither the other colours nor alpha set depth.
+            let mut tail = vec![u16::MAX; 7 * channels];
+            for (px, v) in tail.chunks_exact_mut(channels).zip(0..7) {
+                px[0] = v * 500;
+            }
+            for samples in [&first, &tail] {
+                band.convert(
+                    samples,
+                    channels,
+                    true,
+                    |v| u32::from(v >> 8),
+                    |v| options.depth(f64::from(v)),
+                    options.rgb(),
+                );
+                let expected: Vec<_> = samples
+                    .chunks_exact(channels)
+                    .map(|px| options.depth(f64::from(px[0])))
+                    .collect();
+                assert_eq!(band.data, expected);
+            }
+        }
     }
 
     #[test]

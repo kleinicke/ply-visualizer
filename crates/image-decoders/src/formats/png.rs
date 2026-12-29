@@ -3,6 +3,8 @@ use super::partial::Rows;
 use crate::DecodeError;
 use crate::PngResult;
 use std::io::{BufRead, Cursor, Seek};
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd;
 
 /// The frame buffer size, or an error when it overflows usize (which png reports
 /// as `None`) or `file_size` bytes cannot hold a frame of that size.
@@ -338,12 +340,29 @@ fn decode_bands<T: Sample>(
         if let Some(start) = start.take() {
             start(shape)?;
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let sent = if lenient {
+            0
+        } else {
+            simd::deliver(data, shape, band_bytes, &mut band)?
+        };
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let sent = 0;
+        if sent == shape.height as usize {
+            return Ok(Some(sent));
+        }
         read_bands(
             &mut reader,
             shape.height as usize,
             line,
             band_bytes,
-            &mut band,
+            &mut |first, values| {
+                if first < sent {
+                    Ok(())
+                } else {
+                    band(first, values)
+                }
+            },
         )
         .map(Some)
     })

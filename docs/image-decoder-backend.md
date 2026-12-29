@@ -1,8 +1,8 @@
 # Vendored image decoder backend
 
 The Rust sources and tests in `crates/image-decoders` come from
-[tiff-visualizer](https://github.com/kleinicke/tiff-visualizer/tree/b24a49f31eee7469cdfdf2ad66f256b274a6f987/crates/image-decoders)
-at commit `b24a49f31eee7469cdfdf2ad66f256b274a6f987`. Both viewers use the same
+[tiff-visualizer](https://github.com/kleinicke/tiff-visualizer/tree/33aa34558f9ca7f8c6ed30c08084399b5b1ea932/crates/image-decoders)
+at commit `33aa34558f9ca7f8c6ed30c08084399b5b1ea932`. Both viewers use the same
 Rust parsers, sample conversion, predictors and block decoders. This checkout
 builds independently of the image viewer. The host bindings and camera
 projection live in `wasm/tiff-decoder`.
@@ -33,8 +33,10 @@ from the same commit, with their upstream notices and `VENDORING.md` files.
   applies the magnitude once. Raw depth tools retain the unscaled samples.
 - For ordinary 8/16-bit PNGs, Rust converts bands into a single float array
   owned by the viewer. The first 100 pixels determine RGB24 packing for the
-  entire image. Small files, palette images, interlacing, animations and
-  transparency keys retain the whole-image path.
+  entire image. Large RGB, RGBA and 16-bit gray plus alpha images can use the
+  shared SIMD row filters. Missing rows still invalidate the depth map. Small
+  files, palette images, interlacing, animations and transparency keys retain
+  the whole-image path.
 
 ## Debugging the WebAssembly build
 
