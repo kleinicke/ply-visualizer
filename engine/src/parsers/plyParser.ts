@@ -1,4 +1,5 @@
 import { parsePlyBytes, parsePlyFromBlob, type PlyParseResult } from './pointcloudWasm';
+import { plyHeaderEnd } from './plyHeader';
 import { boundsFromDecoder } from '../visualization/positionBounds';
 import { isGaussianSplatLayout } from '../utils/scalarFields';
 
@@ -124,31 +125,21 @@ export class PlyParser {
     };
 
     const headerStartTime = performance.now();
-    const decoder = new TextDecoder('utf-8');
-
-    const headerSearchSize = Math.min(4096, data.length);
-    let headerText = decoder.decode(data.slice(0, headerSearchSize));
-
+    // UTF-8 comments and the optional BOM change the number of characters
+    // without changing where the records start. Locate the boundary in bytes.
+    const dataStartPos = plyHeaderEnd(data);
+    if (dataStartPos < 0) {
+      throw new Error('Invalid PLY file: missing end_header line');
+    }
+    const headerText = new TextDecoder().decode(data.subarray(0, dataStartPos));
     if (!headerText.startsWith('ply')) {
       throw new Error('Invalid PLY file: missing PLY header');
-    }
-
-    let headerEndIndex = headerText.indexOf('end_header');
-
-    if (headerEndIndex === -1) {
-      const expandedSize = Math.min(16384, data.length);
-      headerText = decoder.decode(data.slice(0, expandedSize));
-      headerEndIndex = headerText.indexOf('end_header');
-
-      if (headerEndIndex === -1) {
-        throw new Error('Invalid PLY file: missing end_header');
-      }
     }
 
     const headerDecodeTime = performance.now();
     log(`⚡ ULTIMATE: Header decode took ${(headerDecodeTime - headerStartTime).toFixed(1)}ms`);
 
-    const headerLines = headerText.split('\n');
+    const headerLines = headerText.split(/[\r\n]/);
     const vertexProperties: Array<{ name: string; type: string }> = [];
     const faceProperties: Array<{
       name: string;
@@ -215,25 +206,6 @@ export class PlyParser {
       // are all zeros in 3DGS exports — dropped (see parse() above).
       result.hasColors = true;
       result.hasNormals = false;
-    }
-
-    // Calculate binary data start position
-    const headerEndPos = headerEndIndex + 'end_header'.length;
-    let dataStartPos = headerEndPos;
-    // Some writers pad header lines; spaces and tabs before the newline are
-    // still part of the header.
-    while (data[dataStartPos] === 32 || data[dataStartPos] === 9) {
-      dataStartPos++;
-    }
-    if (data[dataStartPos] === 13) {
-      dataStartPos++;
-      if (data[dataStartPos] === 10) {
-        dataStartPos++;
-      }
-    } else if (data[dataStartPos] === 10) {
-      dataStartPos++;
-    } else {
-      throw new Error('Invalid PLY file: end_header is not terminated by a newline');
     }
 
     const totalTime = performance.now();

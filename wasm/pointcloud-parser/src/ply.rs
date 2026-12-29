@@ -199,11 +199,25 @@ struct PlyHeader {
     data_start: usize,
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
+/// Offset of the first record. A comment or property name can contain
+/// `end_header`. Consume just the marker line and its own line ending:
+/// the first byte of a binary float can itself be 0x0a or 0x0d.
+fn header_end(data: &[u8]) -> Result<usize, String> {
+    let mut offset = 0;
+    let mut saw_lf = false;
+    for line in data.split_inclusive(|&c| matches!(c, b'\r' | b'\n')) {
+        offset += line.len();
+        if line.trim_ascii() == b"end_header" {
+            return match line.last() {
+                Some(b'\n') => Ok(offset),
+                // With CR-only lines, a following LF belongs to the first record.
+                Some(b'\r') => Ok(offset + usize::from(saw_lf && data.get(offset) == Some(&b'\n'))),
+                _ => Err("end_header is not terminated by a newline".into()),
+            };
+        }
+        saw_lf |= line.ends_with(b"\n");
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    Err("missing end_header".into())
 }
 
 fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
@@ -212,7 +226,7 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
     if !data.starts_with(b"ply") && !data.starts_with(b"\xEF\xBB\xBFply") {
         return Err("missing PLY magic".into());
     }
-    let end = find_subslice(data, b"end_header").ok_or("missing end_header")?;
+    let end = header_end(data)?;
     let text = std::str::from_utf8(&data[..end]).map_err(|_| "non-utf8 header")?;
 
     let mut header = PlyHeader {
@@ -220,10 +234,10 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
         version: "1.0".into(),
         comments: Vec::new(),
         elements: Vec::new(),
-        data_start: 0,
+        data_start: end,
     };
 
-    for line in text.lines() {
+    for line in text.split(['\r', '\n']) {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed == "ply" {
             continue;
@@ -283,27 +297,6 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
         }
     }
 
-    let mut start = end + b"end_header".len();
-    // Some writers pad header lines; spaces and tabs before the newline are
-    // still part of the header.
-    while matches!(data.get(start), Some(b' ' | b'\t')) {
-        start += 1;
-    }
-    // Consume exactly the line ending that terminates `end_header`. Binary
-    // payload bytes are arbitrary: the first byte of a valid float may itself
-    // be 0x0a or 0x0d, so skipping all newline-looking bytes corrupts the
-    // record alignment and turns otherwise valid positions into NaNs.
-    match data.get(start).copied() {
-        Some(b'\r') => {
-            start += 1;
-            if data.get(start) == Some(&b'\n') {
-                start += 1;
-            }
-        }
-        Some(b'\n') => start += 1,
-        _ => return Err("end_header is not terminated by a newline".into()),
-    }
-    header.data_start = start;
     Ok(header)
 }
 
@@ -2593,7 +2586,7 @@ mod tests {
         bytes: &[u8],
         piece: usize,
     ) -> (PlyVertexStream, Vec<f32>, Vec<u8>, Vec<Vec<f32>>) {
-        let head_end = find_subslice(bytes, b"end_header\n").unwrap() + 11;
+        let head_end = header_end(bytes).unwrap();
         let mut stream = PlyVertexStream::open(&bytes[..head_end]).expect("streamable");
         let stride = stream.stride();
         let mut positions = Vec::new();
@@ -3025,6 +3018,45 @@ mod tests {
         }
         let mut parsed = parse_ply_inner(&binary).unwrap();
         assert_eq!(parsed.take_face_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn only_a_complete_end_header_line_starts_the_records() {
+        for newline in ["\n", "\r\n", "\r"] {
+            let header = [
+                "ply",
+                "format binary_little_endian 1.0",
+                "comment end_header in Zürich",
+                "element vertex 1",
+                "property float x",
+                "property float y",
+                "property float z",
+                "comment end_header",
+                " \tend_header \t",
+                "",
+            ]
+            .join(newline);
+            let mut data = header.as_bytes().to_vec();
+            let x = f32::from_bits(0x3f80_000a);
+            for value in [x, 2.5, 3.75] {
+                data.extend(value.to_le_bytes());
+            }
+            assert_eq!(parse_header(&data).unwrap().data_start, header.len());
+            assert_eq!(
+                parse_ply_inner(&data).unwrap().take_positions(),
+                [x, 2.5, 3.75]
+            );
+            let stream = PlyVertexStream::open(&data[..header.len()]).unwrap();
+            assert_eq!(stream.data_start(), header.len());
+        }
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\ncomment end_header\nend_header\n1 2 3\n";
+        assert_eq!(
+            parse_ply_inner(ascii).unwrap().take_positions(),
+            [1.0, 2.0, 3.0]
+        );
+        assert!(parse_header(b"ply\ncomment end_header\n").is_err());
+        assert!(parse_header(b"ply\nend_header suffix\n").is_err());
+        assert!(parse_header(b"ply\nend_header").is_err());
     }
 
     #[test]

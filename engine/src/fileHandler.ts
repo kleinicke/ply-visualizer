@@ -5,6 +5,7 @@
 
 import type { CameraParams as DepthCamera, DepthConversionResult } from './interfaces';
 import { loadSignal } from './utils/loadStop';
+import { PLY_HEADER_LIMIT, plyHeaderEnd } from './parsers/plyHeader';
 import { PerfTimer } from './utils/perfLog';
 import { depthSpatialData } from './depth/depthResultArrays';
 import { describePngScale } from './depth/pngScale';
@@ -144,11 +145,13 @@ export async function detectFileTypeWithContent(
  * Detects if PLY file is binary format
  */
 export function isPlyBinary(data: Uint8Array): boolean {
-  const decoder = new TextDecoder('utf-8');
-  const headerPreview = decoder.decode(data.slice(0, 1024));
-  return (
-    headerPreview.includes('binary_little_endian') || headerPreview.includes('binary_big_endian')
-  );
+  // The format line determines the encoding. Comments can mention a
+  // different encoding, for example when a cloud has been converted.
+  const prefix = data.subarray(0, PLY_HEADER_LIMIT);
+  const end = plyHeaderEnd(prefix);
+  const text = new TextDecoder().decode(end < 0 ? prefix : prefix.subarray(0, end));
+  const format = /(?:^|[\r\n])[ \t]*format[ \t]+([^ \t\r\n]+)/.exec(text)?.[1];
+  return format === 'binary_little_endian' || format === 'binary_big_endian';
 }
 
 /**

@@ -65,7 +65,7 @@ export async function loadWithPerf(
 interface PlyPrefetch {
   parsed: Promise<PlyParseResult>;
   expiry: ReturnType<typeof setTimeout>;
-  cancel?: () => void;
+  push?: { id: string; cancel: () => void };
 }
 
 const plyPrefetches = new Map<string, PlyPrefetch>();
@@ -75,16 +75,20 @@ function forgetPrefetch(uri: string): void {
   if (entry) {
     clearTimeout(entry.expiry);
     plyPrefetches.delete(uri);
-    entry.cancel?.();
+    entry.push?.cancel();
   }
 }
 
-function keepPrefetch(uri: string, parsed: Promise<PlyParseResult>, cancel?: () => void): void {
+function keepPrefetch(
+  uri: string,
+  parsed: Promise<PlyParseResult>,
+  push?: PlyPrefetch['push']
+): void {
   // A failure is handled at pickup. The host might never ask for the file.
   parsed.catch(() => undefined);
   forgetPrefetch(uri);
   const expiry = setTimeout(() => forgetPrefetch(uri), 60_000);
-  plyPrefetches.set(uri, { parsed, expiry, cancel });
+  plyPrefetches.set(uri, { parsed, expiry, push });
 }
 
 onLoadStop(() => plyPrefetches.forEach((_, uri) => forgetPrefetch(uri)));
@@ -132,7 +136,13 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
  * decoder as they arrive. The decode is registered as the file's prefetch, so
  * the URI message that follows picks it up - or, if it failed, fetches.
  */
-const recordStreams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+const recordStreams = new Map<
+  string,
+  {
+    controller: ReadableStreamDefaultController<Uint8Array>;
+    offset: number;
+  }
+>();
 
 export function startPlyPush(message: {
   id: string;
@@ -148,7 +158,7 @@ export function startPlyPush(message: {
   const reader = readUntilStopped(
     new ReadableStream<Uint8Array>({
       start(controller) {
-        recordStreams.set(id, controller);
+        recordStreams.set(id, { controller, offset: 0 });
       },
       cancel() {
         recordStreams.delete(id);
@@ -161,19 +171,35 @@ export function startPlyPush(message: {
   // back by ~10 ms. It exercises another code path anyway; the stream decode
   // took the same ~50 ms for 7.3M points with or without it.
   const parsed = parsePlyFromPushedRecords(bytesOf(message.head), reader).finally(cancel);
-  keepPrefetch(message.fileUri, parsed, cancel);
+  keepPrefetch(message.fileUri, parsed, { id, cancel });
 }
 
 function bytesOf(data: ArrayBuffer | Uint8Array): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
 }
 
-export function pushPlyBytes(message: { id: string; data: ArrayBuffer | Uint8Array }): void {
-  recordStreams.get(message.id)?.enqueue(bytesOf(message.data));
+export function pushPlyBytes(message: {
+  id: string;
+  offset: number;
+  data: ArrayBuffer | Uint8Array;
+}): void {
+  const stream = recordStreams.get(message.id);
+  if (!stream) {
+    return;
+  }
+  // A repeated or out-of-order piece can still yield the advertised number
+  // of vertices. Never let it replace another part of the cloud.
+  if (message.offset !== stream.offset) {
+    recordStreams.delete(message.id);
+    stream.controller.error(new Error('Out-of-order PLY records'));
+    return;
+  }
+  stream.offset += message.data.byteLength;
+  stream.controller.enqueue(bytesOf(message.data));
 }
 
 export function endPlyPush(message: { id: string }): void {
-  recordStreams.get(message.id)?.close();
+  recordStreams.get(message.id)?.controller.close();
   recordStreams.delete(message.id);
 }
 
@@ -204,6 +230,12 @@ export async function handleUltimateRawBinaryUri(
     return;
   }
   const fetchStart = performance.now();
+  // The host posts the URI after all records and the end marker. Never
+  // wait on a stream with a missing end, even if delivery was acknowledged.
+  const push = plyPrefetches.get(message.fileUri)?.push;
+  if (message.discardPrefetch || (push && recordStreams.has(push.id))) {
+    forgetPrefetch(message.fileUri);
+  }
   const prefetched = takePlyPrefetch(message.fileUri);
   if (prefetched) {
     message.uriReceivedAt = Date.now();

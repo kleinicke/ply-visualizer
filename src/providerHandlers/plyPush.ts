@@ -1,6 +1,7 @@
-import * as fs from 'fs';
 import type * as vscode from 'vscode';
+import { PlyHeaderScanner } from '../../engine/src/parsers/plyHeader';
 import { plyVertexLayout } from '../../engine/src/parsers/pointcloudWasm';
+import { openFilePieces } from './filePieces';
 import { releaseBuffer, sendToWebview } from './webviewTransport';
 
 /**
@@ -37,6 +38,8 @@ const MAX_IN_FLIGHT = 8;
 const READ_AHEAD = 8;
 
 export interface PushablePly {
+  size: number;
+  header: string;
   dataStart: number;
   /** End of the vertex records: anything after them is not sent. */
   dataEnd: number;
@@ -44,10 +47,10 @@ export interface PushablePly {
 
 /** The header text (through `end_header`'s line) in `head`, or ''. */
 export function plyHeaderText(head: Uint8Array): string {
-  const text = Buffer.from(head.buffer, head.byteOffset, head.byteLength).toString('latin1');
-  const end = text.indexOf('end_header');
-  const newline = end < 0 ? -1 : text.indexOf('\n', end);
-  return newline < 0 ? '' : text.slice(0, newline + 1);
+  // A probe that stops at CR may still be missing the LF. Leave it to
+  // the full parser instead of starting one byte too early.
+  const end = new PlyHeaderScanner().push(head);
+  return end < 0 ? '' : Buffer.from(head.buffer, head.byteOffset, end).toString('latin1');
 }
 
 /** Where the records are, for a file this path should send; else null. */
@@ -60,76 +63,101 @@ export function pushablePly(header: string, size: number): PushablePly | null {
     return null;
   }
   const dataEnd = layout.dataStart + layout.count * layout.stride;
-  return dataEnd <= size ? { dataStart: layout.dataStart, dataEnd } : null;
+  return dataEnd <= size ? { size, header, dataStart: layout.dataStart, dataEnd } : null;
 }
 
 /**
- * Posts the header bytes, then the records in pieces, then the end marker.
- * Resolves once the last piece is handed to the webview. Never rejects: on a
- * read error the end marker still goes out, the page finds records missing
- * and fetches the file itself.
+ * The URI sent after the pieces can claim this decode only if the
+ * complete transfer succeeded. Otherwise it starts a fresh fetch.
  */
 export async function pushPlyRecords(
   panel: vscode.WebviewPanel,
   fsPath: string,
   fileUri: string,
   layout: PushablePly
-): Promise<void> {
+): Promise<boolean> {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  let file: fs.promises.FileHandle | null = null;
-  const inFlight: Array<Promise<boolean>> = [];
-  try {
-    file = await fs.promises.open(fsPath, 'r');
-    const handle = file;
-    const read = async (start: number, length: number) => {
-      const bytes = new Uint8Array(length);
-      let filled = 0;
-      while (filled < length) {
-        const { bytesRead } = await handle.read(bytes, filled, length - filled, start + filled);
-        if (bytesRead === 0) {
-          throw new Error('PLY file ended early');
-        }
-        filled += bytesRead;
+  let source: Awaited<ReturnType<typeof openFilePieces>>;
+  const reads: Promise<ArrayBuffer>[] = [];
+  const inFlight: Promise<void>[] = [];
+  let started = false;
+  let failed = false;
+
+  // Handle a rejection as soon as it happens, even if an earlier post
+  // is still in flight. A false result means this piece was lost too.
+  let offset = 0;
+  const post = async (data: ArrayBuffer) => {
+    const at = offset;
+    offset += data.byteLength;
+    try {
+      if (
+        !(await sendToWebview(
+          panel,
+          { type: 'plyBytesChunk', id, offset: at, data },
+          { whole: true }
+        ))
+      ) {
+        failed = true;
       }
-      return bytes;
-    };
-    const head = await read(0, layout.dataStart);
-    if (!(await sendToWebview(panel, { type: 'plyBytesStart', id, fileUri, head: head.buffer }))) {
-      return;
+    } catch {
+      failed = true;
+    } finally {
+      releaseBuffer(data);
     }
-    const pieceAt = (start: number) => read(start, Math.min(PIECE_BYTES, layout.dataEnd - start));
+  };
+
+  try {
+    source = await openFilePieces(fsPath, layout.size);
+    if (!source) {
+      return false;
+    }
+    const { file } = source;
+    const head = await file.slice(0, layout.dataStart);
+    if (Buffer.from(head).toString('latin1') !== layout.header) {
+      return false;
+    }
+    started = await sendToWebview(panel, { type: 'plyBytesStart', id, fileUri, head });
+    if (!started) {
+      return false;
+    }
     // Several pieces are read at once (a cold disk delivers about twice as
     // fast that way) and posted in file order.
-    const reads: Array<Promise<Uint8Array>> = [];
     let readAt = layout.dataStart;
     const readAhead = () => {
       while (reads.length < READ_AHEAD && readAt < layout.dataEnd) {
-        const piece = pieceAt(readAt);
+        const end = Math.min(readAt + PIECE_BYTES, layout.dataEnd);
+        const piece = file.slice(readAt, end);
         piece.catch(() => undefined);
         reads.push(piece);
-        readAt += Math.min(PIECE_BYTES, layout.dataEnd - readAt);
+        readAt = end;
       }
     };
     readAhead();
-    while (reads.length) {
+    while (!failed && reads.length) {
       const piece = await reads.shift()!;
       readAhead();
       if (inFlight.length >= MAX_IN_FLIGHT) {
         await inFlight.shift();
       }
-      const posted = sendToWebview(
-        panel,
-        { type: 'plyBytesChunk', id, data: piece.buffer },
-        { whole: true }
-      );
-      inFlight.push(posted.finally(() => releaseBuffer(piece.buffer)));
+      // The decoder can finish before plyBytesEnd. Withhold the final
+      // record until every read is done and the file still matches.
+      if (!reads.length) {
+        await file.verify();
+      }
+      if (!failed) {
+        inFlight.push(post(piece));
+      }
     }
-    await Promise.all(inFlight);
   } catch (error) {
-    console.warn('[PLY] posting the records failed; the webview fetches them:', error);
-    await Promise.allSettled(inFlight);
+    failed = true;
+    console.warn('[PLY] posting the records failed, the webview fetches them:', error);
   } finally {
-    await file?.close().catch(() => undefined);
-    await sendToWebview(panel, { type: 'plyBytesEnd', id });
+    await Promise.allSettled([...reads, ...inFlight]);
+    await source?.close().catch(() => undefined);
   }
+  if (!started) {
+    return false;
+  }
+  const ended = await sendToWebview(panel, { type: 'plyBytesEnd', id }).catch(() => false);
+  return ended && !failed;
 }

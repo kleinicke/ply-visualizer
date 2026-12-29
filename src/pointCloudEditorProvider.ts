@@ -2,7 +2,7 @@ import { setFallbackLog } from './providerHandlers/decodeFallback';
 import { renderWebviewHtml, type BinaryPlyStartup } from './webviewHtml';
 import { readViewerDefaults, viewerDefaultsSync } from './viewerDefaults';
 import { closeCopc, readCopc, setCopcStreamingChoice } from './providerHandlers/copcSource';
-import { pushablePly } from './providerHandlers/plyPush';
+import { plyHeaderText, pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
 import { sendToWebview, registerWebviewTransport } from './providerHandlers/webviewTransport';
@@ -1068,11 +1068,8 @@ function binaryPlyStartup(uri: vscode.Uri, webview: vscode.Webview): BinaryPlySt
       }
       // The size lets the page fetch a large file as several ranges at once,
       // and the header lets it start them before its decoder has loaded.
-      const text = head.toString('latin1', 0, read);
-      const end = text.indexOf('end_header');
-      const newline = end < 0 ? -1 : text.indexOf('\n', end);
+      const header = plyHeaderText(head.subarray(0, read)) || undefined;
       const size = fs.fstatSync(fd).size;
-      const header = newline < 0 ? undefined : text.slice(0, newline + 1);
       // The extension posts these itself (plyPush.ts), faster than a fetch.
       if (header !== undefined && pushablePly(header, size)) {
         return 'pushed';

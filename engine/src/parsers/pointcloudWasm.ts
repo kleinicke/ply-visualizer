@@ -15,6 +15,7 @@
  * worker pool in `textRangePool.ts`. The extension host parses on its own pool.
  */
 
+import { PLY_HEADER_LIMIT, plyHeaderEnd, PlyHeaderScanner, readPlyHead } from './plyHeader';
 import type { DecodedPcd, DecodedPoints } from '../formats/pointSpatialData';
 import { noteExpectedPoints, PLAIN_BYTES_PER_POINT } from '../utils/expectedMemory';
 import { LITTLE_ENDIAN, nativeFloat32 } from '../utils/nativeFloat32';
@@ -842,23 +843,7 @@ async function parsePlyFromReader(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   declared: number
 ): Promise<PlyParseResult> {
-  // Read until the header is complete, then decide how to take the body.
-  const head: Uint8Array[] = [];
-  let headLength = 0;
-  let headerEnd = -1;
-  while (headerEnd < 0) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    head.push(value);
-    headLength += value.byteLength;
-    headerEnd = findHeaderEnd(head, headLength);
-    if (headerEnd < 0 && headLength > 1 << 20) {
-      break; // no header in the first megabyte: let the parser report it
-    }
-  }
-  const prefix = concatChunks(head, headLength);
+  const { prefix, headerEnd } = await readPlyPrefix(reader);
   const stream =
     headerEnd >= 0 ? wasm.PlyVertexStream?.open(prefix.subarray(0, headerEnd)) : undefined;
   if (stream) {
@@ -886,19 +871,7 @@ export async function streamPlyOrCollect(
     return { bytes: new Uint8Array(await response.arrayBuffer()) };
   }
   const reader = readUntilStopped(response.body);
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  let headerEnd = -1;
-  while (headerEnd < 0 && length <= 1 << 20) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    chunks.push(value);
-    length += value.byteLength;
-    headerEnd = findHeaderEnd(chunks, length);
-  }
-  const prefix = concatChunks(chunks, length);
+  const { prefix, headerEnd } = await readPlyPrefix(reader);
   const declared = Number(response.headers.get('content-length'));
   const stream =
     headerEnd >= 0 ? wasm.PlyVertexStream.open(prefix.subarray(0, headerEnd)) : undefined;
@@ -959,7 +932,10 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
     return parallel;
   }
   if (wasm.memory && wasm.PlyVertexStream) {
-    const headerEnd = findHeaderEnd([bytes], bytes.byteLength);
+    const headerEnd = plyHeaderEnd(
+      bytes.subarray(0, PLY_HEADER_LIMIT),
+      bytes.length <= PLY_HEADER_LIMIT
+    );
     const stream =
       headerEnd >= 0 ? wasm.PlyVertexStream.open(bytes.subarray(0, headerEnd)) : undefined;
     if (stream) {
@@ -977,31 +953,38 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
   return marshalPly(wasm.parse_ply(bytes));
 }
 
-/** Offset just past `end_header\n` in the chunks read so far, or -1. */
-function findHeaderEnd(chunks: Uint8Array[], length: number): number {
-  const bytes = concatChunks(chunks, Math.min(length, 1 << 20));
-  const text = new TextDecoder('latin1').decode(bytes);
-  const at = text.indexOf('end_header');
-  if (at < 0) {
-    return -1;
+/** Most responses fit the header in the first chunk. On a fragmented
+ * response scan each piece once and join the prefix just once. */
+async function readPlyPrefix(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const scanner = new PlyHeaderScanner();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  let headerEnd = -1;
+  while (headerEnd < 0 && length < PLY_HEADER_LIMIT) {
+    const { done, value } = await reader.read();
+    if (done) {
+      headerEnd = scanner.finish();
+      break;
+    }
+    if (!value.byteLength) {
+      continue;
+    }
+    chunks.push(value);
+    headerEnd = scanner.push(value.subarray(0, PLY_HEADER_LIMIT - length));
+    length += value.byteLength;
   }
-  const newline = text.indexOf('\n', at);
-  return newline < 0 ? -1 : newline + 1;
+  return { prefix: concatChunks(chunks, length), headerEnd };
 }
 
 function concatChunks(chunks: Uint8Array[], length: number): Uint8Array {
-  if (chunks.length === 1 && chunks[0].byteLength === length) {
+  if (chunks.length === 1) {
     return chunks[0];
   }
   const out = new Uint8Array(length);
   let at = 0;
   for (const chunk of chunks) {
-    if (at >= length) {
-      break;
-    }
-    const part = chunk.subarray(0, length - at);
-    out.set(part, at);
-    at += part.byteLength;
+    out.set(chunk, at);
+    at += chunk.byteLength;
   }
   return out;
 }
@@ -1185,16 +1168,15 @@ const PLY_TYPE_BYTES: Record<string, number> = {
 export function plyVertexLayout(
   header: string
 ): { dataStart: number; count: number; stride: number } | null {
-  const end = header.indexOf('end_header');
-  const newline = end < 0 ? -1 : header.indexOf('\n', end);
-  if (!header.startsWith('ply') || newline < 0) {
+  const end = plyHeaderEnd(header);
+  if (end < 0 || !/^(?:\xEF\xBB\xBF)?ply[ \t]*[\r\n]/.test(header)) {
     return null;
   }
   let binary = false;
   let elements = 0;
   let count = -1;
   let stride = 0;
-  for (const line of header.slice(0, end).split('\n')) {
+  for (const line of header.slice(0, end).split(/[\r\n]/)) {
     const [word, ...rest] = line.trim().split(/\s+/);
     if (word === 'format') {
       binary = rest[0] === 'binary_little_endian' || rest[0] === 'binary_big_endian';
@@ -1214,7 +1196,7 @@ export function plyVertexLayout(
       stride += bytes;
     }
   }
-  return binary && count > 0 && stride > 0 ? { dataStart: newline + 1, count, stride } : null;
+  return binary && count > 0 && stride > 0 ? { dataStart: end, count, stride } : null;
 }
 
 function sameHeader(head: Uint8Array, header: string, length: number): boolean {
@@ -1322,7 +1304,7 @@ export async function parsePlyFromRanges(
     if (early && !sameHeader(head, header!, layout!.dataStart)) {
       throw new Error('PLY header changed since the host read it');
     }
-    const headerEnd = findHeaderEnd([head], head.byteLength);
+    const headerEnd = plyHeaderEnd(head, head.byteLength === size || early !== null);
     const opened: RawPlyStream[] = [];
     const open = () => {
       const stream =
@@ -1426,7 +1408,7 @@ export async function parsePlyFromPushedRecords(
   if (!wasm?.memory || !wasm.PlyVertexStream) {
     throw new Error('point-cloud wasm unavailable');
   }
-  const headerEnd = findHeaderEnd([head], head.byteLength);
+  const headerEnd = plyHeaderEnd(head);
   const stream =
     headerEnd >= 0 ? wasm.PlyVertexStream.open(head.subarray(0, headerEnd)) : undefined;
   if (!stream) {
@@ -1479,9 +1461,11 @@ export async function parsePlyFromBlob(blob: Blob, parts?: number): Promise<PlyP
   if (!wasm?.memory || !wasm.PlyVertexStream) {
     return null;
   }
-  const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 1 << 20)).arrayBuffer());
-  signal.throwIfAborted();
-  const headerEnd = findHeaderEnd([head], head.byteLength);
+  const { head, headerEnd } = await readPlyHead(blob.size, async length => {
+    const prefix = new Uint8Array(await blob.slice(0, length).arrayBuffer());
+    signal.throwIfAborted();
+    return prefix;
+  });
   if (headerEnd < 0) {
     return null;
   }

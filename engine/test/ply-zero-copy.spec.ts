@@ -417,3 +417,38 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
     expect(outcome.ignored).toContain('not honoured');
   });
 });
+
+test('a stream split inside CRLF keeps a newline-valued first payload byte', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyParsePly !== undefined);
+  const result = await page.evaluate(async () => {
+    const { parsePlyBytes, parsePlyFromResponse } = (window as any).__plyParsePly;
+    const { parsePlyFromBlob } = (window as any).__plyTextRows;
+    const header = new TextEncoder().encode(
+      '\uFEFFply\r\nformat binary_little_endian 1.0\r\ncomment 測量\r\nelement vertex 1\r\n' +
+        'property float x\r\nproperty float y\r\nproperty float z\r\ncomment end_header\r\nend_header \t\r\n'
+    );
+    const data = new Uint8Array(header.length + 12);
+    data.set(header);
+    const view = new DataView(data.buffer);
+    view.setUint32(header.length, 0x3f80000a, true);
+    view.setFloat32(header.length + 4, -2.5, true);
+    view.setFloat32(header.length + 8, 3.25, true);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of data) {
+          controller.enqueue(Uint8Array.of(byte));
+        }
+        controller.close();
+      },
+    });
+    const fetched = await parsePlyFromResponse(
+      new Response(stream, { headers: { 'Content-Length': String(data.length) } })
+    );
+    const posted = await parsePlyBytes(data);
+    const picked = await parsePlyFromBlob(new Blob([data]));
+    return [fetched, posted, picked].map(cloud => Array.from(cloud.positionsArray));
+  });
+  const expected = [1 + 10 * 2 ** -23, -2.5, 3.25];
+  expect(result).toEqual([expected, expected, expected]);
+});

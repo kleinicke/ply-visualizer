@@ -1,7 +1,9 @@
 import { isPlyBinary } from '../../engine/src/fileHandler';
+import { readPlyHead } from '../../engine/src/parsers/plyHeader';
 import { PlyParser } from '../../engine/src/parsers/plyParser';
 import { parseAsciiPlyRows } from '../wasmPointcloud';
 import { sendSpatialDataToWebview, sendUltimateRawBinary } from './binaryTransfer';
+import { sourceHead, sourceSize } from './fileRanges';
 import type { LoadContext } from './loadContext';
 import { loadTextCloudFromDisk, sendTextCloud } from './textCloudLoad';
 import { plyHeaderText, pushablePly, pushPlyRecords } from './plyPush';
@@ -9,8 +11,16 @@ import { sendToWebview } from './webviewTransport';
 
 /** PLY: text clouds decode here, binary files in the webview. */
 export async function loadPly(context: LoadContext): Promise<void> {
-  const head = await context.source.head();
-  await (isPlyBinary(head) ? sendBinaryPly(context, head) : sendAsciiPly(context));
+  const source = await context.source.ranges();
+  const size = sourceSize(source);
+  const { head, headerEnd } = await readPlyHead(size, length => sourceHead(source, length));
+  if (!isPlyBinary(head)) {
+    return sendAsciiPly(context);
+  }
+  if (headerEnd < 0) {
+    throw new Error('Invalid PLY file: missing end_header line in the first MiB');
+  }
+  await sendBinaryPly(context, head, size);
 }
 
 async function sendAsciiPly(context: LoadContext): Promise<void> {
@@ -40,14 +50,15 @@ async function sendAsciiPly(context: LoadContext): Promise<void> {
   await sendSpatialDataToWebview(panel, [data], adding ? 'addFiles' : 'multiSpatialData');
 }
 
-async function sendBinaryPly(context: LoadContext, head: Uint8Array): Promise<void> {
+async function sendBinaryPly(
+  context: LoadContext,
+  head: Uint8Array,
+  fileSizeInBytes: number
+): Promise<void> {
   const { host, panel, source, adding, startedAt } = context;
   const parser = new PlyParser();
   const quiet = () => undefined;
-  // The head covers any realistic header; else retry on the whole file.
-  const { headerInfo } = await parser
-    .parseHeaderOnly(head, quiet)
-    .catch(async () => parser.parseHeaderOnly(await source.bytes(), quiet));
+  const { headerInfo } = await parser.parseHeaderOnly(head, quiet);
   if (adding || !source.uri) {
     // The webview may only read the opened document's folder, so the bytes of
     // an added file are posted.
@@ -73,17 +84,17 @@ async function sendBinaryPly(context: LoadContext, head: Uint8Array): Promise<vo
   // fetches the bytes, which avoids a structured clone of the whole file. If
   // the fetch fails it asks for them ('plyFetchFailed').
   const fileUri = panel.webview.asWebviewUri(source.uri).toString();
-  const fileSizeInBytes = await source.size();
   // The same 16 KB of header the page's prefetch decision reads
   // (binaryPlyStartup), so exactly one of the two sends the records.
   const pushed = source.localPath
     ? pushablePly(plyHeaderText(head.subarray(0, 16 * 1024)), fileSizeInBytes)
     : null;
-  if (pushed) {
-    await pushPlyRecords(panel, source.localPath!, fileUri, pushed);
-  }
+  const discardPrefetch = pushed
+    ? !(await pushPlyRecords(panel, source.localPath!, fileUri, pushed))
+    : false;
   await sendToWebview(panel, {
     type: 'ultimateRawBinaryUri',
+    discardPrefetch,
     messageType: 'multiSpatialData',
     postedAt: Date.now(),
     ...context.fields(fileSizeInBytes),

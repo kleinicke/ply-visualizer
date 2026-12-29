@@ -74,7 +74,11 @@ test('pushed PLY records decode exactly as the in-memory bytes', async ({ page }
       for (let at = head.length; at < end; at += piece) {
         // Pieces arrive while the decoder is already waiting on the queue.
         await new Promise(resolve => setTimeout(resolve, 0));
-        pushed.chunk({ id, data: bytes.slice(at, Math.min(end, at + piece)).buffer });
+        pushed.chunk({
+          id,
+          offset: at - head.length,
+          data: bytes.slice(at, Math.min(end, at + piece)).buffer,
+        });
       }
       pushed.end({ id });
       return pushed.take(uri);
@@ -118,7 +122,11 @@ test('pushed PLY records carry the robust extents of their positions', async ({ 
     pushed.start({ id: 'r', fileUri: 'r.ply', head: bytes.slice(0, head.length).buffer });
     for (let at = head.length; at < bytes.length; at += 777_777) {
       await new Promise(resolve => setTimeout(resolve, 0));
-      pushed.chunk({ id: 'r', data: bytes.slice(at, Math.min(bytes.length, at + 777_777)).buffer });
+      pushed.chunk({
+        id: 'r',
+        offset: at - head.length,
+        data: bytes.slice(at, Math.min(bytes.length, at + 777_777)).buffer,
+      });
     }
     pushed.end({ id: 'r' });
     const parsed = await pushed.take('r.ply');
@@ -157,11 +165,11 @@ test('overlapping pushes keep each file and release their expiry timers on picku
     };
     try {
       pushed.start({ id: 'a', fileUri: 'a.ply', head });
-      pushed.chunk({ id: 'a', data: Float32Array.of(1).buffer });
+      pushed.chunk({ id: 'a', offset: 0, data: Float32Array.of(1).buffer });
       pushed.start({ id: 'b', fileUri: 'b.ply', head });
-      pushed.chunk({ id: 'b', data: Float32Array.of(4, 5, 6).buffer });
+      pushed.chunk({ id: 'b', offset: 0, data: Float32Array.of(4, 5, 6).buffer });
       pushed.end({ id: 'b' });
-      pushed.chunk({ id: 'a', data: Float32Array.of(2, 3).buffer });
+      pushed.chunk({ id: 'a', offset: 4, data: Float32Array.of(2, 3).buffer });
       pushed.end({ id: 'a' });
       const second = pushed.take('b.ply');
       const first = pushed.take('a.ply');
@@ -201,4 +209,56 @@ test('Stop wakes an incomplete PLY reader and drops an unclaimed push', async ({
     return { status, released: pushed.take('unused.ply') === null };
   });
   expect(result).toEqual({ status: 'stopped', released: true });
+});
+
+test('the URI recovers refused, incomplete, duplicate and out-of-order pushes', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const pushed = (window as any).__plyPushed;
+    const viewer = (window as any).visualizer;
+    const head = new TextEncoder().encode(
+      'ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n'
+    );
+    const display = viewer.displayFiles;
+    const shown: number[][] = [];
+    viewer.displayFiles = async (files: any[]) => shown.push(Array.from(files[0].positionsArray));
+    try {
+      for (const id of ['refused', 'missing-end', 'duplicate', 'reordered']) {
+        const file = new Blob([head, Float32Array.of(4, 5, 6)]);
+        const fileUri = URL.createObjectURL(file);
+        try {
+          pushed.start({ id, fileUri, head });
+          if (id === 'refused') {
+            // Even a complete stale decode must be discarded on host failure.
+            pushed.chunk({ id, offset: 0, data: Float32Array.of(1, 2, 3).buffer });
+            pushed.end({ id });
+          } else if (id === 'missing-end') {
+            pushed.chunk({ id, offset: 0, data: Float32Array.of(1).buffer });
+          } else {
+            // The total size still matches the declared count.
+            for (const offset of id === 'duplicate' ? [0, 0, 8] : [4, 0, 8]) {
+              pushed.chunk({ id, offset, data: Float32Array.of(1 + offset / 4).buffer });
+            }
+            pushed.end({ id });
+          }
+          await viewer.handleUltimateRawBinaryUri({
+            fileUri,
+            fileName: 'cloud.ply',
+            fileSizeInBytes: file.size,
+            discardPrefetch: id === 'refused',
+          });
+          if (pushed.take(fileUri) !== null) {
+            throw new Error('stale decode retained after retry');
+          }
+        } finally {
+          URL.revokeObjectURL(fileUri);
+        }
+      }
+      return shown;
+    } finally {
+      viewer.displayFiles = display;
+    }
+  });
+  expect(result).toEqual(Array(4).fill([4, 5, 6]));
 });
