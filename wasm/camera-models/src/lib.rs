@@ -494,15 +494,6 @@ impl RadialDomain {
     }
 }
 
-fn invert_radial(target: f64, coefficients: &[f64], model: CameraModel) -> SolveResult<f64> {
-    invert_radial_in(
-        target,
-        coefficients,
-        model,
-        &RadialDomain::new(model, coefficients),
-    )
-}
-
 fn invert_radial_in(
     target: f64,
     coefficients: &[f64],
@@ -606,6 +597,13 @@ impl OpenCvPinhole {
         } else {
             observed
         };
+        // Select the polynomial once so the solver can inline it in
+        // the common four- and five-coefficient cases.
+        if !self.has_rational && !self.has_prism {
+            return invert_2d(untilted, |point| {
+                Some(distortion_with_jacobian_opencv_5(point, &self.coefficients))
+            });
+        }
         invert_2d(untilted, |point| self.distort_without_tilt(point))
     }
 
@@ -869,10 +867,42 @@ fn distortion_with_jacobian_fisheye624(point: [f64; 2], c: &[f64]) -> ([f64; 2],
     (value, jacobian)
 }
 
+// ||r|| <= |r.x| + |r.y| <= sqrt(2) * ||r||. Far from the cutoff
+// these bounds decide convergence directly. The factors of two leave
+// headroom for rounding. Near the cutoff, keep the exact original test.
+#[inline]
+fn within_tolerance(target: [f64; 2], residual: [f64; 2], upper: f64) -> bool {
+    let sum = residual[0].abs() + residual[1].abs();
+    if sum > upper {
+        return false;
+    }
+    if sum < 0.5 * RESIDUAL_TOLERANCE {
+        return true;
+    }
+    residual[0].hypot(residual[1]) <= RESIDUAL_TOLERANCE * (1.0 + target[0].hypot(target[1]))
+}
+
+#[inline]
+fn step_damping(dx: f64, dy: f64) -> f64 {
+    // A step this short cannot require damping. For larger steps keep
+    // hypot for its rounding and resistance to overflow.
+    if dx.abs() + dy.abs() < 0.5 {
+        return 1.0;
+    }
+    let norm = dx.hypot(dy);
+    if norm > 1.0 {
+        1.0 / norm
+    } else {
+        1.0
+    }
+}
+
 fn invert_2d<F>(target: [f64; 2], distortion: F) -> SolveResult<[f64; 2]>
 where
     F: Fn([f64; 2]) -> Option<([f64; 2], [[f64; 2]; 2])>,
 {
+    // The target stays fixed throughout the Newton iterations.
+    let upper = 2.0 * RESIDUAL_TOLERANCE * (1.0 + target[0].abs() + target[1].abs());
     let mut estimate = target;
     for iteration in 1..=MAX_ITERATIONS {
         let (value, jacobian) = match distortion(estimate) {
@@ -886,8 +916,7 @@ where
             }
         };
         let residual = [value[0] - target[0], value[1] - target[1]];
-        if residual[0].hypot(residual[1]) <= RESIDUAL_TOLERANCE * (1.0 + target[0].hypot(target[1]))
-        {
+        if within_tolerance(target, residual, upper) {
             return SolveResult {
                 value: estimate,
                 converged: true,
@@ -904,12 +933,7 @@ where
         }
         let dx = (jacobian[1][1] * residual[0] - jacobian[0][1] * residual[1]) / det;
         let dy = (-jacobian[1][0] * residual[0] + jacobian[0][0] * residual[1]) / det;
-        let step_norm = dx.hypot(dy);
-        let damping = if step_norm > 1.0 {
-            1.0 / step_norm
-        } else {
-            1.0
-        };
+        let damping = step_damping(dx, dy);
         estimate[0] -= damping * dx;
         estimate[1] -= damping * dy;
         if estimate.iter().any(|v| !v.is_finite() || v.abs() > 1e6) {
@@ -1236,6 +1260,42 @@ mod fisheye624_tests {
 #[cfg(test)]
 mod inversion_tests {
     use super::*;
+
+    #[test]
+    fn convergence_and_damping_match_hypot_at_the_cutoffs() {
+        for target in [
+            [0.0_f64, -0.0],
+            [0.25, -0.75],
+            [-3.0, 4.0],
+            [1.0e6, 1.0e-300],
+            [1.0e180, -1.0e183],
+            [f64::MAX, f64::MAX],
+        ] {
+            let limit = RESIDUAL_TOLERANCE * (1.0 + target[0].hypot(target[1]));
+            let upper = 2.0 * RESIDUAL_TOLERANCE * (1.0 + target[0].abs() + target[1].abs());
+            for n in [
+                0.0,
+                f64::from_bits(1),
+                0.5 * RESIDUAL_TOLERANCE,
+                limit,
+                upper,
+                0.5,
+                1.0,
+                f64::MAX,
+                f64::INFINITY,
+                f64::NAN,
+            ] {
+                for r in [n.next_down(), n, n.next_up()] {
+                    for [x, y] in [[r, 0.0], [0.0, -r], [-0.6 * r, 0.8 * r], [r, r]] {
+                        let norm = x.hypot(y);
+                        assert_eq!(within_tolerance(target, [x, y], upper), norm <= limit);
+                        let damping = if norm > 1.0 { 1.0 / norm } else { 1.0 };
+                        assert_eq!(step_damping(x, y).to_bits(), damping.to_bits());
+                    }
+                }
+            }
+        }
+    }
 
     fn intrinsics() -> Intrinsics {
         Intrinsics {
