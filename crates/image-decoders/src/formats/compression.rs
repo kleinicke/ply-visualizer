@@ -194,63 +194,92 @@ fn decode_tiff_lzw_fast(block: &[u8], expected_len: usize) -> Option<Vec<u8>> {
     // space. Keep the bit position wide, converting only the byte index.
     let mut bit = 0u64;
     let mut width = 9u32;
+    let mut mask = 511u32;
     // The first string after a clear seeds entry 258 without defining it.
     let mut next = FIRST - 1;
     let mut pos = 0usize;
 
-    while pos < expected_len {
+    'decode: while pos < expected_len {
         let i = (bit >> 3) as usize;
         let shift = bit as u32 & 7;
-        // A 9-12 bit code always fits in the next word. At the end,
-        // zero pad the lookahead only after checking all code bits exist.
-        let word = if let Some(bytes) = block.get(i..i + 4) {
-            u32::from_be_bytes(bytes.try_into().unwrap())
+        // Even with a seven-bit offset, four 12-bit codes fit in one
+        // 64-bit load. In the tail, check one complete code at a time
+        // before padding the unused part of the window.
+        let (word, count) = if let Some(bytes) = block.get(i..i + 8) {
+            (u64::from_be_bytes(bytes.try_into().unwrap()), 4)
         } else {
             let tail = block.get(i..)?;
             if tail.len() * 8 < (shift + width) as usize {
                 return None;
             }
-            let mut last = [0; 4];
+            let mut last = [0; 8];
             last[..tail.len()].copy_from_slice(tail);
-            u32::from_be_bytes(last)
+            (u64::from_be_bytes(last), 1)
         };
-        let code = (word >> (32 - shift - width)) & ((1 << width) - 1);
-        bit += u64::from(width);
-        let start = pos;
-        if code > END {
-            let code = code as usize;
-            if code > next {
+        // Four consecutive literals need no dictionary lookup. Only
+        // batch them if all four entries fit before the next width
+        // change, so the scalar loop handles every transition below.
+        if count == 4 && next + 4 < mask as usize && expected_len - pos >= 4 {
+            let code = |n: u32| (word >> (64 - shift - n * width)) as u32 & mask;
+            let (a, b, c, d) = (code(1), code(2), code(3), code(4));
+            if (a | b | c | d) < CLEAR {
+                out[pos..pos + 4].copy_from_slice(&[a as u8, b as u8, c as u8, d as u8]);
+                let p = pos as u32;
+                starts[next + 1..next + 5].copy_from_slice(&[p, p + 1, p + 2, p + 3]);
+                pos += 4;
+                next += 4;
+                bit += u64::from(width) * 4;
+                continue 'decode;
+            }
+        }
+        // Codes in a window may have different widths. Advance the bit
+        // cursor after each one so a Clear discards only the lookahead.
+        let mut left = 64 - shift;
+        for _ in 0..count {
+            left -= width;
+            let code = (word >> left) as u32 & mask;
+            bit += u64::from(width);
+            let start = pos;
+            if code > END {
+                let code = code as usize;
+                if code > next {
+                    return None;
+                }
+                let src = starts[code] as usize;
+                let end = if code < next {
+                    starts[code + 1] as usize
+                } else {
+                    // KwKwK. The next string starts with the same byte as the
+                    // previous one. Seed it to complete the dictionary entry.
+                    out[pos] = out[src];
+                    pos
+                };
+                let n = (end - src + 1).min(expected_len - pos);
+                copy_lzw(&mut out, src, pos, n);
+                pos += n;
+            } else if code < CLEAR {
+                out[pos] = code as u8;
+                pos += 1;
+            } else if code == CLEAR {
+                width = 9;
+                mask = 511;
+                next = FIRST - 1;
+                continue 'decode;
+            } else {
                 return None;
             }
-            let src = starts[code] as usize;
-            let end = if code < next {
-                starts[code + 1] as usize
-            } else {
-                // KwKwK. The next string starts with the same byte as the
-                // previous one. Seed it to complete the dictionary entry.
-                out[pos] = out[src];
-                pos
-            };
-            let n = (end - src + 1).min(expected_len - pos);
-            copy_lzw(&mut out, src, pos, n);
-            pos += n;
-        } else if code < CLEAR {
-            out[pos] = code as u8;
-            pos += 1;
-        } else if code == CLEAR {
-            width = 9;
-            next = FIRST - 1;
-            continue;
-        } else {
-            return None;
-        }
-        if next < FULL {
-            next += 1;
-            starts[next] = start as u32;
-            // TIFF changes code width one entry before ordinary LZW.
-            // At 4096 keep the end offset of code 4095 until Clear.
-            if matches!(next, 511 | 1023 | 2047) {
-                width += 1;
+            if next < FULL {
+                next += 1;
+                starts[next] = start as u32;
+                // TIFF changes code width one entry before ordinary LZW.
+                // At 4096 keep the end offset of code 4095 until Clear.
+                if next == mask as usize && width < 12 {
+                    width += 1;
+                    mask = mask * 2 + 1;
+                }
+            }
+            if pos == expected_len {
+                break 'decode;
             }
         }
     }
@@ -908,6 +937,36 @@ mod tests {
         }
 
         stream
+    }
+
+    #[test]
+    fn fast_lzw_handles_controls_and_width_changes_at_every_bit_offset() {
+        // An extra Clear shifts the next code one bit further into a byte.
+        // End a run on either side of every width change, then reference
+        // strings defined by both ordinary codes and a group of literals.
+        for pad in 0..8 {
+            for boundary in [254, 766, 1790, 3838] {
+                for length in boundary - 4..=boundary + 4 {
+                    let mut codes = vec![256; pad + 1];
+                    codes.extend((0..251u16).cycle().take(length));
+                    codes.extend([256, 1, 2, 3, 4, 5, 258, 259, 260, 261, 257]);
+                    let bytes = lzw_codes(&codes);
+                    let reference =
+                        weezl::decode::Decoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+                            .decode(&bytes)
+                            .unwrap();
+                    for len in [length - 1, length, length + 1, reference.len()] {
+                        assert_eq!(
+                            decode_tiff_lzw_fast(&bytes, len).unwrap(),
+                            reference[..len],
+                            "padding {pad}, run {length}, output {len}"
+                        );
+                    }
+                    // An early End must not be interpreted as a literal.
+                    assert!(decode_tiff_lzw_fast(&bytes, reference.len() + 1).is_none());
+                }
+            }
+        }
     }
 
     #[test]

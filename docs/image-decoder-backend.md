@@ -1,8 +1,8 @@
 # Vendored image decoder backend
 
 The Rust sources and tests in `crates/image-decoders` come from
-[tiff-visualizer](https://github.com/kleinicke/tiff-visualizer/tree/6518ce503c59422e78f99a73ca7bd07ea64229f0/crates/image-decoders)
-at commit `6518ce503c59422e78f99a73ca7bd07ea64229f0`. Both viewers use the same
+[tiff-visualizer](https://github.com/kleinicke/tiff-visualizer/tree/b24a49f31eee7469cdfdf2ad66f256b274a6f987/crates/image-decoders)
+at commit `b24a49f31eee7469cdfdf2ad66f256b274a6f987`. Both viewers use the same
 Rust parsers, sample conversion, predictors and block decoders. This checkout
 builds independently of the image viewer. The host bindings and camera
 projection live in `wasm/tiff-decoder`.
