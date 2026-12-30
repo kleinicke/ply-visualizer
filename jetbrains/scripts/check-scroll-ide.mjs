@@ -1,6 +1,6 @@
 // Test the packaged scroll relay against real camera controls in JCEF.
 import { chromium, expect } from '@playwright/test';
-const browser = await chromium.connectOverCDP(process.env.JCEF_ENDPOINT || 'http://127.0.0.1:9226', { noDefaults: true });
+const browser = await chromium.connectOverCDP(process.env.JCEF_ENDPOINT || 'http://127.0.0.1:9224', { noDefaults: true });
 try {
   const page = browser.contexts().flatMap(c => c.pages()).find(p => p.url().includes('host=jetbrains'));
   if (!page) throw new Error('Open a 3D file in the isolated IDE');

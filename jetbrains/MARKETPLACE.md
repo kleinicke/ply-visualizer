@@ -1,23 +1,21 @@
 # Marketplace releases
 
-## Current compatibility update: 0.1.2
+## Updating the plugin
 
-Upload `build/distributions/ply-visualizer-jetbrains-0.1.2-signed.zip` as a new
-version of
-[3D Visualizer](https://plugins.jetbrains.com/plugin/34145-3d-visualizer). It
-keeps minimum build 243, removes the maximum build, and fixes JCEF loading on
-2026.2. See [validation](VALIDATION.md) for the completed checks and
-limitations. Marketplace approval is still required before users can find this
-update.
+Use the existing
+[3D Visualizer listing](https://plugins.jetbrains.com/plugin/34145-3d-visualizer).
+Check the version in `build.gradle.kts` and select the corresponding
+`build/distributions/ply-visualizer-jetbrains-<version>-signed.zip`. See the
+[release checklist](RELEASE.md) and [validation record](VALIDATION.md).
 
-The instructions below describe the original first upload.
+## First upload reference (0.1.0)
 
-# First Marketplace upload
+The following notes describe the original preview.
 
 The first upload is manual. The token is for publishing later versions; do not
 paste it into the plugin description or upload it as an attachment.
 
-## ZIP to select
+### ZIP to select
 
 `build/distributions/ply-visualizer-jetbrains-0.1.0-signed.zip`
 
@@ -25,7 +23,7 @@ This is the plugin distribution ZIP, not a ZIP of the repository, the JAR inside
 the distribution, or the Tauri app. Version 0.1.0 is a first preview; review
 [validation](VALIDATION.md) for the tested scope and remaining checks.
 
-## Listing fields
+### Listing fields
 
 - Name: **3D Visualizer**
 - License: **MIT** (third-party notices are included in the archive)
@@ -63,7 +61,7 @@ dependency notices. A real viewer screenshot is available under
 `build/release-evidence/jcef-viewer.png`. The complete IDE screenshot is
 `build/release-evidence/pycharm-3d-visualizer.png`.
 
-## Upload steps
+### Upload steps
 
 1. In **Add new plugin**, select the signed ZIP above.
 2. Complete the listing with the fields and description above, reviewing the
