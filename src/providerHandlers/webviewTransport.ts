@@ -44,6 +44,17 @@ export class FileBytes {
 export type ViewerMessage = { type: string; [key: string]: unknown };
 type LargeBuffer = { id: string; buffer: ArrayBuffer | FilePieces };
 
+/** Status updates can race a closing tab. Keep the file delivery and its
+ * original error independent of whether the viewer can show the status. */
+export function postLoadStatus(
+  panel: vscode.WebviewPanel,
+  message: ViewerMessage & { type: 'timing' | 'startLoading' | 'loadingError' }
+): void {
+  void sendToWebview(panel, message).catch(error => {
+    console.warn('Could not post ' + message.type + ' to the viewer:', error);
+  });
+}
+
 /** Only registered pages can assemble pieces into the message's data field. */
 export function canStreamFile(panel: vscode.WebviewPanel, size: number): boolean {
   return size >= PIECE_MIN_BYTES && transports.has(panel.webview);

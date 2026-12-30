@@ -1,4 +1,4 @@
-import { sendToWebview } from './webviewTransport';
+import { postLoadStatus, sendToWebview } from './webviewTransport';
 import { throwIfLoadStopped } from './loadCancellation';
 import { constantScalarBits, scalarArrayTypes } from '../../engine/src/utils/scalarFields';
 import { compactPointNormals } from '../../engine/src/utils/normals';
@@ -134,56 +134,6 @@ export function pcdViewpointIsIdentity(bytes: Uint8Array): boolean {
   );
 }
 
-export async function sendUltimateRawBinary(
-  webviewPanel: vscode.WebviewPanel,
-  parsedData: any,
-  rawFileData: Uint8Array,
-  messageType: string,
-  logPerf: (line: string) => void
-): Promise<void> {
-  console.log(`🚀 ULTIMATE: Sending raw binary data for ${parsedData.fileName}`);
-
-  // The whole file goes across, header included: the webview parses it with
-  // the same Rust parser the extension host would have used, so it needs no
-  // property/offset table - and a Gaussian file no longer needs its header
-  // sent separately for Spark to reconstruct the source.
-  //
-  // NOTE: vscode.workspace.fs.readFile returns a Node Buffer, whose .buffer is
-  // the whole pooled allocation, so the copy is taken by byteOffset/byteLength
-  // rather than by handing over .buffer.
-  const copyStart = performance.now();
-  const fileBuffer = rawFileData.buffer.slice(
-    rawFileData.byteOffset,
-    rawFileData.byteOffset + rawFileData.byteLength
-  );
-  const copyMs = performance.now() - copyStart;
-  logPerf(
-    `⏱️ PERF[ply/ext] copy ${copyMs.toFixed(1)}ms (${(rawFileData.byteLength / 1048576).toFixed(1)}MB) for ${parsedData.fileName}`
-  );
-
-  // Send raw binary data + parsing metadata
-  sendToWebview(webviewPanel, {
-    type: 'ultimateRawBinaryData',
-    messageType: messageType,
-    // Wall-clock epoch stamped right before postMessage so the webview can
-    // measure the cross-process serialization+IPC "transfer" cost.
-    postedAt: Date.now(),
-    fileName: parsedData.fileName,
-    shortPath: parsedData.shortPath,
-    fileSizeInBytes: rawFileData.byteLength,
-    vertexCount: parsedData.vertexCount,
-    faceCount: parsedData.faceCount,
-    hasColors: parsedData.hasColors,
-    hasNormals: parsedData.hasNormals,
-    hasIntensity: parsedData.hasIntensity,
-    format: parsedData.format,
-    comments: parsedData.comments,
-
-    // The file itself; everything above is display metadata for the file list.
-    rawBinaryData: fileBuffer,
-  });
-}
-
 /**
  * Splat containers are not parsed in the extension: the webview fetches the
  * bytes from this URI, Spark decodes them, and the gaussian centers join the
@@ -232,7 +182,7 @@ export async function resendSplatContainerBytes(
     });
   } catch (error) {
     console.error('Splat container fallback failed:', error);
-    void sendToWebview(webviewPanel, {
+    postLoadStatus(webviewPanel, {
       type: 'loadingError',
       fileName: message.fileName,
       fileType: 'gaussian splat',

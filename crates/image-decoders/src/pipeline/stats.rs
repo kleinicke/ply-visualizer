@@ -400,14 +400,86 @@ fn finite_range_masked_f32<const STRIDE: usize, const SCANNED: usize>(
     (min, max, count)
 }
 
-/// Finite min/max and finite count of `data`, branch-free so it vectorizes.
+/// A single known finite value can stand in for every missing sample
+/// without changing either extreme. Count the original finite values.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn finite_range_simd(mut data: &[f32]) -> (f32, f32, usize) {
+    use core::arch::wasm32::*;
+
+    // Depth images often start with entire rows of missing samples.
+    // Discard all-missing groups before finding the first finite value.
+    while let Some(group) = data.first_chunk::<128>() {
+        let smallest = group.iter().map(|x| x.to_bits() & 0x7fff_ffff).min();
+        if smallest.is_some_and(|bits| bits < f32::INFINITY.to_bits()) {
+            break;
+        }
+        data = &data[group.len()..];
+    }
+    let Some(&sample) = data.iter().find(|x| x.is_finite()) else {
+        return (f32::INFINITY, f32::NEG_INFINITY, 0);
+    };
+
+    let fill = f32x4_splat(sample);
+    let mut lows = [fill; 4];
+    let mut highs = [fill; 4];
+    let mut counts = [i32x4_splat(0); 4];
+    let (blocks, tail) = data.as_chunks::<16>();
+    for block in blocks {
+        for (i, lane) in block.as_chunks::<4>().0.iter().enumerate() {
+            // SAFETY: lane is four contiguous f32s, and v128_load accepts
+            // an unaligned address.
+            let v = unsafe { v128_load(lane.as_ptr().cast()) };
+            let valid = i32x4_lt(f32x4_abs(v), f32x4_splat(f32::INFINITY));
+            counts[i] = i32x4_sub(counts[i], valid);
+            let value = v128_bitselect(v, fill, valid);
+            lows[i] = f32x4_min(lows[i], value);
+            highs[i] = f32x4_max(highs[i], value);
+        }
+    }
+    for i in 1..4 {
+        lows[0] = f32x4_min(lows[0], lows[i]);
+        highs[0] = f32x4_max(highs[0], highs[i]);
+        counts[0] = i32x4_add(counts[0], counts[i]);
+    }
+    let lanes = |v| {
+        [
+            f32x4_extract_lane::<0>(v),
+            f32x4_extract_lane::<1>(v),
+            f32x4_extract_lane::<2>(v),
+            f32x4_extract_lane::<3>(v),
+        ]
+    };
+    let mut lo = lanes(lows[0]).into_iter().fold(sample, f32::min);
+    let mut hi = lanes(highs[0]).into_iter().fold(sample, f32::max);
+    let count = counts[0];
+    let mut n = (u32x4_extract_lane::<0>(count)
+        + u32x4_extract_lane::<1>(count)
+        + u32x4_extract_lane::<2>(count)
+        + u32x4_extract_lane::<3>(count)) as usize;
+    for &value in tail {
+        if value.is_finite() {
+            lo = lo.min(value);
+            hi = hi.max(value);
+            n += 1;
+        }
+    }
+    (lo, hi, n)
+}
+
+/// Finite min/max and finite count of one plane. On large WebAssembly inputs,
+/// replace invalid samples with one known finite value and count them separately.
 ///
-/// Sixteen independent lanes, each replacing a non-finite sample by the
+/// The portable loop uses sixteen independent lanes, each replacing a non-finite sample by the
 /// identity of the reduction (`+inf` for min, `-inf` for max) through a select
 /// rather than a branch, and counting finite samples with an integer test of
 /// the exponent bits. The per-sample branch it replaces kept LLVM from
 /// vectorizing and dominated the decode of large float arrays.
 pub(crate) fn finite_range_mono_f32(data: &[f32]) -> (f32, f32, usize) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if data.len() >= 4096 {
+        return finite_range_simd(data);
+    }
+
     // Sixteen lanes: enough independent min/max chains to hide the latency of
     // the vector min/max instructions (eight left the loop latency-bound).
     // Compare-and-select, not `f32::min`/`max`: in WebAssembly the latter keep

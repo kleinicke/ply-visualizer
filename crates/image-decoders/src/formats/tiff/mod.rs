@@ -342,8 +342,15 @@ impl Samples {
         }
     }
 
-    /// The smallest and largest sample.
+    /// Display extrema. RGB auto-normalization leaves alpha out.
     fn range(&self) -> (f64, f64) {
+        if self.photometric == 2
+            && self.channels == 4
+            && self.format == 1
+            && matches!(self.bits, 8 | 16)
+        {
+            return crate::tiff_rgba_range(&self.bytes, self.bits);
+        }
         macro_rules! range {
             ($type:ty) => {{
                 let values = self.bytes.as_chunks::<{ size_of::<$type>() }>().0;

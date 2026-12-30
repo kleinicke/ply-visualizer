@@ -168,7 +168,7 @@ interface PointcloudWasm {
   parse_ply_at(ptr: number, len: number): RawPlyResult;
   alloc(len: number): number;
   dealloc(ptr: number, len: number): void;
-  PlyVertexStream?: { open(head: Uint8Array): RawPlyStream | undefined };
+  PlyVertexStream?: { open_with_color_scale(head: Uint8Array): RawPlyStream | undefined };
   parse_stl(data: Uint8Array): RawMeshResult;
   parse_off(data: Uint8Array): RawMeshResult;
   parse_obj(data: Uint8Array): RawObjResult;
@@ -845,7 +845,9 @@ async function parsePlyFromReader(
 ): Promise<PlyParseResult> {
   const { prefix, headerEnd } = await readPlyPrefix(reader);
   const stream =
-    headerEnd >= 0 ? wasm.PlyVertexStream?.open(prefix.subarray(0, headerEnd)) : undefined;
+    headerEnd >= 0
+      ? wasm.PlyVertexStream?.open_with_color_scale(prefix.subarray(0, headerEnd))
+      : undefined;
   if (stream) {
     try {
       return await streamPlyVertices(wasm, stream, prefix, reader, declared);
@@ -874,7 +876,9 @@ export async function streamPlyOrCollect(
   const { prefix, headerEnd } = await readPlyPrefix(reader);
   const declared = Number(response.headers.get('content-length'));
   const stream =
-    headerEnd >= 0 ? wasm.PlyVertexStream.open(prefix.subarray(0, headerEnd)) : undefined;
+    headerEnd >= 0
+      ? wasm.PlyVertexStream.open_with_color_scale(prefix.subarray(0, headerEnd))
+      : undefined;
   if (stream) {
     try {
       return { parsed: await streamPlyVertices(wasm, stream, prefix, reader, declared) };
@@ -937,7 +941,9 @@ export async function parsePlyBytes(bytes: Uint8Array): Promise<PlyParseResult> 
       bytes.length <= PLY_HEADER_LIMIT
     );
     const stream =
-      headerEnd >= 0 ? wasm.PlyVertexStream.open(bytes.subarray(0, headerEnd)) : undefined;
+      headerEnd >= 0
+        ? wasm.PlyVertexStream.open_with_color_scale(bytes.subarray(0, headerEnd))
+        : undefined;
     if (stream) {
       const nothingMore = {
         read: async () => ({ done: true as const, value: undefined }),
@@ -989,6 +995,11 @@ function concatChunks(chunks: Uint8Array[], length: number): Uint8Array {
   return out;
 }
 
+/** Rust's Vec<u8> needs a positive length that fits a wasm32 isize. */
+export function fitsWholePlyBuffer(size: number): boolean {
+  return Number.isSafeInteger(size) && size > 0 && size <= 0x7fff_ffff;
+}
+
 /**
  * The whole file in wasm memory, parsed where it lies: meshes, ASCII and
  * anything else `PlyVertexStream` declines.
@@ -999,6 +1010,9 @@ async function parsePlyInWasmMemory(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   declared: number
 ): Promise<PlyParseResult> {
+  if (!fitsWholePlyBuffer(declared)) {
+    throw new Error('Invalid size for a complete PLY in wasm memory');
+  }
   const ptr = wasm.alloc(declared);
   try {
     let written = 0;
@@ -1167,13 +1181,14 @@ const PLY_TYPE_BYTES: Record<string, number> = {
  */
 export function plyVertexLayout(
   header: string
-): { dataStart: number; count: number; stride: number } | null {
+): { dataStart: number; count: number; stride: number; hasFaces: boolean } | null {
   const end = plyHeaderEnd(header);
   if (end < 0 || !/^(?:\xEF\xBB\xBF)?ply[ \t]*[\r\n]/.test(header)) {
     return null;
   }
   let binary = false;
   let elements = 0;
+  let hasFaces = false;
   let count = -1;
   let stride = 0;
   for (const line of header.slice(0, end).split(/[\r\n]/)) {
@@ -1182,7 +1197,13 @@ export function plyVertexLayout(
       binary = rest[0] === 'binary_little_endian' || rest[0] === 'binary_big_endian';
     } else if (word === 'element') {
       if (++elements > 1) {
-        break;
+        // Match is_face_element in ply.rs. Empty face sections are common
+        // on point clouds. Later sections may still contain triangles.
+        if ((rest[0] === 'face' || rest[0] === 'tristrips') && Number(rest[1]) > 0) {
+          hasFaces = true;
+          break;
+        }
+        continue;
       }
       if (rest[0] !== 'vertex' || !/^\d+$/.test(rest[1] ?? '')) {
         return null;
@@ -1196,7 +1217,7 @@ export function plyVertexLayout(
       stride += bytes;
     }
   }
-  return binary && count > 0 && stride > 0 ? { dataStart: end, count, stride } : null;
+  return binary && count > 0 && stride > 0 ? { dataStart: end, count, stride, hasFaces } : null;
 }
 
 function sameHeader(head: Uint8Array, header: string, length: number): boolean {
@@ -1248,6 +1269,9 @@ export async function parsePlyFromRanges(
   signal.throwIfAborted();
   const cancel = () => stop.abort();
   signal.addEventListener('abort', cancel, { once: true });
+  // Header and record requests run in parallel. Compare the validators
+  // exposed by the host, regardless of which response arrives first.
+  let reference: Headers | undefined;
   const ranged = async (start: number, end: number) => {
     const response = await fetch(uri, {
       headers: { Range: `bytes=${start}-${end}` },
@@ -1256,6 +1280,23 @@ export async function parsePlyFromRanges(
     if (response.status !== 206 || !response.body) {
       void response.body?.cancel().catch(() => undefined);
       throw new Error(`range request was not honoured (${response.status})`);
+    }
+    reference ??= response.headers;
+    if (
+      reference.get('ETag') !== response.headers.get('ETag') ||
+      reference.get('Last-Modified') !== response.headers.get('Last-Modified')
+    ) {
+      void response.body.cancel().catch(() => undefined);
+      throw new Error('PLY file changed between range requests');
+    }
+    const length = response.headers.get('Content-Length');
+    if (
+      length !== null &&
+      !response.headers.has('Content-Encoding') &&
+      Number(length) !== end - start + 1
+    ) {
+      void response.body.cancel().catch(() => undefined);
+      throw new Error('Unexpected PLY range length');
     }
     const range = response.headers.get('Content-Range');
     if (
@@ -1276,7 +1317,7 @@ export async function parsePlyFromRanges(
 
   const layout = header ? plyVertexLayout(header) : null;
   const early =
-    layout && layout.dataStart + layout.count * layout.stride <= size
+    layout && !layout.hasFaces && layout.dataStart + layout.count * layout.stride <= size
       ? fetchRecords(layout.dataStart, layout.stride, layout.count)
       : null;
   // The served header, fetched while wasm loads: every decoded byte comes
@@ -1301,6 +1342,9 @@ export async function parsePlyFromRanges(
     }
 
     const head = new Uint8Array(await served);
+    if (head.length !== probeBytes) {
+      throw new Error('Unexpected PLY header range length');
+    }
     if (early && !sameHeader(head, header!, layout!.dataStart)) {
       throw new Error('PLY header changed since the host read it');
     }
@@ -1308,7 +1352,9 @@ export async function parsePlyFromRanges(
     const opened: RawPlyStream[] = [];
     const open = () => {
       const stream =
-        headerEnd >= 0 ? wasm.PlyVertexStream!.open(head.subarray(0, headerEnd)) : undefined;
+        headerEnd >= 0
+          ? wasm.PlyVertexStream!.open_with_color_scale(head.subarray(0, headerEnd))
+          : undefined;
       if (stream) {
         opened.push(stream);
       }
@@ -1354,7 +1400,8 @@ export async function parsePlyFromRanges(
               records,
               new Uint8Array(0),
               reader,
-              (at, n) => robust.take(out.positions, at, n)
+              (at, n) => robust.take(out.positions, at, n),
+              true
             );
           } catch (error) {
             stop.abort();
@@ -1388,29 +1435,30 @@ export async function parsePlyFromRanges(
 }
 
 /**
- * A binary point cloud whose vertex records the host pushes to the page in
- * large pieces (`reader`), after `head` - the file's bytes up to and
- * including its header. In VS Code the extension host reads the file and
- * posts it at several hundred MB/s, where the webview's own fetch of a local
- * file runs at about 200 MB/s even split into ranges (341 MB: ~0.4 s of
- * posting against ~1.5-2.2 s of fetching, the decode itself ~0.2 s).
- *
- * The records go through the same `PlyVertexStream` and `decodeRecordsInto`
- * as `parsePlyFromRanges`, so the result is exactly what it would be.
- * Rejects - and the caller fetches the file instead - for anything that is
- * not a fixed-stride binary point cloud, or when fewer records arrive.
+ * The host sends the header, then the vertex records of a binary point
+ * cloud or the entire body of a mesh. Stream cloud records into their
+ * output arrays. Meshes need the faces too, so fill their decoder buffer
+ * directly and check the final byte count before parsing.
  */
 export async function parsePlyFromPushedRecords(
   head: Uint8Array,
-  reader: ReadableStreamDefaultReader<Uint8Array>
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  wholeSize?: number
 ): Promise<PlyParseResult> {
   const wasm = await loadPointcloudWasm();
   if (!wasm?.memory || !wasm.PlyVertexStream) {
     throw new Error('point-cloud wasm unavailable');
   }
+  // A mesh needs the records after its vertices. Write all its pieces
+  // straight into the decoder, just like a streamed fetch.
+  if (wholeSize !== undefined) {
+    return parsePlyInWasmMemory(wasm, head, reader, wholeSize);
+  }
   const headerEnd = plyHeaderEnd(head);
   const stream =
-    headerEnd >= 0 ? wasm.PlyVertexStream.open(head.subarray(0, headerEnd)) : undefined;
+    headerEnd >= 0
+      ? wasm.PlyVertexStream.open_with_color_scale(head.subarray(0, headerEnd))
+      : undefined;
   if (!stream) {
     throw new Error('not a streamable binary point cloud');
   }
@@ -1471,7 +1519,7 @@ export async function parsePlyFromBlob(blob: Blob, parts?: number): Promise<PlyP
   }
   const opened: RawPlyStream[] = [];
   const open = () => {
-    const stream = wasm.PlyVertexStream!.open(head.subarray(0, headerEnd));
+    const stream = wasm.PlyVertexStream!.open_with_color_scale(head.subarray(0, headerEnd));
     if (stream) {
       opened.push(stream);
     }
@@ -1500,16 +1548,18 @@ export async function parsePlyFromBlob(blob: Blob, parts?: number): Promise<PlyP
     // Keep richer layouts on the pool, and honour explicit range counts.
     const direct =
       parts === undefined &&
-      count >= 2_000_000 &&
-      count <= 8_000_000 &&
-      stride <= 28 &&
-      out.colors !== null &&
-      !out.normals &&
-      !out.scalars.length &&
-      !first.is_gaussian_splat;
-    const elsewhere = direct
-      ? null
-      : await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out);
+      (first.has_color_scale ||
+        (count >= 2_000_000 &&
+          count <= 8_000_000 &&
+          stride <= 28 &&
+          out.colors !== null &&
+          !out.normals &&
+          !out.scalars.length &&
+          !first.is_gaussian_splat));
+    const elsewhere =
+      direct || first.has_color_scale
+        ? null
+        : await plyFileDecoder?.(blob, head.slice(0, headerEnd), count, out);
     // A worker terminated by Stop must not restart on the main thread.
     signal.throwIfAborted();
     if (elsewhere) {

@@ -1629,6 +1629,14 @@ pub unsafe fn read_binary_data(
     };
 
     data.clear();
+    // Only out-of-line fields use uValue as an offset into the input.
+    if uCount > 4 {
+        let ws = pWS.as_ref().ok_or(crate::WmpError::InvalidParameter)?;
+        let buf = &ws.state.buf;
+        if buf.pbBuf.is_some() && uCount as usize > buf.cbBuf.saturating_sub(uValue as usize) {
+            return Err(crate::WmpError::BufferOverflow);
+        }
+    }
     if data.try_reserve_exact(data_len).is_err() {
         return Err(crate::WmpError::OutOfMemory);
     }
@@ -2219,6 +2227,23 @@ mod tests {
             );
             assert!(get_pos_ws_memory(&mut *stream, &mut pos).is_ok());
             assert_eq!(pos, 2);
+        }
+    }
+
+    #[test]
+    fn missing_memory_metadata_is_rejected_before_reserving_the_declared_size() {
+        let input = [1_u8; 8];
+        let mut data = Vec::new();
+        unsafe {
+            let mut stream = crate::image::sys::strcodec::create_ws_memory_read_owned(&input);
+            for (count, at) in [(1 << 20, 1), (5, u32::MAX)] {
+                assert_eq!(
+                    read_binary_data(&mut *stream, count, at, &mut data),
+                    Err(crate::WmpError::BufferOverflow)
+                );
+                assert_eq!(data.capacity(), 0);
+                assert_eq!(stream.state.buf.cbCur, 0);
+            }
         }
     }
 

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type * as vscode from 'vscode';
+import { runLoad, stopLoads } from '../../providerHandlers/loadCancellation';
 import { pushPlyRecords } from '../../providerHandlers/plyPush';
 
 suite('PLY push', () => {
@@ -132,6 +133,75 @@ suite('PLY push', () => {
         } else {
           assert.ok(chunks >= 2 && chunks < 18, `sent ${chunks} of 18 pieces`);
         }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+suite('Added PLY record confirmation', () => {
+  for (const outcome of ['accepted', 'refused', 'stopped during post']) {
+    test(`only its own decoder reply completes a transfer (${outcome})`, async () => {
+      const accept = outcome === 'accepted';
+      const stop = outcome === 'stopped during post';
+      const header =
+        'ply\nformat binary_little_endian 1.0\nelement vertex 1\n' +
+        'property float x\nproperty float y\nproperty float z\nend_header\n';
+      const size = header.length + 12;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ply-confirm-'));
+      const file = path.join(dir, 'cloud.ply');
+      const id = 'added-cloud';
+      let listener: ((message: unknown) => void) | undefined;
+      let confirmations = 0;
+      let discards = 0;
+      const panel = {
+        webview: {
+          onDidReceiveMessage(receive: (message: unknown) => void) {
+            listener = receive;
+            return {
+              dispose() {
+                listener = undefined;
+              },
+            };
+          },
+          async postMessage(message: { id: string; confirm?: boolean; discard?: boolean }) {
+            if (message.confirm) {
+              confirmations++;
+              assert.strictEqual(message.id, id);
+              assert.ok(listener);
+              listener({ type: 'plyRecordsReady', id: 'another-cloud', ok: !accept });
+              if (stop) {
+                stopLoads(panel);
+                return new Promise<boolean>(() => {});
+              }
+              listener({ type: 'plyRecordsReady', id, ok: accept });
+            }
+            if (message.discard) {
+              discards++;
+            }
+            return true;
+          },
+        },
+      } as unknown as vscode.WebviewPanel;
+      try {
+        fs.writeFileSync(file, header);
+        fs.truncateSync(file, size);
+        let ok: boolean | undefined;
+        const finished = await runLoad(panel, async () => {
+          ok = await pushPlyRecords(
+            panel,
+            file,
+            id,
+            { size, header, dataStart: header.length, dataEnd: size },
+            true
+          );
+        });
+        assert.strictEqual(finished, !stop);
+        assert.strictEqual(ok, accept);
+        assert.strictEqual(confirmations, 1);
+        assert.strictEqual(discards, !accept && !stop ? 1 : 0);
+        assert.strictEqual(listener, undefined);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

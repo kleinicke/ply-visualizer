@@ -368,9 +368,9 @@ pub fn complete_lines(sc: &CWMImageStrCodec, height: usize) -> usize {
         .min(height)
 }
 
-/// Whether the decoder has consumed more bytes than its stream holds. The bit
-/// reader does not fail at the end of the data but goes on with whatever its
-/// packet buffer contains, so this is how a cut file is told from a whole one.
+/// Whether the decoder has consumed any of the zero padding used for packet
+/// lookahead. A partly consumed byte counts, even when get_pos_read still
+/// reports the position of the last complete byte boundary.
 unsafe fn read_past_end(p_sc: *const CWMImageStrCodec) -> bool {
     // Only memory streams know their size.
     let past = |io: NonNull<tagBitIOInfo>| {
@@ -378,7 +378,11 @@ unsafe fn read_past_end(p_sc: *const CWMImageStrCodec) -> bool {
             return false;
         };
         let size = (*stream.as_ptr()).state.buf.cbBuf;
-        !(*io.as_ptr()).pbStart.is_null() && size > 0 && get_pos_read(io.as_ptr()) as usize > size
+        if (*io.as_ptr()).pbStart.is_null() || size == 0 {
+            return false;
+        }
+        let pos = get_pos_read(io.as_ptr()) as usize;
+        pos > size || (pos == size && (*io.as_ptr()).cBitsUsed % 8 != 0)
     };
     if (*p_sc).cNumBitIO == 0 {
         return (*p_sc).pIOHeader.is_some_and(past);

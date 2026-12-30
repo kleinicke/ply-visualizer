@@ -28,7 +28,7 @@ The load phases come from `PerfTimer` in
 [`engine/src/utils/perfLog.ts`](../engine/src/utils/perfLog.ts). They are built
 from **one wall clock shared by both processes** (`Date.now()`), stamped at four
 epochs — `loadStartedAt`, `postedAt`, `receivedAt`, `doneAt` — so the phases
-partition the timeline and sum to the total _by construction_:
+partition a typical non-streaming load:
 
 ```
 read+parse = postedAt   - loadStartedAt   (extension: disk read + parse)
@@ -36,6 +36,15 @@ transfer   = receivedAt - postedAt        (data crossing into the webview)
 build      = doneAt     - receivedAt      (geometry + GPU upload + first frame)
 total      = doneAt     - loadStartedAt   (honest end-to-end the user waits)
 ```
+
+For large binary PLY files, the extension can send vertex records or a mesh
+while the viewer starts. The time before it posts the final URI or confirms an
+added file includes that work in `read+parse`. The `transfer` phase measures the
+final message. A prefetched file reports `prefetch-wait`, the time still needed
+after the URI arrives. A fresh request reports `fetch+parse` because the parser
+consumes the response as it arrives. If the viewer assembles the file before
+decoding it, the log shows a separate `parse` phase. Compare these paths using
+`total`.
 
 The align and colour lines are built the same way from their own stages, each
 with an explicit `overhead` remainder that catches anything unaccounted for. If

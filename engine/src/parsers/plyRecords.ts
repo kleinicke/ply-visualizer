@@ -4,12 +4,15 @@
  * records fed through a `PlyVertexStream` (ply.rs) into arrays sized for them.
  */
 
+/* eslint-disable @typescript-eslint/naming-convention -- Match the Rust names exported by wasm-bindgen. */
 export interface RawPlyStream {
   readonly data_start: number;
   readonly vertex_count: number;
   readonly stride: number;
   readonly chunk_records: number;
   readonly has_colors: boolean;
+  readonly has_color_scale: boolean;
+  alternate_colors_ptr(): number;
   readonly has_normals: boolean;
   readonly has_intensity: boolean;
   readonly is_gaussian_splat: boolean;
@@ -28,6 +31,7 @@ export interface RawPlyStream {
   scalar_ptr(index: number): number;
   free?(): void;
 }
+/* eslint-enable @typescript-eslint/naming-convention */
 
 /** The final arrays a streamed binary point cloud is decoded into. */
 export interface PlyOutputs {
@@ -36,11 +40,14 @@ export interface PlyOutputs {
   normals: Float32Array | null;
   intensity: Float32Array | null;
   scalars: Float32Array[];
+  /** Alternate scale for earlier chunks, null once chosen, absent for fixed colours. */
+  pendingColors?: { offset: number; colors: Uint8Array }[] | null;
 }
 
 export function allocatePlyOutputs(stream: RawPlyStream, count: number): PlyOutputs {
   return {
     positions: new Float32Array(count * 3),
+    pendingColors: stream.has_color_scale ? [] : undefined,
     colors: stream.has_colors ? new Uint8Array(count * 3) : null,
     normals: stream.has_normals ? new Float32Array(count * 3) : null,
     intensity: stream.has_intensity ? new Float32Array(count) : null,
@@ -64,7 +71,9 @@ export async function decodeRecordsInto(
   initial: Uint8Array,
   reader: ReadableStreamDefaultReader<Uint8Array> | null,
   /** Told about each run of vertices `at .. at + n` once it is in `out`. */
-  onDecoded?: (at: number, n: number) => void
+  onDecoded?: (at: number, n: number) => void,
+  /** A byte range must end at the last record. Whole files can have trailing elements. */
+  exactRange = false
 ): Promise<number> {
   const stride = stream.stride;
   const capacity = stream.chunk_records;
@@ -75,10 +84,27 @@ export async function decodeRecordsInto(
   const decode = (records: number) => {
     const n = Math.min(stream.decode(records), recordCount - decoded);
     // Views after the call: decoding the first chunk grows wasm memory.
+    const alternate = out.pendingColors === undefined ? 0 : stream.alternate_colors_ptr();
     const buffer = memory.buffer;
     const at = firstRecord + decoded;
     out.positions.set(new Float32Array(buffer, stream.positions_ptr(), n * 3), at * 3);
-    out.colors?.set(new Uint8Array(buffer, stream.colors_ptr(), n * 3), at * 3);
+    if (out.colors) {
+      // The order ranges finish in does not matter. The first above-limit
+      // value settles the scale for every range, including completed chunks.
+      const offset = at * 3;
+      const bytes = n * 3;
+      const pending = out.pendingColors;
+      if (pending && !alternate) {
+        for (const piece of pending) {
+          out.colors.set(piece.colors, piece.offset);
+        }
+        out.pendingColors = null;
+      } else if (pending) {
+        pending.push({ offset, colors: new Uint8Array(buffer, alternate, bytes).slice() });
+      }
+      const source = alternate && pending === null ? alternate : stream.colors_ptr();
+      out.colors.set(new Uint8Array(buffer, source, bytes), offset);
+    }
     out.normals?.set(new Float32Array(buffer, stream.normals_ptr(), n * 3), at * 3);
     out.intensity?.set(new Float32Array(buffer, stream.intensity_ptr(), n), at);
     out.scalars.forEach((array, index) =>
@@ -104,10 +130,13 @@ export async function decodeRecordsInto(
         filled = 0;
       }
     }
+    if (exactRange && at !== bytes.byteLength) {
+      throw new Error('Unexpected extra bytes in PLY range');
+    }
   };
 
   take(initial);
-  while (reader && decoded < recordCount) {
+  while (reader && (decoded < recordCount || exactRange)) {
     const { done, value } = await reader.read();
     if (done) {
       break;

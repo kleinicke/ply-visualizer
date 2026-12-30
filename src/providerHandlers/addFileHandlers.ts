@@ -7,7 +7,7 @@ import { ownBuffer, toUint8Array } from './binaryTransfer';
 import type { LoadHost } from './loadContext';
 import { loadFile } from './loadFile';
 import { LoadSource } from './loadSource';
-import { sendToWebview } from './webviewTransport';
+import { postLoadStatus, sendToWebview } from './webviewTransport';
 
 /** The ways a file joins a scene that is already open; each loads it with `loadFile`. */
 
@@ -55,7 +55,7 @@ async function addFile(host: LoadHost, panel: vscode.WebviewPanel, uri: vscode.U
   const source = LoadSource.file(uri, host.getShortPath(uri.fsPath));
   const loadStartedAt = Date.now();
   // A progress row in the Files list; the scene stays usable meanwhile.
-  void sendToWebview(panel, { type: 'startLoading', fileName: source.fileName });
+  postLoadStatus(panel, { type: 'startLoading', fileName: source.fileName });
   try {
     await loadFile(host, panel, source, { mode: 'add', loadStartedAt });
   } finally {
@@ -98,7 +98,7 @@ export async function handleDroppedFilesFromWebview(
   for (const [index, file] of remaining.entries()) {
     const fileName = path.basename(file.name || `dropped-file-${index + 1}`);
     if (!file.data) {
-      void sendToWebview(webviewPanel, {
+      postLoadStatus(webviewPanel, {
         type: 'loadingError',
         fileName,
         error: 'Dropped file did not include readable data',

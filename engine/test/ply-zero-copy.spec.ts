@@ -316,6 +316,51 @@ test.describe('Fetching a binary PLY as parallel byte ranges', () => {
     expect(starts).toEqual([header.length]);
   });
 
+  test('range reads refuse mixed revisions and extra bytes', async ({ page }) => {
+    await page.route('**/version-*.ply', async route => {
+      const request = route.request();
+      const match = /bytes=(\d+)-(\d+)/.exec(request.headers().range)!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const first = start === header.length;
+      const url = request.url();
+      const body = good.subarray(start, end + 1);
+      await route.fulfill({
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${good.length}`,
+          etag: first && url.endsWith('-tag.ply') ? '"new"' : '"old"',
+          'Last-Modified': new Date(first && url.endsWith('-date.ply') ? 30000 : 0).toUTCString(),
+        },
+        body: first && url.endsWith('-extra.ply') ? Buffer.concat([Buffer.alloc(1), body]) : body,
+      });
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => (window as any).__plyParsePly !== undefined);
+    const results = await page.evaluate(
+      async ({ size, headerText }) => {
+        const { parsePlyFromRanges } = (window as any).__plyParsePly;
+        const outcomes: string[] = [];
+        for (const kind of ['stable', 'tag', 'date', 'extra']) {
+          try {
+            const parsed = await parsePlyFromRanges(
+              '/version-' + kind + '.ply',
+              size,
+              4,
+              headerText
+            );
+            outcomes.push(String(parsed.vertexCount));
+          } catch {
+            outcomes.push('retry');
+          }
+        }
+        return outcomes;
+      },
+      { size: good.length, headerText: header.toString('latin1') }
+    );
+    expect(results).toEqual([String(vertices), 'retry', 'retry', 'retry']);
+  });
+
   test('ranges decode to the whole-file result, NaN vertices included', async ({ page }) => {
     // The webview's resource service answers ranges with 206; the test server
     // does not, so the ranged routes are served here.
@@ -451,4 +496,86 @@ test('a stream split inside CRLF keeps a newline-valued first payload byte', asy
   });
   const expected = [1 + 10 * 2 ** -23, -2.5, 3.25];
   expect(result).toEqual([expected, expected, expected]);
+});
+
+test('parallel ranges agree on one RGB scale even if a discarded point decides it', async ({
+  page,
+}) => {
+  const header =
+    'ply\nformat binary_big_endian 1.0\nelement vertex 6\n' +
+    'property float x\nproperty float y\nproperty float z\n' +
+    'property ushort red\nproperty ushort green\nproperty ushort blue\nend_header\n';
+  const data = (peak: number) => {
+    const bytes = Buffer.alloc(header.length + 6 * 18);
+    bytes.write(header);
+    for (let i = 0; i < 6; i++) {
+      const offset = header.length + i * 18;
+      bytes.writeFloatBE(i === peak ? NaN : i, offset);
+      bytes.writeUInt16BE(i === peak ? 256 : 255, offset + 12);
+      bytes.writeUInt16BE(128, offset + 14);
+      bytes.writeUInt16BE(129, offset + 16);
+    }
+    return bytes;
+  };
+  const files = [data(-1), data(0), data(5)];
+  await page.route('**/wide-*.ply', async route => {
+    const request = route.request();
+    const file = files[Number(/wide-(\d+)\.ply/.exec(request.url())![1])];
+    const [, from, to] = /bytes=(\d+)-(\d+)/.exec(request.headers().range)!;
+    await route.fulfill({
+      status: 206,
+      headers: { 'Content-Range': 'bytes ' + from + '-' + to + '/' + file.length },
+      body: file.subarray(Number(from), Number(to) + 1),
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyParsePly);
+  const colors = await page.evaluate(
+    async ({ text, size }) => {
+      const { parsePlyFromRanges } = (window as any).__plyParsePly;
+      const results: number[][] = [];
+      for (const index of [0, 1, 2]) {
+        const parsed = await parsePlyFromRanges('/wide-' + index + '.ply', size, 3, text);
+        results.push(Array.from(parsed.colorsArray));
+      }
+      return results;
+    },
+    { text: header, size: files[0].length }
+  );
+  expect(colors[0]).toEqual(Array(6).fill([255, 128, 129]).flat());
+  expect(colors[1]).toEqual(Array(5).fill([1, 0, 1]).flat());
+  expect(colors[2]).toEqual(colors[1]);
+});
+
+test('posted meshes keep faces across pieces and reject incomplete transfers', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyPushed);
+  const result = await page.evaluate(async () => {
+    const pushed = (window as any).__plyPushed;
+    const bytes = new Uint8Array(await (await fetch('/ply-zero-copy.ply')).arrayBuffer());
+    const end = new TextDecoder().decode(bytes).indexOf('end_header\n') + 'end_header\n'.length;
+    const send = async (id: string, size: number) => {
+      pushed.start({ id, fileUri: id, head: bytes.slice(0, end), wholeSize: size });
+      // Cross both a vertex and the face indices.
+      for (let at = end; at < bytes.length; at += 37) {
+        pushed.chunk({ id, offset: at - end, data: bytes.slice(at, at + 37) });
+      }
+      pushed.end({ id });
+      const parsed = await pushed.take(id);
+      return { faces: Array.from(parsed.indicesArray), count: parsed.vertexCount };
+    };
+    const error = (e: Error) => e.message;
+    return {
+      mesh: await send('mesh', bytes.length),
+      short: await send('short', bytes.length + 1).catch(error),
+      long: await send('long', bytes.length - 1).catch(error),
+      overflow: await send('overflow', 2 ** 32 + bytes.length).catch(error),
+      again: await send('retry', bytes.length),
+    };
+  });
+  expect(result.mesh).toEqual({ faces: [0, 1, 2], count: 64 });
+  expect(result.short).toMatch(/ended early/);
+  expect(result.long).toMatch(/longer/);
+  expect(result.overflow).toMatch(/Invalid size/);
+  expect(result.again).toEqual(result.mesh);
 });

@@ -97,7 +97,7 @@ test('ultimate binary path (whole file to the webview) synthesizes DC colors', a
     messageType: 'addFiles',
     fileName: '3dgs_small_binary.ply',
     fileSizeInBytes: bytes.byteLength,
-    rawBinaryData: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
   });
 
   expect(captured).toHaveLength(1);

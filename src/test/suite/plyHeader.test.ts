@@ -3,7 +3,7 @@ import { isPlyBinary } from '../../../engine/src/fileHandler';
 import { readPlyHead } from '../../../engine/src/parsers/plyHeader';
 import { PlyParser } from '../../../engine/src/parsers/plyParser';
 import { plyVertexLayout } from '../../../engine/src/parsers/pointcloudWasm';
-import { plyHeaderText } from '../../providerHandlers/plyPush';
+import { plyHeaderText, pushablePly } from '../../providerHandlers/plyPush';
 
 suite('PLY header boundaries', () => {
   const magic = 'ply\nformat binary_little_endian 1.0\n';
@@ -34,9 +34,43 @@ suite('PLY header boundaries', () => {
         dataStart: header.length,
         count: 2,
         stride: 12,
+        hasFaces: false,
       });
     });
   }
+
+  test('post the whole mesh only when a later element contains faces', () => {
+    const size = 40 * 1024 * 1024;
+    for (const kind of ['face', 'tristrips']) {
+      const prefix = magic + fields + 'comment element face 9\nelement edge 0\n';
+      const mesh =
+        prefix +
+        'element face 0\nelement ' +
+        kind +
+        ' 1\nproperty list uchar int vertex_indices\n' +
+        marker;
+      assert.deepStrictEqual(pushablePly(mesh, size), {
+        size,
+        header: mesh,
+        dataStart: mesh.length,
+        dataEnd: size,
+        whole: true,
+      });
+      const cloud = prefix + 'element ' + kind + ' 0\n' + marker;
+      assert.deepStrictEqual(pushablePly(cloud, size), {
+        size,
+        header: cloud,
+        dataStart: cloud.length,
+        dataEnd: cloud.length + 24,
+      });
+      assert.strictEqual(pushablePly(mesh, 1024), null);
+      assert.strictEqual(pushablePly(mesh, NaN), null);
+      assert.strictEqual(pushablePly(mesh, 2 ** 31), null);
+      assert.strictEqual(pushablePly(mesh, 2 ** 31 - 1)?.whole, true);
+      // A stream of vertex records does not require a file-sized allocation.
+      assert.strictEqual(pushablePly(cloud, 2 ** 31)?.dataEnd, cloud.length + 24);
+    }
+  });
 
   test('CR-only headers leave the first LF payload byte intact', async () => {
     const header = Buffer.from((magic + fields + 'end_header\n').replace(/\n/g, '\r'));

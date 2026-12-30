@@ -298,7 +298,7 @@ import { buildVolumeSlicesAsync } from './visualization/volumeSlices';
 import { buildVolumeVoxelsAsync } from './visualization/volumeVoxels';
 import { loadBrowserDefaultDepthSettings } from './hosts/browserPreferences';
 import { initialDepthCamera } from './depth/savedDepthSettings';
-import { fitDistance } from './cameraFit';
+import { fitDistance, InitialCameraFit } from './cameraFit';
 import * as viewerDefaults from './viewerDefaultsFeature';
 import { viewerDefaultsState } from './state/viewerDefaults.svelte';
 import { mountViewerDefaults } from './viewerDefaultsMount';
@@ -536,6 +536,7 @@ export class PointCloudVisualizer {
   // manager lives in visualization/splatMode.ts; this array is parallel to
   // spatialFiles like the render-mode arrays below.
   splatMode: SplatModeManager = new SplatModeManager(this);
+  private initialFit?: InitialCameraFit;
   private isFirstFileLoad: boolean = true; // Track if this is the first file being loaded
 
   // Universal rendering mode states for each file
@@ -917,7 +918,7 @@ export class PointCloudVisualizer {
 
     this.camera = new THREE.PerspectiveCamera(
       75,
-      container.clientWidth / container.clientHeight,
+      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       FIXED_CAMERA_NEAR,
       FIXED_CAMERA_FAR
     );
@@ -1441,7 +1442,7 @@ export class PointCloudVisualizer {
 
   private onWindowResize(): void {
     const container = document.getElementById('viewer-container');
-    if (!container) {
+    if (!container?.clientWidth || !container.clientHeight) {
       return;
     }
 
@@ -1449,6 +1450,13 @@ export class PointCloudVisualizer {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.screenAnchor?.refreshAutomatic();
+
+    if (this.initialFit) {
+      const area = this.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
+      if (!this.initialFit.resize(this.camera, this.controls.target, area)) {
+        this.initialFit = undefined;
+      }
+    }
 
     // Update EDL composer and render targets on resize
     if (this.effectComposer) {
@@ -2895,7 +2903,8 @@ export class PointCloudVisualizer {
         },
         plyBytesStart: message => binaryDataHandlers.startPlyPush(message),
         plyBytesChunk: message => binaryDataHandlers.pushPlyBytes(message),
-        plyBytesEnd: message => binaryDataHandlers.endPlyPush(message),
+        plyBytesEnd: message => binaryDataHandlers.endPlyPush(message, this),
+        addedPlyRecords: message => binaryDataHandlers.addPlyRecords(this, message),
         ultimateRawBinaryUri: async message => {
           await this.handleUltimateRawBinaryUri(message);
         },
@@ -3361,7 +3370,8 @@ export class PointCloudVisualizer {
     }
   }
 
-  private fitCameraToAllObjects(): void {
+  private fitCameraToAllObjects(initial = false): void {
+    this.initialFit = undefined;
     if (
       this.meshes.length === 0 &&
       this.poseGroups.length === 0 &&
@@ -3427,7 +3437,7 @@ export class PointCloudVisualizer {
     if (Math.abs(direction.dot(this.camera.up)) > 0.999) {
       direction.set(-1, -1, -1).normalize();
     }
-    this.camera.position.copy(center.clone().sub(direction.multiplyScalar(distance)));
+    this.camera.position.copy(center).addScaledVector(direction, -distance);
     this.camera.lookAt(center);
 
     applyFixedClipPlanes(this.camera);
@@ -3435,6 +3445,9 @@ export class PointCloudVisualizer {
     // Set rotation center to fitted center
     this.controls.target.copy(center);
     this.controls.update();
+    if (initial) {
+      this.initialFit = new InitialCameraFit(this.camera, center, direction, maxDim);
+    }
   }
 
   autoFitCameraOnFirstLoad(): void {
@@ -3453,7 +3466,7 @@ export class PointCloudVisualizer {
       } else if (shouldOrientYDown(this.spatialFiles)) {
         applyYDownOrientation(this);
       }
-      this.fitCameraToAllObjects();
+      this.fitCameraToAllObjects(true);
     }
     this.isFirstFileLoad = false;
   }
@@ -4016,6 +4029,9 @@ export class PointCloudVisualizer {
   removeFileByIndex(fileIndex: number): void {
     registrationFeature.endSession(this);
     const removed = this.fileEntries.removeAt(fileIndex);
+    if (removed.length) {
+      this.initialFit = undefined;
+    }
     registrationFeature.reconcileAlignmentResults(this);
     for (const { entry, index } of removed) {
       if (entry.spatial) {
