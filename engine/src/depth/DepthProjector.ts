@@ -6,6 +6,7 @@ import {
 } from './readers/tiffWasm';
 import { projectDepthInBands, type BandProjectionOptions } from './depthProjectionPool';
 import { resolveCameraModel } from './cameraModels';
+import type { PositionBox } from '../visualization/positionBounds';
 
 export interface PointCloudResult {
   vertices: Float32Array;
@@ -21,7 +22,7 @@ export interface PointCloudResult {
   /** Where a banded projection spent its time, for the PERF line. */
   phases?: string;
   /** The cloud's box as `positionBounds` takes it, when the bands measured it. */
-  box?: { min: [number, number, number]; max: [number, number, number] };
+  box?: PositionBox;
   /** The whole cloud's `gatherRobustSample`, when the bands gathered it. */
   robustSample?: Float32Array;
 }

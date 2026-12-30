@@ -122,6 +122,9 @@ module.exports = [
           use: [
             {
               loader: 'ts-loader',
+              // A cached rebuild may visit engine/src first. Never let that
+              // file select the browser tsconfig for the extension host.
+              options: { configFile: path.resolve(__dirname, 'tsconfig.json') },
             },
           ],
         },
@@ -144,7 +147,18 @@ module.exports = [
       mainFields: ['browser', 'module', 'main'],
       alias: { async_hooks: path.resolve(__dirname, 'src/web/noAsyncContext.ts') },
     },
-    module: { rules: [{ test: /\.ts$/, exclude: /node_modules/, use: 'ts-loader' }] },
+    module: {
+      rules: [
+        {
+          test: /\.ts$/,
+          exclude: /node_modules/,
+          use: {
+            loader: 'ts-loader',
+            options: { configFile: path.resolve(__dirname, 'tsconfig.json') },
+          },
+        },
+      ],
+    },
   },
   // Webview bundle
   {
@@ -228,7 +242,7 @@ module.exports = [
             {
               loader: 'ts-loader',
               options: {
-                configFile: 'engine/src/tsconfig.json',
+                configFile: path.resolve(__dirname, 'engine/src/tsconfig.json'),
                 // The engine tsconfig sets noEmit for standalone typechecking;
                 // ts-loader needs emitted JS to bundle
                 compilerOptions: { noEmit: false },

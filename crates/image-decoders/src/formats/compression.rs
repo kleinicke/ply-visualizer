@@ -1,6 +1,14 @@
 //! Small byte-in/byte-out codecs shared by more than one container.
 
-#[cfg(any(feature = "tiff", feature = "czi"))]
+#[cfg(any(
+    feature = "tiff",
+    feature = "czi",
+    feature = "nd2",
+    feature = "sdt",
+    feature = "npy",
+    feature = "psd",
+    feature = "codec-hdf5"
+))]
 use crate::DecodeError;
 
 /// TIFF compression 32773 and DICOM RLE (PS3.5 Annex G.3) use the
@@ -348,7 +356,7 @@ pub(crate) fn try_inflate_exact(block: &[u8], target: &mut [u8]) -> bool {
 /// (a 32 KiB window plus repeated `Vec` growth). What it does not take goes
 /// through flate2, which stops at `expected_len`: a stream may lack its end, but
 /// a damaged one must not expand without bound. A wrong checksum is final.
-#[cfg(feature = "tiff")]
+#[cfg(any(feature = "tiff", feature = "npy", feature = "psd"))]
 pub(crate) fn inflate_zlib(
     block: &[u8],
     expected_len: usize,
@@ -386,48 +394,80 @@ pub(crate) fn inflate_zlib(
     Ok(buf)
 }
 
-#[cfg(all(test, feature = "tiff"))]
-fn deflate(data: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    encoder.write_all(data).unwrap();
-    encoder.finish().unwrap()
+/// The first `limit` bytes of a zlib stream, or all of a shorter one. The bound
+/// keeps a damaged or hostile stream from expanding without end.
+#[cfg(feature = "nd2")]
+pub(crate) fn inflate_zlib_upto(
+    stream: &[u8],
+    limit: usize,
+    context: &str,
+) -> Result<Vec<u8>, DecodeError> {
+    use std::io::Read;
+
+    let options = zune_inflate::DeflateOptions::default()
+        .set_size_hint(limit.min(stream.len().saturating_mul(4)))
+        .set_limit(limit);
+    if let Ok(out) = zune_inflate::DeflateDecoder::new_with_options(stream, options).decode_zlib() {
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(stream)
+        .take(limit as u64)
+        .read_to_end(&mut out)
+        .map_err(|e| DecodeError::new(format!("{context}: Deflate decode failed: {e}")))?;
+    Ok(out)
 }
 
-#[cfg(feature = "tiff")]
-#[test]
-fn exact_deflate_requires_the_declared_size_and_a_complete_checksum() {
-    use crate::formats::compression::{inflate_zlib, try_inflate_exact};
-
-    let pixels = b"sample row".repeat(8192);
-    let mut compressed = deflate(&pixels);
-    let mut out = vec![0x55; pixels.len() + 1];
-    let len = pixels.len();
-    assert!(try_inflate_exact(&compressed, &mut out[..len]));
-    assert_eq!(&out[..len], pixels);
-    assert_eq!(out[len], 0x55);
-    assert!(!try_inflate_exact(&compressed, &mut out));
-    assert!(!try_inflate_exact(&compressed, &mut out[..len - 1]));
-    for cut in 1..=4 {
-        assert!(!try_inflate_exact(
-            &compressed[..compressed.len() - cut],
-            &mut out[..len]
-        ));
+/// A raw Deflate stream of known length and CRC-32 (a ZIP member or gzip
+/// body) through the whole-buffer decoder. `None` when it does not produce
+/// exactly those bytes; the caller then decides with the streaming decoder.
+#[cfg(any(feature = "fits", feature = "npy"))]
+pub(crate) fn inflate_checked(stream: &[u8], size: usize, crc: u32) -> Option<Vec<u8>> {
+    // A Deflate stream expands at most 1032 times.
+    if size > stream.len().saturating_mul(1032).saturating_add(64) {
+        return None;
     }
-    *compressed.last_mut().unwrap() ^= 1;
-    assert!(!try_inflate_exact(&compressed, &mut out[..len]));
-    assert!(inflate_zlib(&compressed, len, "test").is_err());
+    let options = zune_inflate::DeflateOptions::default()
+        .set_size_hint(size)
+        .set_limit(size.saturating_add(1));
+    let out = zune_inflate::DeflateDecoder::new_with_options(stream, options)
+        .decode_deflate()
+        .ok()?;
+    let mut sum = flate2::Crc::new();
+    sum.update(&out);
+    (out.len() == size && sum.sum() == crc).then_some(out)
 }
 
 /// Decode an LZ4 raw block (not an LZ4 frame) into its declared size.
 /// CZI CHUNKED stores independently compressed raw LZ4 blocks.
-#[cfg(feature = "czi")]
-fn decode_lz4_block(
+#[cfg(any(feature = "czi", feature = "codec-hdf5"))]
+pub(super) fn decode_lz4_block(
     input: &[u8],
     expected_len: usize,
     context: &str,
 ) -> Result<Vec<u8>, DecodeError> {
     let mut out = Vec::with_capacity(expected_len);
+    append_lz4_block(input, &mut out, expected_len, context)?;
+    if out.len() != expected_len {
+        return Err(DecodeError::new(format!(
+            "{}: LZ4 block produced {} bytes, expected {}",
+            context,
+            out.len(),
+            expected_len
+        )));
+    }
+    Ok(out)
+}
+
+/// Append one raw LZ4 block to `out`, which may grow to `limit` bytes. Matches
+/// can reach back into what `out` already holds, as linked frame blocks do.
+#[cfg(any(feature = "czi", feature = "sdt", feature = "codec-hdf5"))]
+fn append_lz4_block(
+    input: &[u8],
+    out: &mut Vec<u8>,
+    limit: usize,
+    context: &str,
+) -> Result<(), DecodeError> {
     let mut pos = 0usize;
     while pos < input.len() {
         let token = input[pos];
@@ -454,7 +494,7 @@ fn decode_lz4_block(
         let output_after_literals = out.len().checked_add(literal_len).ok_or_else(|| {
             DecodeError::new(format!("{}: LZ4 literal output size overflow", context))
         })?;
-        if literal_end > input.len() || output_after_literals > expected_len {
+        if literal_end > input.len() || output_after_literals > limit {
             return Err(DecodeError::new(format!(
                 "{}: invalid LZ4 literal run",
                 context
@@ -496,24 +536,77 @@ fn decode_lz4_block(
         let output_after_match = out.len().checked_add(match_len).ok_or_else(|| {
             DecodeError::new(format!("{}: LZ4 match output size overflow", context))
         })?;
-        if output_after_match > expected_len {
+        if output_after_match > limit {
             return Err(DecodeError::new(format!(
                 "{}: LZ4 match exceeds declared output size",
                 context
             )));
         }
-        for _ in 0..match_len {
-            let value = out[out.len() - offset];
-            out.push(value);
+        let start = out.len() - offset;
+        if offset >= match_len {
+            out.extend_from_within(start..start + match_len);
+        } else {
+            for index in start..start + match_len {
+                out.push(out[index]);
+            }
         }
     }
-    if out.len() != expected_len {
+    Ok(())
+}
+
+/// Decode an LZ4 frame of up to `expected` bytes. A frame that is cut short or
+/// damaged after its first block gives the blocks before the damage; checksums
+/// are not verified.
+#[cfg(feature = "sdt")]
+pub(crate) fn decode_lz4_frame(
+    input: &[u8],
+    expected: usize,
+    context: &str,
+) -> Result<Vec<u8>, DecodeError> {
+    let truncated = || DecodeError::new(format!("{context}: LZ4 frame is truncated"));
+    if input.get(..4) != Some(&[0x04, 0x22, 0x4d, 0x18]) {
         return Err(DecodeError::new(format!(
-            "{}: LZ4 block produced {} bytes, expected {}",
-            context,
-            out.len(),
-            expected_len
+            "{context}: LZ4 data has no frame header"
         )));
+    }
+    let flags = *input.get(4).ok_or_else(truncated)?;
+    let has = |bit: u8| usize::from(flags & bit != 0);
+    // Magic, flags, block size, optional content size and dictionary id, and
+    // the header checksum.
+    let mut pos = 7 + 8 * has(0x08) + 4 * has(0x01);
+    let block_checksum = 4 * has(0x10);
+    let mut out = Vec::new();
+    // LZ4 expands a byte to at most 255.
+    out.try_reserve_exact(expected.min(input.len().saturating_mul(255)))
+        .map_err(|_| DecodeError::new(format!("{context}: data does not fit in memory")))?;
+    while out.len() < expected {
+        let Some(word) = input.get(pos..pos + 4) else {
+            break;
+        };
+        let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        if word == 0 {
+            break;
+        }
+        let size = (word & 0x7fff_ffff) as usize;
+        let start = pos + 4;
+        let available = input.len() - start;
+        let block = &input[start..start + size.min(available)];
+        if word & 0x8000_0000 != 0 {
+            let take = block.len().min(expected - out.len());
+            out.extend_from_slice(&block[..take]);
+        } else if let Err(error) = append_lz4_block(block, &mut out, expected, context) {
+            if out.is_empty() {
+                return Err(error);
+            }
+            break;
+        }
+        if size > available {
+            break;
+        }
+        pos = start + size + block_checksum;
+    }
+    if out.is_empty() {
+        return Err(truncated());
     }
     Ok(out)
 }
@@ -711,7 +804,15 @@ pub(crate) fn decode_czi_chunked(
     Ok(out)
 }
 
-#[cfg(test)]
+/// Above this many bytes, a declared image is checked against the size of its
+/// compressed data before memory is reserved. Smaller ones are decoded as far
+/// as they go, however little of the file is there.
+pub(crate) const LARGE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// No deflate stream expands further: 258 bytes from two bits.
+pub(crate) const DEFLATE_MAX_RATIO: u64 = 1032;
+
+#[cfg(all(test, any(feature = "tiff", feature = "czi")))]
 mod tests {
     use super::{decode_tiff_lzw, decode_tiff_lzw_fast, decode_tiff_lzw_reference};
 

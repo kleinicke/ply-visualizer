@@ -17,13 +17,13 @@ import java.util.Set;
 
 /** Manual depth conversion without associating image files with the 3D editor. */
 public final class ConvertDepthImageAction extends DumbAwareAction {
-    private static final Set<String> EXTENSIONS = Set.of("tif", "tiff", "png", "pfm", "exr", "npy", "npz");
+    private static final Set<String> EXTENSIONS = Set.of("tif", "tiff", "png", "pfm", "dpt", "exr", "npy", "npz");
 
     @Override public void actionPerformed(@NotNull AnActionEvent event) {
         Project project = event.getProject();
         FileChooserDescriptor descriptor = new FileChooserDescriptor(true, false, false, false, false, false)
                 .withTitle("Convert Depth Image to 3D")
-                .withDescription("Choose a TIFF, PNG, PFM, EXR, NPY or NPZ depth image.")
+                .withDescription("Choose a TIFF, PNG, PFM, DPT, EXR, NPY or NPZ depth image.")
                 .withFileFilter(file -> file.isInLocalFileSystem() && file.getExtension() != null
                         && EXTENSIONS.contains(file.getExtension().toLowerCase(Locale.ROOT)));
         VirtualFile file = FileChooser.chooseFile(descriptor, project, null);

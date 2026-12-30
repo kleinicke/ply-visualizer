@@ -9,6 +9,7 @@
   import type { FileItemHost, FileRow } from './fileListTypes';
   import ModelAnimationPanel from './ModelAnimationPanel.svelte';
   import { filesState } from '../state/files.svelte';
+  import { requestFileColors } from './fileColorChoice';
   import { runWithFileActivity } from '../fileActivity';
   import { getPointCloudColorOptions } from '../colorOptions';
   import { assignedColorIndex } from '../colorMode';
@@ -150,32 +151,34 @@
     host.requestRemoveFile(index);
   }
 
-  async function onColorModeChange(e: Event) {
-    const value = (e.target as HTMLSelectElement).value;
+  function onColorModeChange(e: Event) {
+    const select = e.target as HTMLSelectElement;
+    const value = select.value;
+    // The request may be superseded before the paint. Keep the picker on
+    // the applied mode until the entry actually changes.
+    select.value = colorMode;
     // A select's change Event has no modifier fields. Read the live keyboard
     // state here so Shift means "held while choosing this option", regardless
     // of whether it was held when the list was first opened.
     const applyToAll = kind === 'pointcloud' && isShiftPressed();
-    await runWithFileActivity(async () => {
-      if (!applyToAll) {
-        await host.onFileColorModeChange(index, value);
-        return;
+    if (!applyToAll) {
+      requestFileColors(host, [index], value);
+      return;
+    }
+    const indices: number[] = [];
+    for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
+      const fileData = host.spatialFiles[fileIndex];
+      if (
+        fileData &&
+        !host.splatMode?.isActive(fileIndex) &&
+        getPointCloudColorOptions(host, fileData, fileIndex).some(
+          (option) => option.value === value,
+        )
+      ) {
+        indices.push(fileIndex);
       }
-      const changes: (void | Promise<void>)[] = [];
-      for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
-        const fileData = host.spatialFiles[fileIndex];
-        if (
-          fileData &&
-          !host.splatMode?.isActive(fileIndex) &&
-          getPointCloudColorOptions(host, fileData, fileIndex).some(
-            (option) => option.value === value,
-          )
-        ) {
-          changes.push(host.onFileColorModeChange(fileIndex, value));
-        }
-      }
-      await Promise.all(changes);
-    });
+    }
+    requestFileColors(host, indices, value);
   }
 
   const renderModeButtons = $derived(

@@ -65,6 +65,12 @@ pub struct TiffRegionResult {
     /// Interleaved samples for the region, row-major, `region.width *
     /// region.height * channels` long.
     pub data_f32: Vec<f32>,
+    /// The stored samples as little-endian bytes when `data_f32` rounds any of
+    /// them, as `TiffResult::take_exact_bytes` gives them; otherwise empty.
+    pub exact: Vec<u8>,
+    /// The index of every pixel of a palette page, as
+    /// `TiffResult::take_palette_index` gives them; otherwise empty.
+    pub palette_index: Vec<u8>,
     /// Which blocks were read, for the caller's own accounting. This is the
     /// number that should stay flat as the image grows.
     pub blocks_decoded: u32,
@@ -82,7 +88,7 @@ impl PagePlan {
         if let Some(plan) = super::bilevel::bilevel_plan(data, page_index) {
             return Ok(Self::Fax(plan));
         }
-        super::float_strip_plan_for_page(data, page_index)
+        super::region_plan_for_page(data, page_index)
             .map(Self::Raster)
             .ok_or_else(|| {
                 DecodeError::new("Region decode: this file's layout is decoded as a whole image")
@@ -121,6 +127,33 @@ impl TiffRegionSource {
         page_index: u32,
         region: TiffRegion,
     ) -> Result<TiffRegionResult, DecodeError> {
+        self.with_plan(page_index, |plan, data| plan.decode(data, region))
+    }
+
+    /// One byte per display pixel. The source rectangle must start on the
+    /// display grid. Each result dimension rounds up after division by
+    /// `reduction`. Values are exact at 1:1 and area averages otherwise.
+    ///
+    /// # Errors
+    /// The page is not a supported fax scan, the rectangle or reduction
+    /// is invalid, or a block cannot be decoded.
+    pub fn decode_fax_display(
+        &mut self,
+        page_index: u32,
+        region: TiffRegion,
+        reduction: u32,
+    ) -> Result<Vec<u8>, DecodeError> {
+        self.with_plan(page_index, |plan, data| match plan {
+            PagePlan::Fax(fax) => fax.display_tile(data, region, reduction),
+            PagePlan::Raster(_) => Err(DecodeError::new("Region decode: expected a fax page")),
+        })
+    }
+
+    fn with_plan<T>(
+        &mut self,
+        page_index: u32,
+        read: impl FnOnce(&PagePlan, &[u8]) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
         let plan = match &mut self.cached {
             Some((index, plan)) if *index == page_index => plan,
             cache => {
@@ -129,7 +162,7 @@ impl TiffRegionSource {
                     .1
             }
         };
-        plan.decode(&self.data, region)
+        read(plan, &self.data)
     }
 }
 
@@ -137,7 +170,22 @@ impl TiffRegionSource {
 pub fn region_decode_supported(plan: &FloatStripPlan) -> bool {
     plan.planar_configuration == 1
         && plan.orientation == 1
-        && plan.bits_per_sample.is_multiple_of(8)
+        && plan.bits_per_sample as usize == plan.sample_bytes() * 8
+}
+
+/// The 8-bit colours of palette indices as the blocks hold them, with their
+/// channel count, as the whole-image decode gives them, and the indices in
+/// little-endian order.
+pub(crate) fn palette_colors(
+    mut indices: Vec<u8>,
+    plan: &FloatStripPlan,
+) -> (Vec<u8>, u32, Vec<u8>) {
+    let size = plan.sample_bytes();
+    if size > 1 && !plan.decodes_little_endian() {
+        crate::swap_sample_bytes(&mut indices, size);
+    }
+    let (colors, channels) = super::color::palette_to_rgb(&indices, size, 1, &plan.palette);
+    (colors, channels, indices)
 }
 
 /// Decode `region` of the page described by `plan`.
@@ -159,7 +207,7 @@ pub fn decode_region(
         .ok_or_else(|| DecodeError::new("Region decode: the region is outside the image"))?;
 
     let channels = plan.channels as usize;
-    let bytes_per_sample = plan.bits_per_sample as usize / 8;
+    let bytes_per_sample = plan.sample_bytes();
     // Check both the packed raster and its eventual Float32 conversion.
     // On wasm32 even a valid full-page request can exceed the address space.
     let overflow = || DecodeError::new("Region decode: raster size overflow");
@@ -298,10 +346,25 @@ pub fn decode_region(
         (raster, plan.channels)
     };
 
+    if !plan.palette.is_empty() {
+        let (colors, channels, palette_index) = palette_colors(raster, plan);
+        return Ok(TiffRegionResult {
+            region,
+            channels,
+            bits_per_sample: 8,
+            sample_format: 1,
+            data_f32: colors.into_iter().map(f32::from).collect(),
+            exact: Vec::new(),
+            palette_index,
+            blocks_decoded,
+        });
+    }
+
     // Conversion reads sample layout and byte order only. The slice
     // determines the sample count, so even a one-pixel crop can borrow
     // the page plan without duplicating its entire tile index.
     let data_f32 = strip_bytes_to_f32(&raster, plan);
+    let exact = crate::strip_exact_bytes(raster, plan, &data_f32);
 
     Ok(TiffRegionResult {
         region,
@@ -309,6 +372,8 @@ pub fn decode_region(
         bits_per_sample: plan.bits_per_sample,
         sample_format: plan.sample_format,
         data_f32,
+        exact,
+        palette_index: Vec::new(),
         blocks_decoded,
     })
 }

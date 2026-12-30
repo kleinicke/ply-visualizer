@@ -1,3 +1,5 @@
+import type { CameraParams } from '../interfaces';
+
 /**
  * What the VS Code hosts answer when the viewer asks for depth defaults, and
  * what their camera dialogs start from. Both read the settings the viewer
@@ -29,5 +31,32 @@ export function dialogDepthDefaults(saved: any) {
     baseline: saved?.baseline || 50,
     // Millimetres to metres.
     pngScaleFactor: saved?.pngScaleFactor || 1000,
+  };
+}
+
+/**
+ * The same initial calibration for an open and for a camera request.
+ * cx, cy and stereo offset belong to a particular image. The converter
+ * centres each new image using the dimensions of its decoded raster.
+ */
+export function initialDepthCamera(
+  saved: Partial<CameraParams> | undefined,
+  fileName: string
+): CameraParams {
+  const { pngScaleFactor, ...camera } = dialogDepthDefaults(saved);
+  return {
+    ...camera,
+    coefficients: saved?.coefficients,
+    imageRectified: saved?.imageRectified,
+    depthScale: saved?.depthScale,
+    depthBias: saved?.depthBias,
+    ...(/\.png$/i.test(fileName) ? { pngScaleFactor } : {}),
+    ...(/\.(png|tiff?)$/i.test(fileName)
+      ? {
+          rgb24ConversionMode: saved?.rgb24ConversionMode,
+          rgb24ScaleFactor: saved?.rgb24ScaleFactor,
+          rgb24InvalidValue: saved?.rgb24InvalidValue,
+        }
+      : {}),
   };
 }

@@ -13,6 +13,10 @@
  *   build      = doneAt     - receivedAt        (geometry + GPU upload + 1st frame)
  *   total      = doneAt     - loadStartedAt     (honest end-to-end the user waits)
  *
+ * For a local file streamed from disk, transfer starts before the first
+ * piece is read. Reads and posts overlap. Compare read+parse plus transfer
+ * to measure arrival at the page across the streamed and whole-file paths.
+ *
  * The webview sub-divides its own span with performance.now() marks (e.g. binary
  * PLY: fetch / parse / build) when a finer breakdown is useful.
  *
@@ -23,10 +27,15 @@ type PerfSink = (line: string) => void;
 
 let sink: PerfSink | null = null;
 
+/** ASCII PLY, PCD and PTS can all travel in the same messages as XYZ. */
+export function textCloudKind(variant?: string): string {
+  return variant === 'ply' || variant === 'pcd' || variant === 'pts' ? variant : 'xyz';
+}
+
 /**
  * Register a destination for PERF lines (in addition to the devtools console).
  * The webview wires this to a postMessage that the extension writes into its
- * "3D Visualizer" Output channel. Left unset in the standalone website.
+ * "Visualizer 3D" Output channel. Left unset in the standalone website.
  */
 export function setPerfSink(fn: PerfSink | null): void {
   sink = fn;

@@ -293,7 +293,7 @@ export function registerBuiltinFormats(registry: FormatRegistry): void {
 
   registry.register({
     // Depth formats are projected by DepthRegistry, not parsed here.
-    extensions: ['tif', 'tiff', 'pfm', 'npz', 'png', 'exr'],
+    extensions: ['tif', 'tiff', 'pfm', 'dpt', 'npz', 'png', 'exr'],
     category: 'depthImage',
   });
 

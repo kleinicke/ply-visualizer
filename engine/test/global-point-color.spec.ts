@@ -31,6 +31,7 @@ test.describe('All point colors', () => {
     await expect(allColors).toBeVisible();
     await expect(allColors.locator('option[value="original"]')).toHaveText('Original (1/2)');
     await allColors.selectOption('original');
+    await expect(page.locator('#file-activity-indicator')).toHaveCount(0);
 
     const state = await page.evaluate(() => ({
       colors: (window as any).visualizer.fileEntries.all
@@ -49,6 +50,7 @@ test.describe('All point colors', () => {
 
   test('applies universally available flat colors to every cloud', async ({ page }) => {
     await page.locator('#all-point-colors-select').selectOption('0');
+    await expect(page.locator('#file-activity-indicator')).toHaveCount(0);
     expect(
       await page.evaluate(() =>
         (window as any).visualizer.fileEntries.all.map(entry => entry.state.colorMode).slice(0, 2)

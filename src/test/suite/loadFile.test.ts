@@ -10,15 +10,18 @@ import {
 import type { LoadHost } from '../../providerHandlers/loadContext';
 import { loadFile } from '../../providerHandlers/loadFile';
 import { LoadSource } from '../../providerHandlers/loadSource';
+import { handleCameraParametersRequest } from '../../providerHandlers/cameraParamsHandlers';
+import { initialDepthCamera } from '../../../engine/src/depth/savedDepthSettings';
 import { clearVolume } from '../../providerHandlers/volumeSessions';
 
 /** Opening, adding by path and dropping must hand the viewer the same data. */
 suite('One loader for every way a file arrives', () => {
   let folder: string;
   const volumes: string[] = [];
+  const output: string[] = [];
   const host: LoadHost = {
     getShortPath: value => path.basename(value),
-    logPerf: () => undefined,
+    logPerf: line => void output.push(line),
     retainVolumeSession: (_panel, key) => void volumes.push(key),
   };
 
@@ -74,6 +77,32 @@ suite('One loader for every way a file arrives', () => {
       return { way, message: messages[0] };
     });
   }
+
+  test('the camera sent with the file agrees with a separate host reply', async () => {
+    const saved = { fx: 521, fy: 517, pngScaleFactor: 5000, depthBias: 0.25, depthScale: 2 };
+    const context = {
+      globalState: { get: (key: string) => (key === 'defaultDepthSettings' ? saved : undefined) },
+    } as unknown as vscode.ExtensionContext;
+    const source = LoadSource.bytes('scale.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    const [opened] = await messagesFrom(panel =>
+      loadFile(
+        { ...host, initialDepthCamera: name => initialDepthCamera(saved, name) },
+        panel,
+        source,
+        { mode: 'open', loadStartedAt: 1 }
+      )
+    );
+    const [reply] = await messagesFrom(panel =>
+      handleCameraParametersRequest(context, panel, { fileName: source.fileName, requestId: 'req' })
+    );
+    assert.strictEqual(opened.type, 'depthData');
+    assert.strictEqual(opened.initialCamera.pngScaleFactor, 5000);
+    assert.deepStrictEqual(reply, {
+      type: 'cameraParams',
+      ...opened.initialCamera,
+      requestId: 'req',
+    });
+  });
 
   const npyPoints = () => {
     const header = "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }".padEnd(117) + '\n';
@@ -179,17 +208,23 @@ suite('One loader for every way a file arrives', () => {
     }
   });
 
-  test('A file that cannot be loaded is reported in the viewer, by name', async () => {
+  test('A file that cannot be loaded is reported by name in the viewer and Output', async () => {
     for (const [name, content] of [
       ['notes.foo', 'hello'],
       ['broken.json', '{'],
       ['empty.xyz', ''],
     ]) {
+      output.length = 0;
       for (const { way, message } of await everyWay(write(name, content))) {
         assert.strictEqual(message.type, 'loadingError', `${name} ${way}`);
         assert.strictEqual(message.fileName, name, way);
         assert.ok(message.error, way);
+        assert.ok(
+          output.some(line => line.includes(name) && line.includes(message.error)),
+          way
+        );
       }
+      assert.strictEqual(output.length, 3, name);
     }
   });
 });

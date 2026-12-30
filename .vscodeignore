@@ -117,3 +117,4 @@ glama.json
 server.json
 tsconfig.*.json
 webpack.config.js
+webpack.debug.config.js

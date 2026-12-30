@@ -1,221 +1,133 @@
-//! Portable Float Map (PFM) decoder.
+//! Portable Float Map (PFM) decoder, with its half-float (PHM) and
+//! four-channel (PF4, PH4) relatives as Netpbm-style tools write them.
 //!
-//! Bit-exact port of `PfmProcessor._parsePfm` in
-//! `media/modules/pfm-processor.ts`. Preserves the same header-line reading
-//! quirks (leading empty-line skipping, `#` comment skipping before the
-//! dimensions/scale lines, trailing space/tab trimming) and the same
-//! top-down vertical-flip semantics.
+//! The header is three whitespace-separated values after the magic: width,
+//! height and a scale whose sign is the byte order. The samples are shown as
+//! stored; what the scale's size means differs between programs, so it is
+//! only reported.
 
+use super::half::f16_to_f32;
+use super::partial::{metadata, Rows};
 use crate::DecodeError;
 use crate::DecodedArray;
 
-/// Read one line the same way the TS `readLine` closure does: skip leading
-/// CR/LF, read up to the next CR/LF, trim trailing space/tab, `.trim()` the
-/// result, then consume one line ending.
-fn read_line(bytes: &[u8], offset: &mut usize) -> String {
-    while *offset < bytes.len() && (bytes[*offset] == 10 || bytes[*offset] == 13) {
-        *offset += 1;
+/// The next header token. Whitespace and `#` comments before it are skipped;
+/// `offset` ends on the byte behind it.
+fn token<'a>(data: &'a [u8], offset: &mut usize) -> &'a [u8] {
+    let is_space = |b: u8| b.is_ascii_whitespace() || b == 0x0b;
+    while let Some(&byte) = data.get(*offset) {
+        if byte == b'#' {
+            while data.get(*offset).is_some_and(|b| !b"\r\n".contains(b)) {
+                *offset += 1;
+            }
+        } else if is_space(byte) {
+            *offset += 1;
+        } else {
+            break;
+        }
     }
     let start = *offset;
-    while *offset < bytes.len() && bytes[*offset] != 10 && bytes[*offset] != 13 {
+    while data.get(*offset).is_some_and(|&b| !is_space(b)) {
         *offset += 1;
     }
-    let mut end = *offset;
-    while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9) {
-        end -= 1;
-    }
-    let line: String = bytes[start..end].iter().map(|&b| b as char).collect();
-    let trimmed = line.trim().to_string();
-    // The next byte may be the first binary sample, including 0x0a or
-    // 0x0d. Further blank lines are skipped at the start of the next read.
-    if bytes[*offset..].starts_with(b"\r\n") {
-        *offset += 2;
-    } else if *offset < bytes.len() {
-        *offset += 1;
-    }
-    trimmed
+    &data[start..*offset]
 }
 
-/// Loose `parseInt(str, 10)` equivalent: optional sign, then a run of ASCII
-/// digits; stops at (rather than rejecting on) the first non-digit. Returns
-/// `None` when there are no digits at all (JS `NaN`).
-fn parse_int_js(s: &str) -> Option<i64> {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let n = bytes.len();
-    while i < n && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' || bytes[i] == b'\r')
-    {
-        i += 1;
-    }
-    let mut sign: i64 = 1;
-    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
-        if bytes[i] == b'-' {
-            sign = -1;
-        }
-        i += 1;
-    }
-    let digits_start = i;
-    while i < n && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == digits_start {
-        return None;
-    }
-    s[digits_start..i].parse::<i64>().ok().map(|v| v * sign)
-}
-
-/// Loose `parseFloat` equivalent: parses the longest valid float prefix
-/// (optional sign, digits, optional fractional part, optional exponent) and
-/// ignores anything after it. Returns `f64::NAN` if no valid prefix exists.
-fn parse_float_js(s: &str) -> f64 {
-    let s = s.trim_start();
-    let bytes = s.as_bytes();
-    let n = bytes.len();
-    let mut i = 0;
-    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
-        i += 1;
-    }
-    let int_start = i;
-    while i < n && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    let mut has_digits = i > int_start;
-    let mut mant_end = i;
-    if i < n && bytes[i] == b'.' {
-        let frac_start = i + 1;
-        let mut j = frac_start;
-        while j < n && bytes[j].is_ascii_digit() {
-            j += 1;
-        }
-        if j > frac_start {
-            has_digits = true;
-        }
-        mant_end = j;
-        i = j;
-    }
-    if !has_digits {
-        return f64::NAN;
-    }
-    let mut end = mant_end;
-    if i < n && (bytes[i] == b'e' || bytes[i] == b'E') {
-        let mut j = i + 1;
-        if j < n && (bytes[j] == b'+' || bytes[j] == b'-') {
-            j += 1;
-        }
-        let exp_digits_start = j;
-        while j < n && bytes[j].is_ascii_digit() {
-            j += 1;
-        }
-        if j > exp_digits_start {
-            end = j;
-        }
-    }
-    s[..end].parse::<f64>().unwrap_or(f64::NAN)
-}
-
-fn read_f32(bytes: &[u8], byte_offset: usize, little_endian: bool) -> Result<f32, DecodeError> {
-    let slice = bytes
-        .get(byte_offset..byte_offset + 4)
-        .ok_or_else(|| DecodeError::new("PFM: unexpected end of data while reading samples"))?;
-    let arr: [u8; 4] = slice.try_into().unwrap();
-    Ok(if little_endian {
-        f32::from_le_bytes(arr)
-    } else {
-        f32::from_be_bytes(arr)
-    })
-}
-
-/// A PFM header: the raster's shape, byte order and where its samples start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Layout of a PFM, PHM, PF4 or PH4 raster in the file, bottom row first.
+#[derive(Debug)]
 pub struct PfmHeader {
     pub width: usize,
     pub height: usize,
-    /// 3 for `PF`, 1 for `Pf`.
     pub channels: usize,
-    pub little_endian: bool,
-    /// Byte offset of the first sample (the bottom row's first value).
+    /// Half-precision samples (otherwise single precision).
+    pub half: bool,
+    /// Negative for little-endian samples. The decoder leaves the magnitude unapplied.
+    pub scale: f64,
+    pub row_bytes: usize,
+    /// Offset of the first sample.
     pub data_offset: usize,
 }
 
-/// Parse the header the way [`decode_pfm_impl`] does, without reading samples.
+/// Read a PFM header without decoding or allocating the raster. A caller
+/// passing only a prefix must check the raster extent against the full file
+/// and retry with more data if the header reaches the end of the prefix.
+///
+/// # Errors
+///
+/// An invalid format, dimension, scale or raster size.
 pub fn parse_pfm_header(data: &[u8]) -> Result<PfmHeader, DecodeError> {
     let mut offset = 0usize;
-
-    let mut magic = read_line(data, &mut offset);
-    // Mirrors the TS `while (type === '') { type = readLine(); }` loop, but
-    // bounded: once the offset stops advancing there is nothing left to read
-    // (the TS version would spin forever on a file that is empty or only
-    // whitespace — a pre-existing quirk we don't need to reproduce as a hang).
-    while magic.is_empty() {
-        let before = offset;
-        magic = read_line(data, &mut offset);
-        if magic.is_empty() && offset == before {
-            return Err(DecodeError::new("Invalid PFM magic"));
-        }
-    }
-    // Some writers put the whole header on one or two lines ("PF 4 3 -1" or
-    // "PF" then "4 3 -1"). Fields that follow on the same line are used
-    // before reading another; the conventional three-line form is unchanged.
-    let mut header_tail: Vec<String> = Vec::new();
-    if let Some((first, rest)) = magic.split_once(char::is_whitespace) {
-        header_tail = rest.split_whitespace().map(str::to_string).collect();
-        magic = first.to_string();
-    }
-    if magic != "PF" && magic != "Pf" {
-        return Err(DecodeError::new("Invalid PFM magic"));
-    }
-
-    if header_tail.len() < 2 {
-        let mut dims_line = read_line(data, &mut offset);
-        while dims_line.starts_with('#') || dims_line.is_empty() {
-            let before = offset;
-            dims_line = read_line(data, &mut offset);
-            if dims_line.is_empty() && offset == before {
-                break;
-            }
-        }
-        header_tail.extend(dims_line.split_whitespace().map(str::to_string));
-    }
-    let dims: Vec<&str> = header_tail.iter().map(String::as_str).collect();
-    let width = dims
-        .first()
-        .and_then(|s| parse_int_js(s))
-        .ok_or_else(|| DecodeError::new("Invalid PFM dimensions"))?;
-    let height = dims
-        .get(1)
-        .and_then(|s| parse_int_js(s))
-        .ok_or_else(|| DecodeError::new("Invalid PFM dimensions"))?;
-    if width <= 0 || height <= 0 {
-        return Err(DecodeError::new("Invalid PFM dimensions"));
-    }
-    let invalid_dimensions = || DecodeError::new("Invalid PFM dimensions");
-    let width = u32::try_from(width).map_err(|_| invalid_dimensions())? as usize;
-    let height = u32::try_from(height).map_err(|_| invalid_dimensions())? as usize;
-
-    let scale_line = if let Some(scale) = header_tail.get(2) {
-        scale.clone()
-    } else {
-        let mut scale_line = read_line(data, &mut offset);
-        while scale_line.starts_with('#') || scale_line.is_empty() {
-            let before = offset;
-            scale_line = read_line(data, &mut offset);
-            if scale_line.is_empty() && offset == before {
-                break;
-            }
-        }
-        scale_line
+    let (channels, half) = match token(data, &mut offset) {
+        b"PF" => (3, false),
+        b"Pf" => (1, false),
+        b"PF4" => (4, false),
+        b"PH" => (3, true),
+        b"Ph" => (1, true),
+        b"PH4" => (4, true),
+        _ => return Err(DecodeError::new("Invalid PFM magic")),
     };
-    let scale = parse_float_js(&scale_line);
-    let little_endian = scale < 0.0;
-
-    let channels: usize = if magic == "PF" { 3 } else { 1 };
+    let invalid_dimensions = || DecodeError::new("Invalid PFM dimensions");
+    let mut size = || {
+        std::str::from_utf8(token(data, &mut offset))
+            .ok()
+            .and_then(|text| text.parse::<u32>().ok())
+            .filter(|&n| n > 0)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(invalid_dimensions)
+    };
+    let (width, height) = (size()?, size()?);
+    // Zero has no sign to read the byte order from, and neither has text.
+    let scale_token = token(data, &mut offset);
+    let scale = std::str::from_utf8(scale_token)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|scale| scale.is_finite() && *scale != 0.0)
+        .ok_or_else(|| {
+            DecodeError::new(format!(
+                "Invalid PFM scale: {}",
+                scale_token[..scale_token.len().min(32)].escape_ascii()
+            ))
+        })?;
+    let row_bytes = width
+        .checked_mul(channels * if half { 2 } else { 4 })
+        .ok_or_else(invalid_dimensions)?;
+    // The raster in memory is float32 whatever the file stores.
+    let raster_bytes = row_bytes
+        .checked_mul(height)
+        .filter(|&n| n <= isize::MAX as usize / 2)
+        .ok_or_else(invalid_dimensions)?;
     Ok(PfmHeader {
         width,
         height,
         channels,
-        little_endian,
-        data_offset: offset,
+        half,
+        scale,
+        row_bytes,
+        data_offset: raster_start(data, offset, raster_bytes),
     })
+}
+
+/// One whitespace character ends the header, and the next byte may already be
+/// a sample that looks like another. Writers also end the line with CR LF or
+/// leave blanks before the line end; those count as header unless the raster
+/// would then be too short.
+fn raster_start(data: &[u8], offset: usize, raster_bytes: usize) -> usize {
+    let one = (offset + 1).min(data.len());
+    let rest = &data[offset..];
+    let blanks = rest
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    let line_end = match rest.get(blanks..) {
+        Some([b'\r', b'\n', ..]) => offset + blanks + 2,
+        Some([b'\n' | b'\r', ..]) => offset + blanks + 1,
+        _ => return one,
+    };
+    if data.len() - line_end < raster_bytes && data.len() - one >= raster_bytes {
+        one
+    } else {
+        line_end
+    }
 }
 
 pub(crate) fn decode_pfm_impl(
@@ -223,61 +135,45 @@ pub(crate) fn decode_pfm_impl(
     top_down: bool,
     compute_stats: bool,
 ) -> Result<DecodedArray, DecodeError> {
-    let PfmHeader {
-        width,
+    let header = parse_pfm_header(data)?;
+    let (width, height, channels) = (header.width, header.height, header.channels);
+    let little_endian = header.scale < 0.0;
+    let row_samples = width * channels;
+    let raster = &data[header.data_offset..];
+    let rows = Rows::in_file(
+        raster.len(),
+        header.row_bytes,
         height,
-        channels,
-        little_endian,
-        data_offset: offset,
-    } = parse_pfm_header(data)?;
-    let invalid_dimensions = || DecodeError::new("Invalid PFM dimensions");
-    let values_per_row = width.checked_mul(channels).ok_or_else(invalid_dimensions)?;
-    let samples = values_per_row
-        .checked_mul(height)
-        .ok_or_else(invalid_dimensions)?;
-    let raster_bytes = samples.checked_mul(4).ok_or_else(invalid_dimensions)?;
-    // Validate the declared raster against the file before allocating output.
-    let source = data[offset..]
-        .get(..raster_bytes)
-        .ok_or_else(|| DecodeError::new("PFM: unexpected end of data while reading samples"))?;
-    let mut out = vec![0f32; samples];
-    let native_endian = little_endian == cfg!(target_endian = "little");
+        row_samples * 4,
+        "PFM",
+    )?;
 
-    if native_endian && top_down {
-        let row_bytes = values_per_row * 4;
-        for y in 0..height {
-            let src_start = (height - 1 - y) * row_bytes;
-            let dst_start = y * row_bytes;
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    source.as_ptr().add(src_start),
-                    out.as_mut_ptr().cast::<u8>().add(dst_start),
-                    row_bytes,
-                );
-            }
+    // The file starts with the bottom row, so a cut file lacks the top ones.
+    let mut out = vec![0f32; row_samples * height];
+    for (stored, source) in raster
+        .chunks_exact(header.row_bytes)
+        .take(rows.present)
+        .enumerate()
+    {
+        let y = if top_down {
+            height - 1 - stored
+        } else {
+            stored
+        };
+        let row = &mut out[y * row_samples..(y + 1) * row_samples];
+        match (header.half, little_endian) {
+            (false, true) => convert(row, source, f32::from_le_bytes),
+            (false, false) => convert(row, source, f32::from_be_bytes),
+            (true, true) => convert(row, source, |b| f16_to_f32(u16::from_le_bytes(b))),
+            (true, false) => convert(row, source, |b| f16_to_f32(u16::from_be_bytes(b))),
         }
-    } else if native_endian {
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                source.as_ptr(),
-                out.as_mut_ptr().cast::<u8>(),
-                raster_bytes,
-            );
-        }
-    } else if top_down {
-        for y in 0..height {
-            let src_row = height - 1 - y;
-            let mut src_byte = offset + src_row * values_per_row * 4;
-            let dst_start = y * values_per_row;
-            for x in 0..values_per_row {
-                out[dst_start + x] = read_f32(data, src_byte, little_endian)?;
-                src_byte += 4;
-            }
-        }
+    }
+    let missing = (height - rows.present) * row_samples;
+    if top_down {
+        out[..missing].fill(f32::NAN);
     } else {
-        for (i, value) in out.iter_mut().enumerate() {
-            *value = read_f32(data, offset + i * 4, little_endian)?;
-        }
+        let present = rows.present * row_samples;
+        out[present..].fill(f32::NAN);
     }
 
     Ok(DecodedArray {
@@ -285,17 +181,24 @@ pub(crate) fn decode_pfm_impl(
         width: width as u32,
         height: height as u32,
         channels: channels as u32,
-        bits_per_sample: 32,
+        bits_per_sample: if header.half { 16 } else { 32 },
         sample_format: 3,
         type_min: 0.0,
         type_max: 1.0,
-        source_numeric_type: "float32".to_string(),
+        source_numeric_type: if header.half { "float16" } else { "float32" }.to_string(),
         sample_kind: 0,
-        format_label: String::new(),
-        metadata_json: "{}".to_string(),
+        format_label: if header.half { "PHM" } else { "" }.to_string(),
+        metadata_json: metadata([
+            rows.json(),
+            (header.scale.abs() != 1.0)
+                .then(|| format!(r#""Scale":"{} (not applied)""#, header.scale.abs())),
+            (!little_endian).then(|| r#""Byte Order":"big endian""#.to_string()),
+        ]),
         data_f32: out,
         data_u8: Vec::new(),
         data_u16: Vec::new(),
+        data_exact: Vec::new(),
+        packed_len: None,
         source_data_offset: 0,
         can_reuse_source: false,
         data_min: 0.0,
@@ -304,6 +207,12 @@ pub(crate) fn decode_pfm_impl(
         valid_count: 0.0,
     }
     .maybe_finalize_stats(compute_stats))
+}
+
+fn convert<const N: usize>(row: &mut [f32], source: &[u8], sample: impl Fn([u8; N]) -> f32) {
+    for (value, bytes) in row.iter_mut().zip(source.as_chunks::<N>().0) {
+        *value = sample(*bytes);
+    }
 }
 
 #[cfg(test)]
@@ -319,14 +228,84 @@ mod tests {
     }
 
     #[test]
-    fn header_fields_may_share_a_line() {
+    fn header_fields_may_share_or_split_lines() {
         let samples = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let reference = decode_pfm_impl(&pfm("Pf\n3 2\n-1.0\n", &samples), true, false).unwrap();
-        for header in ["Pf 3 2 -1.0\n", "Pf\n3 2 -1.0\n", "Pf 3 2\n-1.0\n"] {
+        for header in [
+            "Pf 3 2 -1.0\n",
+            "Pf\n3 2 -1.0\n",
+            "Pf 3 2\n-1.0\n",
+            // Width and height on lines of their own, as Netpbm and OpenCV
+            // accept, with a comment between them.
+            "Pf\n3\n2\n-1.0\n",
+            "Pf\n3\n# height\n2\n-1.0\n",
+            "Pf 3\n2 -1.0\n",
+        ] {
             let decoded = decode_pfm_impl(&pfm(header, &samples), true, false).unwrap();
             assert_eq!((decoded.width, decoded.height), (3, 2), "{header:?}");
             assert_eq!(decoded.data_f32, reference.data_f32, "{header:?}");
         }
         assert_eq!(reference.data_f32, vec![4.0, 5.0, 6.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_cut_file_lacks_its_top_rows() {
+        let mut file = pfm("Pf\n2 3\n-1\n", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        file.pop();
+        let decoded = decode_pfm_impl(&file, true, true).unwrap();
+        assert!(decoded.data_f32[..2].iter().all(|v| v.is_nan()));
+        assert_eq!(decoded.data_f32[2..], [3.0, 4.0, 1.0, 2.0]);
+        assert_eq!((decoded.data_min, decoded.data_max), (1.0, 4.0));
+        assert!(decoded.metadata_json.contains(r#""present":2,"total":3"#));
+        let stored = decode_pfm_impl(&file, false, false).unwrap();
+        assert_eq!(stored.data_f32[..4], [1.0, 2.0, 3.0, 4.0]);
+        assert!(stored.data_f32[4..].iter().all(|v| v.is_nan()));
+        assert!(decode_pfm_impl(b"Pf\n2 3\n-1\n1234567", true, false).is_err());
+    }
+
+    #[test]
+    fn half_and_four_channel_files_are_read() {
+        for (header, bytes) in [
+            ("Ph\n2 1\n-1\n", vec![0x00, 0x3c, 0x00, 0xc0]),
+            ("Ph\n2 1\n1\n", vec![0x3c, 0x00, 0xc0, 0x00]),
+        ] {
+            let file = [header.as_bytes(), &bytes].concat();
+            let decoded = decode_pfm_impl(&file, true, false).unwrap();
+            assert_eq!(decoded.data_f32, vec![1.0, -2.0]);
+            assert_eq!(decoded.source_numeric_type, "float16");
+        }
+        let four = pfm("PF4\n1 2\n-1\n", &[1., 2., 3., 4., 5., 6., 7., 8.]);
+        let decoded = decode_pfm_impl(&four, true, false).unwrap();
+        assert_eq!(decoded.channels, 4);
+        assert_eq!(decoded.data_f32, vec![5., 6., 7., 8., 1., 2., 3., 4.]);
+    }
+
+    #[test]
+    fn the_scale_is_checked_and_reported() {
+        let mut big = b"Pf 13 1 # w h\n0.5\n".to_vec();
+        for value in 0u8..13 {
+            big.extend(f32::from(value).to_be_bytes());
+        }
+        let decoded = decode_pfm_impl(&big, true, false).unwrap();
+        assert_eq!(decoded.data_f32[12], 12.0);
+        assert_eq!(
+            decoded.metadata_json,
+            r#"{"Scale":"0.5 (not applied)","Byte Order":"big endian"}"#
+        );
+        for scale in ["0", "wide", "nan", ""] {
+            let file = pfm(&format!("Pf\n1 1\n{scale}\n"), &[1.0]);
+            assert!(decode_pfm_impl(&file, true, false).is_err(), "{scale:?}");
+        }
+    }
+
+    #[test]
+    fn one_whitespace_ends_the_header_and_samples_may_look_like_more() {
+        // 0x0a0d2009 in the first sample: tab, space, CR, LF.
+        let sample = f32::from_le_bytes([9, 32, 13, 10]);
+        for end in [" ", "\n", "\r\n", " \n", "\t \r\n"] {
+            let file = pfm(&format!("Pf\n1 1\n-1.0{end}"), &[sample]);
+            let decoded = decode_pfm_impl(&file, true, false).unwrap();
+            assert_eq!(decoded.data_f32[0].to_bits(), sample.to_bits(), "{end:?}");
+        }
     }
 }

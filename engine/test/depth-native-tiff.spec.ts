@@ -10,11 +10,11 @@ test('native depth and complete tile rows preserve sample bits and the original 
     const { decodeTiffInStrips, decodeTiffWasm } = (window as any).__plyDepthPool;
     // Not divisible by the tile dimensions on either axis. In strip form
     // this has one native float raster with an aligned or unaligned offset.
-    const width = 2049,
-      height = 1999,
-      tile = 256;
+    const tile = 256;
     const cases = [];
-    for (const kind of ['aligned', 'unaligned', 'gaps', 'reverse', 'tiles']) {
+    for (const kind of ['small', 'aligned', 'unaligned', 'gaps', 'reverse', 'tiles']) {
+      const width = kind === 'small' ? 641 : 2049;
+      const height = kind === 'small' ? 479 : 1999;
       const tiled = kind === 'tiles';
       // Fewer than eight strips to exercise the native path alone.
       const separate = kind === 'gaps' || kind === 'reverse';
@@ -113,9 +113,9 @@ test('native depth and complete tile rows preserve sample bits and the original 
     return cases;
   });
   expect(outcomes).toEqual(
-    ['aligned', 'unaligned', 'gaps', 'reverse', 'tiles'].map(kind => ({
+    ['small', 'aligned', 'unaligned', 'gaps', 'reverse', 'tiles'].map(kind => ({
       kind,
-      view: kind === 'aligned',
+      view: kind === 'aligned' || kind === 'small',
       same: true,
       metadata: true,
       untouched: true,

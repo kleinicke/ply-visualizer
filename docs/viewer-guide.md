@@ -140,9 +140,15 @@ The depth settings show the distance the image covers ("Depth from 0.4 m to 8.2
 m"), so a wrong scale is easy to see. For PNG depth, pick how the values are
 stored from a list (millimetres, KITTI, TUM RGB-D and others) or enter a number.
 
-Depth inputs include TIFF, PNG, PFM, NPY/NPZ, and EXR. Supported camera options
-include pinhole and fisheye variants. A normal color photograph is not a depth
-map; this workflow does not estimate depth from RGB.
+Depth inputs include TIFF, PNG, PFM, DPT, NPY/NPZ, and EXR. Supported camera
+options include pinhole and fisheye variants. A normal color photograph is not a
+depth map. This workflow does not estimate depth from RGB.
+
+For an [MPI Sintel depth map](https://sintel.is.tuebingen.mpg.de/depth)
+(`.dpt`), choose **Convert Depth Image to Point Cloud** and use the matching
+camera parameters. The file contains one float32 depth in metres per pixel, with
+no camera intrinsics. Optical flow (`.flo`) uses the same signature but stores
+two components per pixel and cannot be opened as depth.
 
 ## Alignment
 

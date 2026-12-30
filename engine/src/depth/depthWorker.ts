@@ -3,7 +3,7 @@ import { DecodedDepthImage, DepthConverter } from './DepthConverter';
 import { applyColorToDepthResult } from './applyColorToDepthResult';
 import { ensureTiffWasmGlueLoaded, initTiffWasm } from './readers/tiffWasm';
 import { adoptWorkerPublicPath } from '../utils/webviewWorker';
-import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
+import { boundsAroundBox, positionBounds, type PositionBox } from '../visualization/positionBounds';
 import { robustExtentsFromSample } from '../visualization/robustBounds';
 
 // This worker starts the projection pool's workers; their chunk URLs must
@@ -249,12 +249,10 @@ self.onmessage = async (event: MessageEvent<DepthWorkerRequest | DepthWorkerPark
     }
     // Off the main thread. Banded projections measured the box already, in
     // parallel, which leaves only the radius pass.
-    const box = (
-      result as { box?: { min: [number, number, number]; max: [number, number, number] } }
-    ).box;
+    const box = (result as { box?: PositionBox }).box;
     delete (result as { box?: unknown }).box;
     result.positionBounds = box
-      ? boundsAroundBox(result.vertices, result.pointCount, box.min, box.max)
+      ? boundsAroundBox(result.vertices, result.pointCount, box.min, box.max, box.blocks)
       : positionBounds(result.vertices, result.pointCount);
     // The camera fit's percentile box, from the sample the bands gathered in
     // parallel; the page would otherwise take it before the first frame.

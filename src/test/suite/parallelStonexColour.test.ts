@@ -1,7 +1,11 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
-import { StonexX3aParser, type StonexX3aData } from '../../../engine/src/parsers/stonexX3aParser';
+import {
+  StonexX3aParser,
+  type StonexX3aData,
+  type StonexCameraFrameMetadata,
+} from '../../../engine/src/parsers/stonexX3aParser';
 import { stonexCameraProjector } from '../../wasmPointcloud';
 import {
   colourStationsOnPool,
@@ -13,21 +17,57 @@ import { releaseParseWorkers } from '../../providerHandlers/parsePool';
 // Three photographed scans with disjoint frames: three independent groups.
 const ARCHIVE = path.resolve(__dirname, '../../../../testfiles/lidar/OHP_FRONT.x3a');
 
-function colourState(scans: StonexX3aData[]) {
-  return scans.map(scan => {
-    const metadata = scan.metadata as Record<string, any>;
-    return {
-      raw: Buffer.from(metadata.stonexRawColors ?? []).toString('base64'),
-      frames: Buffer.from(
-        new Uint8Array(metadata.stonexFrameIndices?.buffer ?? new ArrayBuffer(0))
-      ).toString('base64'),
-      display: Buffer.from(scan.colorsArray ?? []).toString('base64'),
-      coloured: metadata.photographicallyColoredPoints,
-      previews: (metadata.cameraFrames ?? []).map((frame: any) =>
-        frame.preview ? Buffer.from(frame.preview.rgba).toString('base64') : null
-      ),
-    };
-  });
+// A 42M-point archive has hundreds of MB per field. Compare the actual
+// slices in place, without a second copy or base64 strings in the test host.
+function equalBytes(
+  actual: ArrayBufferView | null,
+  expected: ArrayBufferView | null,
+  field: string
+) {
+  if (!actual || !expected) {
+    assert.strictEqual(!!actual, !!expected, field);
+    return;
+  }
+  const bytes = (a: ArrayBufferView) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  assert.strictEqual(actual.byteLength, expected.byteLength, field);
+  assert.strictEqual(Buffer.compare(bytes(actual), bytes(expected)), 0, field);
+}
+
+function equalColours(actual: StonexX3aData[], expected: StonexX3aData[]) {
+  assert.strictEqual(actual.length, expected.length);
+  for (const [i, scan] of actual.entries()) {
+    const ref = expected[i];
+    assert.strictEqual(scan.fileName, ref.fileName);
+    equalBytes(scan.colorsArray, ref.colorsArray, scan.fileName + ' display');
+    for (const field of ['stonexRawColors', 'stonexFrameIndices']) {
+      equalBytes(
+        scan.metadata[field] as ArrayBufferView | null,
+        ref.metadata[field] as ArrayBufferView | null,
+        scan.fileName + ' ' + field
+      );
+    }
+    assert.strictEqual(
+      scan.metadata.photographicallyColoredPoints,
+      ref.metadata.photographicallyColoredPoints
+    );
+    // cameraFrames holds member names. The pixels live on stonexCameraFrames.
+    const frames = (s: StonexX3aData) =>
+      s.metadata.stonexCameraFrames as StonexCameraFrameMetadata[];
+    const a = frames(scan),
+      b = frames(ref);
+    assert.strictEqual(a.length, b.length);
+    a.forEach((frame, j) => {
+      assert.strictEqual(frame.name, b[j].name);
+      assert.strictEqual(frame.previewWidth, b[j].previewWidth);
+      assert.strictEqual(frame.previewHeight, b[j].previewHeight);
+      equalBytes(frame.previewRgba, b[j].previewRgba, frame.name + ' preview');
+    });
+  }
+}
+
+function archiveView(file: string) {
+  const b = fs.readFileSync(file);
+  return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
 }
 
 suite('Parallel Stonex colouring', () => {
@@ -38,7 +78,7 @@ suite('Parallel Stonex colouring', () => {
       this.skip();
     }
     this.timeout(180_000);
-    const bytes = new Uint8Array(fs.readFileSync(ARCHIVE));
+    const bytes = archiveView(ARCHIVE);
     let groups = 0;
     const parallel = await new StonexX3aParser(stonexCameraProjector, async jobs => {
       groups = jobs.length;
@@ -50,7 +90,7 @@ suite('Parallel Stonex colouring', () => {
     );
 
     assert.strictEqual(groups, 3);
-    assert.deepStrictEqual(colourState(parallel), colourState(single));
+    equalColours(parallel, single);
 
     // Read into shared memory, the scans also decode on the pool.
     const shared = new Uint8Array(new SharedArrayBuffer(bytes.byteLength));
@@ -65,11 +105,10 @@ suite('Parallel Stonex colouring', () => {
       }
     ).parseAll(shared, 'OHP_FRONT.x3a');
     assert.strictEqual(decodeJobs, 8);
-    assert.deepStrictEqual(
-      pooled.map(scan => Buffer.from(scan.positionsArray.buffer).toString('base64')),
-      single.map(scan => Buffer.from(scan.positionsArray.buffer).toString('base64'))
+    equalColours(pooled, single);
+    pooled.forEach((scan, i) =>
+      equalBytes(scan.positionsArray, single[i].positionsArray, scan.fileName + ' positions')
     );
-    assert.deepStrictEqual(colourState(pooled), colourState(single));
   });
 
   test('colours large scans in column pieces exactly as one session does', async function () {
@@ -79,7 +118,7 @@ suite('Parallel Stonex colouring', () => {
       if (!fs.existsSync(file)) {
         continue;
       }
-      const bytes = new Uint8Array(fs.readFileSync(file));
+      const bytes = archiveView(file);
       let jobCount = 0;
       let pieces = 0;
       // Six threads: each 14M-point OHP_FRONT scan becomes two pieces, while
@@ -106,7 +145,7 @@ suite('Parallel Stonex colouring', () => {
       } else {
         assert.deepStrictEqual({ jobCount, pieces }, { jobCount: 1, pieces: 0 });
       }
-      assert.deepStrictEqual(colourState(parallel), colourState(single), name);
+      equalColours(parallel, single);
     }
   });
 
@@ -115,7 +154,7 @@ suite('Parallel Stonex colouring', () => {
       this.skip();
     }
     this.timeout(300_000);
-    const bytes = new Uint8Array(fs.readFileSync(ARCHIVE));
+    const bytes = archiveView(ARCHIVE);
     const shared = new Uint8Array(new SharedArrayBuffer(bytes.byteLength));
     shared.set(bytes);
     const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -156,6 +195,6 @@ suite('Parallel Stonex colouring', () => {
       pooled.scans[0].metadata.stationColoringResult,
       single.scans[0].metadata.stationColoringResult
     );
-    assert.deepStrictEqual(colourState(pooled.scans), colourState(single.scans));
+    equalColours(pooled.scans, single.scans);
   });
 });

@@ -21,7 +21,8 @@ export async function decodeCadInNode(
     ${cadWorkerSource}
     parentPort.on('message', data => self.onmessage({ data }));
   `,
-    { eval: true, workerData: { decoderPath } }
+    // An F5 extension host can start with --inspect-brk. The decoder must run immediately.
+    { eval: true, execArgv: [], workerData: { decoderPath } }
   );
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {

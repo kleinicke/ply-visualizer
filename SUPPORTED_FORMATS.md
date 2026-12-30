@@ -196,8 +196,10 @@ interpretation selected in the UI.
 
 - **Dimensions**: 2D image data.
 - **Data types**: unsigned integer, signed integer and floating-point samples.
-- **Compression**: uncompressed, LZW, Deflate, PackBits, Zstd, CCITT G3/G4, JPEG
-  and WebP.
+- **Compression** includes uncompressed, LZW, Deflate, PackBits, Zstd, CCITT
+  G3/G4, JPEG, PNG, WebP, LZMA and LERC (including LERC with Deflate or Zstd).
+  Lossy LERC preserves the encoded reconstruction. Masked float depths stay
+  missing and do not produce points.
 - **Layouts**: striped and tiled, chunky and planar configuration, predictors 2
   and 3, and sub-byte bit depths (10/12/14-bit).
 - **Depth types**: Euclidean depth, orthogonal depth, disparity and inverse
@@ -219,8 +221,10 @@ interpretation selected in the UI.
 ### EXR Files (`.exr`)
 
 - **Format**: OpenEXR, decoded by the Rust/WebAssembly decoder.
-- **Channels**: a conventionally named depth channel (`Z`, `depth`, `distance`,
-  `Y`) is preferred; otherwise the first channel is used.
+- **Depth selection** looks across parts for `depth`, `distance` or a depth
+  layer's `Z`, then a root `Z` and other layers' `Z` channels. This works
+  alongside RGB. With no depth plane, the reader uses `Y` if displayed or the
+  first displayed channel.
 - **Data types**: half and float samples are returned as 32-bit floats.
 
 ### PFM Files (`.pfm`)

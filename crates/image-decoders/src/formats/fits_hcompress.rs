@@ -13,30 +13,65 @@ fn truncated() -> DecodeError {
     DecodeError::new("FITS: HCOMPRESS tile is truncated")
 }
 
-/// Sequential bit input over the compressed bytes. Reading past the end is
-/// an error rather than CFITSIO's out-of-bounds read.
-struct Bits<'a> {
+/// Bits of a compressed tile, most significant first. Reading runs on into
+/// zeros past the end; `check` tells whether it has.
+pub(super) struct Bits<'a> {
     data: &'a [u8],
     /// Position in bits.
     at: usize,
 }
 
-impl Bits<'_> {
-    fn read(&mut self, n: usize) -> Result<u32, DecodeError> {
-        let mut value = 0u32;
-        for _ in 0..n {
-            let byte = *self.data.get(self.at / 8).ok_or_else(truncated)?;
-            value = (value << 1) | u32::from((byte >> (7 - self.at % 8)) & 1);
-            self.at += 1;
+impl<'a> Bits<'a> {
+    pub(super) fn new(data: &'a [u8]) -> Self {
+        Bits { data, at: 0 }
+    }
+
+    /// The next bits, left-aligned; at least 57 of them are valid.
+    #[inline(always)]
+    pub(super) fn peek(&self) -> u64 {
+        let from = self.at / 8;
+        let word = if let Some(word) = self.data.get(from..).and_then(<[u8]>::first_chunk::<8>) {
+            u64::from_be_bytes(*word)
+        } else {
+            self.tail(from)
+        };
+        word << (self.at % 8)
+    }
+
+    #[cold]
+    fn tail(&self, from: usize) -> u64 {
+        let mut word = [0u8; 8];
+        for (to, byte) in word.iter_mut().zip(self.data.get(from..).unwrap_or(&[])) {
+            *to = *byte;
         }
-        Ok(value)
+        u64::from_be_bytes(word)
+    }
+
+    #[inline(always)]
+    pub(super) fn skip(&mut self, n: usize) {
+        self.at += n;
+    }
+
+    /// Whether everything read so far was there.
+    #[inline(always)]
+    pub(super) fn is_past_end(&self) -> bool {
+        self.at > self.data.len() * 8
+    }
+
+    fn check(&self) -> Result<(), DecodeError> {
+        if self.is_past_end() {
+            return Err(truncated());
+        }
+        Ok(())
     }
 
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
         let mut out = [0u8; N];
         for byte in &mut out {
-            *byte = self.read(8)? as u8;
+            *byte = (self.peek() >> 56) as u8;
+            self.skip(8);
         }
+        self.check()?;
         Ok(out)
     }
 
@@ -45,38 +80,56 @@ impl Bits<'_> {
         self.at = self.at.div_ceil(8) * 8;
     }
 
-    fn nybble(&mut self) -> Result<u8, DecodeError> {
-        Ok(self.read(4)? as u8)
+    #[inline(always)]
+    fn nybble(&mut self) -> u8 {
+        let value = (self.peek() >> 60) as u8;
+        self.skip(4);
+        value
     }
 
     /// The fixed Huffman code for 4-bit quadtree values.
-    fn huffman(&mut self) -> Result<u8, DecodeError> {
-        let mut c = self.read(3)?;
-        if c < 4 {
-            return Ok(1 << c);
-        }
-        c = (c << 1) | self.read(1)?;
-        match c {
-            8 => return Ok(3),
-            9 => return Ok(5),
-            10 => return Ok(10),
-            11 => return Ok(12),
-            12 => return Ok(15),
-            _ => {}
-        }
-        c = (c << 1) | self.read(1)?;
-        match c {
-            26 => return Ok(6),
-            27 => return Ok(7),
-            28 => return Ok(9),
-            29 => return Ok(11),
-            30 => return Ok(13),
-            _ => {}
-        }
-        c = (c << 1) | self.read(1)?;
-        Ok(if c == 62 { 0 } else { 14 })
+    #[inline(always)]
+    fn huffman(&mut self) -> u8 {
+        let entry = HUFFMAN[(self.peek() >> 58) as usize];
+        self.skip(usize::from(entry >> 4));
+        entry & 15
     }
 }
+
+/// Code length and value for every 6 bits a quadtree code can start with.
+const HUFFMAN: [u8; 64] = {
+    // (code, length, value)
+    const CODES: [(usize, usize, u8); 16] = [
+        (0, 3, 1),
+        (1, 3, 2),
+        (2, 3, 4),
+        (3, 3, 8),
+        (8, 4, 3),
+        (9, 4, 5),
+        (10, 4, 10),
+        (11, 4, 12),
+        (12, 4, 15),
+        (26, 5, 6),
+        (27, 5, 7),
+        (28, 5, 9),
+        (29, 5, 11),
+        (30, 5, 13),
+        (62, 6, 0),
+        (63, 6, 14),
+    ];
+    let mut table = [0u8; 64];
+    let mut i = 0;
+    while i < CODES.len() {
+        let (code, length, value) = CODES[i];
+        let mut rest = 0;
+        while rest < 1 << (6 - length) {
+            table[(code << (6 - length)) + rest] = (length as u8) << 4 | value;
+            rest += 1;
+        }
+        i += 1;
+    }
+    table
+};
 
 /// log2 of `n` rounded up to the next power of two.
 fn log2_ceil(n: usize) -> u32 {
@@ -150,11 +203,11 @@ fn qtree_decode(
     if nqx == 0 || nqy == 0 {
         // CFITSIO still reads each plane's format code.
         for _ in 0..nbitplanes {
-            if bits.nybble()? != 0 {
+            if bits.nybble() != 0 {
                 return Err(DecodeError::new("FITS: HCOMPRESS empty quadrant has data"));
             }
         }
-        return Ok(());
+        return bits.check();
     }
     let log2n = log2_ceil(nqx.max(nqy));
     let (nqx2, nqy2) = (nqx.div_ceil(2), nqy.div_ceil(2));
@@ -163,14 +216,14 @@ fn qtree_decode(
         if bit >= 63 {
             return Err(DecodeError::new("FITS: HCOMPRESS bit plane out of range"));
         }
-        match bits.nybble()? {
+        match bits.nybble() {
             0 => {
                 for code in &mut scratch {
-                    *code = bits.nybble()?;
+                    *code = bits.nybble();
                 }
             }
             0xf => {
-                scratch[0] = bits.huffman()?;
+                scratch[0] = bits.huffman();
                 let (mut nx, mut ny) = (1usize, 1usize);
                 let (mut nfx, mut nfy) = (nqx, nqy);
                 let mut c = 1usize << log2n;
@@ -191,7 +244,7 @@ fn qtree_decode(
                     qtree_copy(&mut scratch, nx, ny, ny);
                     for i in (0..nx * ny).rev() {
                         if scratch[i] != 0 {
-                            scratch[i] = bits.huffman()?;
+                            scratch[i] = bits.huffman();
                         }
                     }
                 }
@@ -202,6 +255,7 @@ fn qtree_decode(
                 ))
             }
         }
+        bits.check()?;
         qtree_bitins(&scratch, nqx, nqy, a, n, bit);
     }
     Ok(())
@@ -427,7 +481,7 @@ pub(crate) fn hdecompress(
     pixels: usize,
     smooth: bool,
 ) -> Result<Vec<i64>, DecodeError> {
-    let mut bits = Bits { data, at: 0 };
+    let mut bits = Bits::new(data);
     if bits.bytes::<2>()? != [0xdd, 0x99] {
         return Err(DecodeError::new(
             "FITS: HCOMPRESS tile has a bad magic code",
@@ -468,15 +522,19 @@ pub(crate) fn hdecompress(
         ny / 2,
         nbitplanes[2],
     )?;
-    if bits.nybble()? != 0 {
+    if bits.nybble() != 0 {
         return Err(DecodeError::new("FITS: HCOMPRESS bad bit plane values"));
     }
     bits.align();
     for v in &mut a {
-        if *v != 0 && bits.read(1)? != 0 {
-            *v = -*v;
+        if *v != 0 {
+            if bits.peek() >> 63 != 0 {
+                *v = -*v;
+            }
+            bits.skip(1);
         }
     }
+    bits.check()?;
     a[0] = sumall;
     let scale = i64::from(scale);
     if scale > 1 {

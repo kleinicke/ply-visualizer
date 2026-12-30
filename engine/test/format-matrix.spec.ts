@@ -78,6 +78,7 @@ const CASES: Case[] = [
   { file: 'testfiles/tif/depth.tif', depth: true },
   { file: 'testfiles/png/test_depth_16bit_mm.png', depth: true },
   { file: 'testfiles/pfm/test_depth.pfm', depth: true },
+  { file: 'engine/test/fixtures/sintel.dpt', depth: true },
   { file: 'testfiles/np/test_depth_small.npy', depth: true },
   { file: 'engine/test/fixtures/npy/compressed_depth.npz', depth: true },
 ];

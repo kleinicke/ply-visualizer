@@ -16,41 +16,21 @@ export interface PositionBounds {
 /**
  * The bounds of `count` xyz points, with three.js's arithmetic (see above).
  * Free of three.js so a worker can compute them next to the data - the depth
- * worker does, which takes two passes over every point off the main thread.
+ * worker does. On large arrays it keeps local boxes to reduce the radius pass.
  * Unlike three.js, NaN and infinite coordinates are skipped (per axis for the
  * box, per point for the radius), so one bad row cannot make the whole cloud
  * unframable; for finite data the result is unchanged.
  */
 export function positionBounds(values: Float32Array, count: number): PositionBounds {
-  const end = count * 3;
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < end; i += 3) {
-    const x = values[i];
-    const y = values[i + 1];
-    const z = values[i + 2];
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    minZ = Math.min(minZ, z);
-    maxX = Math.max(maxX, x);
-    maxY = Math.max(maxY, y);
-    maxZ = Math.max(maxZ, z);
-  }
-  // NaN sticks to Math.min/max and an infinity reaches the box, so this tells
-  // whether any coordinate was not finite; only then take the slower pass.
-  if (
-    !(minX > -Infinity && minY > -Infinity && minZ > -Infinity) ||
-    !(maxX < Infinity && maxY < Infinity && maxZ < Infinity)
-  ) {
-    if (count > 0) {
-      [minX, minY, minZ, maxX, maxY, maxZ] = finiteBox(values, end);
-    }
-  }
-  return boundsAroundBox(values, count, [minX, minY, minZ], [maxX, maxY, maxZ]);
+  const part = positionBoxPart(values, count, count >= 65_536);
+  const [minX, minY, minZ, maxX, maxY, maxZ] = part.finite ?? part.box;
+  return boundsAroundBox(
+    values,
+    count,
+    [minX, minY, minZ],
+    [maxX, maxY, maxZ],
+    part.blocks ? [part.blocks] : undefined
+  );
 }
 
 /**
@@ -64,29 +44,71 @@ export function positionBounds(values: Float32Array, count: number): PositionBou
 export interface PositionBoxPart {
   box: number[];
   finite?: number[];
+  /** Consecutive groups of points. Each entry holds count, min xyz, max xyz. */
+  blocks?: Float32Array;
 }
 
-export function positionBoxPart(values: Float32Array, count: number): PositionBoxPart {
+export interface PositionBox {
+  min: [number, number, number];
+  max: [number, number, number];
+  blocks?: Float32Array[];
+}
+
+const BLOCK_POINTS = 512;
+const BOX_FIELDS = 7;
+
+export function positionBoxPart(
+  values: Float32Array,
+  count: number,
+  withBlocks = false
+): PositionBoxPart {
   const end = count * 3;
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < end; i += 3) {
-    const x = values[i];
-    const y = values[i + 1];
-    const z = values[i + 2];
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    minZ = Math.min(minZ, z);
-    maxX = Math.max(maxX, x);
-    maxY = Math.max(maxY, y);
-    maxZ = Math.max(maxZ, z);
+  const blocks =
+    withBlocks && end <= values.length && count >= 0 && Number.isInteger(count)
+      ? new Float32Array(Math.ceil(count / BLOCK_POINTS) * BOX_FIELDS)
+      : undefined;
+  const step = blocks ? BLOCK_POINTS * 3 : end;
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let first = 0, at = 0; first < end; first += step, at += BOX_FIELDS) {
+    const limit = Math.min(first + step, end);
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (let i = first; i < limit; i += 3) {
+      const x = values[i];
+      const y = values[i + 1];
+      const z = values[i + 2];
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      minZ = Math.min(minZ, z);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+      maxZ = Math.max(maxZ, z);
+    }
+    box[0] = Math.min(box[0], minX);
+    box[1] = Math.min(box[1], minY);
+    box[2] = Math.min(box[2], minZ);
+    box[3] = Math.max(box[3], maxX);
+    box[4] = Math.max(box[4], maxY);
+    box[5] = Math.max(box[5], maxZ);
+    if (blocks) {
+      blocks[at] = (limit - first) / 3;
+      blocks[at + 1] = minX;
+      blocks[at + 2] = minY;
+      blocks[at + 3] = minZ;
+      blocks[at + 4] = maxX;
+      blocks[at + 5] = maxY;
+      blocks[at + 6] = maxZ;
+    }
   }
-  const box = [minX, minY, minZ, maxX, maxY, maxZ];
-  return boxIsFinite(box) ? { box } : { box, finite: finiteBox(values, end) };
+  // With any non-finite coordinate, keep the full finite-only pass.
+  if (count > 0 && !boxIsFinite(box)) {
+    return { box, finite: finiteBox(values, end) };
+  }
+  return blocks ? { box, blocks } : { box };
 }
 
 function boxIsFinite(box: readonly number[]): boolean {
@@ -101,13 +123,13 @@ function boxIsFinite(box: readonly number[]): boolean {
 }
 
 /**
- * The box `positionBounds` takes over the parts' points together, as
- * `[min, max]`; `count` is their total.
+ * Combine the bands in vertex order. Each band can have a partial final
+ * block. Keep those boundaries so the radius pass visits the right points.
  */
 export function combinePositionBoxes(
   parts: readonly PositionBoxPart[],
   count: number
-): { min: [number, number, number]; max: [number, number, number] } {
+): PositionBox {
   const merge = (pick: (part: PositionBoxPart) => number[]) => {
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
     for (const part of parts) {
@@ -125,7 +147,11 @@ export function combinePositionBoxes(
     // finite box is that box.
     box = merge(part => part.finite ?? part.box);
   }
-  return { min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]] };
+  const result: PositionBox = { min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]] };
+  if (parts.length && parts.every(part => part.blocks)) {
+    result.blocks = parts.map(part => part.blocks!);
+  }
+  return result;
 }
 
 /**
@@ -147,6 +173,85 @@ function finiteBox(values: Float32Array, end: number): number[] {
   return box;
 }
 
+function radiusSquared(
+  values: Float32Array,
+  start: number,
+  end: number,
+  cx: number,
+  cy: number,
+  cz: number
+): number {
+  let best = 0;
+  for (let i = start; i < end; i += 3) {
+    const dx = cx - values[i];
+    const dy = cy - values[i + 1];
+    const dz = cz - values[i + 2];
+    best = Math.max(best, dx * dx + dy * dy + dz * dz);
+  }
+  return best;
+}
+
+/**
+ * The farthest corner bounds every point in a block. The extrema are
+ * original float32 coordinates. Use the same double arithmetic and axis
+ * order for both distances so rounding cannot exclude a farther point.
+ * Only actual points set the radius, starting in the most promising box.
+ * Return the best squared distance and the next coordinate to scan.
+ */
+function radiusFromBlocks(
+  values: Float32Array,
+  end: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  parts: readonly Float32Array[]
+): { best: number; at: number } {
+  const upper = new Float64Array(parts.reduce((n, p) => n + p.length / BOX_FIELDS, 0));
+  let index = 0;
+  let at = 0;
+  let largest = -1;
+  let first = 0;
+  let last = 0;
+  for (const boxes of parts) {
+    for (let i = 0; i < boxes.length; i += BOX_FIELDS) {
+      const dx = Math.max(Math.abs(cx - boxes[i + 1]), Math.abs(cx - boxes[i + 4]));
+      const dy = Math.max(Math.abs(cy - boxes[i + 2]), Math.abs(cy - boxes[i + 5]));
+      const dz = Math.max(Math.abs(cz - boxes[i + 3]), Math.abs(cz - boxes[i + 6]));
+      const d = dx * dx + dy * dy + dz * dz;
+      const next = at + (boxes[i] | 0) * 3;
+      upper[index++] = d;
+      if (d > largest) {
+        largest = d;
+        first = at;
+        last = next;
+      }
+      at = next;
+    }
+  }
+  if (at !== end) {
+    return { best: 0, at: 0 };
+  }
+  let best = radiusSquared(values, first, last, cx, cy, cz);
+  index = at = 0;
+  let consecutive = 0;
+  for (const boxes of parts) {
+    for (let i = 0; i < boxes.length; i += BOX_FIELDS) {
+      const next = at + (boxes[i] | 0) * 3;
+      if (upper[index++] > best && at !== first) {
+        // With little spatial locality, scan the remainder linearly.
+        if (++consecutive === 32) {
+          return { best, at };
+        }
+        best = Math.max(best, radiusSquared(values, at, next, cx, cy, cz));
+      } else {
+        consecutive = 0;
+      }
+      at = next;
+    }
+  }
+  return { best, at };
+}
+
 /**
  * `positionBounds` for points whose box is already known, so only the radius
  * pass runs. `min`/`max` must be exactly what the box pass would produce -
@@ -158,7 +263,8 @@ export function boundsAroundBox(
   values: Float32Array,
   count: number,
   [minX, minY, minZ]: readonly [number, number, number],
-  [maxX, maxY, maxZ]: readonly [number, number, number]
+  [maxX, maxY, maxZ]: readonly [number, number, number],
+  blocks?: readonly Float32Array[]
 ): PositionBounds {
   const end = count * 3;
   // As Box3.getCenter: the origin for an empty box, else (min + max) * 0.5.
@@ -166,8 +272,11 @@ export function boundsAroundBox(
   const cx = empty ? 0 : (minX + maxX) * 0.5;
   const cy = empty ? 0 : (minY + maxY) * 0.5;
   const cz = empty ? 0 : (minZ + maxZ) * 0.5;
-  let maxRadiusSq = 0;
-  for (let i = 0; i < end; i += 3) {
+  const scanned = blocks ? radiusFromBlocks(values, end, cx, cy, cz, blocks) : { best: 0, at: 0 };
+  // Keep the long scan separate. In a fresh worker V8 takes considerably
+  // longer to run it after using the same loop for many short blocks.
+  let maxRadiusSq = scanned.best;
+  for (let i = scanned.at; i < end; i += 3) {
     const dx = cx - values[i];
     const dy = cy - values[i + 1];
     const dz = cz - values[i + 2];

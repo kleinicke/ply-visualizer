@@ -53,6 +53,7 @@ const DEPTH_FILES: [string, number, number, Record<string, unknown>?][] = [
   ['testfiles/tif/depth.tif', 75, 50],
   ['testfiles/png/test_depth_16bit_mm.png', 100, 100],
   ['testfiles/pfm/test_depth.pfm', 20, 20],
+  ['engine/test/fixtures/sintel.dpt', 24, 16],
   ['testfiles/np/test_depth_small.npy', 160, 120],
   // The tool does not guess between arrays (calibration.array_key); the
   // browser dialog picks `depth`.

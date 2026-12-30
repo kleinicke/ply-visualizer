@@ -49,6 +49,7 @@ suite('Depth image signature check', () => {
       ['d.tiff', 'TIFF'],
       ['d.png', 'PNG'],
       ['d.pfm', 'PFM'],
+      ['d.dpt', 'DPT'],
       ['d.npy', 'NPY'],
       ['d.npz', 'NPZ'],
       ['d.exr', 'EXR'],

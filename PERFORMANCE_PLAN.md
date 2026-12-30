@@ -51,7 +51,7 @@ Supporting:
 - `engine/src/postprocessing/EDLPass.ts` — Eye-Dome-Lighting post-process.
 - `engine/src/colorProcessor.ts` — sRGB→linear LUT (`ensureSrgbLUT`).
 - `engine/src/utils/perfLog.ts` — `PerfTimer` + `perfLog()`; lines go to the
-  **"3D Visualizer" Output channel** (extension writes them; webview forwards
+  **"Visualizer 3D" Output channel** (extension writes them; webview forwards
   via a `perfLog` message). Use this for any new timing.
 
 ### Build / run

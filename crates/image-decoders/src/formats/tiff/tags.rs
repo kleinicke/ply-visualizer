@@ -1,99 +1,162 @@
-use crate::cfa_safe_bytes;
-use crate::formats::metadata::{json_escape, push_generic_attr_row};
-use std::io::Cursor;
-use tiff::decoder::Decoder;
+//! A page's tags, OME-XML and georeferencing as the viewer reads them.
 
-/// Render any TIFF tag value as a human-readable string, regardless of its
-/// underlying type. Falls back to `Debug` for the rarer/deprecated variants
-/// (e.g. `RationalBig`) so this stays correct as the `tiff` crate's
-/// `#[non_exhaustive]` `Value` enum grows.
-fn value_to_display_string(value: &tiff::decoder::ifd::Value) -> String {
-    use tiff::decoder::ifd::Value;
-    match value {
-        Value::Byte(v) => v.to_string(),
-        Value::Short(v) => v.to_string(),
-        Value::SignedByte(v) => v.to_string(),
-        Value::SignedShort(v) => v.to_string(),
-        Value::Signed(v) => v.to_string(),
-        Value::SignedBig(v) => v.to_string(),
-        Value::Unsigned(v) => v.to_string(),
-        Value::UnsignedBig(v) => v.to_string(),
-        Value::Float(v) => v.to_string(),
-        Value::Double(v) => v.to_string(),
-        Value::Rational(n, d) if *d != 0 => format!("{}/{} ({:.6})", n, d, *n as f64 / *d as f64),
-        Value::Rational(n, d) => format!("{}/{}", n, d),
-        Value::SRational(n, d) if *d != 0 => format!("{}/{} ({:.6})", n, d, *n as f64 / *d as f64),
-        Value::SRational(n, d) => format!("{}/{}", n, d),
-        Value::Ascii(s) => s.trim_end_matches('\0').to_string(),
-        Value::Ifd(v) => format!("IFD@{}", v),
-        Value::IfdBig(v) => format!("IFD@{}", v),
-        Value::List(items) => items
-            .iter()
-            .map(value_to_display_string)
-            .collect::<Vec<_>>()
-            .join(", "),
-        other => format!("{:?}", other),
-    }
+use super::directory::{self as tag, Directory, Entry, TiffFile};
+use super::pages::{page_directory, TiffPageKind, SUBFILE_REDUCED_RESOLUTION};
+use crate::formats::metadata::json_escape;
+
+const EXIF_DIRECTORY: u16 = 0x8769;
+const GPS_DIRECTORY: u16 = 0x8825;
+const XMP: u16 = 700;
+const ZEISS_LSM: u16 = 34412;
+/// A directory may point to others; in a damaged file, to itself.
+const MAX_DEPTH: u32 = 4;
+
+/// Longer lists of numbers are cut: a tile index has thousands of values, and
+/// a colour profile is only noise as numbers.
+const SHOWN_VALUES: u64 = 16;
+const SHOWN_BYTES: u64 = 64;
+/// Tags the viewer itself reads from this list: `BitsPerSample`, `SubIFDs`,
+/// `ExtraSamples`, `GeoTIFF`'s placement and `ImageJ`'s metadata.
+const WHOLE_TAGS: [u16; 8] = [258, 330, 338, 33550, 33922, 34264, 50838, 50839];
+
+fn tag_name(id: u16) -> String {
+    let known = match id {
+        XMP => "XMP",
+        33628 => "MetaMorphUIC1",
+        33629 => "MetaMorphUIC2",
+        33630 => "MetaMorphUIC3",
+        33631 => "MetaMorphUIC4",
+        33723 => "IPTC",
+        34377 => "PhotoshopImageResources",
+        ZEISS_LSM => "ZeissLSM",
+        37724 => "PhotoshopLayers",
+        50838 => "ImageJMetadataByteCounts",
+        50839 => "ImageJMetadata",
+        65420 => "HamamatsuFormat",
+        65421 => "HamamatsuLens",
+        65422 => "HamamatsuXOffset",
+        65423 => "HamamatsuYOffset",
+        65424 => "HamamatsuZOffset",
+        65426 => "HamamatsuOptimisationEntries",
+        65427 => "HamamatsuReference",
+        65433 => "HamamatsuIlluminationMode",
+        65439 => "HamamatsuFocusPoints",
+        65440 => "HamamatsuFocusPointRegions",
+        65441 => "HamamatsuCaptureMode",
+        65442 => "HamamatsuSerialNumber",
+        65449 => "HamamatsuProperties",
+        _ => return format!("{:?}", tiff::tags::Tag::from_u16_exhaustive(id)),
+    };
+    known.to_string()
 }
 
-/// Recursively serialize every tag in `entries` (and, for `ExifDirectory` /
-/// `GpsDirectory` pointer tags, the sub-IFD they point to) into `out` as JSON
-/// object fragments. This walks the raw tag map generically, so it surfaces
-/// every tag present in the file rather than a curated subset.
-fn append_ifd_tags(
-    decoder: &mut Decoder<Cursor<&[u8]>>,
-    entries: Vec<(tiff::tags::Tag, tiff::decoder::ifd::Value)>,
-    group: &str,
-    out: &mut Vec<String>,
-) {
-    use tiff::tags::Tag;
+/// The size of a Zeiss LSM recording and of its voxels, in metres. The files
+/// are always little-endian.
+fn lsm_info(bytes: &[u8]) -> Option<String> {
+    let int = |at: usize| Some(i32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    let float = |at: usize| Some(f64::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    if !matches!(int(0)?, 0x0300_494C | 0x0400_494C) {
+        return None;
+    }
+    let axes = ["X", "Y", "Z", "Channels", "Time"];
+    let mut parts = Vec::new();
+    for (axis, at) in axes.iter().zip((8..).step_by(4)) {
+        parts.push(format!("Dimension{axis} = {}", int(at)?));
+    }
+    for (axis, at) in axes[..3].iter().zip((40..).step_by(8)) {
+        parts.push(format!("VoxelSize{axis} = {:e} m", float(at)?));
+    }
+    Some(parts.join(", "))
+}
 
-    for (tag, value) in entries {
-        if matches!(tag, Tag::ExifDirectory | Tag::GpsDirectory) {
-            if let Ok(ptr) = value.clone().into_ifd_pointer() {
-                if let Ok(subdir) = decoder.read_directory(ptr) {
-                    let sub_entries: Vec<_> = decoder
-                        .read_directory_tags(&subdir)
-                        .tag_iter()
-                        .filter_map(|r| r.ok())
-                        .collect();
-                    let sub_group = if matches!(tag, Tag::ExifDirectory) {
-                        "Exif"
-                    } else {
-                        "GPS"
-                    };
-                    append_ifd_tags(decoder, sub_entries, sub_group, out);
-                    continue;
-                }
+/// A tag's values as text, whatever their type.
+fn display(page: &Directory, entry: &Entry) -> String {
+    let Some(size) = tag::value_size(entry.kind) else {
+        return format!("<unsupported field type {}>", entry.kind);
+    };
+    let Some(bytes) = page.stored(entry) else {
+        return "<value out of range>".to_string();
+    };
+    if entry.tag == ZEISS_LSM {
+        if let Some(text) = lsm_info(bytes) {
+            return text;
+        }
+    }
+    if entry.kind == 2 || (entry.tag == XMP && size == 1) {
+        return tag::text(bytes);
+    }
+    let limit = if size == 1 { SHOWN_BYTES } else { SHOWN_VALUES };
+    let shown = if entry.count <= limit || WHOLE_TAGS.contains(&entry.tag) {
+        entry.count
+    } else {
+        SHOWN_VALUES
+    };
+    let number = |bytes: &[u8]| page.file.number(bytes);
+    let ratio = |n: f64, d: f64| {
+        if d == 0.0 {
+            format!("{n}/{d}")
+        } else {
+            format!("{n}/{d} ({:.6})", n / d)
+        }
+    };
+    let mut values = bytes
+        .chunks_exact(size)
+        .take(usize::try_from(shown).unwrap_or(usize::MAX))
+        .map(|value| match entry.kind {
+            5 => ratio(number(&value[..4]) as f64, number(&value[4..]) as f64),
+            10 => ratio(
+                f64::from(number(&value[..4]) as i32),
+                f64::from(number(&value[4..]) as i32),
+            ),
+            6 => (number(value) as i8).to_string(),
+            8 => (number(value) as i16).to_string(),
+            9 => (number(value) as i32).to_string(),
+            17 => (number(value) as i64).to_string(),
+            11 => f32::from_bits(number(value) as u32).to_string(),
+            12 => f64::from_bits(number(value)).to_string(),
+            13 | 18 => format!("IFD@{}", number(value)),
+            _ => number(value).to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if shown < entry.count {
+        let unit = if size == 1 { "bytes" } else { "values" };
+        values.push_str(&format!(", … ({} {unit})", entry.count));
+    }
+    values
+}
+
+/// Call `row` with every tag of `entries`, and with those of the Exif and GPS
+/// directories they point to in place of the pointers.
+fn for_each_tag(
+    page: &Directory,
+    entries: &[Entry],
+    group: &str,
+    depth: u32,
+    row: &mut impl FnMut(u16, &str, String),
+) {
+    for entry in entries {
+        let sub_group = match entry.tag {
+            EXIF_DIRECTORY => "Exif",
+            GPS_DIRECTORY => "GPS",
+            _ => "",
+        };
+        if !sub_group.is_empty() && depth < MAX_DEPTH {
+            let sub = page.uint(entry.tag).and_then(|at| page.file.directory(at));
+            if let Some(sub) = sub {
+                for_each_tag(&sub, &sub.entries, sub_group, depth + 1, row);
+                continue;
             }
         }
-
-        out.push(format!(
-            "{{\"tag\":{},\"name\":\"{}\",\"group\":\"{}\",\"value\":\"{}\"}}",
-            tag.to_u16(),
-            json_escape(&format!("{:?}", tag)),
-            json_escape(group),
-            json_escape(&value_to_display_string(&value))
-        ));
+        row(entry.tag, group, display(page, entry));
     }
-}
-
-/// Dump every tag in the file's main IFD (plus any Exif/GPS sub-IFD) as a JSON
-/// array. Independent of whichever specialized pixel-decode path is used, so
-/// it's recomputed cheaply (a handful of IFD entries, not the pixel data)
-/// wherever a `TiffResult` is built.
-pub(crate) fn extract_all_tags_json(data: &[u8]) -> String {
-    extract_page_tags_json(data, 0)
 }
 
 pub(crate) fn extract_ome_xml(data: &[u8]) -> String {
-    let data = cfa_safe_bytes(data);
-    let mut decoder = match Decoder::new(Cursor::new(data.as_ref())) {
-        Ok(d) => d,
-        Err(_) => return String::new(),
-    };
-    let description = decoder
-        .get_tag_ascii_string(tiff::tags::Tag::ImageDescription)
+    let description = TiffFile::open(data)
+        .and_then(|file| file.page(0))
+        .ok()
+        .and_then(|page| page.text(tag::IMAGE_DESCRIPTION))
         .unwrap_or_default();
     let trimmed = description.trim_start_matches('\u{feff}').trim_start();
     // The recommended OME-TIFF header includes a warning XML comment before
@@ -105,30 +168,79 @@ pub(crate) fn extract_ome_xml(data: &[u8]) -> String {
     }
 }
 
-pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
-    // Without this the Metadata panel comes back empty for every CFA file.
-    let data = cfa_safe_bytes(data);
-    let mut decoder = match Decoder::new(Cursor::new(data.as_ref())) {
-        Ok(d) => d,
-        Err(_) => return "[]".to_string(),
-    };
-    for _ in 0..page_index {
-        if decoder.next_image().is_err() {
-            return "[]".to_string();
-        }
+/// Tags that describe the image rather than the layout of one level, which
+/// writers such as GDAL store only on the full-resolution page: GeoTIFF's
+/// placement and keys, and GDAL's band scales, units and names. The resolution
+/// is the page's too: positions and lengths are in its pixels, and writers
+/// disagree on whether a level repeats, scales or leaves out those tags.
+const FULL_RESOLUTION_TAGS: [u16; 10] = [
+    282, 283, 296, 33550, 33922, 34264, 34735, 34736, 34737, 42112,
+];
+/// The same for ImageDescription and GDAL_NODATA, but a level may carry its own.
+const INHERITED_TAGS: [u16; 2] = [270, 42113];
+
+/// A zero-based page and, for a pyramid level, the page it reduces, as in
+/// [`super::pages::page_directory`].
+fn page_and_full_image(
+    data: &[u8],
+    page_index: u32,
+) -> Option<(Directory<'_>, Option<Directory<'_>>)> {
+    let file = TiffFile::open(data).ok()?;
+    let page = file.page(page_index).ok()?;
+    if page_index == 0 {
+        return Some((page, None));
     }
-    let main_entries: Vec<_> = decoder
-        .image_ifd()
-        .tag_iter()
-        .filter_map(|r| r.ok())
-        .collect();
+    // Only a marked or a smaller tiled image can be a level. Not asking for
+    // the others spares a long stack another walk over its directories.
+    let marked = page.uint(tag::NEW_SUBFILE_TYPE).unwrap_or(0) & SUBFILE_REDUCED_RESOLUTION != 0;
+    let smaller = page.entry(tag::TILE_WIDTH).is_some()
+        && file
+            .page(0)
+            .is_ok_and(|first| page.uint(tag::IMAGE_WIDTH) < first.uint(tag::IMAGE_WIDTH));
+    if !(marked || smaller) {
+        return Some((page, None));
+    }
+    let full_image = page_directory(data)
+        .get(page_index as usize)
+        .filter(|page| page.kind == TiffPageKind::Overview)
+        .and_then(|page| page.parent)
+        .and_then(|parent| file.page(parent).ok());
+    Some((page, full_image))
+}
+
+/// Every tag of a page. A pyramid level reports the georeferencing and the
+/// band metadata of the image it reduces: the viewer opens large files at a
+/// level, and positions and values still mean what the full image says.
+pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
+    let Some((page, full_image)) = page_and_full_image(data, page_index) else {
+        return "[]".to_string();
+    };
     let mut out = Vec::new();
-    append_ifd_tags(&mut decoder, main_entries, "TIFF", &mut out);
+    let mut row = |id: u16, group: &str, value: String| {
+        out.push(format!(
+            "{{\"tag\":{id},\"name\":\"{}\",\"group\":\"{group}\",\"value\":\"{}\"}}",
+            json_escape(&tag_name(id)),
+            json_escape(&value)
+        ));
+    };
+    let mut entries = page.entries.clone();
+    if let Some(full_image) = &full_image {
+        entries.retain(|entry| !FULL_RESOLUTION_TAGS.contains(&entry.tag));
+        for_each_tag(&page, &entries, "TIFF", 0, &mut row);
+        let mut inherited = full_image.entries.clone();
+        inherited.retain(|entry| {
+            FULL_RESOLUTION_TAGS.contains(&entry.tag)
+                || (INHERITED_TAGS.contains(&entry.tag) && page.entry(entry.tag).is_none())
+        });
+        for_each_tag(full_image, &inherited, "TIFF", 0, &mut row);
+    } else {
+        for_each_tag(&page, &entries, "TIFF", 0, &mut row);
+    }
     // GeoTIFF's key directory is a flat integer array pointing into two other
     // tags; shown raw it is unreadable, which is what a plain tag dump gives.
     // Unpacked here so the panel can show "EPSG:32631 (WGS 84 / UTM zone 31N)"
     // where the raw dump showed "1, 1, 1, 8, 1024, 0, 1, 1, ...".
-    if let Some(geo) = read_geo_reference(&mut decoder) {
+    if let Some(geo) = read_geo_reference(full_image.as_ref().unwrap_or(&page)) {
         for key in &geo.keys {
             out.push(format!(
                 "{{\"tag\":null,\"name\":\"{}\",\"group\":\"GeoKeys\",\"value\":\"{}\"}}",
@@ -140,305 +252,36 @@ pub(crate) fn extract_page_tags_json(data: &[u8], page_index: u32) -> String {
     format!("[{}]", out.join(","))
 }
 
-/// Read the six GeoTIFF tags off `decoder` and unpack them.
+/// Read the six GeoTIFF tags of a page and unpack them.
 ///
 /// Every one is optional and a missing one is ordinary rather than an error —
 /// a non-geo TIFF has none of them, and a geo one may carry the key directory
 /// with no georeferencing (a CRS but no placement) or the reverse.
-pub(crate) fn read_geo_reference(
-    decoder: &mut Decoder<Cursor<&[u8]>>,
-) -> Option<super::geokeys::GeoReference> {
-    use tiff::tags::Tag;
-    let directory = decoder.get_tag_u16_vec(Tag::Unknown(34735)).ok()?;
-    let doubles = decoder
-        .get_tag_f64_vec(Tag::Unknown(34736))
-        .unwrap_or_default();
-    let ascii = decoder
-        .get_tag_ascii_string(Tag::Unknown(34737))
-        .unwrap_or_default();
-    let pixel_scale = decoder
-        .get_tag_f64_vec(Tag::Unknown(33550))
-        .unwrap_or_default();
-    let tiepoint = decoder
-        .get_tag_f64_vec(Tag::Unknown(33922))
-        .unwrap_or_default();
-    let transformation = decoder
-        .get_tag_f64_vec(Tag::Unknown(34264))
-        .unwrap_or_default();
+fn read_geo_reference(page: &Directory) -> Option<super::geokeys::GeoReference> {
+    let directory: Vec<u16> = page.uints(34735)?.into_iter().map(|v| v as u16).collect();
+    let floats = |tag: u16| page.floats(tag).unwrap_or_default();
     super::geokeys::parse_geo_reference(
         &directory,
-        &doubles,
-        &ascii,
-        &pixel_scale,
-        &tiepoint,
-        &transformation,
+        &floats(34736),
+        &page.text(34737).unwrap_or_default(),
+        &floats(33550),
+        &floats(33922),
+        &floats(34264),
     )
 }
 
 /// The georeferencing as JSON for the webview's coordinate readout, or an
-/// empty string when the file carries none.
+/// empty string when the file carries none. A pyramid level answers with the
+/// full image's: cursor positions are always those of the full image.
 pub(crate) fn extract_geo_json(data: &[u8], page_index: u32) -> String {
-    let data = cfa_safe_bytes(data);
-    let mut decoder = match Decoder::new(Cursor::new(data.as_ref())) {
-        Ok(d) => d,
-        Err(_) => return String::new(),
-    };
-    for _ in 0..page_index {
-        if decoder.next_image().is_err() {
-            return String::new();
-        }
-    }
-    match read_geo_reference(&mut decoder) {
-        Some(geo) => geo.to_json(),
-        None => String::new(),
-    }
+    page_and_full_image(data, page_index)
+        .and_then(|(page, full_image)| read_geo_reference(&full_image.unwrap_or(page)))
+        .map_or_else(String::new, |geo| geo.to_json())
 }
 
-/// TIFF/Exif field type sizes in bytes, per the TIFF6/Exif spec (type IDs 1-12).
-fn ifd_type_size(type_id: u16) -> usize {
-    match type_id {
-        1 | 2 | 6 | 7 => 1, // BYTE, ASCII, SBYTE, UNDEFINED
-        3 | 8 => 2,         // SHORT, SSHORT
-        4 | 9 | 11 => 4,    // LONG, SLONG, FLOAT
-        5 | 10 | 12 => 8,   // RATIONAL, SRATIONAL, DOUBLE
-        _ => 0,
-    }
-}
-
-/// Render one IFD entry's value bytes as a human-readable string, generically
-/// across all twelve standard TIFF/Exif field types. Caps very long arrays at
-/// 16 shown elements, mirroring `value_to_display_string`'s `List` handling.
-fn format_bare_ifd_value(
-    data: &[u8],
-    type_id: u16,
-    count: u32,
-    inline_bytes: &[u8],
-    big_endian: bool,
-) -> String {
-    let elem_size = ifd_type_size(type_id);
-    if elem_size == 0 {
-        return format!("<unsupported field type {}>", type_id);
-    }
-    let total_size = elem_size.saturating_mul(count as usize);
-    let bytes: &[u8] = if total_size <= 4 {
-        &inline_bytes[..total_size.min(inline_bytes.len())]
-    } else {
-        let offset = if big_endian {
-            u32::from_be_bytes([
-                inline_bytes[0],
-                inline_bytes[1],
-                inline_bytes[2],
-                inline_bytes[3],
-            ])
-        } else {
-            u32::from_le_bytes([
-                inline_bytes[0],
-                inline_bytes[1],
-                inline_bytes[2],
-                inline_bytes[3],
-            ])
-        } as usize;
-        match data.get(offset..offset.saturating_add(total_size)) {
-            Some(b) => b,
-            None => return "<value out of range>".to_string(),
-        }
-    };
-
-    let u16_at = |i: usize| -> u16 {
-        let b = &bytes[i * 2..i * 2 + 2];
-        if big_endian {
-            u16::from_be_bytes([b[0], b[1]])
-        } else {
-            u16::from_le_bytes([b[0], b[1]])
-        }
-    };
-    let i16_at = |i: usize| -> i16 {
-        let b = &bytes[i * 2..i * 2 + 2];
-        if big_endian {
-            i16::from_be_bytes([b[0], b[1]])
-        } else {
-            i16::from_le_bytes([b[0], b[1]])
-        }
-    };
-    let u32_at = |i: usize| -> u32 {
-        let b = &bytes[i * 4..i * 4 + 4];
-        if big_endian {
-            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        }
-    };
-    let i32_at = |i: usize| -> i32 {
-        let b = &bytes[i * 4..i * 4 + 4];
-        if big_endian {
-            i32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            i32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        }
-    };
-    let f32_at = |i: usize| -> f32 {
-        let b = &bytes[i * 4..i * 4 + 4];
-        if big_endian {
-            f32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            f32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        }
-    };
-    let f64_at = |i: usize| -> f64 {
-        let b = &bytes[i * 8..i * 8 + 8];
-        let a = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
-        if big_endian {
-            f64::from_be_bytes(a)
-        } else {
-            f64::from_le_bytes(a)
-        }
-    };
-
-    let join_all = |n: usize, render: &dyn Fn(usize) -> String| -> String {
-        (0..n).map(render).collect::<Vec<_>>().join(", ")
-    };
-
-    let n = count as usize;
-    match type_id {
-        2 => {
-            // ASCII: NUL-terminated string
-            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-            String::from_utf8_lossy(&bytes[..end]).to_string()
-        }
-        1 | 7 => join_all(bytes.len(), &|i| bytes[i].to_string()), // BYTE, UNDEFINED
-        6 => join_all(bytes.len(), &|i| (bytes[i] as i8).to_string()), // SBYTE
-        3 => join_all(n, &|i| u16_at(i).to_string()),
-        8 => join_all(n, &|i| i16_at(i).to_string()),
-        4 => join_all(n, &|i| u32_at(i).to_string()),
-        9 => join_all(n, &|i| i32_at(i).to_string()),
-        11 => join_all(n, &|i| f32_at(i).to_string()),
-        12 => join_all(n, &|i| f64_at(i).to_string()),
-        5 => join_all(n, &|i| {
-            // RATIONAL: pairs of u32
-            let (num, den) = (u32_at(i * 2), u32_at(i * 2 + 1));
-            if den != 0 {
-                format!("{}/{} ({:.6})", num, den, num as f64 / den as f64)
-            } else {
-                format!("{}/{}", num, den)
-            }
-        }),
-        10 => join_all(n, &|i| {
-            // SRATIONAL: pairs of i32
-            let (num, den) = (i32_at(i * 2), i32_at(i * 2 + 1));
-            if den != 0 {
-                format!("{}/{} ({:.6})", num, den, num as f64 / den as f64)
-            } else {
-                format!("{}/{}", num, den)
-            }
-        }),
-        _ => "<unsupported field type>".to_string(),
-    }
-}
-
-/// Recursively walk a raw IFD's entries (byte-level, no `tiff` crate
-/// `Decoder`) starting at `ifd_offset`, pushing each as a JSON tag row and
-/// following the Exif (0x8769) / GPS (0x8825) sub-IFD pointer tags.
-fn walk_bare_ifd(
-    data: &[u8],
-    ifd_offset: usize,
-    big_endian: bool,
-    group: &str,
-    out: &mut Vec<String>,
-    depth: u32,
-) {
-    if depth > 4 {
-        return;
-    } // guard against absurd/cyclic offsets in malformed input
-    let read_u16 = |offset: usize| -> Option<u16> {
-        let b = data.get(offset..offset + 2)?;
-        Some(if big_endian {
-            u16::from_be_bytes([b[0], b[1]])
-        } else {
-            u16::from_le_bytes([b[0], b[1]])
-        })
-    };
-    let read_u32 = |offset: usize| -> Option<u32> {
-        let b = data.get(offset..offset + 4)?;
-        Some(if big_endian {
-            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        })
-    };
-
-    let entry_count = match read_u16(ifd_offset) {
-        Some(c) => c as usize,
-        None => return,
-    };
-    for i in 0..entry_count {
-        let entry_offset = ifd_offset + 2 + i * 12;
-        let (Some(tag_id), Some(type_id), Some(count)) = (
-            read_u16(entry_offset),
-            read_u16(entry_offset + 2),
-            read_u32(entry_offset + 4),
-        ) else {
-            continue;
-        };
-        let value_bytes = match data.get(entry_offset + 8..entry_offset + 12) {
-            Some(b) => b,
-            None => continue,
-        };
-
-        // Exif (0x8769) / GPS (0x8825) sub-IFD pointer tags: a single LONG offset.
-        if (tag_id == 0x8769 || tag_id == 0x8825) && type_id == 4 && count == 1 {
-            if let Some(sub_offset) = read_u32(entry_offset + 8) {
-                let sub_group = if tag_id == 0x8769 { "Exif" } else { "GPS" };
-                walk_bare_ifd(
-                    data,
-                    sub_offset as usize,
-                    big_endian,
-                    sub_group,
-                    out,
-                    depth + 1,
-                );
-                continue;
-            }
-        }
-
-        let tag_name = format!("{:?}", tiff::tags::Tag::from_u16_exhaustive(tag_id));
-        let value_str = format_bare_ifd_value(data, type_id, count, value_bytes, big_endian);
-        push_generic_attr_row(out, group, &tag_name, value_str);
-    }
-}
-
-/// Entry point for `extract_exif_tags`: parse a bare Exif-structured blob
-/// (JPEG APP1 payload sans "Exif\0\0", or a PNG eXIf chunk) into JSON tags.
-pub(crate) fn extract_bare_ifd_tags_json(data: &[u8]) -> String {
-    if data.len() < 8 {
-        return "[]".to_string();
-    }
-    let big_endian = match &data[0..2] {
-        b"II" => false,
-        b"MM" => true,
-        _ => return "[]".to_string(),
-    };
-    let read_u16 = |offset: usize| -> u16 {
-        let b = &data[offset..offset + 2];
-        if big_endian {
-            u16::from_be_bytes([b[0], b[1]])
-        } else {
-            u16::from_le_bytes([b[0], b[1]])
-        }
-    };
-    let read_u32 = |offset: usize| -> u32 {
-        let b = &data[offset..offset + 4];
-        if big_endian {
-            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
-        } else {
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        }
-    };
-    if read_u16(2) != 42 {
-        return "[]".to_string();
-    }
-    let ifd0_offset = read_u32(4) as usize;
-
-    let mut out = Vec::new();
-    walk_bare_ifd(data, ifd0_offset, big_endian, "Exif", &mut out, 0);
-    format!("[{}]", out.join(","))
+/// The georeferencing of the first page, for files that carry a GeoTIFF.
+#[cfg(feature = "jpeg2000")]
+pub(crate) fn geo_reference(data: &[u8]) -> Option<super::geokeys::GeoReference> {
+    let (page, _) = page_and_full_image(data, 0)?;
+    read_geo_reference(&page)
 }

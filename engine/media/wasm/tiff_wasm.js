@@ -442,6 +442,14 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
+         * Value scale, independent of byte order. Samples remain unscaled.
+         * @returns {number}
+         */
+        get scale() {
+            const ret = wasm.__wbg_get_depthraster_scale(this.__wbg_ptr);
+            return ret;
+        }
+        /**
          * @returns {number}
          */
         get width() {
@@ -459,6 +467,13 @@ let wasm_bindgen = (function(exports) {
          */
         set height(arg0) {
             wasm.__wbg_set_depthraster_height(this.__wbg_ptr, arg0);
+        }
+        /**
+         * Value scale, independent of byte order. Samples remain unscaled.
+         * @param {number} arg0
+         */
+        set scale(arg0) {
+            wasm.__wbg_set_depthraster_scale(this.__wbg_ptr, arg0);
         }
         /**
          * @param {number} arg0
@@ -680,7 +695,7 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
-         * Block positions in the original file, empty for joined blocks.
+         * Positions in the original file, in top-down row order.
          * @returns {Uint32Array}
          */
         get offsets() {
@@ -697,16 +712,6 @@ let wasm_bindgen = (function(exports) {
             const ret = wasm.exrzipplanjs_selection(this.__wbg_ptr);
             var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
             wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-            return v1;
-        }
-        /**
-         * Move the compressed blocks out, back to back in file order.
-         * @returns {Uint8Array}
-         */
-        take_compressed() {
-            const ret = wasm.exrzipplanjs_take_compressed(this.__wbg_ptr);
-            var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
             return v1;
         }
         /**
@@ -857,6 +862,13 @@ let wasm_bindgen = (function(exports) {
         /**
          * @returns {number}
          */
+        get scale() {
+            const ret = wasm.__wbg_get_pfmlayout_scale(this.__wbg_ptr);
+            return ret;
+        }
+        /**
+         * @returns {number}
+         */
         get width() {
             const ret = wasm.__wbg_get_pfmlayout_width(this.__wbg_ptr);
             return ret >>> 0;
@@ -885,6 +897,12 @@ let wasm_bindgen = (function(exports) {
          */
         set little_endian(arg0) {
             wasm.__wbg_set_pfmlayout_little_endian(this.__wbg_ptr, arg0);
+        }
+        /**
+         * @param {number} arg0
+         */
+        set scale(arg0) {
+            wasm.__wbg_set_pfmlayout_scale(this.__wbg_ptr, arg0);
         }
         /**
          * @param {number} arg0
@@ -1836,16 +1854,18 @@ let wasm_bindgen = (function(exports) {
     /**
      * Decode a PNG depth image. `invalid` and `rgb_invalid` are raw values that
      * mark missing pixels (NaN for none); `rgb_mode` is `shift`, `multiply`,
-     * `red`, `green` or `blue`.
+     * `red`, `green` or `blue`. When `allocate` is supplied, a successful decode
+     * returns either a whole raster or None after filling the allocated array.
      * @param {Uint8Array | number[]} bytes
      * @param {number} scale
      * @param {number} invalid
      * @param {string} rgb_mode
      * @param {number} rgb_scale
      * @param {number} rgb_invalid
-     * @returns {DepthRaster}
+     * @param {Function | null} [allocate]
+     * @returns {DepthRaster | undefined}
      */
-    function decode_png_depth(bytes, scale, invalid, rgb_mode, rgb_scale, rgb_invalid) {
+    function decode_png_depth(bytes, scale, invalid, rgb_mode, rgb_scale, rgb_invalid, allocate) {
         const val3 = +scale;
         const val4 = +invalid;
         const val5 = +rgb_scale;
@@ -1861,11 +1881,11 @@ let wasm_bindgen = (function(exports) {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.decode_png_depth(ptr0, len0, val3, val4, ptr1, len1, val5, val6);
+        const ret = wasm.decode_png_depth(ptr0, len0, val3, val4, ptr1, len1, val5, val6, isLikeNone(allocate) ? 0 : addToExternrefTable0(allocate));
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
-        return DepthRaster.__wrap(ret[0]);
+        return ret[0] === 0 ? undefined : DepthRaster.__wrap(ret[0]);
     }
     exports.decode_png_depth = decode_png_depth;
 
@@ -2423,6 +2443,10 @@ let wasm_bindgen = (function(exports) {
             __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
                 throw new Error(getStringFromWasm0(arg0, arg1));
             },
+            __wbg_call_fc92fee6137d452d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+                const ret = arg0.call(arg1, arg2, arg3);
+                return ret;
+            }, arguments); },
             __wbg_error_757e9472f8410341: function(arg0, arg1) {
                 let deferred0_0;
                 let deferred0_1;
@@ -2434,7 +2458,21 @@ let wasm_bindgen = (function(exports) {
                     wasm.__wbindgen_free(deferred0_0, deferred0_1, 1);
                 }
             },
+            __wbg_instanceof_Float32Array_94718abab7dc1d7f: function(arg0) {
+                let result;
+                try {
+                    result = arg0 instanceof Float32Array;
+                } catch (_) {
+                    result = false;
+                }
+                const ret = result;
+                return ret;
+            },
             __wbg_length_186163212ffe79c3: function(arg0) {
+                const ret = arg0.length;
+                return ret;
+            },
+            __wbg_length_6e9d2869242cabf3: function(arg0) {
                 const ret = arg0.length;
                 return ret;
             },
@@ -2449,6 +2487,9 @@ let wasm_bindgen = (function(exports) {
             __wbg_prototypesetcall_13162965d1fe7aa3: function(arg0, arg1, arg2) {
                 Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
             },
+            __wbg_set_d0e2abd6ed08e04c: function(arg0, arg1, arg2) {
+                arg0.set(getArrayF32FromWasm0(arg1, arg2));
+            },
             __wbg_stack_575c4e0918581b9c: function(arg0, arg1) {
                 const ret = arg1.stack;
                 const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -2460,7 +2501,16 @@ let wasm_bindgen = (function(exports) {
                 const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
                 return ret;
             },
-            __wbindgen_generic_0000000000000001: function(arg0, arg1) {
+            __wbg_subarray_7343a34544ab34ea: function(arg0, arg1, arg2) {
+                const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
+                return ret;
+            },
+            __wbindgen_generic_0000000000000001: function(arg0) {
+                // Cast intrinsic for `F64 -> Externref`.
+                const ret = arg0;
+                return ret;
+            },
+            __wbindgen_generic_0000000000000002: function(arg0, arg1) {
                 // Cast intrinsic for `Ref(String) -> Externref`.
                 const ret = getStringFromWasm0(arg0, arg1);
                 return ret;
@@ -2516,6 +2566,12 @@ let wasm_bindgen = (function(exports) {
     const TiffStripPlanFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_tiffstripplan_free(ptr, 1));
+
+    function addToExternrefTable0(obj) {
+        const idx = wasm.__externref_table_alloc();
+        wasm.__wbindgen_externrefs.set(idx, obj);
+        return idx;
+    }
 
     function getArrayF32FromWasm0(ptr, len) {
         ptr = ptr >>> 0;
@@ -2617,6 +2673,15 @@ let wasm_bindgen = (function(exports) {
             cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
         }
         return cachedUint8ArrayMemory0;
+    }
+
+    function handleError(f, args) {
+        try {
+            return f.apply(this, args);
+        } catch (e) {
+            const idx = addToExternrefTable0(e);
+            wasm.__wbindgen_exn_store(idx);
+        }
     }
 
     function isLikeNone(x) {

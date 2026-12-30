@@ -62,11 +62,11 @@ test('decoding a ZIP16 EXR in block runs equals decoding it in one call', async 
     const { decodeExrInBlocks, decodeExrWasm } = (window as any).__plyDepthPool;
     const file = new Uint8Array(await (await fetch('/strip-decode-fixture.exr')).arrayBuffer());
     // A view starting inside a buffer must use file-relative block positions.
-    // Extra trailing bytes make the planner supply joined blocks instead.
+    // Trailing bytes after the last block must not affect its extent.
     const backing = new Uint8Array(file.byteLength + 11 + 9);
     backing.set(file, 11);
     const blocks = await decodeExrInBlocks(backing.subarray(11, 11 + file.byteLength));
-    const joined = await decodeExrInBlocks(backing.subarray(11));
+    const trailing = await decodeExrInBlocks(backing.subarray(11));
     const whole = await decodeExrWasm(file.slice().buffer);
     const same = (a: Float32Array, b: Float32Array) => {
       if (a.length !== b.length) {
@@ -86,7 +86,7 @@ test('decoding a ZIP16 EXR in block runs equals decoding it in one call', async 
       layout: blocks && [blocks.width, blocks.height, blocks.channels, blocks.displayedChannels],
       wholeLayout: [whole.width, whole.height, whole.channels, whole.displayedChannels],
       identical: !!blocks && same(blocks.data, whole.data),
-      joined: !!joined && same(joined.data, whole.data),
+      trailing: !!trailing && same(trailing.data, whole.data),
       original: file.every((value, i) => value === backing[11 + i]),
     };
   });
@@ -94,7 +94,7 @@ test('decoding a ZIP16 EXR in block runs equals decoding it in one call', async 
   expect(outcome.blocks).toBe(true);
   expect(outcome.layout).toEqual(outcome.wholeLayout);
   expect(outcome.original).toBe(true);
-  expect(outcome.joined).toBe(true);
+  expect(outcome.trailing).toBe(true);
   expect(outcome.identical).toBe(true);
 });
 

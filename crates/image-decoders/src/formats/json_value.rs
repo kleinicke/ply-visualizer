@@ -148,6 +148,19 @@ fn parse_value(chars: &[char], pos: &mut usize) -> Result<JsonValue, String> {
             expect_literal(chars, pos, "null")?;
             Ok(JsonValue::Null)
         }
+        // Not JSON, but Python writes them.
+        'N' => {
+            expect_literal(chars, pos, "NaN")?;
+            Ok(JsonValue::Num(f64::NAN))
+        }
+        'I' => {
+            expect_literal(chars, pos, "Infinity")?;
+            Ok(JsonValue::Num(f64::INFINITY))
+        }
+        '-' if chars.get(*pos + 1) == Some(&'I') => {
+            expect_literal(chars, pos, "-Infinity")?;
+            Ok(JsonValue::Num(f64::NEG_INFINITY))
+        }
         _ => parse_number(chars, pos),
     }
 }

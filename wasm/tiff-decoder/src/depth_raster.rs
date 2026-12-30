@@ -63,6 +63,8 @@ pub struct DepthRaster {
     pub width: u32,
     pub height: u32,
     pub channels: u32,
+    /// Value scale, independent of byte order. Samples remain unscaled.
+    pub scale: f64,
     data: Vec<f32>,
 }
 #[wasm_bindgen]
@@ -78,6 +80,7 @@ impl DepthRaster {
             width,
             height,
             channels: 1,
+            scale: 1.0,
             data,
         }
     }
@@ -85,12 +88,18 @@ impl DepthRaster {
 /// PFM raw samples in top-left raster order; caller explicitly supplies value scale.
 #[wasm_bindgen]
 pub fn decode_depth_pfm(bytes: &[u8]) -> Result<DepthRaster, JsValue> {
+    let header = scientific_image_decoders::parse_pfm_header(bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    if bytes.len() - header.data_offset < header.row_bytes * header.height {
+        return Err(JsValue::from_str("Incomplete PFM depth image"));
+    }
     let mut decoded = scientific_image_decoders::decode_pfm_fast(bytes, true)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(DepthRaster {
         width: decoded.width(),
         height: decoded.height(),
         channels: decoded.channels(),
+        scale: header.scale.abs(),
         data: decoded
             .take_data_as_f32()
             .map_err(|e| JsValue::from_str(&e.to_string()))?,
@@ -106,6 +115,7 @@ pub struct PfmLayout {
     pub height: u32,
     pub channels: u32,
     pub little_endian: bool,
+    pub scale: f64,
     /// Byte offset of the first sample.
     pub data_offset: u32,
 }
@@ -120,6 +130,12 @@ pub struct PfmLayout {
 pub fn pfm_layout(header: &[u8]) -> Result<PfmLayout, JsValue> {
     let parsed = scientific_image_decoders::parse_pfm_header(header)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    if parsed.half {
+        // The row-run decoder consumes only four-byte samples.
+        return Err(JsValue::from_str(
+            "Half-float PFM needs the whole-file reader",
+        ));
+    }
     let field = |value: usize| {
         u32::try_from(value).map_err(|_| JsValue::from_str("Invalid PFM dimensions"))
     };
@@ -127,7 +143,8 @@ pub fn pfm_layout(header: &[u8]) -> Result<PfmLayout, JsValue> {
         width: field(parsed.width)?,
         height: field(parsed.height)?,
         channels: field(parsed.channels)?,
-        little_endian: parsed.little_endian,
+        little_endian: parsed.scale < 0.0,
+        scale: parsed.scale.abs(),
         data_offset: field(parsed.data_offset)?,
     })
 }
@@ -170,7 +187,7 @@ mod raster_tests {
     use super::*;
     #[test]
     fn pfm_flips_bottom_up_and_preserves_channels() {
-        for (scale, little) in [("-1", true), ("1", false)] {
+        for (scale, little) in [("-2.5", true), ("2.5", false)] {
             let mut bytes = format!("PF\n1 2\n{scale}\n").into_bytes();
             for value in [1f32, 2., 3., 4., 5., 6.] {
                 bytes.extend(if little {
@@ -181,6 +198,10 @@ mod raster_tests {
             }
             let result = decode_depth_pfm(&bytes).unwrap();
             assert_eq!(result.data, vec![4., 5., 6., 1., 2., 3.]);
+            assert_eq!(result.scale, 2.5);
+            let layout = pfm_layout(&bytes).unwrap();
+            assert_eq!(layout.little_endian, little);
+            assert_eq!(layout.scale, result.scale);
             assert_eq!((result.width, result.height, result.channels), (1, 2, 3));
         }
     }

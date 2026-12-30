@@ -4,18 +4,15 @@ import { loadSignal, loadsStopping } from './utils/loadStop';
 import { depthFailureText } from './depth/depthDecodeError';
 import DepthCameraParamsDialog from './components/DepthCameraParamsDialog.svelte';
 
-export interface DepthCameraParamsHost {
-  pendingDepthFiles: Map<
-    string,
-    {
-      data: ArrayBuffer;
-      fileName: string;
-      shortPath?: string;
-      requestId: string;
-      sceneMetadata?: any;
-    }
-  >;
-  showError(message: string): void;
+import {
+  discardPendingDepth,
+  type DepthConversionPipelineHost,
+} from './depth/depthConversionPipeline';
+
+export interface DepthCameraParamsHost extends Pick<
+  DepthConversionPipelineHost,
+  'pendingDepthFiles' | 'forgetDepthSource' | 'showError'
+> {
   processDepthWithParams(requestId: string, cameraParams: CameraParams): Promise<void>;
 }
 
@@ -56,12 +53,13 @@ export function saveCameraParams(params: CameraParams): void {
 }
 
 export async function handleCameraParams(host: DepthCameraParamsHost, message: any): Promise<void> {
+  const { requestId } = message;
+  // A second reply, or one for a load that has been stopped, is stale.
+  const pending = host.pendingDepthFiles.get(requestId);
+  if (!pending || pending.processing) {
+    return;
+  }
   try {
-    const requestId = message.requestId;
-    if (!requestId || !host.pendingDepthFiles.has(requestId)) {
-      throw new Error('No Deptn data available for processing');
-    }
-
     console.log('Processing Depth with camera params:', message);
 
     const cameraParams: CameraParams = {
@@ -72,6 +70,14 @@ export async function handleCameraParams(host: DepthCameraParamsHost, message: a
       cy: message.cy, // Will be calculated from image dimensions if not provided
       depthType: message.depthType || 'euclidean', // Default to euclidean for backward compatibility
       baseline: message.baseline,
+      pngScaleFactor: /\.png$/i.test(pending.fileName) ? message.pngScaleFactor : undefined,
+      coefficients: message.coefficients,
+      imageRectified: message.imageRectified,
+      depthScale: message.depthScale,
+      depthBias: message.depthBias,
+      rgb24ConversionMode: message.rgb24ConversionMode,
+      rgb24ScaleFactor: message.rgb24ScaleFactor,
+      rgb24InvalidValue: message.rgb24InvalidValue,
       convention: message.convention || 'opengl', // Default to OpenGL convention
     };
 
@@ -82,23 +88,32 @@ export async function handleCameraParams(host: DepthCameraParamsHost, message: a
     // Process the depth file (could be TIF or PFM)
     await host.processDepthWithParams(requestId, cameraParams);
   } catch (error) {
+    if (!discardPendingDepth(host, requestId)) {
+      return;
+    }
     console.error('Error processing Depth with camera params:', error);
     host.showError(depthFailureText('Depth conversion failed', error));
   }
 }
 
-export function handleCameraParamsCancelled(host: DepthCameraParamsHost, requestId?: string): void {
-  console.log('Camera parameter selection cancelled');
-  if (requestId && host.pendingDepthFiles.has(requestId)) {
-    // Remove only the specific cancelled Depth file
-    const depthData = host.pendingDepthFiles.get(requestId);
-    host.pendingDepthFiles.delete(requestId);
-    host.showError(`Depth conversion cancelled for ${depthData?.fileName || 'file'}`);
-  } else {
-    // Fallback: clear all pending Depth files
-    host.pendingDepthFiles.clear();
-    host.showError('Depth conversion cancelled by user');
+function dismissRequest(host: DepthCameraParamsHost, requestId?: string, error?: string): void {
+  // A legacy host might omit the ID. Only a single outstanding request
+  // is unambiguous. Never clear another file on a late or duplicate reply.
+  const id =
+    requestId ??
+    (host.pendingDepthFiles.size === 1 ? host.pendingDepthFiles.keys().next().value : undefined);
+  const name = id && discardPendingDepth(host, id);
+  if (name) {
+    host.showError(
+      error === undefined
+        ? `Depth conversion cancelled for ${name}`
+        : `Camera parameter error for ${name}: ${error}`
+    );
   }
+}
+
+export function handleCameraParamsCancelled(host: DepthCameraParamsHost, requestId?: string): void {
+  dismissRequest(host, requestId);
 }
 
 export function handleCameraParamsError(
@@ -106,15 +121,5 @@ export function handleCameraParamsError(
   error: string,
   requestId?: string
 ): void {
-  console.error('Camera parameter error:', error);
-  if (requestId && host.pendingDepthFiles.has(requestId)) {
-    // Remove only the specific Deptj file with error
-    const depthData = host.pendingDepthFiles.get(requestId);
-    host.pendingDepthFiles.delete(requestId);
-    host.showError(`Camera parameter error for ${depthData?.fileName || 'file'}: ${error}`);
-  } else {
-    // Fallback: clear all pending Depth files
-    host.pendingDepthFiles.clear();
-    host.showError(`Camera parameter error: ${error}`);
-  }
+  dismissRequest(host, requestId, error);
 }

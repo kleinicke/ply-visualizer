@@ -1,4 +1,6 @@
 //! SGI RGB: https://ftp.zx.net.nz/pub/archive/ftp.sgi.com/graphics/grafica/sgiimage.html
+use super::metadata::json_escape;
+use super::partial::{metadata, Rows};
 use crate::{DecodeError, DecodedArray};
 
 fn invalid() -> DecodeError {
@@ -44,21 +46,16 @@ fn rle_sample(data: &[u8], at: &mut usize, bpc: usize) -> Result<u16, DecodeErro
     Ok(value)
 }
 
-/// Decodes one RLE-compressed row of `line.len()` samples.
+/// Decodes one RLE-compressed row of `line.len()` samples. A full row is
+/// complete without the closing zero, which FFmpeg does not write.
 fn fill_rle(bytes: &[u8], line: &mut [f32], bpc: usize) -> Result<(), DecodeError> {
     let width = line.len();
     let mut at = 0;
     let mut x = 0;
-    loop {
+    while x < width {
         let control = rle_sample(bytes, &mut at, bpc)?;
         let n = usize::from(control & 127);
-        if n == 0 {
-            if x != width {
-                return Err(invalid());
-            }
-            return Ok(());
-        }
-        if n > width - x {
+        if n == 0 || n > width - x {
             return Err(invalid());
         }
         if control & 128 != 0 {
@@ -72,6 +69,31 @@ fn fill_rle(bytes: &[u8], line: &mut [f32], bpc: usize) -> Result<(), DecodeErro
         }
         x += n;
     }
+    Ok(())
+}
+
+/// Row `row` of the file, counted over all channels.
+fn read_row(
+    data: &[u8],
+    row: usize,
+    rows: usize,
+    rle: bool,
+    line: &mut [f32],
+    bpc: usize,
+) -> Result<(), DecodeError> {
+    if !rle {
+        let at = 512 + row * line.len() * bpc;
+        return fill_raw(data.get(at..).ok_or_else(invalid)?, line, bpc);
+    }
+    let start = u32be(data, 512 + row * 4)?;
+    let length = u32be(data, 512 + (rows + row) * 4)?;
+    if start < 512 + rows * 8 || length % bpc != 0 {
+        return Err(invalid());
+    }
+    // The last row of a cut file may still be whole without its closing zero.
+    let end = start.checked_add(length).ok_or_else(invalid)?;
+    let bytes = data.get(start..end.min(data.len())).ok_or_else(invalid)?;
+    fill_rle(bytes, line, bpc)
 }
 
 pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
@@ -82,18 +104,24 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     let bpc = data[3] as usize;
     let dim = u16be(data, 4)?;
     let width = u16be(data, 6)?;
-    let height = u16be(data, 8)?;
-    let channels = u16be(data, 10)?;
+    // The format names the sizes a dimension does not use as ignored: a
+    // one-dimensional image is one greyscale row, a two-dimensional one a
+    // single channel, whatever YSIZE and ZSIZE say.
+    let height = if dim == 1 { 1 } else { u16be(data, 8)? };
+    let channels = if dim < 3 { 1 } else { u16be(data, 10)? };
     if storage > 1
         || !(1..=2).contains(&bpc)
         || !(1..=3).contains(&dim)
         || width == 0
         || height == 0
-        || !(1..=4).contains(&channels)
-        || (dim == 1 && (height != 1 || channels != 1))
-        || (dim == 2 && channels != 1)
+        || channels == 0
     {
         return Err(invalid());
+    }
+    if channels > 4 {
+        return Err(DecodeError::new(format!(
+            "SGI: {channels} channels are not supported, only 1 to 4"
+        )));
     }
     if u32be(data, 104)? != 0 {
         return Err(DecodeError::new(
@@ -102,16 +130,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
     }
     let rows = height * channels;
     let count = width.checked_mul(rows).ok_or_else(invalid)?;
-    let payload = if storage == 1 { 512 + rows * 8 } else { 512 };
-    let required = if storage == 0 {
-        count
-            .checked_mul(bpc)
-            .and_then(|n| n.checked_add(512))
-            .ok_or_else(invalid)?
-    } else {
-        payload
-    };
-    if data.len() < required {
+    if storage == 1 && data.len() < 512 + rows * 8 {
         return Err(invalid());
     }
     // Bound allocations even for tiny RLE inputs declaring enormous images.
@@ -123,25 +142,19 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
         .map_err(|_| DecodeError::new("SGI: image allocation failed"))?;
     out.resize(count, 0.0);
     let mut line = vec![0.0f32; if channels > 1 { width } else { 0 }];
+    let mut present = 0;
     for row in 0..rows {
         let channel = row / height;
         let y = height - 1 - row % height;
         let out_row = &mut out[y * width * channels..(y + 1) * width * channels];
         // One channel is the output row itself; several are interleaved from `line`.
         let target: &mut [f32] = if channels == 1 { out_row } else { &mut line };
-        if storage == 0 {
-            let at = 512 + row * width * bpc;
-            fill_raw(data.get(at..).ok_or_else(invalid)?, target, bpc)?;
+        // Every row stands on its own, so a damaged one costs only itself. NaN
+        // keeps it out of the range below.
+        if read_row(data, row, rows, storage == 1, target, bpc).is_ok() {
+            present += 1;
         } else {
-            let start = u32be(data, 512 + row * 4)?;
-            let length = u32be(data, 512 + (rows + row) * 4)?;
-            if start < payload || length % bpc != 0 {
-                return Err(invalid());
-            }
-            let bytes = data
-                .get(start..start.checked_add(length).ok_or_else(invalid)?)
-                .ok_or_else(invalid)?;
-            fill_rle(bytes, target, bpc)?;
+            target.fill(f32::NAN);
         }
         if channels > 1 {
             for (d, &v) in out_row[channel..].iter_mut().step_by(channels).zip(&line) {
@@ -149,7 +162,32 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
             }
         }
     }
-    Ok(DecodedArray {
+    // Counted over the channels, which the file stores one after the other.
+    let rows = Rows::checked(present, rows, width * 4, "SGI")?;
+    let name = &data[24..104];
+    let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
+    let name = String::from_utf8_lossy(name);
+    let name = name.trim();
+    let text = |key: &str, value: &str| Some(format!(r#""{key}":"{}""#, json_escape(value)));
+    let fields = [
+        rows.json(),
+        text(
+            "Storage",
+            if storage == 1 {
+                "run-length"
+            } else {
+                "uncompressed"
+            },
+        ),
+        (!name.is_empty())
+            .then(|| text("Image Name", name))
+            .flatten(),
+        text(
+            "Header Range",
+            &format!("{} to {}", u32be(data, 12)?, u32be(data, 16)?),
+        ),
+    ];
+    let mut decoded = DecodedArray {
         width: width as u32,
         height: height as u32,
         channels: channels as u32,
@@ -160,10 +198,12 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
         source_numeric_type: format!("uint{}", bpc * 8),
         sample_kind: 0,
         format_label: "SGI RGB".into(),
-        metadata_json: "{}".into(),
+        metadata_json: metadata(fields),
         data_f32: out,
         data_u8: Vec::new(),
         data_u16: Vec::new(),
+        data_exact: Vec::new(),
+        packed_len: None,
         source_data_offset: 0,
         can_reuse_source: false,
         taken: false,
@@ -172,7 +212,15 @@ pub(crate) fn decode(data: &[u8]) -> Result<DecodedArray, DecodeError> {
         non_finite_count: 0.0,
         valid_count: 0.0,
     }
-    .maybe_finalize_stats(true))
+    .maybe_finalize_stats(true);
+    if !rows.complete() {
+        // The samples are integers: the missing ones are 0, not NaN.
+        for value in decoded.data_f32.iter_mut().filter(|v| v.is_nan()) {
+            *value = 0.0;
+        }
+        decoded.non_finite_count = 0.0;
+    }
+    Ok(decoded)
 }
 
 #[cfg(test)]
@@ -198,16 +246,14 @@ mod tests {
         let bpc = data[3] as usize;
         let dim = u16be(data, 4)?;
         let width = u16be(data, 6)?;
-        let height = u16be(data, 8)?;
-        let channels = u16be(data, 10)?;
+        let height = if dim == 1 { 1 } else { u16be(data, 8)? };
+        let channels = if dim < 3 { 1 } else { u16be(data, 10)? };
         if storage > 1
             || !(1..=2).contains(&bpc)
             || !(1..=3).contains(&dim)
             || width == 0
             || height == 0
             || !(1..=4).contains(&channels)
-            || (dim == 1 && (height != 1 || channels != 1))
-            || (dim == 2 && channels != 1)
         {
             return Err(invalid());
         }
@@ -414,8 +460,39 @@ mod tests {
         }
     }
 
+    /// Where the header of an RLE file says that `row` ends.
+    fn row_end(file: &[u8], row: usize, rows: usize) -> usize {
+        match (
+            u32be(file, 512 + row * 4),
+            u32be(file, 512 + (rows + row) * 4),
+        ) {
+            (Ok(start), Ok(length)) if file.len() >= 512 + rows * 8 => start + length,
+            _ => usize::MAX,
+        }
+    }
+
     #[test]
-    fn malformed_inputs_agree_with_oracle() {
+    fn rows_need_no_closing_zero_and_header_fields_are_shown() {
+        let mut file = build(true, 1, 4, 1, 1, &[vec![7, 7, 7, 7]]);
+        file.pop();
+        file[24..29].copy_from_slice(b"a \"b\"");
+        let decoded = decode(&file).unwrap();
+        assert_eq!(decoded.data_f32, vec![7.0; 4]);
+        assert_eq!(
+            decoded.metadata_json,
+            r#"{"Storage":"run-length","Image Name":"a \"b\"","Header Range":"0 to 0"}"#
+        );
+        let mut five = file.clone();
+        five[4..12].copy_from_slice(&[0, 3, 0, 4, 0, 1, 0, 5]);
+        assert!(decode(&five)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("5 channels"));
+    }
+
+    #[test]
+    fn malformed_inputs_keep_their_good_rows() {
         let rows: Vec<Vec<u16>> = (0..6)
             .map(|r| (0..20).map(|x| ((x * 7 + r * 3) % 5) as u16).collect())
             .collect();
@@ -424,11 +501,27 @@ mod tests {
                 let file = build(rle, bpc, 20, 2, 3, &rows);
                 for cut in (0..file.len()).step_by(3) {
                     let part = &file[..cut];
-                    assert_eq!(
-                        decode(part).is_ok(),
-                        oracle(part).is_ok(),
-                        "rle={rle} bpc={bpc} cut={cut}"
-                    );
+                    let whole_rows = if rle {
+                        (0..6).filter(|r| row_end(part, *r, 6) <= cut).count()
+                    } else {
+                        cut.saturating_sub(512) / (20 * bpc)
+                    };
+                    match decode(part) {
+                        // The closing zero of a row may be missing.
+                        Ok(decoded) => {
+                            let rows = [whole_rows, whole_rows + usize::from(rle)];
+                            assert!(
+                                rows.iter().any(|n| *n == 6
+                                    || decoded
+                                        .metadata_json
+                                        .contains(&format!(r#""present":{n},"total":6"#))),
+                                "rle={rle} bpc={bpc} cut={cut} {}",
+                                decoded.metadata_json
+                            );
+                            assert!(decoded.data_f32.iter().all(|v| v.is_finite()));
+                        }
+                        Err(_) => assert_eq!(whole_rows, 0, "rle={rle} bpc={bpc} cut={cut}"),
+                    }
                 }
                 // Corrupt single bytes in the payload region.
                 for at in (512..file.len()).step_by(5) {
@@ -436,11 +529,38 @@ mod tests {
                     bad[at] ^= 0x55;
                     match (decode(&bad), oracle(&bad)) {
                         (Ok(g), Ok(e)) => assert!(same(&g.data_f32, &e), "at={at}"),
-                        (Err(_), Err(_)) => {}
+                        // One damaged row costs only itself, or only its
+                        // closing zero, which is not needed.
+                        (Ok(g), Err(_)) => assert!(
+                            rle && (g.metadata_json.contains(r#""present":5"#)
+                                || !g.metadata_json.contains("incomplete")),
+                            "at={at}"
+                        ),
                         _ => panic!("rle={rle} bpc={bpc} at={at} disagree"),
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn sizes_a_dimension_does_not_use_are_ignored() {
+        let header = |dim: u16, y: u16, z: u16| {
+            let mut h = vec![0u8; 512];
+            h[..2].copy_from_slice(&474u16.to_be_bytes());
+            h[3] = 1;
+            h[4..6].copy_from_slice(&dim.to_be_bytes());
+            h[6..8].copy_from_slice(&3u16.to_be_bytes());
+            h[8..10].copy_from_slice(&y.to_be_bytes());
+            h[10..12].copy_from_slice(&z.to_be_bytes());
+            h
+        };
+        let mut row = header(1, 7, 9);
+        row.extend([1, 2, 3]);
+        let decoded = decode(&row).unwrap();
+        assert_eq!((decoded.height, decoded.channels), (1, 1));
+        let mut grey = header(2, 2, 5);
+        grey.extend([1, 2, 3, 4, 5, 6]);
+        assert_eq!(decode(&grey).unwrap().channels, 1);
     }
 }

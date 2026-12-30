@@ -504,6 +504,62 @@ fn model_transform(
 }
 
 impl GeoReference {
+    /// From a GMLJP2 grid: the position of the first pixel's centre and the
+    /// steps to the next column and row, in the axis order of the reference
+    /// system `epsg`, which often puts the northing or latitude first. The
+    /// steps tell: along a row, a north-up raster moves east.
+    #[cfg(feature = "jpeg2000")]
+    pub(crate) fn from_grid(
+        epsg: Option<u16>,
+        mut origin: [f64; 2],
+        mut column: [f64; 2],
+        mut row: [f64; 2],
+    ) -> Option<Self> {
+        if column[0].abs() < column[1].abs() && row[1].abs() < row[0].abs() {
+            for pair in [&mut origin, &mut column, &mut row] {
+                pair.swap(0, 1);
+            }
+        }
+        if !origin
+            .iter()
+            .chain(&column)
+            .chain(&row)
+            .all(|v| v.is_finite())
+            || column[0] * row[1] == column[1] * row[0]
+        {
+            return None;
+        }
+        let projected = epsg.and_then(projected_crs_name);
+        let is_geographic = epsg.is_some_and(|code| (4000..5000).contains(&code))
+            && origin[0].abs() <= 360.0
+            && origin[1].abs() <= 90.0;
+        // Every reference system with a name here is in metres.
+        let unit = (!is_geographic && projected.is_some()).then(|| "metre".to_string());
+        let name = if is_geographic {
+            epsg.and_then(geographic_crs_name).map(str::to_string)
+        } else {
+            projected
+        };
+        Some(Self {
+            keys: Vec::new(),
+            transform: Some(ModelTransform {
+                a: column[0],
+                b: row[0],
+                c: origin[0],
+                d: column[1],
+                e: row[1],
+                f: origin[1],
+            }),
+            crs_label: epsg.map(|code| match name {
+                Some(name) => format!("EPSG:{code} ({name})"),
+                None => format!("EPSG:{code}"),
+            }),
+            is_geographic,
+            unit,
+            pixel_is_point: true,
+        })
+    }
+
     /// The georeferencing as JSON, for the webview's coordinate readout.
     /// Returns an empty string when the file has keys but no usable transform
     /// AND no CRS worth naming, so callers can skip the field entirely.

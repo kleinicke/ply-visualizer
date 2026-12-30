@@ -42,6 +42,7 @@ const FILES = [
   'engine/test/fixtures/square.step',
   'testfiles/tif/depth.tif',
   'testfiles/pfm/test_depth.pfm',
+  'engine/test/fixtures/sintel.dpt',
   'testfiles/np/test_depth_small.npy',
 ];
 

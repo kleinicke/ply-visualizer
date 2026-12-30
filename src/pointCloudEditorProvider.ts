@@ -21,7 +21,7 @@ import {
 } from '../engine/src/formats/colmap/colmapFiles';
 import { PlyParser } from '../engine/src/parsers/plyParser';
 import { MtlParser, mtlPayload } from '../engine/src/parsers/mtlParser';
-import { viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
+import { initialDepthCamera, viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
 import { imageMimeType } from '../engine/src/utils/imageMimeType';
 import { saveExport } from './providerHandlers/saveExport';
 import {
@@ -63,6 +63,8 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
   private readonly loadHost: LoadHost = {
     getShortPath: filePath => this.getShortPath(filePath),
     logPerf: line => this.logPerf(line),
+    initialDepthCamera: fileName =>
+      initialDepthCamera(this.context.globalState.get('defaultDepthSettings'), fileName),
     getSceneMetadata: fsPath => this.datasetManager.getSceneMetadata(fsPath),
     retainVolumeSession: (webviewPanel, key) => {
       this.panelVolumeSessions.get(webviewPanel)?.add(key);
@@ -71,7 +73,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.datasetManager = new DatasetManager(context);
-    this.perfChannel = vscode.window.createOutputChannel('3D Visualizer');
+    this.perfChannel = vscode.window.createOutputChannel('Visualizer 3D');
     context.subscriptions.push(this.perfChannel);
     setFallbackLog(line => this.logPerf(line));
     PointCloudEditorProvider.timingChannel = this.perfChannel;
@@ -119,7 +121,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     );
   }
 
-  /** Append a timestamped line to the "3D Visualizer" Output channel. */
+  /** Append a timestamped line to the "Visualizer 3D" Output channel. */
   logPerf(line: string): void {
     // The webview emits the single authoritative end-to-end timing line per load
     // (read+parse · transfer · build · total). The extension's intermediate

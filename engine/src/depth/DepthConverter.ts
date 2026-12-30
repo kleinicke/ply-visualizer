@@ -1,5 +1,5 @@
 import { CameraParams, DepthConversionResult, SpatialVertex } from '../interfaces';
-import { registerDefaultReaders, readDepth, registerReader } from './DepthRegistry';
+import { registerDefaultReaders, readDepth } from './DepthRegistry';
 import {
   depthNormalization,
   projectToPointCloud,
@@ -7,7 +7,7 @@ import {
 } from './DepthProjector';
 import { PngReader } from './readers/PngReader';
 import { TifReader } from './readers/TifReader';
-import { DepthImage, DepthMetadata } from './types';
+import { DepthImage, DepthMetadata, type DepthReader } from './types';
 import { DepthDecodeError } from './depthDecodeError';
 import { initTiffWasm } from './readers/tiffWasm';
 import type { BandProjectionOptions } from './depthProjectionPool';
@@ -122,6 +122,7 @@ export class DepthConverter {
     cameraParams: CameraParams
   ): Promise<DecodedDepthImage> {
     registerDefaultReaders();
+    let configured: DepthReader | undefined;
 
     // RGB24 conversion settings from user
     const rgb24ConversionMode = cameraParams.rgb24ConversionMode || 'shift';
@@ -138,7 +139,7 @@ export class DepthConverter {
         rgb24ScaleFactor,
         rgb24InvalidValue,
       });
-      registerReader(pngReader);
+      configured = pngReader;
       console.log(
         `[DepthConverter] Configured PngReader: pngScale=${cameraParams.pngScaleFactor || 1000}, rgb24Scale=${rgb24ScaleFactor}, rgb24Mode=${rgb24ConversionMode}`
       );
@@ -152,13 +153,13 @@ export class DepthConverter {
         rgb24ScaleFactor,
         rgb24InvalidValue,
       });
-      registerReader(tifReader);
+      configured = tifReader;
       console.log(
         `[DepthConverter] Configured TifReader: rgb24Scale=${rgb24ScaleFactor}, rgb24Mode=${rgb24ConversionMode}`
       );
     }
 
-    const { image, meta } = await readDepth(fileName, depthData);
+    const { image, meta } = await readDepth(fileName, depthData, configured);
     // A reader that misread its header must fail here, with a message, rather
     // than hand the projection a NaN-sized image it never returns from.
     if (

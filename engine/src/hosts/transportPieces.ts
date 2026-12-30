@@ -13,6 +13,11 @@
  * every handler sees exactly the message that was sent.
  */
 
+import { releaseBuffer } from '../utils/releaseBuffer';
+
+export const TRANSPORT_DISCARD = 'transportDiscard';
+export const MAX_WALKED_ARRAY = 4096;
+export const MAX_WALKED_DEPTH = 32;
 export const TRANSPORT_PIECE = 'transportPiece';
 export const PIECE_REF = '__transportPieces';
 
@@ -39,22 +44,60 @@ export interface PieceRef {
 
 interface Assembly {
   bytes: Uint8Array;
-  received: number;
+  through: number;
+  pending?: Map<number, number>;
 }
 const assemblies = new Map<string, Assembly>();
 
-function isPiece(
-  value: unknown
-): value is { type: string; id: string; offset: number; total: number; data: ArrayBuffer } {
-  const piece = value as Record<string, unknown> | null;
-  return (
-    !!piece &&
-    piece.type === TRANSPORT_PIECE &&
-    typeof piece.id === 'string' &&
-    typeof piece.offset === 'number' &&
-    typeof piece.total === 'number' &&
-    piece.data instanceof ArrayBuffer
-  );
+/**
+ * The normal path advances a single contiguous prefix. Out-of-order pieces
+ * can extend it only at an exact boundary. An overlap, duplicate or gap can
+ * never substitute for a missing byte.
+ */
+function appendPiece(piece: Record<string, unknown>): void {
+  const { id, offset, total, data } = piece;
+  if (typeof id !== 'string') {
+    return;
+  }
+  let assembly = assemblies.get(id);
+  if (
+    typeof total !== 'number' ||
+    !Number.isSafeInteger(total) ||
+    typeof offset !== 'number' ||
+    !Number.isSafeInteger(offset) ||
+    !(data instanceof ArrayBuffer) ||
+    !data.byteLength ||
+    offset < (assembly?.through ?? 0) ||
+    offset > total - data.byteLength ||
+    (assembly && assembly.bytes.byteLength !== total) ||
+    assembly?.pending?.has(offset)
+  ) {
+    assemblies.delete(id);
+    return;
+  }
+
+  try {
+    if (!assembly) {
+      assembly = { bytes: new Uint8Array(total), through: 0 };
+      assemblies.set(id, assembly);
+    }
+    assembly.bytes.set(new Uint8Array(data), offset);
+  } catch {
+    // Invalid allocation sizes and detached pieces must not break the router.
+    assemblies.delete(id);
+    return;
+  }
+  if (offset !== assembly.through) {
+    (assembly.pending ??= new Map()).set(offset, data.byteLength);
+    return;
+  }
+  assembly.through += data.byteLength;
+  const pending = assembly.pending;
+  while (pending?.has(assembly.through)) {
+    const start = assembly.through;
+    assembly.through += pending.get(start)!;
+    pending.delete(start);
+  }
 }
 
 /**
@@ -64,20 +107,25 @@ function isPiece(
  * then reports, rather than a buffer of zeros.
  */
 export function receiveTransportMessage(data: unknown): { message: unknown } | null {
-  if (isPiece(data)) {
-    let assembly = assemblies.get(data.id);
-    if (!assembly) {
-      assembly = { bytes: new Uint8Array(data.total), received: 0 };
-      assemblies.set(data.id, assembly);
-    }
-    const piece = new Uint8Array(data.data);
-    if (data.offset + piece.byteLength <= assembly.bytes.byteLength) {
-      assembly.bytes.set(piece, data.offset);
-      assembly.received += piece.byteLength;
+  const packet = data as Record<string, unknown> | null;
+  if (packet?.type === TRANSPORT_PIECE) {
+    appendPiece(packet);
+    // These are private copies, one per message. The page may still hold
+    // its startup inbox while assembling the rest of the same file.
+    if (packet.data instanceof ArrayBuffer) {
+      releaseBuffer(packet.data);
     }
     return null;
   }
-  return { message: assemblies.size ? resolve(data, 0) : data };
+  if (packet?.type === TRANSPORT_DISCARD) {
+    if (Array.isArray(packet.ids)) {
+      for (const id of packet.ids) {
+        assemblies.delete(id);
+      }
+    }
+    return null;
+  }
+  return { message: resolve(data, 0) };
 }
 
 /** Drop buffers that arrived in part: their loads were stopped. */
@@ -86,7 +134,7 @@ export function dropTransportPieces(): void {
 }
 
 function resolve(value: unknown, depth: number): unknown {
-  if (!value || typeof value !== 'object' || depth > 32 || ArrayBuffer.isView(value)) {
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) {
     return value;
   }
   if (value instanceof ArrayBuffer) {
@@ -96,7 +144,13 @@ function resolve(value: unknown, depth: number): unknown {
   if (typeof record[PIECE_REF] === 'string') {
     return take(value as PieceRef);
   }
+  if (depth > MAX_WALKED_DEPTH) {
+    return value;
+  }
   if (Array.isArray(value)) {
+    if (value.length > MAX_WALKED_ARRAY) {
+      return value;
+    }
     let out: unknown[] | null = null;
     for (let index = 0; index < value.length; index++) {
       const item = resolve(value[index], depth + 1);
@@ -126,7 +180,8 @@ function take(ref: PieceRef): ArrayBuffer | ArrayBufferView | null {
   assemblies.delete(ref[PIECE_REF]);
   if (
     !assembly ||
-    assembly.received !== ref.byteLength ||
+    assembly.through !== ref.byteLength ||
+    assembly.pending?.size ||
     assembly.bytes.byteLength !== ref.byteLength ||
     !Object.prototype.hasOwnProperty.call(VIEWS, ref.view)
   ) {

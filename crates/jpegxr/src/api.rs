@@ -1,6 +1,6 @@
 use crate::common::include::guiddef::GUID;
 use crate::image::sys::strcodec::{create_ws_file_owned, create_ws_memory_read_owned, WsFileMode};
-use crate::image::sys::windowsmediaphoto::{tagCWMIStrCodecParam, tagCWMTranscodingParam};
+use crate::image::sys::windowsmediaphoto::{AlphaMode, Orientation, tagCWMIStrCodecParam, tagCWMTranscodingParam};
 use crate::jxrgluelib::jxrglue::{
     pixel_format_lookup, pk_codec_factory_create_decoder_from_file, tagPKImageDecode,
     tagPKPixelInfo, tagPKRect, BitDepth as JxrBitDepth, ColorFormat as JxrColorFormat,
@@ -20,6 +20,7 @@ pub enum Error {
     Codec(WmpError),
     Io(std::io::Error),
     InvalidPixelFormat,
+    PixelFormatMismatch,
     InvalidDimensions,
     InvalidStride,
     BufferTooSmall,
@@ -32,6 +33,9 @@ impl std::fmt::Display for Error {
             Error::Codec(err) => write!(f, "JPEG-XR codec error: {err}"),
             Error::Io(err) => write!(f, "I/O error: {err}"),
             Error::InvalidPixelFormat => f.write_str("invalid JPEG-XR pixel format"),
+            Error::PixelFormatMismatch => {
+                f.write_str("the pixel format does not match the coded image")
+            }
             Error::InvalidDimensions => f.write_str("invalid image dimensions"),
             Error::InvalidStride => f.write_str("invalid image stride"),
             Error::BufferTooSmall => f.write_str("pixel buffer is too small"),
@@ -402,6 +406,7 @@ impl Decoder {
     pub fn decode_into(&mut self, pixels: &mut [u8], stride: usize) -> Result<()> {
         let (width, height) = self.dimensions()?;
         let pixel_format = self.pixel_format()?;
+        self.validate_codestream(pixel_format)?;
         validate_pixel_buffer(width, height, pixel_format, pixels.len(), stride)?;
         let rect = tagPKRect {
             X: 0,
@@ -409,12 +414,69 @@ impl Decoder {
             Width: width as i32,
             Height: height as i32,
         };
+        // A container with a separate alpha plane decodes it only when asked:
+        // JXRLib's decoder app sets planar alpha mode whenever the file has
+        // one (JxrDecApp.c), and without it the alpha samples stay zero.
+        if self.decoder.WMP.bHasAlpha
+            && AlphaMode::from_u8(self.decoder.WMP.wmiSCP.uAlphaMode) == Some(AlphaMode::None)
+        {
+            self.decoder.WMP.wmiSCP.uAlphaMode = AlphaMode::Planar as u8;
+        }
+        // Without a separate plane the alpha channel is part of the colour
+        // codestream, which is again written only when asked for.
+        if pixel_format.has_alpha && !self.decoder.WMP.bHasAlpha {
+            self.decoder.WMP.wmiSCP.uAlphaMode = AlphaMode::Planar as u8;
+        }
         unsafe {
             let copy = self.decoder.Copy.ok_or(WmpError::AbstractMethod)?;
             copy(&mut *self.decoder, Some(&rect), pixels, stride as u32)?;
         }
         Ok(())
     }
+
+    /// The rows that are whole after [`Decoder::decode_into`]. Fewer than the
+    /// image has when its data ends early: the rows from there on are invented.
+    pub fn complete_rows(&mut self) -> u32 {
+        let height = self.dimensions().map_or(0, |(_, height)| height);
+        let decoded = self.decoder.WMP.cLinesComplete as u32;
+        if decoded == self.decoder.uHeight {
+            height
+        } else if self.decoder.WMP.wmiI.oOrientation == Orientation::None {
+            decoded
+        } else {
+            // Turned or mirrored, the coded rows are not the first of the image.
+            0
+        }
+    }
+
+    /// Whether the last decode wrote the alpha channel of a format that has
+    /// one. A file may lack the plane that its pixel format promises.
+    pub fn alpha_decoded(&self) -> bool {
+        self.decoder.WMP.bAlphaDecoded
+    }
+
+    /// The decoder writes the samples of the codestream, while the buffer is
+    /// measured by the pixel format in the container. Refuse files in which the
+    /// two disagree: the samples would land outside of their pixels.
+    fn validate_codestream(&self, format: PixelFormat) -> Result<()> {
+        let info = &self.decoder.WMP.wmiI;
+        let planes = self.decoder.WMP.wmiSCP.cChannel;
+        let colors = usize::from(format.channel_count) - usize::from(format.has_alpha);
+        // A codestream may code RGB as gray or with subsampled chroma; what it
+        // writes is given by its output format.
+        let written = match ColorFormat::from_jxr(info.cfColorFormat) {
+            ColorFormat::Luma => 1,
+            ColorFormat::Cmyk | ColorFormat::Rgbe => 4,
+            ColorFormat::NComponent => planes,
+            _ => 3,
+        };
+        let same_depth = BitDepth::from_jxr(info.bdBitDepth) == format.bit_depth;
+        if written != colors || !same_depth {
+            return Err(Error::PixelFormatMismatch);
+        }
+        Ok(())
+    }
+
     /// Opens a file-backed decoder.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let decoder = create_decoder_from_path(path.as_ref())?;

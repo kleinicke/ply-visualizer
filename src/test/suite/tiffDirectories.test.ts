@@ -155,6 +155,100 @@ suite('TIFF directory copy for header-only wasm calls', () => {
     assert.strictEqual(last.plan?.counts.length, 16);
   });
 
+  test('LZMA, LERC and WebP bands preserve samples and missing depths', () => {
+    const read = (name: string) =>
+      new Uint8Array(fs.readFileSync(path.join(repo, 'test-samples', name + '.tif')));
+    const decode = (bytes: Uint8Array) => {
+      const result = wasm.decode_tiff_fast(bytes);
+      try {
+        return result.take_data_as_f32() as Float32Array;
+      } finally {
+        result.free();
+      }
+    };
+    for (const [file, reference] of [
+      ['lzma_pred3_f32', 'codec_ref_f32'],
+      ['lzma_tiled_pred2_u16', 'codec_ref_u16'],
+      ['lerc_zstd_u16', 'codec_ref_u16'],
+      ['lerc_masked_f32', 'lerc_masked_ref_f32'],
+      ['lerc_tiled_f32', 'codec_ref_f32'],
+      ['webp_rgb', ''],
+    ]) {
+      const bytes = read(file);
+      const expected = decode(bytes);
+      if (reference) {
+        assert.deepStrictEqual(expected, decode(read(reference)), file);
+      } else {
+        assert.strictEqual(expected.length, 160 * 120 * 3);
+      }
+      const plan = headerAnswers(wasm, bytes).plan;
+      assert.ok(plan?.blocksPerBand, file);
+      const blocks = plan.counts.map((count: number, i: number) => {
+        const at = plan.offsets[i];
+        return bytes.subarray(at, at + count);
+      });
+      let offset = 0;
+      for (let start = 0, band = 0; start < blocks.length; start += plan.blocksPerBand, band++) {
+        const end = start + plan.blocksPerBand;
+        const samples = wasm.decode_tiff_strip_range(
+          Buffer.concat(blocks.slice(start, end)),
+          Uint32Array.from(plan.counts.slice(start, end)),
+          band,
+          Float64Array.from(plan.fields)
+        );
+        assert.deepStrictEqual(
+          samples,
+          expected.subarray(offset, offset + samples.length),
+          file + ' in bands'
+        );
+        offset += samples.length;
+      }
+      assert.strictEqual(offset, expected.length, file);
+      if (file === 'lerc_masked_f32') {
+        assert.strictEqual(expected.filter(Number.isNaN).length, 200);
+      }
+    }
+  });
+
+  test('the camera reads the depth part of EXR and rejects a cut plane', () => {
+    const read = (name: string) =>
+      new Uint8Array(fs.readFileSync(path.join(repo, 'test-samples', name)));
+    const bytes = read('exr_multipart_aovs.exr');
+    const result = wasm.decode_exr_fast(bytes);
+    const plan = wasm.exr_zip_plan(bytes);
+    try {
+      assert.strictEqual(result.displayed_channels_csv, 'Z');
+      assert.deepStrictEqual(Array.from(plan.displayed_names), ['Z']);
+      const samples = result.take_data_as_f32();
+      assert.strictEqual(samples.length, 48);
+      for (let i = 0; i < samples.length; i++) {
+        assert.ok(Object.is(samples[i], i === 3 ? NaN : 50 + i / 4));
+      }
+    } finally {
+      result.free();
+      plan?.free();
+    }
+    const cut = read('exr_zip_rgbaz_f32.exr').subarray(0, -1);
+    assert.ok(!wasm.exr_zip_plan(cut));
+    assert.throws(() => wasm.decode_exr_fast(cut));
+    const pfm = Buffer.concat([Buffer.from('Pf\n2 2\n-1\n'), Buffer.alloc(12)]);
+    assert.throws(() => wasm.decode_depth_pfm(pfm), /incomplete/i);
+  });
+
+  test('a missing TIFF strip never becomes a row of measurements', () => {
+    const bytes = directoryLastTiff(true);
+    const view = new DataView(bytes.buffer);
+    const ifd = view.getUint32(4, true);
+    for (let i = 0; i < view.getUint16(ifd, true); i++) {
+      const field = ifd + 2 + i * 12;
+      if (view.getUint16(field, true) === 273) {
+        const offsets = view.getUint32(field + 8, true);
+        view.setUint32(offsets + 4, bytes.length, true);
+      }
+    }
+    assert.throws(() => wasm.decode_tiff_fast(bytes));
+  });
+
   test('a direct depth raster requires contiguous complete native strips', () => {
     const file = directoryLastTiff(true);
     const plan = headerAnswers(wasm, file).plan;

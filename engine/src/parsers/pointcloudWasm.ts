@@ -17,6 +17,7 @@
 
 import type { DecodedPcd, DecodedPoints } from '../formats/pointSpatialData';
 import { noteExpectedPoints, PLAIN_BYTES_PER_POINT } from '../utils/expectedMemory';
+import { LITTLE_ENDIAN, nativeFloat32 } from '../utils/nativeFloat32';
 import { takeConsumable } from '../utils/consumableBytes';
 import { RobustSampler, type RobustExtents } from '../visualization/robustSample';
 import {
@@ -1924,8 +1925,14 @@ export async function inspectNpyWasm(data: Uint8Array): Promise<NpyArrayInfo[]> 
 /**
  * Decode one array. `name` selects a member of an `.npz`; it is ignored for a
  * plain `.npy`, and an empty name takes the archive's first array.
+ * A read-only depth image may borrow its source. Mutable geometry and
+ * general callers always get their own buffer.
  */
-export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray> {
+export async function readNpyWasm(
+  data: Uint8Array,
+  name = '',
+  { borrow = false } = {}
+): Promise<NpyArray> {
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
@@ -1950,6 +1957,11 @@ export async function readNpyWasm(data: Uint8Array, name = ''): Promise<NpyArray
   // by npy_read, so they take that path too.
   if (layout && !layout.fortranOrder && !layout.structured && wasm.npy_convert) {
     const count = layout.shape.reduce((product, size) => product * size, 1);
+    // npy_layout checked the shape, dtype and complete body length in Rust.
+    if (LITTLE_ENDIAN && layout.dtype === '<f4') {
+      const values = nativeFloat32(data, layout.dataStart, count, borrow);
+      return { name: '', shape: layout.shape, dtype: layout.dtype, values };
+    }
     const values = new Float32Array(count);
     const perChunk = Math.max(1, Math.floor(NPY_CHUNK_BYTES / layout.itemSize));
     for (let first = 0; first < count; first += perChunk) {

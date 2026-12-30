@@ -30,7 +30,7 @@ interface Viewer {
 export class WebPointCloudEditorProvider
   implements vscode.CustomReadonlyEditorProvider, vscode.Disposable
 {
-  readonly output = vscode.window.createOutputChannel('3D Visualizer');
+  readonly output = vscode.window.createOutputChannel('Visualizer 3D');
   private readonly viewers = new Map<string, Viewer>();
   private readonly queuedFiles = new Map<string, readonly vscode.Uri[]>();
 

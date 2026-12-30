@@ -63,6 +63,8 @@ export interface SpatialData {
    */
   positionBounds?: import('./visualization/positionBounds').PositionBounds;
   depthSource?: DepthSource;
+  isDepthDerived?: boolean;
+  depthDimensions?: DepthSource['depthDimensions'];
   /** Browser-owned full scene; never serialized through postMessage. */
   sceneModel?: SceneModelData;
   /**
@@ -232,6 +234,9 @@ export interface CameraParams {
 }
 
 export interface DepthConversionResult {
+  /** Dimensions of the depth raster before invalid pixels were removed. */
+  width?: number;
+  height?: number;
   vertices: Float32Array;
   /** RGB colors - Uint8Array [0-255] for 8-bit images, Float32Array [0-1] for HDR */
   colors?: Float32Array | Uint8Array;

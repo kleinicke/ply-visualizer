@@ -54,7 +54,7 @@ forward) when appropriate. Optional `camera_to_world` is an affine column-major
 4x4 matrix in that camera convention. The viewer's own camera continues to use
 its OpenGL default.
 
-Files: NPY/NPZ, TIFF, raw grayscale/RGB PNG8/16, EXR, PFM and COLMAP dense
+Files: NPY/NPZ, TIFF, raw grayscale/RGB PNG8/16, EXR, PFM, DPT and COLMAP dense
 binary. For multi-array NPZ choose `array_key`; for multi-channel depth choose
 `channel`. RGB must be aligned HxWx3 integer samples 0..255, supplied as a
 supported raster or array. JPEG/palette PNG, packed RGB depth encodings,

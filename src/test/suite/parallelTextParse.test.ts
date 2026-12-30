@@ -3,6 +3,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Worker } from 'node:worker_threads';
 import {
   parallelParseTextFile,
   parallelStreamTextFile,
@@ -124,6 +125,41 @@ suite('Parallel text point-cloud parse', function () {
   suiteTeardown(() => {
     releaseParseWorkers();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('decoder threads do not re-run the extension host startup flags', async () => {
+    // Simulate an F5 host with a host-only startup hook. A real --inspect-brk
+    // would leave the test waiting for a debugger instead of failing promptly.
+    const hook = path.join(dir, 'host-only.cjs');
+    fs.writeFileSync(
+      hook,
+      "if (!require('node:worker_threads').workerData?.parser) throw Error('Host hook in decoder');"
+    );
+    const file = path.join(dir, 'debug.xyz');
+    fs.writeFileSync(file, '1 2 3\n4 5 6\n7 8 9\n');
+    const host = new Worker(
+      `const { parentPort, workerData } = require('node:worker_threads');
+       parentPort.ref();
+       const { parallelParseTextFile } = require(workerData.parser);
+       parallelParseTextFile(workerData.file, 'xyz', 'auto',
+         { workers: 2, minParallelBytes: 0, minSliceBytes: 1 }
+       ).then(cloud => parentPort.postMessage(cloud?.vertexCount));`,
+      {
+        eval: true,
+        execArgv: ['--require', hook],
+        workerData: { file, parser: require.resolve('../../providerHandlers/parallelTextParse') },
+      }
+    );
+    try {
+      const count = await new Promise<number | undefined>((resolve, reject) => {
+        host.once('message', resolve);
+        host.once('error', reject);
+        host.once('exit', code => reject(new Error(`Host exited (${code})`)));
+      });
+      assert.strictEqual(count, 3);
+    } finally {
+      await host.terminate();
+    }
   });
 
   for (const fixture of fixtures) {

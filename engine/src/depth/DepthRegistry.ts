@@ -1,19 +1,40 @@
 import { DepthReader, DepthReaderResult } from './types';
 import { NpyReader } from './readers/NpyReader';
 import { PfmReader } from './readers/PfmReader';
+import { readDpt } from './readers/dpt';
 import { PngReader } from './readers/PngReader';
 import { TifReader } from './readers/TifReader';
 import { ExrReader } from './readers/ExrReader';
 
 const readers: DepthReader[] = [];
+let defaultsRegistered = false;
 
 export function registerReader(reader: DepthReader): void {
   readers.push(reader);
 }
 
 export function registerDefaultReaders(): void {
-  // Register depth format readers
+  // A worker can process a long sequence. Install the defaults just once.
+  if (defaultsRegistered) {
+    return;
+  }
+  defaultsRegistered = true;
   registerReader(new PfmReader());
+  registerReader({
+    canRead: name => /\.dpt$/i.test(name),
+    async read(bytes) {
+      const image = readDpt(bytes);
+      return {
+        image,
+        meta: {
+          kind: 'depth',
+          unit: 'meter',
+          scale: 1,
+          decodeInfo: `DPT ${image.width}×${image.height} float32`,
+        },
+      };
+    },
+  });
   registerReader(new TifReader());
   registerReader(new NpyReader());
   registerReader(new PngReader());
@@ -34,8 +55,12 @@ export function findReader(filename: string, mimeType?: string): DepthReader | u
   return undefined;
 }
 
-export async function readDepth(filename: string, buf: ArrayBuffer): Promise<DepthReaderResult> {
-  const reader = findReader(filename);
+/** A reader configured for a particular file stays local to this call. */
+export async function readDepth(
+  filename: string,
+  buf: ArrayBuffer,
+  reader = findReader(filename)
+): Promise<DepthReaderResult> {
   if (!reader) {
     throw new Error(`No depth reader registered for ${filename}`);
   }
@@ -46,4 +71,5 @@ export async function readDepth(filename: string, buf: ArrayBuffer): Promise<Dep
 // For testing purposes - clear all registered readers
 export function clearReaders(): void {
   readers.length = 0;
+  defaultsRegistered = false;
 }

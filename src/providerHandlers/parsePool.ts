@@ -103,6 +103,9 @@ function workers(count: number): PoolWorker[] {
 
 function spawn(): PoolWorker {
   const worker = new Worker(join(__dirname, 'parseWorker.js'), {
+    // F5 starts the extension host with --inspect-brk. Inheriting its
+    // startup flags can leave every decoder waiting before 'online'.
+    execArgv: [],
     workerData: { wasmModule: sharedModule() },
   });
   // Never keep the extension host alive just for an idle decoder.

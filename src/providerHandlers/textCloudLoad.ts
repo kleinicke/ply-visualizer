@@ -2,6 +2,7 @@ import { releaseBuffer, sendToWebview } from './webviewTransport';
 import { parallelStreamTextFile } from './parallelTextParse';
 import { streamParseFile, type WasmPointCloud } from '../wasmPointcloud';
 import { rowPartArrays } from '../../engine/src/parsers/textRanges';
+import { textCloudKind } from '../../engine/src/utils/perfLog';
 import type { LoadContext } from './loadContext';
 
 /**
@@ -22,9 +23,13 @@ export async function sendStreamedTextCloud(
   const { panel, source } = context;
   const streamId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let parts = 0;
+  context.pointsSent = 0;
   const summary = await parallelStreamTextFile(localPath, format, colorMode, async part => {
     parts++;
-    await sendToWebview(panel, { type: 'pointStreamPart', streamId, ...part });
+    const count = part.positions.length / 3;
+    if (await sendToWebview(panel, { type: 'pointStreamPart', streamId, ...part })) {
+      context.pointsSent = (context.pointsSent ?? 0) + count;
+    }
     // Delivered, or the panel is gone: free the slice now rather than when the
     // collector next runs. `owned` would only free arrays sent in pieces.
     for (const array of rowPartArrays(part)) {
@@ -32,13 +37,13 @@ export async function sendStreamedTextCloud(
     }
   });
   if (!summary) {
+    context.pointsSent = undefined;
     if (parts > 0) {
       void sendToWebview(panel, { type: 'pointStreamCancel', streamId });
     }
     return false;
   }
-  // The PERF tag names the family of formats, not each variant.
-  context.logDecode(format.startsWith('xyz') ? 'xyz' : format, summary.vertexCount, [
+  context.logDecode(textCloudKind(format), summary.vertexCount, [
     'wasm-parallel',
     `${parts} parts`,
   ]);
@@ -66,7 +71,7 @@ export function sendTextCloud(
   parseMode: string,
   fileSizeInBytes: number
 ): Promise<boolean> {
-  context.logDecode(variant.startsWith('xyz') ? 'xyz' : variant, data.vertexCount, [parseMode]);
+  context.logDecode(textCloudKind(variant), data.vertexCount, [parseMode]);
   return context.send('xyzVariantData', { data, variant, parseMode }, { fileSizeInBytes });
 }
 

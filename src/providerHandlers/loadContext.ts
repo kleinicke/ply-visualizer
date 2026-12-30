@@ -1,5 +1,8 @@
 import type * as vscode from 'vscode';
+import type { CameraParams } from '../../engine/src/interfaces';
 import type { LoadSource } from './loadSource';
+import { throwIfLoadStopped } from './loadCancellation';
+import { sendLocalFileToWebview } from './filePieces';
 import { sendToWebview } from './webviewTransport';
 import { ownBuffer } from './binaryTransfer';
 
@@ -7,6 +10,8 @@ import { ownBuffer } from './binaryTransfer';
 export interface LoadHost {
   getShortPath(filePath: string): string;
   logPerf(line: string): void;
+  /** Current defaults, before the viewer would need to request them. */
+  initialDepthCamera?(fileName: string): CameraParams;
   /** Calibration and images found beside a dataset's depth image. */
   getSceneMetadata?(fsPath: string): Promise<any>;
   /** Ties a volume's retained samples to the panel's life. */
@@ -28,6 +33,8 @@ export class LoadContext {
   readonly startedAt = performance.now();
   readonly adding: boolean;
   readonly loadStartedAt: number;
+  /** Progress of a text cloud sent in slices, for the slow-load diagnostic. */
+  pointsSent?: number;
 
   constructor(
     readonly host: LoadHost,
@@ -66,10 +73,31 @@ export class LoadContext {
     );
   }
 
-  /** Send the file's own bytes, for the viewer to decode. */
-  async sendBytes(type: string, bytes: Uint8Array, fields: ViewerFields = {}): Promise<void> {
-    // Dropped bytes may still be read as another file's companion.
-    await this.send(type, { data: ownBuffer(bytes), ...fields }, { owned: !!this.source.uri });
+  /** Files decoded in the viewer can cross from disk in bounded pieces. */
+  async sendFile(type: string, size: number | null, fields: ViewerFields = {}): Promise<void> {
+    const { localPath } = this.source;
+    let delivered: boolean | undefined;
+    if (localPath && size !== null) {
+      delivered = await sendLocalFileToWebview(
+        this.panel,
+        { type, ...this.fields(), ...fields },
+        localPath,
+        size
+      );
+    }
+    if (delivered === undefined) {
+      // Dropped bytes may still be read as another file's companion.
+      const bytes = await this.source.bytes();
+      delivered = await this.send(
+        type,
+        { data: ownBuffer(bytes), ...fields },
+        { owned: !!this.source.uri }
+      );
+    }
+    if (!delivered) {
+      throwIfLoadStopped();
+      throw new Error('The viewer did not receive the file.');
+    }
   }
 
   logDecode(tag: string, vertexCount: number, how: string[] = [], since = this.startedAt): void {

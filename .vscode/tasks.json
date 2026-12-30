@@ -3,6 +3,22 @@
   "tasks": [
     {
       "type": "npm",
+      "script": "compile:debug",
+      "label": "npm: compile:debug",
+      "detail": "Build the desktop extension and webview for this checkout",
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent" }
+    },
+    {
+      "type": "npm",
+      "script": "compile:all",
+      "label": "npm: compile:all",
+      "detail": "Compile the extension and the VS Code test runner",
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent" }
+    },
+    {
+      "type": "npm",
       "script": "watch",
       "problemMatcher": {
         "owner": "webpack",

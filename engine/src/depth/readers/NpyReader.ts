@@ -46,7 +46,7 @@ export class NpyReader implements DepthReader {
       throw new Error(layout);
     }
     const { height, width, channels } = layout;
-    const array = await readNpyWasm(bytes);
+    const array = await readNpyWasm(bytes, '', { borrow: true });
     const selectedChannel = 0;
     const data = extractChannel(array.values, layout, selectedChannel);
 

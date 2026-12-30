@@ -193,6 +193,25 @@ test('view defaults apply at once, survive a reload and can be reset', async ({ 
   expect(await state()).toEqual(builtIn);
 });
 
+test('restoring the built-in background keeps a custom point size', async ({ page }) => {
+  await start(page);
+  await info(page);
+  const reset = page.getByRole('button', { name: 'Back to 13% background' });
+  const size = page.locator('#default-point-size-slider');
+  await expect(reset).toHaveCount(0);
+  await size.fill('4');
+  await page.locator('#default-background').fill('85');
+  await reset.click();
+  await expect(reset).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).visualizer.backgroundBrightness)).toBe(13);
+  await reload(page);
+  await info(page);
+  await expect(page.locator('#default-background')).toHaveValue('13');
+  await expect(size).toHaveValue('4');
+  await page.getByRole('button', { name: 'Back to automatic size' }).click();
+  await expect(page.locator('#reset-viewer-defaults')).toHaveCount(0);
+});
+
 test('camera orientation defaults decide the first view', async ({ page }) => {
   await start(page);
   await info(page);

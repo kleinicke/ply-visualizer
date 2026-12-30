@@ -1,9 +1,9 @@
 # scientific-image-decoders
 
 Pure Rust byte decoders shared by Scientific Image Visualizer and, eventually,
-PLY Visualizer. The crate contains no `wasm-bindgen` types or application UI. It
-can be tested natively and wrapped for WebAssembly, native Rust, or another FFI
-without changing decoder code.
+PLY Visualizer. The crate contains no `wasm-bindgen` types or application UI.
+It can be tested natively and wrapped for WebAssembly, native Rust, or another
+FFI without changing decoder code.
 
 ## Formats
 

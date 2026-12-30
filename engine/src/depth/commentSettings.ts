@@ -5,6 +5,11 @@ import { SpatialData, CameraParams } from '../interfaces';
  * SpatialData (e.g. "fx: 1000px", "Baseline: 50mm", "rgb24Scale=1000").
  */
 
+export function depthFormatLabel(name: string): string {
+  const format = name.split('.').pop()?.toUpperCase();
+  return format && ['DPT', 'EXR', 'NPY', 'NPZ', 'PFM', 'PNG'].includes(format) ? format : 'TIF';
+}
+
 export function isDepthDerivedFile(data: SpatialData): boolean {
   const comments = (data as any)?.comments;
   if (!Array.isArray(comments)) {
@@ -14,14 +19,7 @@ export function isDepthDerivedFile(data: SpatialData): boolean {
     if (typeof comment !== 'string') {
       return false;
     }
-    const lc = comment.toLowerCase();
-    return (
-      lc.includes('converted from tif depth image') ||
-      lc.includes('converted from pfm depth image') ||
-      lc.includes('converted from png depth image') ||
-      lc.includes('converted from npy depth image') ||
-      lc.includes('converted from depth image')
-    );
+    return /converted from (?:(?:tiff?|pfm|dpt|exr|png|np[yz]) )?depth image/i.test(comment);
   });
 }
 

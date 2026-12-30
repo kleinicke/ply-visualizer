@@ -364,7 +364,7 @@ function showFrame(host: SequencePlaybackHost, entry: FileEntry, index: number):
   const next = (index + 1) % host.sequenceFiles.length;
   if (
     estimateSequenceBytes([entry]) < host.maxSequenceCacheBytes &&
-    !/\.(tif|tiff|pfm|npy|npz|png|exr)$/i.test(host.sequenceFiles[next] ?? '')
+    !/\.(tif|tiff|pfm|dpt|npy|npz|png|exr)$/i.test(host.sequenceFiles[next] ?? '')
   ) {
     requestFrame(host, next);
   }

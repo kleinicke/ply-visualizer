@@ -4,6 +4,7 @@
  * file) and `textRangeWorker.ts` (one E57 scan). No loader and no DOM.
  */
 import { E57EmbeddedImage, ScalarArray, SpatialData } from '../interfaces';
+import { releaseBuffer } from '../utils/releaseBuffer';
 import { takeExtraFields } from './lasAssembly';
 import { compactLidarScan, compactScalarType, narrowestType } from '../utils/scalarFields';
 import { boundsAroundBox, positionBounds } from '../visualization/positionBounds';
@@ -162,16 +163,7 @@ function concatArrays<T extends ScalarArray>(
   return out;
 }
 
-/** Free a buffer this thread owns outright, where the runtime can; once only. */
-export function releaseBuffer(buffer: ArrayBufferLike): void {
-  const owned = buffer as ArrayBuffer & {
-    transfer?(length: number): ArrayBuffer;
-    detached?: boolean;
-  };
-  if (owned instanceof ArrayBuffer && typeof owned.transfer === 'function' && !owned.detached) {
-    owned.transfer(0);
-  }
-}
+export { releaseBuffer };
 
 /**
  * How many parts to ask the E57 plan for (its `workers` argument): several

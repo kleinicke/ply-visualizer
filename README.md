@@ -33,7 +33,7 @@ heavy decoding, so files with millions of points open in seconds.
 | Meshes and CAD         | PLY, OBJ, STL, OFF, GLTF, GLB, FBX, DAE (Collada), 3DS, 3MF, AMF, WRL, STEP, IGES, BREP                       |
 | Volumes                | NRRD                                                                                                          |
 | Gaussian splats        | 3DGS PLY, SPZ, SPLAT, KSPLAT, SOG                                                                             |
-| Depth/disparity images | TIFF, PNG, PFM, NPY, NPZ, EXR                                                                                 |
+| Depth/disparity images | TIFF, PNG, PFM, DPT, NPY, NPZ, EXR                                                                            |
 | 3D Body Poses          | JSON pose data (experimental)                                                                                 |
 | Camera Profiles        | JSON pose data (experimental)                                                                                 |
 

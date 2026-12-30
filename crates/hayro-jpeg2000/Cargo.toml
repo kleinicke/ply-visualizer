@@ -1,0 +1,21 @@
+[package]
+name = "hayro-jpeg2000"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.92"
+authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
+description = "A memory-safe, pure-Rust JPEG 2000 decoder, with local changes (see VENDORING.md)."
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/LaurenzV/hayro"
+publish = false
+
+[features]
+default = ["std", "simd"]
+simd = ["fearless_simd", "std"]
+std = []
+
+[dependencies]
+fearless_simd = { version = "1.0.0", optional = true }
+
+[lib]
+doctest = false

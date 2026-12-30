@@ -1,7 +1,14 @@
 import type * as vscode from 'vscode';
 import type { WebviewReadyGate } from './webviewReadyGate';
+import { releaseBuffer } from '../../engine/src/utils/releaseBuffer';
 import { loadSignal } from './loadCancellation';
-import { PIECE_REF, TRANSPORT_PIECE } from '../../engine/src/hosts/transportPieces';
+import {
+  PIECE_REF,
+  TRANSPORT_PIECE,
+  TRANSPORT_DISCARD,
+  MAX_WALKED_DEPTH,
+  MAX_WALKED_ARRAY,
+} from '../../engine/src/hosts/transportPieces';
 
 interface Transport {
   gate: WebviewReadyGate;
@@ -21,6 +28,21 @@ export function registerWebviewTransport(
   transports.set(panel.webview, { gate, loadStartedAt, initialLoad });
 }
 
+/** A binary payload read into the outgoing buffers by the desktop host. */
+export interface FilePieces {
+  byteLength: number;
+  slice(start: number, end: number): Promise<ArrayBuffer>;
+  verify(): Promise<void>;
+}
+
+export type ViewerMessage = { type: string; [key: string]: unknown };
+type LargeBuffer = { id: string; buffer: ArrayBuffer | FilePieces };
+
+/** Only registered pages can assemble pieces into the message's data field. */
+export function canStreamFile(panel: vscode.WebviewPanel, size: number): boolean {
+  return size >= PIECE_MIN_BYTES && transports.has(panel.webview);
+}
+
 /**
  * Explicit readiness/timing boundary; never replaces VS Code's API methods.
  *
@@ -35,13 +57,23 @@ export function registerWebviewTransport(
  * message is delivered, so each one sent in pieces is then detached (see
  * {@link releaseBuffer}). Leave it off for a buffer that is kept, such as a
  * decoded scan that is coloured afterwards.
+ *
+ * `file` provides the data field directly from disk. Filesystem access
+ * stays in the desktop host so this module works in web extensions too.
  */
 export async function sendToWebview(
   panel: vscode.WebviewPanel,
-  message: { type: string; [key: string]: unknown },
-  { whole = false, owned = false }: { whole?: boolean; owned?: boolean } = {}
+  message: ViewerMessage,
+  {
+    whole = false,
+    owned = false,
+    file,
+  }: { whole?: boolean; owned?: boolean; file?: FilePieces } = {}
 ): Promise<boolean> {
   const transport = transports.get(panel.webview);
+  if (file && (!transport || whole)) {
+    throw new Error('File delivery needs a viewer that accepts pieces.');
+  }
   const stop = loadSignal();
   if (transport && !(await transport.gate.wait())) {
     return false;
@@ -54,6 +86,9 @@ export async function sendToWebview(
     transport?.initialLoad &&
     !(await transport.initialLoad.wait())
   ) {
+    return false;
+  }
+  if (stop?.aborted) {
     return false;
   }
   const dataMessage = message.type.endsWith('Data');
@@ -69,10 +104,18 @@ export async function sendToWebview(
   if (!transport || (whole && !transport.posting)) {
     return panel.webview.postMessage(stamped);
   }
-  const large: Array<{ id: string; buffer: ArrayBuffer }> = [];
-  const outgoing = whole
+  const large: LargeBuffer[] = [];
+  let outgoing = whole
     ? stamped
     : splitLargeBuffers(stamped, (id, buffer) => large.push({ id, buffer }));
+  if (file) {
+    const id = nextPieceId();
+    large.push({ id, buffer: file });
+    outgoing = {
+      ...outgoing,
+      data: { [PIECE_REF]: id, view: 'ArrayBuffer', byteLength: file.byteLength },
+    };
+  }
   if (!large.length && !transport.posting) {
     return panel.webview.postMessage(outgoing);
   }
@@ -83,7 +126,11 @@ export async function sendToWebview(
     .then(delivered => {
       // Undelivered, a caller may still fall back to sending them otherwise.
       if (owned && delivered) {
-        large.forEach(({ buffer }) => releaseBuffer(buffer));
+        for (const { buffer } of large) {
+          if (buffer instanceof ArrayBuffer) {
+            releaseBuffer(buffer);
+          }
+        }
       }
       return delivered;
     });
@@ -99,6 +146,8 @@ export async function sendToWebview(
 
 /**
  * Posts each buffer's pieces, then the message that refers to them.
+ * Files decoded by the viewer are read directly into the next outgoing
+ * piece. At most four 1 MiB reads or posts are active for this panel.
  *
  * VS Code copies every posted buffer twice in the workbench window on its way
  * to the webview (the extension host's message, then a fresh ArrayBuffer for
@@ -114,41 +163,86 @@ export async function sendToWebview(
  */
 async function postPieces(
   panel: vscode.WebviewPanel,
-  large: Array<{ id: string; buffer: ArrayBuffer }>,
+  large: LargeBuffer[],
   outgoing: unknown,
   stop?: AbortSignal
 ): Promise<boolean> {
-  const inFlight: Array<Thenable<boolean>> = [];
-  let delivered = true;
-  for (const { id, buffer } of large) {
-    if (!delivered) {
-      break;
-    }
-    for (const piece of transportPieces(id, buffer)) {
-      if (inFlight.length >= PIECES_IN_FLIGHT) {
-        delivered = (await inFlight.shift()!) && delivered;
-      }
-      delivered &&= !stop?.aborted;
-      if (!delivered) {
-        break;
-      }
-      inFlight.push(posted(panel.webview.postMessage(piece), piece.data));
-    }
+  if (stop?.aborted) {
+    return false;
   }
-  // A page that is gone gets no message; one whose pieces went astray gets
-  // the message anyway, and its missing buffer arrives as null.
-  if (delivered) {
-    inFlight.push(panel.webview.postMessage(outgoing));
+  if (!large.length) {
+    return panel.webview.postMessage(outgoing);
   }
-  return (await Promise.all(inFlight)).every(Boolean) && delivered;
-}
 
-/** Resolves as `post` does, and frees the piece it posted once it settles. */
-async function posted(post: Thenable<boolean>, piece: ArrayBuffer): Promise<boolean> {
+  function* allPieces() {
+    for (const { id, buffer } of large) {
+      yield* transportPieces(id, buffer);
+    }
+  }
+  const pieces = allPieces();
+  let failed = false;
+  let failure: { error: unknown } | undefined;
+  let delivered = false;
+  // Each lane takes the next offset only when the previous piece has left
+  // the host. A delayed read never blocks the other lanes.
+  async function pump(): Promise<void> {
+    while (!failed && !stop?.aborted) {
+      let data: ArrayBuffer | undefined;
+      try {
+        const next = pieces.next();
+        if (next.done) {
+          return;
+        }
+        const piece = next.value;
+        data = piece.data instanceof ArrayBuffer ? piece.data : await piece.data;
+        if (failed || stop?.aborted) {
+          return;
+        }
+        if (!(await panel.webview.postMessage({ ...piece, data }))) {
+          failed = true;
+        }
+      } catch (error) {
+        // Observe rejections immediately and let outstanding reads settle
+        // before closing the descriptor or discarding this message.
+        failed = true;
+        failure ??= { error };
+      } finally {
+        if (data) {
+          releaseBuffer(data);
+        }
+      }
+    }
+  }
+
   try {
-    return await post;
+    await Promise.all(Array.from({ length: PIECES_IN_FLIGHT }, pump));
+    if (failure) {
+      throw failure.error;
+    }
+    if (failed || stop?.aborted) {
+      return false;
+    }
+    for (const { buffer } of large) {
+      if (!(buffer instanceof ArrayBuffer)) {
+        await buffer.verify();
+      }
+    }
+    if (stop?.aborted) {
+      return false;
+    }
+    delivered = await panel.webview.postMessage(outgoing);
+    return delivered;
   } finally {
-    releaseBuffer(piece);
+    if (!delivered) {
+      try {
+        await panel.webview.postMessage({
+          type: TRANSPORT_DISCARD,
+          ids: large.map(item => item.id),
+        });
+      } catch {
+        // A closed page already freed its assemblies. Keep the original error.
+      }
+    }
   }
 }
 
@@ -164,12 +258,7 @@ async function posted(post: Thenable<boolean>, piece: ArrayBuffer): Promise<bool
  * workbench and webview were unchanged, and so were the open times. The PLY
  * push (plyPush.ts) frees its own pieces the same way.
  */
-export function releaseBuffer(buffer: ArrayBufferLike): void {
-  const detachable = buffer as { detached?: boolean; transfer?: (length: number) => unknown };
-  if (!detachable.detached) {
-    detachable.transfer?.(0);
-  }
-}
+export { releaseBuffer };
 
 /** Buffers at least this large cross in pieces (see transportPieces.ts). */
 export const PIECE_MIN_BYTES = 4 * 1024 * 1024;
@@ -203,13 +292,16 @@ export function splitLargeBuffers<T>(value: T, take: TakeBuffer, min = PIECE_MIN
 type TakeBuffer = (id: string, buffer: ArrayBuffer) => void;
 
 let pieceSequence = 0;
+function nextPieceId(): string {
+  return `${Date.now().toString(36)}-${(pieceSequence++).toString(36)}`;
+}
 
 /** The `transportPiece` messages that carry `buffer`, cut as they are iterated. */
 export function* transportPieces(
   id: string,
-  buffer: ArrayBuffer,
+  buffer: ArrayBuffer | FilePieces,
   pieceBytes = PIECE_BYTES
-): Generator<{ type: string; id: string; offset: number; total: number; data: ArrayBuffer }> {
+) {
   const total = buffer.byteLength;
   for (let offset = 0; offset < total; offset += pieceBytes) {
     const data = buffer.slice(offset, Math.min(total, offset + pieceBytes));
@@ -231,7 +323,7 @@ function split(value: unknown, depth: number, take: TakeBuffer, min: number): un
     if (buffer.byteLength < min) {
       return value;
     }
-    const id = `${Date.now().toString(36)}-${(pieceSequence++).toString(36)}`;
+    const id = nextPieceId();
     take(id, buffer);
     return {
       [PIECE_REF]: id,
@@ -239,7 +331,12 @@ function split(value: unknown, depth: number, take: TakeBuffer, min: number): un
       byteLength: buffer.byteLength,
     };
   }
-  if (!value || typeof value !== 'object' || depth > 32 || ArrayBuffer.isView(value)) {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    depth > MAX_WALKED_DEPTH ||
+    ArrayBuffer.isView(value)
+  ) {
     return value;
   }
   if (Array.isArray(value)) {
@@ -270,9 +367,6 @@ function split(value: unknown, depth: number, take: TakeBuffer, min: number): un
   return out ?? value;
 }
 
-/** Longer plain arrays are not searched (they are JSON-encoded element by element anyway). */
-const MAX_WALKED_ARRAY = 4096;
-
 /**
  * VS Code posts a typed array as its whole underlying ArrayBuffer, and the
  * webview copies all of it, so a view into a larger buffer ships the larger
@@ -300,7 +394,7 @@ function compact(value: unknown, depth: number): unknown {
     const covers = value.byteOffset === 0 && value.byteLength === value.buffer.byteLength;
     return covers && !shared ? value : (value as unknown as { slice(): unknown }).slice();
   }
-  if (!value || typeof value !== 'object' || depth > 32) {
+  if (!value || typeof value !== 'object' || depth > MAX_WALKED_DEPTH) {
     return value;
   }
   if (Array.isArray(value)) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { requestFileColors } from './fileColorChoice';
   import { filesState } from '../state/files.svelte';
   import { getPointCloudColorOptions, type PointCloudColorOption } from '../colorOptions';
 
@@ -74,13 +75,13 @@
     if (!value) {
       return;
     }
-    for (const cloud of clouds) {
-      if (cloud.options.some((option) => option.value === value)) {
-        // Deliberately call only the colour entry point. In particular, do not
-        // engage AllPointSizes: mixed per-cloud sizes must remain mixed.
-        host.onFileColorModeChange(cloud.index, value);
-      }
-    }
+    // Restore the bound selection until the change completes. When only a
+    // subset supports this choice the common mode may remain Mixed throughout.
+    (event.target as HTMLSelectElement).value = commonMode;
+    const compatible = clouds.filter((cloud) =>
+      cloud.options.some((option) => option.value === value),
+    );
+    requestFileColors(host, compatible.map((cloud) => cloud.index), value);
   }
 </script>
 

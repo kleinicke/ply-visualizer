@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { emptyFileMessage } from '../../engine/src/utils/loadMessages';
+import { emptyFileMessage, loadFailureMessage } from '../../engine/src/utils/loadMessages';
 import { decodesInViewer, detectFileTypeWithContent } from '../../engine/src/fileHandler';
 import { parsePoseJson } from '../../engine/src/formats/poseJson';
 import { isSceneModel } from '../../engine/src/models/modelFormats';
@@ -42,7 +42,7 @@ import { sendToWebview } from './webviewTransport';
  * `mode`. A format has one loader here, so a fix to it reaches all four.
  */
 
-type Loader = (context: LoadContext) => Promise<void>;
+type Loader = (context: LoadContext, size: number | null) => Promise<void>;
 
 const LOADERS: Record<string, Loader> = {
   ply: loadPly,
@@ -70,6 +70,7 @@ const LOADERS: Record<string, Loader> = {
   tif: loadDepthImage,
   tiff: loadDepthImage,
   pfm: loadDepthImage,
+  dpt: loadDepthImage,
   npz: loadDepthImage,
   png: loadDepthImage,
   exr: loadDepthImage,
@@ -77,7 +78,7 @@ const LOADERS: Record<string, Loader> = {
 
 function loaderFor(source: LoadSource): Loader | undefined {
   if (decodesInViewer(source.fileName)) {
-    return async context => context.sendBytes('fileData', await context.source.bytes());
+    return (context, size) => context.sendFile('fileData', size);
   }
   return isSceneModel(source.fileName) ? loadSceneModel : LOADERS[source.extension];
 }
@@ -93,6 +94,22 @@ export async function loadFile(
   options: LoadOptions
 ): Promise<void> {
   const { fileName } = source;
+  const context = new LoadContext(host, panel, source, options);
+  // The viewer's "ready" only means it can receive data. Keep quick opens
+  // quiet, but identify a slow file even if no decoder ever answers.
+  const slow = setTimeout(() => {
+    if (loadSignal()?.aborted) {
+      return;
+    }
+    const sent = context.pointsSent;
+    const progress =
+      sent === undefined
+        ? ''
+        : sent === 0
+          ? ' (waiting for the first point batch)'
+          : ` (${sent.toLocaleString('en-US')} points sent to the viewer)`;
+    host.logPerf(`Still loading ${fileName}${progress}`);
+  }, 2500);
   try {
     // Several files loaded one after another are stopped together.
     throwIfLoadStopped();
@@ -100,12 +117,16 @@ export async function loadFile(
     // its own words ("missing PLY magic", a range error), so it is reported
     // before any of them runs, with the wording every host uses. A file whose
     // size cannot be read fails in its loader with the real reason.
-    if ((await source.size().catch(() => null)) === 0) {
+    const size = await source.size().catch(() => null);
+    if (size === 0) {
+      throwIfLoadStopped();
+      const error = emptyFileMessage([fileName]);
+      host.logPerf(error);
       void sendToWebview(panel, {
         type: 'loadingError',
         fileName,
         empty: true,
-        error: emptyFileMessage([fileName]),
+        error,
       });
       return;
     }
@@ -122,19 +143,23 @@ export async function loadFile(
               'out of step: update or rebuild the 3D Visualizer.'
       );
     }
-    await load(new LoadContext(host, panel, source, options));
+    await load(context, size);
   } catch (error) {
     if (loadSignal()?.aborted) {
       // A consequence of stopping, not something to report.
       return;
     }
     console.error(`Loading ${fileName} failed:`, error);
+    const detail = error instanceof Error ? error.message : String(error);
+    host.logPerf(loadFailureMessage(fileName, detail));
     void sendToWebview(panel, {
       type: 'loadingError',
       fileName,
       fileType: source.extension.toUpperCase() || 'file',
-      error: error instanceof Error ? error.message : String(error),
+      error: detail,
     });
+  } finally {
+    clearTimeout(slow);
   }
 }
 
@@ -206,11 +231,11 @@ function pcdRowsAreEnough(head: Uint8Array): boolean {
 }
 
 /** An NPY holds a depth image or, when its last axis is 3, a point cloud. */
-async function loadNpy(context: LoadContext): Promise<void> {
+async function loadNpy(context: LoadContext, size: number | null): Promise<void> {
   const { source } = context;
   const type = await detectFileTypeWithContent(source.fileName, await source.head());
   if (type?.isDepthFile !== false) {
-    return loadDepthImage(context);
+    return loadDepthImage(context, size);
   }
   const bytes = await source.bytes();
   const data = await new NpyParser().parse(bytes);
@@ -382,17 +407,18 @@ async function loadSplatContainer(context: LoadContext): Promise<void> {
 }
 
 /** Depth images are projected in the viewer, once their camera is known. */
-async function loadDepthImage(context: LoadContext): Promise<void> {
+async function loadDepthImage(context: LoadContext, size: number | null): Promise<void> {
   const { host, panel, source, adding } = context;
   // The bytes go out at once: the page keeps them until the viewer listens, so
   // the copy overlaps its boot, and posting runs faster than the page fetching
   // the file from VS Code (~250 MB/s).
-  const bytes = await source.bytes();
   // An opened file is in a folder the page may read, so its URI rides along: a
   // later settings change reads the file again instead of the page holding the
   // bytes (depthBytes.ts).
-  const rereadable = !adding && source.localPath && /^(tiff?|pfm|exr|png)$/.test(source.extension);
-  await context.sendBytes('depthData', bytes, {
+  const rereadable =
+    !adding && source.localPath && /^(tiff?|pfm|dpt|exr|png|npy|npz)$/.test(source.extension);
+  await context.sendFile('depthData', size, {
+    initialCamera: host.initialDepthCamera?.(source.fileName),
     ...(rereadable ? { fileUri: panel.webview.asWebviewUri(source.uri!).toString() } : {}),
     sceneMetadata:
       (!adding && source.uri && (await host.getSceneMetadata?.(source.uri.fsPath))) || undefined,
