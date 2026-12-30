@@ -87,21 +87,27 @@ test('stopping while the camera form is open closes it', async ({ page }) => {
   await expect(page.locator('#error')).toBeHidden();
 });
 
-test('in VS Code the host is told, late data is dropped and the file can be loaded again', async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
+async function openEditor(page: Page, web = false) {
+  await page.addInitScript(web => {
+    (window as any).__PLY_WEB_HOST__ = web;
     (window as any).__sent = [];
     (window as any).acquireVsCodeApi = () => ({
       postMessage: (message: any) => (window as any).__sent.push(message.type),
       getState: () => ({}),
       setState() {},
     });
-  });
+  }, web);
   await open(page);
   const post = (message: object) =>
     page.evaluate(message => window.postMessage(message, '*'), message);
   const sent = () => page.evaluate(() => (window as any).__sent as string[]);
+  return { post, sent };
+}
+
+test('in VS Code the host is told, late data is dropped and the file can be loaded again', async ({
+  page,
+}) => {
+  const { post, sent } = await openEditor(page);
   await post({ type: 'startLoading', fileName: 'scan.laz' });
   await post({
     type: 'startLargeFile',
@@ -134,4 +140,52 @@ test('in VS Code the host is told, late data is dropped and the file can be load
   await expect(button(page)).toBeVisible();
   await post({ type: 'loadingError', error: 'a real problem' });
   await expect(page.locator('#error')).toContainText('a real problem');
+});
+
+test('web VS Code stops the host read and retries the original file', async ({ page }) => {
+  const { post, sent } = await openEditor(page, true);
+  const data = { type: 'browserFiles', files: [{ name: 'scan.xyz', data: new Uint8Array(small) }] };
+  await post({ type: 'startLoading', fileName: 'scan.xyz' });
+  await button(page).click();
+  expect(await sent()).toContain('stopLoading');
+  await post(data);
+  await post({ type: 'loadingStopped' });
+  await expect(page.locator('#loading-stopped')).toContainText('scan.xyz');
+  await expect(files(page)).toHaveCount(0);
+  await page.locator('#load-again').click();
+  expect(await sent()).toContain('loadAgain');
+  await post(data);
+  await expect(files(page)).toHaveCount(1);
+  await expect(page.locator('#loading-stopped')).toHaveCount(0);
+});
+
+test('a failed addition leaves the open scene without a pending load', async ({ page }) => {
+  const { post } = await openEditor(page, true);
+  await post({ type: 'browserFiles', files: [{ name: 'base.xyz', data: new Uint8Array(small) }] });
+  await expect(files(page)).toHaveCount(1);
+  await post({ type: 'startLoading', fileName: 'missing.ply' });
+  await expect(page.locator('#stop-pending-load')).toBeVisible();
+  await post({ type: 'loadingError', error: 'Could not read the file' });
+  await expect(page.locator('#error')).toContainText('Could not read the file');
+  await expect(page.locator('.file-item-loading')).toHaveCount(0);
+  await expect(files(page)).toHaveCount(1);
+});
+
+test('Explorer drops count each desktop host load once', async ({ page }) => {
+  const { post, sent } = await openEditor(page);
+  await page.evaluate(() => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/uri-list', 'file:///one.ply\r\nfile:///two.ply');
+    document.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+  });
+  expect((await sent()).filter(t => t === 'addFileFromPath')).toHaveLength(2);
+  for (const fileName of ['one.ply', 'two.ply']) {
+    await post({ type: 'startLoading', fileName });
+  }
+  const indicator = page.locator('#file-activity-indicator');
+  await expect(indicator).toBeVisible();
+  await post({ type: 'backgroundOperationComplete' });
+  await expect(indicator).toBeVisible();
+  await post({ type: 'backgroundOperationComplete' });
+  await expect(indicator).toHaveCount(0);
 });

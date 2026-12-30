@@ -28,7 +28,7 @@ import { MtlParser, mtlPayload } from '../engine/src/parsers/mtlParser';
 import { initialDepthCamera, viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
 import { imageMimeType } from '../engine/src/utils/imageMimeType';
 import { saveExport } from './providerHandlers/saveExport';
-import { resendSplatContainerBytes } from './providerHandlers/binaryTransfer';
+import { ownBuffer, resendSplatContainerBytes } from './providerHandlers/binaryTransfer';
 import {
   handleCameraParametersRequest,
   handleCameraParametersWithScaleRequest,
@@ -47,6 +47,7 @@ import { sendScalarFields } from './providerHandlers/lasStream';
 import { LoadContext, type LoadHost } from './providerHandlers/loadContext';
 import { loadFile } from './providerHandlers/loadFile';
 import { LoadSource } from './providerHandlers/loadSource';
+import { WebviewStartup } from './providerHandlers/webviewStartup';
 import { createWebviewReadyGate, type WebviewReadyGate } from './providerHandlers/webviewReadyGate';
 import { clearVolume, reextractVolume } from './providerHandlers/volumeSessions';
 
@@ -55,6 +56,7 @@ import { detectFileType, isPlyBinary } from '../engine/src/fileHandler';
 
 export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProvider {
   private static readonly viewType = 'plyViewer.plyEditor';
+  private readonly webviewStartup = new WebviewStartup(vscode);
   private activePanels = new Set<vscode.WebviewPanel>();
   private pathToPanel = new Map<string, vscode.WebviewPanel>();
   private panelToPath = new Map<vscode.WebviewPanel, string>();
@@ -192,6 +194,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     token: vscode.CancellationToken
   ): Promise<void> {
     const sequenceReader = new SequenceFileReader(message => sendToWebview(webviewPanel, message));
+    const startupDelay = this.webviewStartup.track(webviewPanel, document.uri);
     const readyGate = createWebviewReadyGate();
     const initialLoad = createWebviewReadyGate();
     let loadStartedAt = Date.now();
@@ -459,25 +462,26 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
     if (document.uri.scheme === 'viz3d-agent') {
       initialLoad.markReady();
-      return;
+      return startupDelay;
     }
 
     // A COLMAP sparse model is several files that only mean anything together,
     // and none of them parses as a point cloud on its own. Opening any one of
     // them loads the whole reconstruction from its directory instead.
     const fileName = path.basename(document.uri.fsPath);
-    const loadContent = isColmapModelFile(fileName)
-      ? () => this.loadColmapReconstruction(document.uri, webviewPanel)
-      : async () => {
-          try {
-            // `loadStartedAt` is this editor's own start: several opened at once
-            // load side by side, and each PERF line counts from its own open.
-            const source = LoadSource.file(document.uri, this.getShortPath(document.uri.fsPath));
-            await loadFile(this.loadHost, webviewPanel, source, { mode: 'open', loadStartedAt });
-          } finally {
-            await sendToWebview(webviewPanel, { type: 'backgroundOperationComplete' });
-          }
-        };
+    const loadContent = async () => {
+      try {
+        if (isColmapModelFile(fileName)) {
+          await this.loadColmapReconstruction(document.uri, webviewPanel);
+          return;
+        }
+        // Each editor has its own start time even when tabs open together.
+        const source = LoadSource.file(document.uri, this.getShortPath(document.uri.fsPath));
+        await loadFile(this.loadHost, webviewPanel, source, { mode: 'open', loadStartedAt });
+      } finally {
+        await sendToWebview(webviewPanel, { type: 'backgroundOperationComplete' });
+      }
+    };
     loadDocument = async () => {
       postLoadStatus(webviewPanel, { type: 'startLoading', fileName });
       try {
@@ -490,6 +494,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     // Continue parsing immediately so normal loading retains its overlap with
     // webview startup. Result messages wait at the ready gate if necessary.
     setImmediate(() => void loadDocument!());
+    return startupDelay;
   }
 
   /**
@@ -511,6 +516,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         if (kind !== vscode.FileType.File || !isColmapModelFile(name)) {
           continue;
         }
+        throwIfLoadStopped();
         const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(directory, name));
         // Two levels of directory ride along in the name so the entry is
         // titled after the dataset ("south-building/sparse") rather than after
@@ -522,10 +528,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         // that reconstructs to zero bytes. Same convention as binaryTransfer.ts.
         modelFiles.push({
           name: `${grandparent}/${parent}/${name}`,
-          data: (bytes.buffer as ArrayBuffer).slice(
-            bytes.byteOffset,
-            bytes.byteOffset + bytes.byteLength
-          ),
+          data: ownBuffer(bytes),
         });
       }
 
@@ -536,7 +539,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       // The model goes first and on its own. It is small and parses in well
       // under a second, so the cloud and the camera frames are on screen while
       // the photographs - often hundreds of megabytes - are still being read.
-      void sendToWebview(webviewPanel, {
+      const delivered = await sendToWebview(webviewPanel, {
         type: 'colmapModelFiles',
         files: modelFiles,
         fileName: path.basename(directory.fsPath),
@@ -546,7 +549,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
       // Photographs follow in batches, so decoding overlaps with reading and
       // the frames fill in as they arrive rather than all at the end.
-      void runLoad(webviewPanel, () => this.streamColmapImages(directory, webviewPanel));
+      if (delivered) {
+        await this.streamColmapImages(directory, webviewPanel);
+      }
     } catch (error) {
       throwIfLoadStopped();
       const message = `Failed to load COLMAP reconstruction: ${
@@ -575,36 +580,56 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     ];
     const imagesStartedAt = Date.now();
     for (const directory of candidates) {
-      const files = await this.readColmapImages(directory);
-      if (files.length === 0) {
+      throwIfLoadStopped();
+      const images = await this.listColmapImages(directory);
+      if (images.length === 0) {
         continue;
       }
-      // `total` rides on every batch so the webview can show progress without
-      // a separate announcement message, and knows when the last one lands.
-      const totalBytes = files.reduce((sum, file) => sum + file.data.byteLength, 0);
+      // Bound the bytes retained by the host. The next batch only starts
+      // once this one has crossed the webview boundary.
+      let totalBytes = 0;
       const BATCH = 8;
-      for (let start = 0; start < files.length; start += BATCH) {
-        void sendToWebview(webviewPanel, {
+      for (let start = 0; start < images.length; start += BATCH) {
+        throwIfLoadStopped();
+        const batch = await Promise.all(
+          images.slice(start, start + BATCH).map(async ({ name, uri }) => {
+            try {
+              return { name, data: ownBuffer(await vscode.workspace.fs.readFile(uri)) };
+            } catch (error) {
+              throwIfLoadStopped();
+              this.logPerf(`COLMAP: could not read ${name}: ${String(error)}`);
+              return undefined;
+            }
+          })
+        );
+        const files = batch.filter(file => file !== undefined);
+        totalBytes += files.reduce((sum, file) => sum + file.data.byteLength, 0);
+        const delivered = await sendToWebview(webviewPanel, {
           type: 'colmapImages',
-          files: files.slice(start, start + BATCH),
-          total: files.length,
+          files,
+          total: images.length,
+          last: start + BATCH >= images.length,
           totalBytes,
           loadStartedAt: imagesStartedAt,
         });
+        if (!delivered) {
+          return;
+        }
       }
       return;
     }
+    // A sparse model can arrive without its photographs.
+    await sendToWebview(webviewPanel, { type: 'colmapImages', files: [], total: 0, last: true });
   }
 
   /**
-   * Reads a COLMAP `images/` folder, one level deep so per-camera subfolders
-   * (`images/left/…`) are picked up. Names keep the `images/` prefix so the
-   * webview can match them against what the model calls each photograph.
+   * List a COLMAP `images/` folder, including per-camera subfolders.
+   * Keep names relative to that folder so the model can match them.
    */
-  private async readColmapImages(
+  private async listColmapImages(
     directory: vscode.Uri
-  ): Promise<Array<{ name: string; data: ArrayBuffer }>> {
-    const results: Array<{ name: string; data: ArrayBuffer }> = [];
+  ): Promise<Array<{ name: string; uri: vscode.Uri }>> {
+    const results: Array<{ name: string; uri: vscode.Uri }> = [];
     let entries: [string, vscode.FileType][];
     try {
       entries = await vscode.workspace.fs.readDirectory(directory);
@@ -612,34 +637,26 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       return results;
     }
 
-    const read = async (uri: vscode.Uri, name: string): Promise<void> => {
-      throwIfLoadStopped();
-      const bytes = await vscode.workspace.fs.readFile(uri);
-      results.push({
-        name,
-        data: (bytes.buffer as ArrayBuffer).slice(
-          bytes.byteOffset,
-          bytes.byteOffset + bytes.byteLength
-        ),
-      });
-    };
-
     for (const [name, kind] of entries) {
       if (results.length >= MAX_TEXTURES) {
         break;
       }
       if (kind === vscode.FileType.File && isImageFile(name)) {
-        await read(vscode.Uri.joinPath(directory, name), name);
+        results.push({ name, uri: vscode.Uri.joinPath(directory, name) });
       } else if (kind === vscode.FileType.Directory) {
-        const nested = await vscode.workspace.fs.readDirectory(
-          vscode.Uri.joinPath(directory, name)
-        );
+        throwIfLoadStopped();
+        const nested = await vscode.workspace.fs
+          .readDirectory(vscode.Uri.joinPath(directory, name))
+          .then(undefined, () => []);
         for (const [child, childKind] of nested) {
           if (results.length >= MAX_TEXTURES) {
             break;
           }
           if (childKind === vscode.FileType.File && isImageFile(child)) {
-            await read(vscode.Uri.joinPath(directory, name, child), `${name}/${child}`);
+            results.push({
+              name: `${name}/${child}`,
+              uri: vscode.Uri.joinPath(directory, name, child),
+            });
           }
         }
       }

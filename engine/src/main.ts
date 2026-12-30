@@ -521,7 +521,9 @@ export class PointCloudVisualizer {
   readonly fileEntries = new FileEntryRegistry(createEntryPresentation, entries => {
     filesState.entries = entries;
   });
-  /** Image names of the loaded COLMAP model, for matching streamed photos. */
+  /** Model and photo batches may all be in the inbox when the page starts. */
+  private colmapQueue = Promise.resolve();
+  private colmapCameraId?: string;
   private colmapImageNames: string[] = [];
   private colmapImagesDone = 0;
   // Read projections for renderer/feature contracts; entries own the records.
@@ -778,16 +780,16 @@ export class PointCloudVisualizer {
       }
       const files =
         event.type === 'drop'
-          ? (event as DragEvent).dataTransfer?.files
+          ? Array.from((event as DragEvent).dataTransfer?.files ?? [])
           : (event.target as HTMLInputElement)?.id === 'hiddenFileInput'
-            ? (event.target as HTMLInputElement).files
+            ? browserFileDragDrop.takeFileSelection(event.target as HTMLInputElement)
             : null;
       if (!files?.length) {
         return;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      pendingFiles.push(Array.from(files));
+      pendingFiles.push(files);
     };
     document.addEventListener('change', captureFiles, true);
     document.addEventListener('drop', captureFiles, true);
@@ -1731,6 +1733,18 @@ export class PointCloudVisualizer {
       this.lifetime,
       () => {
         this.contextLost = true;
+        // Three.js replaces its binding cache on restore. Release the last
+        // draw's arrays now, while resetState still reaches the old cache.
+        this.webglRenderer?.resetState();
+        // These targets and geometries hold disposal listeners for the old
+        // context. Three.js recreates their GPU resources from the same
+        // scene and CPU arrays when the viewer resumes.
+        this.sceneDepthPass?.dispose();
+        this.edlPass?.dispose();
+        this.adaptivePointRenderer.releaseContextBindings();
+        for (const mesh of this.meshes) {
+          mesh.geometry.dispose();
+        }
         this.gpuTimer.dispose();
         this.gpuTimer = NULL_GPU_TIMER;
       },
@@ -2839,6 +2853,7 @@ export class PointCloudVisualizer {
           }
         },
         loadingError: async message => {
+          this.endImmediateLoading();
           this.showError(loadingErrorMessage(message));
         },
         stonexColorReady: async message => {
@@ -3025,12 +3040,11 @@ export class PointCloudVisualizer {
         'volume:error': async message => {
           setVolumeError(message.sessionId, message.requestId, message.error);
         },
-        colmapModelFiles: async message => {
-          await this.loadWithPerf('colmap', message, () => this.handleColmapModelFiles(message));
-        },
-        colmapImages: async message => {
-          await this.handleColmapImages(message);
-        },
+        colmapModelFiles: message =>
+          this.queueColmap(() =>
+            this.loadWithPerf('colmap', message, () => this.handleColmapModelFiles(message))
+          ),
+        colmapImages: message => this.queueColmap(() => this.handleColmapImages(message)),
         npyData: async message => {
           await this.loadWithPerf('npy', message, () =>
             formatDataHandlers.handleDecodedFile(this, message)
@@ -4058,7 +4072,12 @@ export class PointCloudVisualizer {
     // binding state until another geometry is drawn. After removing the last
     // file nothing else is, so that cache pinned the removed arrays (320 MB
     // for a 4M-triangle STL). Resetting the state drops the reference.
-    this.webglRenderer?.resetState();
+    if (this.webglRenderer) {
+      this.webglRenderer.resetState();
+      // resetState forgets the cached clear depth. Restore it so the next
+      // reversed-depth pass can switch from 1 to 0 and draw the scene.
+      this.webglRenderer.state.buffers.depth.setClear(1);
+    }
 
     this.releaseDroppedGeometryCaches();
 
@@ -4405,6 +4424,8 @@ export class PointCloudVisualizer {
    * the same way the standalone page does it.
    */
   private async handleColmapModelFiles(message: any): Promise<void> {
+    this.colmapCameraId = undefined;
+    this.colmapImageNames = [];
     const files: Array<{ name: string; data: Uint8Array }> = (message.files || []).map(
       (file: any) => ({ name: file.name, data: messageBytes(file.data) })
     );
@@ -4444,8 +4465,22 @@ export class PointCloudVisualizer {
 
     // The frames are on screen now; photographs arrive separately and attach
     // themselves as they decode.
+    const groups = this.cameraGroups;
+    this.colmapCameraId = groups[groups.length - 1]?.uuid;
     this.colmapImageNames = model.images.map(image => image.name);
     this.colmapImagesDone = 0;
+  }
+
+  /** Build the frames first, then decode one batch at a time (eight photos). */
+  private queueColmap(work: () => Promise<void>): Promise<void> {
+    const next = this.colmapQueue.then(() => {
+      if (!loadsStopping()) {
+        return work();
+      }
+    });
+    // The router reports the failure. A later model can still open.
+    this.colmapQueue = next.catch(() => undefined);
+    return next;
   }
 
   /**
@@ -4454,7 +4489,7 @@ export class PointCloudVisualizer {
    * of the whole set appearing at the end.
    */
   private async handleColmapImages(message: any): Promise<void> {
-    const profile = this.cameraGroups.find(group => group.name.startsWith('colmap_cameras_'));
+    const profile = this.cameraGroups.find(group => group.uuid === this.colmapCameraId);
     if (!profile || this.colmapImageNames.length === 0) {
       return;
     }
@@ -4466,9 +4501,15 @@ export class PointCloudVisualizer {
 
     let attached = false;
     await loadColmapTextures(sources, this.colmapImageNames, (name, texture) => {
-      if (attachColmapFrameImage(profile, name, texture)) {
-        attached = true;
+      if (
+        loadsStopping() ||
+        !this.cameraGroups.includes(profile) ||
+        !attachColmapFrameImage(profile, name, texture)
+      ) {
+        texture.dispose();
+        return;
       }
+      attached = true;
       this.colmapImagesDone += 1;
       profile.userData.imageProgress = { done: this.colmapImagesDone, total };
     });
@@ -4478,24 +4519,25 @@ export class PointCloudVisualizer {
       profile.userData.hasImagePlanes = true;
       this.requestRender();
     }
-    filesState.entries = [...this.fileEntries.all];
-
-    if (total > 0 && this.colmapImagesDone >= total) {
+    // Unrelated, missing or unreadable files cannot produce a texture.
+    if (message.last || (total > 0 && this.colmapImagesDone >= total)) {
       // One PERF line for the whole background phase, separate from the
       // reconstruction's own line, so the two costs can be read apart.
       const perf = new PerfTimer('colmap-images', message.loadStartedAt);
       perf.mark('read+decode');
       // Not `verts`: that note is formatted as "pts", which would read as a
       // point count rather than an image count.
-      perf.note('images', total);
+      perf.note('images', this.colmapImagesDone);
       if (typeof message.totalBytes === 'number') {
         perf.note('MB', (message.totalBytes / 1048576).toFixed(1));
       }
       perf.summary();
       // Clearing it removes the counter; the "Show images" toggle stays.
       profile.userData.imageProgress = null;
-      filesState.entries = [...this.fileEntries.all];
+      this.colmapImageNames = [];
+      this.colmapCameraId = undefined;
     }
+    filesState.entries = [...this.fileEntries.all];
   }
 
   private async handleVolumeData(message: any): Promise<void> {

@@ -18,7 +18,10 @@ description editor for an existing release.
 
 ## Build and try
 
-Requirements: Node 24, root npm dependencies (`npm ci`), and JDK 21.
+Use Node 24, the root npm dependencies (`npm ci`), JDK 21 and a local IDE. The
+build uses the bundled compiler in a macOS IDE app. Gradle builds against
+`/Applications/PyCharm.app` by default. Pass `-PlocalIde=/path/to/IDE` to choose
+another installation.
 
 ```sh
 cd jetbrains
@@ -33,10 +36,10 @@ The default test project is `../../test_data`. Override it with
 `-PviewerTestProject=/path/to/examples`. The development IDE uses a separate
 sandbox under `build/idea-sandbox`; JCEF debugging uses port 9224.
 
-The archive is `build/distributions/ply-visualizer-jetbrains-0.1.2.zip`. Install
-it with Settings → Plugins → gear menu → Install Plugin from Disk. Use a clean
-test IDE without the earlier combined image/3D prototype; both plugins can offer
-editors for the same 3D files.
+To test the ZIP, choose Settings → Plugins → gear menu → Install Plugin from
+Disk. Select the newly built `ply-visualizer-jetbrains-<version>.zip` in
+`build/distributions`. Remove the earlier combined image/3D prototype from the
+test IDE first to avoid competing editors.
 
 Identity: `de.kleinicke.plyvisualizer`, displayed as **3D Visualizer**. This is
 the published Marketplace identity, independent of the VS Code extension ID.
@@ -44,21 +47,16 @@ the published Marketplace identity, independent of the VS Code extension ID.
 ## IDE compatibility
 
 The plugin requires build 243 (2024.3) or newer and a JCEF-enabled runtime.
-Version 0.1.2 omits `until-build`, so future IDE releases are not blocked solely
-by their version number. This is an installation policy, not a guarantee that
-unreleased JetBrains APIs will remain compatible. The optional JCEF dependency
-supports the separate browser plugin introduced in 2026.2. See VALIDATION.md for
-checks.
-
-To verify a release against an existing installation without downloading that
-IDE:
+There is no `until-build` limit. The optional JCEF dependency supports the
+separate browser plugin introduced in 2026.2. Use `./gradlew verifyPlugin` to
+check the local IDE or specify another installation for verification.
 
 ```sh
 ./gradlew verifyPlugin -PverificationIde=/Applications/PyCharm.app
 ```
 
-The build still compiles against the minimum SDK. Without the property, the
-verifier checks the configured 2024.3.5, 2025.3.6.1 and 2026.2.3 versions.
+Each run checks one IDE. See [validation](VALIDATION.md) for the versions
+tested.
 
 ## Scope and current limitations
 
@@ -72,16 +70,15 @@ Registration is not a claim that every format is release-validated.
   from the model's folder or its subfolders (`companion/` endpoint, limited to
   companion suffixes). OBJ materials and detached volumes are not resolved yet;
   prefer self-contained fixtures for those.
-- Generic BIN and detached NHDR associations are deferred. Image/depth and JSON
-  interpretation are not automatically registered in this plugin.
+- Use **Tools → Convert Depth Image to 3D…** to open a TIFF, PNG, PFM, DPT, EXR,
+  NPY or NPZ depth image. The IDE leaves generic BIN, JSON and detached NHDR
+  files to other editors.
 - Viewer preferences (defaults for new files, theme, default depth settings,
   camera convention) carry across editors and IDE restarts; camera and scene
   state are not restored when an editor is closed and reopened.
 - File picking, multi-object workflows, save/export/cancel/overwrite, large
   files and all claimed format families need explicit release-candidate
   validation.
-- Initial SDK target: PyCharm Community 2024.3.5. The plugin requires JCEF;
-  wider IDE-version and OS compatibility still requires testing.
 
 No image-specific status widgets or Mac image pan/pinch adapters are included.
 3D interaction uses the existing 3D engine controls.
@@ -99,26 +96,21 @@ JAVA_HOME=/path/to/jdk-21 node scripts/smoke-viewer.mjs /path/to/points.ply /pat
 ```
 
 The smoke check opens and reopens each supplied file through the Java resource
-server and Chromium. It checks decoding and absence of website footer links; it
-does not substitute for installing the ZIP in a real IDE.
+server and Chromium. For the IDE’s embedded browser, open only
+`engine/examples/example-point-cloud.ply` in the isolated `runIde` window and
+run the following checks from the repository root. They use port 9224 by
+default. Set `JCEF_ENDPOINT` for another test instance.
 
-See [release checklist](RELEASE.md) before publishing. The repository's
-[license](../LICENSE) applies; dependency notices must be audited for release.
+```sh
+node jetbrains/scripts/check-large-file-ide.mjs 40256
+node jetbrains/scripts/check-scroll-ide.mjs
+node jetbrains/scripts/check-live-ide.mjs
+```
 
-## Validation recorded 2026-09-07
+The first check verifies the point count on open, on reload and after recovery
+from a simulated HTTP error. For another point cloud, replace `40256` with its
+expected count. The last check adds `testfiles/stl/test_cube_ascii.stl` and
+exercises measurements.
 
-- `test buildPlugin` passed using this repository alone.
-- The Chromium/Java-host smoke check passed first-open and reopen for
-  `test_binary.ply`, `test_mesh.ply`, `test_cube_ascii.stl`, and `airboat.obj`.
-- The standalone plugin ran in its own PyCharm Community 2024.3.5 sandbox on
-  macOS ARM64. JCEF reported 250,072 points for `test_binary.ply`, successful
-  file delivery, and no website footer navigation.
-- This was a development-sandbox launch, not the fresh install-from-ZIP release
-  gate. Plugin Verifier, broader platform checks and the interaction/save/export
-  checklist have not been completed. Nothing was uploaded or published.
-
-Local builds and tests use the installed `/Applications/PyCharm.app` (override
-with `-PlocalIde=/path/to/IDE`). Verification defaults to that same current IDE;
-older IDE versions are no longer downloaded or tested. The declared minimum
-compatibility version is unchanged; historical verification does not validate
-future changes.
+See the [release checklist](RELEASE.md) before publishing. The repository's
+[license](../LICENSE) applies. Review the dependency notices for each release.

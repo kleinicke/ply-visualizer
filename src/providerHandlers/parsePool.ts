@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads';
+import { launchWorker, type WorkerHandle } from '../workerLifecycle';
 import { availableParallelism, cpus } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -29,8 +29,7 @@ const IDLE_MS = 3_000;
  */
 const RETIRE_WASM_BYTES = 256 * 1024 * 1024;
 
-interface PoolWorker {
-  worker: Worker;
+interface PoolWorker extends WorkerHandle {
   /** Jobs posted and not yet answered. */
   busy: number;
   /** Out of the pool; ended when its last job is answered. */
@@ -63,7 +62,7 @@ export function releaseParseWorkers(): void {
     idleTimer = undefined;
   }
   for (const entry of pool) {
-    void entry.worker.terminate();
+    void entry.stop();
   }
   pool = [];
 }
@@ -102,15 +101,12 @@ function workers(count: number): PoolWorker[] {
 }
 
 function spawn(): PoolWorker {
-  const worker = new Worker(join(__dirname, 'parseWorker.js'), {
-    // F5 starts the extension host with --inspect-brk. Inheriting its
-    // startup flags can leave every decoder waiting before 'online'.
-    execArgv: [],
-    workerData: { wasmModule: sharedModule() },
+  const handle = launchWorker(join(__dirname, 'parseWorker.js'), {
+    wasmModule: sharedModule(),
   });
-  // Never keep the extension host alive just for an idle decoder.
+  const { worker } = handle; // Never keep the extension host alive just for an idle decoder.
   worker.unref();
-  const entry: PoolWorker = { worker, busy: 0, retired: false };
+  const entry: PoolWorker = { ...handle, busy: 0, retired: false };
   const forget = () => {
     pool = pool.filter(candidate => candidate !== entry);
   };
@@ -128,7 +124,7 @@ function takeOut(entry: PoolWorker): void {
 
 function endIfDone(entry: PoolWorker): void {
   if (entry.retired && entry.busy === 0) {
-    void entry.worker.terminate();
+    void entry.stop();
   }
 }
 

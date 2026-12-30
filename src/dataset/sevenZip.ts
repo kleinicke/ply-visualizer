@@ -31,6 +31,8 @@ type SevenZipModule = {
 export interface ExtractOptions {
   /** Explicit `7zz.wasm` bytes. The extension passes the copy in `out/wasm/`. */
   wasmBinary?: ArrayBuffer;
+  /** Called after module loading, before the worker touches either directory. */
+  beforeExtract?: () => boolean;
 }
 
 /**
@@ -68,6 +70,10 @@ export async function extract7z(
     },
     ...(options.wasmBinary ? { wasmBinary: options.wasmBinary } : {}),
   });
+
+  if (options.beforeExtract?.() === false) {
+    throw new Error('Extraction cancelled.');
+  }
 
   const archiveDir = path.dirname(path.resolve(archivePath));
   const archiveName = path.basename(archivePath);

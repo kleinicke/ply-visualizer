@@ -4,16 +4,19 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import {
+  canStreamFile,
   compactTypedArrayViews,
   registerWebviewTransport,
   releaseBuffer,
   sendToWebview,
   PIECE_BYTES,
+  PIECE_MIN_BYTES,
   PIECES_IN_FLIGHT,
   splitLargeBuffers,
   transportPieces,
 } from '../../providerHandlers/webviewTransport';
 import { sendLocalFileToWebview } from '../../providerHandlers/filePieces';
+import { WebviewStartup } from '../../providerHandlers/webviewStartup';
 import { createWebviewReadyGate } from '../../providerHandlers/webviewReadyGate';
 import { runLoad, stopLoads } from '../../providerHandlers/loadCancellation';
 import {
@@ -42,6 +45,160 @@ function roundTrip<T>(message: T, sizes = { min: 64, piece: 100 }): T {
 }
 
 suite('Webview transport', () => {
+  test('only an interrupted first webview delays its replacement', async () => {
+    const startup = new WebviewStartup({} as typeof vscode);
+    function open(viewType = 'preview') {
+      let reply = () => {};
+      let close = () => {};
+      const wait = startup.track(
+        {
+          viewType,
+          webview: {
+            onDidReceiveMessage(fn: () => void) {
+              reply = fn;
+              return {
+                dispose() {
+                  reply = () => {};
+                },
+              };
+            },
+          },
+          onDidDispose(fn: () => void) {
+            close = fn;
+            return {
+              dispose() {
+                close = () => {};
+              },
+            };
+          },
+        } as unknown as vscode.WebviewPanel,
+        {} as vscode.Uri
+      );
+      return { wait, reply: () => reply(), close: () => close() };
+    }
+
+    const first = open();
+    assert.strictEqual(first.wait, undefined);
+    const other = open();
+    assert.strictEqual(other.wait, undefined, 'no interruption yet');
+    first.close();
+    first.reply();
+    const replacement = open();
+    assert.ok(replacement.wait, 'a late reply from the closed page does not count');
+    assert.strictEqual(open('another editor').wait, undefined);
+    await replacement.wait;
+    replacement.reply();
+    other.close();
+    replacement.close();
+    assert.strictEqual(open().wait, undefined, 'a warm webview is never delayed');
+  });
+
+  test('only reopens the same silent preview on request', async () => {
+    const uri = { toString: () => 'file:///test' } as vscode.Uri;
+    class TabInputCustom {
+      viewType = 'preview';
+      uri = uri;
+    }
+    const retry = async (scenario: string) => {
+      const calls: unknown[] = [];
+      const tab = {
+        label: 'test',
+        input: new TabInputCustom(),
+        isPreview: true,
+        isDirty: scenario === 'dirty',
+        isPinned: scenario === 'pinned',
+        group: { viewColumn: 1 },
+      };
+      const group = { activeTab: tab };
+      const host = {
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Match the VS Code export.
+        TabInputCustom,
+        window: {
+          tabGroups: {
+            activeTabGroup: group,
+            async close(target: unknown) {
+              assert.strictEqual(target, tab);
+              calls.push('close');
+              return scenario !== 'refused';
+            },
+          },
+          async showWarningMessage(_message: string, action: string) {
+            calls.push(action);
+            if (scenario === 'switched') {
+              group.activeTab = { ...tab };
+            }
+            if (scenario === 'loaded') {
+              reply();
+            }
+            if (scenario === 'closed') {
+              close();
+            }
+            return scenario === 'dismissed' ? undefined : action;
+          },
+        },
+        commands: {
+          async executeCommand(...args: unknown[]) {
+            calls.push(args);
+          },
+        },
+      };
+      const startup = new WebviewStartup(host as unknown as typeof vscode, 0);
+      let reply = () => {};
+      let close = () => {};
+      const open = () =>
+        startup.track(
+          {
+            viewType: 'preview',
+            active: true,
+            visible: scenario !== 'hidden',
+            viewColumn: 1,
+            webview: {
+              html: scenario === 'probing' ? '' : '<body/>',
+              onDidReceiveMessage(fn: () => void) {
+                reply = fn;
+                return { dispose() {} };
+              },
+            },
+            onDidDispose(fn: () => void) {
+              close = fn;
+              return { dispose() {} };
+            },
+          } as unknown as vscode.WebviewPanel,
+          uri
+        );
+      open();
+      if (scenario !== 'first') {
+        close();
+        const waiting = open();
+        if (scenario === 'answered') {
+          reply();
+        }
+        if (scenario === 'disposed') {
+          close();
+        }
+        await waiting;
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return calls;
+    };
+
+    const button = 'Reopen Preview';
+    const noPrompt = ['first', 'answered', 'disposed', 'probing', 'hidden', 'dirty', 'pinned'];
+    const noReopen = ['dismissed', 'switched', 'loaded', 'closed'];
+    await Promise.all([
+      ...noPrompt.map(async state => assert.deepStrictEqual(await retry(state), [], state)),
+      ...noReopen.map(async state => assert.deepStrictEqual(await retry(state), [button], state)),
+      retry('refused').then(calls => assert.deepStrictEqual(calls, [button, 'close'])),
+      retry('silent').then(calls =>
+        assert.deepStrictEqual(calls, [
+          button,
+          'close',
+          ['vscode.openWith', uri, 'preview', { viewColumn: 1, preview: true }],
+        ])
+      ),
+    ]);
+  });
+
   test('copies views that do not cover their buffer, and nothing else', () => {
     const archive = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
     const frames = new Uint16Array([10, 11, 12, 13]);
@@ -307,6 +464,41 @@ suite('Webview transport', () => {
         new Uint8Array([9])
       );
     }
+  });
+
+  test('closing a ready tab drops a pending file and the visibility update behind it', async () => {
+    const ready = createWebviewReadyGate();
+    let closed = false;
+    let lateAccesses = 0;
+    const webview = { postMessage: async () => assert.fail('Unexpected post') };
+    const panel = {
+      get webview() {
+        if (closed) {
+          lateAccesses++;
+          throw new Error('Webview is disposed');
+        }
+        return webview;
+      },
+    } as unknown as vscode.WebviewPanel;
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    const file = {
+      byteLength: 1,
+      slice: async () => {
+        closed = true;
+        ready.dispose();
+        return new ArrayBuffer(1);
+      },
+      verify: async () => assert.fail('The closed tab cannot receive a file'),
+    };
+    const results = await Promise.all([
+      sendToWebview(panel, { type: 'depthData' }, { file }),
+      sendToWebview(panel, { type: 'viewVisibility', visible: false }),
+    ]);
+    assert.deepStrictEqual(results, [false, false]);
+    assert.strictEqual(await sendToWebview(panel, { type: 'viewerDefaults' }), false);
+    assert.strictEqual(canStreamFile(panel, PIECE_MIN_BYTES), false);
+    assert.strictEqual(lateAccesses, 0);
   });
 
   test('stopping a load also suppresses its queued small messages', async () => {

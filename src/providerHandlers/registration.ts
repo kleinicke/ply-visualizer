@@ -1,6 +1,6 @@
 import { sendToWebview } from './webviewTransport';
 import type * as vscode from 'vscode';
-import { Worker } from 'node:worker_threads';
+import { launchWorker, type WorkerHandle } from '../workerLifecycle';
 import { join } from 'node:path';
 import { defaultParallelism, sharedModule } from './parsePool';
 import type { RegistrationKind } from '../../engine/src/registration/registrationWorker';
@@ -36,8 +36,7 @@ interface Job {
   reject(error: Error): void;
 }
 
-interface HostWorker {
-  worker: Worker;
+interface HostWorker extends WorkerHandle {
   active?: Job;
 }
 
@@ -101,7 +100,7 @@ export function cancelRegistrationRequest(panel: vscode.WebviewPanel, id?: strin
     for (const state of pool.workers.splice(0)) {
       state.active?.reject(abortError());
       state.active = undefined;
-      void state.worker.terminate();
+      void state.stop();
     }
     return;
   }
@@ -113,7 +112,7 @@ export function cancelRegistrationRequest(panel: vscode.WebviewPanel, id?: strin
     pool.workers.splice(pool.workers.indexOf(state), 1);
     state.active!.reject(abortError());
     state.active = undefined;
-    void state.worker.terminate();
+    void state.stop();
   }
   // The terminated worker may have been the only one; queued jobs still need
   // somewhere to run.
@@ -121,12 +120,10 @@ export function cancelRegistrationRequest(panel: vscode.WebviewPanel, id?: strin
 }
 
 function startWorker(pool: PanelPool): HostWorker {
-  const worker = new Worker(join(__dirname, 'registrationWorker.js'), {
-    // Keep the extension host's --inspect-brk out of the worker (see parsePool).
-    execArgv: [],
-    workerData: { wasmModule: sharedModule() },
+  const state: HostWorker = launchWorker(join(__dirname, 'registrationWorker.js'), {
+    wasmModule: sharedModule(),
   });
-  const state: HostWorker = { worker };
+  const { worker } = state;
   pool.workers.push(state);
   const forget = () => {
     const index = pool.workers.indexOf(state);
@@ -149,7 +146,7 @@ function startWorker(pool: PanelPool): HostWorker {
     forget();
     state.active?.reject(error);
     state.active = undefined;
-    void worker.terminate();
+    void state.stop();
     pump(pool);
   };
   worker.on('error', failed);
@@ -184,7 +181,7 @@ function pump(pool: PanelPool): void {
   if (pool.queue.length === 0 && pool.workers.every(state => !state.active)) {
     pool.idleTimer = setTimeout(() => {
       for (const state of pool.workers.splice(0)) {
-        void state.worker.terminate();
+        void state.stop();
       }
     }, IDLE_RELEASE_MS);
     pool.idleTimer.unref?.();

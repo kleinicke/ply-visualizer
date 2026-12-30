@@ -2,44 +2,27 @@
 
 Progress and remaining gates are recorded in [VALIDATION.md](VALIDATION.md).
 
-The shared 3D viewer UI is a suitable basis for a first release. A standalone 3D
-development plugin now lives in this repository. Its ZIP is an unpublished
-preview; the release gates below remain open.
+## Before an update
 
-## Before a first release
-
-1. Standalone packaging is implemented: separate ID/name/archive, local 3D
-   assets and generated associations. Confirm the final identity before first
-   publication; later unification must not surprise existing users.
-2. Test a release candidate installed from disk into a clean IDE. Verify opening
-   and reopening files, file picking, drag/drop, multiple objects, camera
-   controls, measurements, visibility, export/save/cancel/overwrite, and useful
-   loading/error feedback. Choose an explicit settings/view-state persistence
-   policy and verify it. Viewer preferences carry across editors for the IDE
-   session; camera and scene state are not restored on reopen.
-3. Verify representative samples from every advertised format family, including
-   point clouds, meshes, splats, LiDAR and scan archives. Registration is not
-   verification. glTF/FBX/DAE/3DS/WRL companions resolve from the model's
-   folder; resolve or explicitly narrow support for OBJ materials/textures and
-   detached volumes. Add explicit import actions for ambiguous KITTI BIN, JSON
-   and depth images, or list these as unavailable.
-4. Run JetBrains Plugin Verifier against the advertised IDE versions and install
-   on each advertised OS. So far the live IDE check is PyCharm Community
-   2024.3.5 on macOS ARM64; plugin-structure validation alone is insufficient.
-5. Prepare the platform-specific Marketplace description, real screenshots,
-   icon, changelog, license/dependency notices and support links. Configure
-   signing, then build a versioned release archive.
-6. Upload the first release manually using a JetBrains Marketplace account.
-   Subsequent versions can use token-based Gradle publishing. No upload or
-   Marketplace account changes have been made during this work.
+1. Build the standalone ZIP and verify it against the target IDE. Gradle
+   defaults to the local installation. See
+   [build instructions](README.md#build-and-try).
+2. Test the ZIP in a clean IDE. Open and reopen files, add another model,
+   rotate, zoom, measure and toggle visibility. Test file picking, drag and
+   drop, save, cancel, overwrite and recovery after a failed read.
+3. Check that defaults survive a restart and that reopening a file starts a
+   fresh scene. Test previews, companion files and large point clouds.
+4. Verify representative files from each advertised format family and record the
+   IDE and OS versions tested. Run the [live checks](README.md#checks).
+5. Review the Marketplace description, screenshots, changelog, license notices
+   and support links. Sign and verify the archive before updating the
+   [existing listing](MARKETPLACE.md).
 
 ## Documentation
 
 Keep the feature overview, illustrations and general concepts shared. Keep
 installation, file-opening commands, shortcuts and limitations
-platform-specific. The JetBrains README labels this as an unpublished
-development preview. Do not imply full cross-platform parity in the product
-README or listing.
+platform-specific. Document host limitations in the plugin README and listing.
 
 Sources:
 [Publishing a plugin](https://plugins.jetbrains.com/docs/intellij/publishing-plugin.html)

@@ -1,6 +1,16 @@
 # JetBrains release-candidate validation
 
-## 0.1.2 current and future IDE compatibility (2026-09-22)
+## 0.2.0 local checks
+
+Gradle tests, packaging and Plugin Verifier passed on PyCharm 2026.2.3 (macOS
+ARM64). In the development IDE, a 3,272,296-point XYZ and a 23,854,006-point PLY
+opened and reloaded with the expected counts. An injected HTTP 503 reported the
+failed read and reloading restored the scene. The PLY interaction checks also
+covered a second object, visibility, camera rotation, measurement, clearing the
+path and malformed-file feedback. See the [live checks](README.md#checks) for
+reproduction steps.
+
+## 0.1.2 IDE compatibility (2026-09-22)
 
 - Kept minimum build 243 and removed `until-build` from the actual signed ZIP.
   Future versions are allowed to load the plugin; this does not guarantee
@@ -48,7 +58,7 @@ not confirmed**. The uploaded 0.1.0 ZIP contains the original cube icon. The
 source now uses the shared product branding for the next update; the uploaded
 ZIP has not been rebuilt.
 
-## Completed
+### Completed
 
 - Java tests and plugin build passed.
 - A signed ZIP was produced and `verifyPluginSignature` passed. The final plugin
@@ -74,7 +84,7 @@ The live regression can be rerun with a PLY file open in an isolated IDE:
 
 ```sh
 # From the repository root; point JCEF_ENDPOINT at that test IDE's debug port.
-JCEF_ENDPOINT=http://127.0.0.1:9226 node jetbrains/scripts/check-live-ide.mjs
+JCEF_ENDPOINT=http://127.0.0.1:9224 node jetbrains/scripts/check-live-ide.mjs
 ```
 
 The script reloads the selected viewer, adds the local STL fixture, changes
@@ -90,16 +100,14 @@ visibility and rotates the camera. It is intended for test instances only.
 - Keep the local signing key securely backed up. The build also accepts
   `JETBRAINS_CERTIFICATE_CHAIN`, `JETBRAINS_PRIVATE_KEY`, and optionally
   `JETBRAINS_PRIVATE_KEY_PASSWORD` from the environment. Never commit secrets.
-- Upload the first plugin manually through the user's Marketplace account. The
-  user has an account and saved a token locally; no browser session is available
-  here to submit the form. Subsequent uploads can use the configured
-  `JETBRAINS_PUBLISH_TOKEN` and `publishPlugin` task.
+- Use the signed distribution for the Marketplace update after testing.
 
-Settings policy for this preview: closing/reopening an editor reloads its file;
-camera and scene state are not restored. Viewer preferences kept in browser
-storage (defaults for new files, theme, saved default depth settings, camera
-convention) carry across editors through the host's `storage` endpoint
-(`ViewerSessionStorage`), which keeps them in the IDE's application settings.
+## Viewer settings
+
+Reopening a file starts a fresh scene. Defaults for new files, the theme, saved
+depth settings and camera conventions carry across editors and IDE restarts. The
+host’s `storage` endpoint (`ViewerSessionStorage`) keeps these preferences in
+the IDE’s application settings.
 
 Frame cadence: this runtime uses JCEF windowless rendering configured at 60 FPS
 before browser creation, up from the runtime's 30 FPS default. The documented
@@ -108,5 +116,4 @@ JCEF API range is 1–60; the web/VS Code host can follow a 120 Hz display, but
 alone is not a verified solution. See the
 [JCEF API](https://github.com/chromiumembedded/java-cef/blob/master/java/org/cef/browser/CefBrowser.java).
 
-Do not describe this candidate as Marketplace-released until these gates are
-resolved. See [RELEASE.md](RELEASE.md) for the original checklist.
+See the [release checklist](RELEASE.md) before publishing a new version.

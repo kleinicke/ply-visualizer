@@ -200,6 +200,62 @@ test('View keeps the camera upright instead of rolling it a quarter turn', async
   expect(up[2]).toBeCloseTo(0, 5);
 });
 
+for (const timing of ['startup', 'settled', 'missing'] as const) {
+  test(`desktop photographs finish with their own model (${timing})`, async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).acquireVsCodeApi = () => ({
+        postMessage() {},
+        getState: () => ({}),
+        setState() {},
+      });
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+    const model = binaryModel.map(file => ({
+      name: path.basename(file),
+      data: new Uint8Array(fs.readFileSync(file)),
+    }));
+    const jpeg = new Uint8Array(
+      fs.readFileSync(path.join(__dirname, 'fixtures/colors/exif-rotated.jpg'))
+    );
+    await page.evaluate(
+      async ({ model, jpeg, timing }) => {
+        const post = (data: object) => window.dispatchEvent(new MessageEvent('message', { data }));
+        const viewer = (window as any).visualizer;
+        post({ type: 'colmapModelFiles', files: model, fileName: 'sparse' });
+        if (timing === 'settled') {
+          while (!viewer.cameraGroups.length) {
+            await new Promise(requestAnimationFrame);
+          }
+        }
+        // When the page boots, the model and both batches can be in its inbox together.
+        // A folder may also contain unrelated photographs or no photographs at all.
+        if (timing === 'missing') {
+          post({ type: 'colmapImages', files: [], total: 0, last: true });
+          return;
+        }
+        const photo = (name: string) => ({ name, data: jpeg });
+        post({ type: 'colmapImages', files: [photo('frame_0001.jpg')], total: 3 });
+        post({
+          type: 'colmapImages',
+          files: [photo('unrelated.jpg'), photo('frame_0003.jpg')],
+          total: 3,
+          last: true,
+        });
+      },
+      { model, jpeg, timing }
+    );
+    const row = page.locator(ROWS).nth(1);
+    await expect(row).toContainText('3 cameras');
+    await expect(row.locator('[id^="camera-image-progress-"]')).toHaveCount(0);
+    const frames = await page.evaluate(() => {
+      const group = (window as any).visualizer.cameraGroups[0];
+      return group.children.map((frame: any) => Boolean(frame.getObjectByName('cameraImagePlane')));
+    });
+    expect(frames).toEqual([timing !== 'missing', false, timing !== 'missing']);
+  });
+}
+
 test('the camera row reports image progress from the first render', async ({ page }) => {
   await load(page, binaryModel);
 
@@ -270,6 +326,7 @@ test('photographs are scaled off the page to the same pixels', async ({ page }) 
 
     const visualizer = (window as any).visualizer;
     // Set by the extension's model message; the browser path has no images.
+    visualizer.colmapCameraId = visualizer.cameraGroups[0].uuid;
     visualizer.colmapImageNames = ['frame_0001.jpg', 'frame_0002.jpg', 'frame_0003.jpg'];
     const before = (window as any).__pageImageDecodes();
     await visualizer.handleColmapImages({

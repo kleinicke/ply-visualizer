@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { launchWorker } from '../../workerLifecycle';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -36,6 +38,28 @@ suite('Stopping a load', () => {
       minParallelBytes: 0,
       minSliceBytes: 1,
     });
+
+  test('a stop during worker startup skips the queued job without terminating Node', async () => {
+    const { worker, stop } = launchWorker(path.join(__dirname, '../workerStartup.js'), {});
+    const messages: string[] = [];
+    worker.on('message', value => messages.push(value));
+    const exited = once(worker, 'exit');
+    await once(worker, 'message');
+    void stop();
+    worker.postMessage('continue');
+    assert.deepStrictEqual(await exited, [0]);
+    assert.deepStrictEqual(messages, ['loading', 'skipped']);
+  });
+
+  test('a stop after startup still interrupts synchronous work', async () => {
+    const { worker, stop } = launchWorker(path.join(__dirname, '../workerStartup.js'), {});
+    const exited = once(worker, 'exit');
+    assert.deepStrictEqual(await once(worker, 'message'), ['loading']);
+    worker.postMessage('continue');
+    assert.deepStrictEqual(await once(worker, 'message'), ['working']);
+    await stop();
+    assert.deepStrictEqual(await exited, [1]);
+  });
 
   test('ends its decoder threads and starts no slower decode', async () => {
     const owner = {};

@@ -4,7 +4,7 @@ import { chromium, expect } from '@playwright/test';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 
-const endpoint = process.env.JCEF_ENDPOINT || 'http://127.0.0.1:9226';
+const endpoint = process.env.JCEF_ENDPOINT || 'http://127.0.0.1:9224';
 const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
 try {
   const page = browser
@@ -50,6 +50,15 @@ try {
   await mkdir('jetbrains/build/release-evidence', { recursive: true });
   await page.screenshot({ path: 'jetbrains/build/release-evidence/jcef-viewer.png' });
   await page.locator('[data-tab=controls]').click();
+  await page.locator('#new-measurement-path').click();
+  // The camera coasts after the drag. Choose hit positions only once the
+  // projected points have stopped moving under the pointer.
+  await expect.poll(() => page.evaluate(async () => {
+    const { camera, controls } = window.visualizer;
+    const start = camera.position.clone();
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    return camera.position.distanceTo(start) < start.distanceTo(controls.target) * 1e-6;
+  }), { timeout: 15000 }).toBe(true);
   const spots = await page.evaluate(() => {
     const v = window.visualizer;
     v.selectionManager.updateContext(v.getSelectionContext());
@@ -65,9 +74,10 @@ try {
     return points;
   });
   expect(spots).toHaveLength(2);
-  await page.locator('#new-measurement-path').click();
-  for (const [x, y] of spots) await canvas.dblclick({ position: { x, y }, modifiers: ['Shift'] });
-  await expect.poll(() => page.evaluate(() => window.visualizer.measurementManager.getPathPoints().length)).toBe(2);
+  for (const [index, [x, y]] of spots.entries()) {
+    await canvas.dblclick({ position: { x, y }, modifiers: ['Shift'] });
+    await expect.poll(() => page.evaluate(() => window.visualizer.measurementManager.getPathPoints().length)).toBe(index + 1);
+  }
   await page.locator('#clear-measurement-path').click();
   await expect.poll(() => page.evaluate(() => window.visualizer.measurementManager.getPathPoints().length)).toBe(0);
   await page.locator('#hiddenFileInput').setInputFiles({ name: 'broken.ply', mimeType: 'application/octet-stream', buffer: Buffer.from('not a PLY file') });

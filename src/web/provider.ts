@@ -15,11 +15,11 @@ import { decodeCadInWebHost } from './cad';
 interface Viewer {
   panel: vscode.WebviewPanel;
   ready: ReturnType<typeof createWebviewReadyGate>;
+  post(message: unknown): Thenable<boolean>;
   initial: Promise<void>;
   /** What the tab was opened with, for "Load again". */
   files: readonly vscode.Uri[];
-  /** How often loading was stopped; a load that began before the last one ends. */
-  stops: number;
+  reads: AbortController;
   sources: Map<string, vscode.Uri>;
   sequence: Set<string>;
   sendDefaults(message: { type: 'viewerDefaults'; defaults: object }): void;
@@ -46,6 +46,8 @@ export class WebPointCloudEditorProvider
   ): Promise<void> {
     const key = document.uri.toString();
     const ready = createWebviewReadyGate();
+    const post = (message: unknown) =>
+      ready.disposed ? Promise.resolve(false) : panel.webview.postMessage(message);
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: [this.context.extensionUri],
@@ -53,14 +55,15 @@ export class WebPointCloudEditorProvider
     const viewer: Viewer = {
       panel,
       ready,
+      post,
       initial: Promise.resolve(),
       files: [],
-      stops: 0,
+      reads: new AbortController(),
       sources: new Map(),
       sequence: new Set(),
       pending: new Map(),
       sendDefaults: message => {
-        void ready.wait().then(live => live && panel.webview.postMessage(message));
+        void ready.wait().then(live => live && post(message));
       },
     };
     this.viewers.set(key, viewer);
@@ -74,6 +77,7 @@ export class WebPointCloudEditorProvider
     void ready.wait().then(() => clearTimeout(bootTimer));
     panel.onDidDispose(() => {
       ready.dispose();
+      viewer.reads.abort();
       if (this.viewers.get(key) === viewer) {
         this.viewers.delete(key);
       }
@@ -94,7 +98,7 @@ export class WebPointCloudEditorProvider
     );
     subscriptions.push(
       panel.onDidChangeViewState(() => {
-        void panel.webview.postMessage({ type: 'viewVisibility', visible: panel.visible });
+        void post({ type: 'viewVisibility', visible: panel.visible });
       })
     );
     const files = this.queuedFiles.get(key) ?? [document.uri];
@@ -153,6 +157,10 @@ export class WebPointCloudEditorProvider
   }
 
   private async sendFiles(viewer: Viewer, uris: readonly vscode.Uri[]): Promise<void> {
+    if (viewer.ready.disposed || !uris.length) {
+      return;
+    }
+    const { signal } = viewer.reads;
     // Read while the webview boots, as the desktop host does, instead of
     // starting only once it reports ready.
     const reading = Promise.all(
@@ -162,15 +170,32 @@ export class WebPointCloudEditorProvider
         data: await vscode.workspace.fs.readFile(uri),
       }))
     );
-    const { stops } = viewer;
-    // Reported below once the viewer can show it; never an unhandled rejection.
-    reading.catch(() => undefined);
-    if (!(await viewer.ready.wait())) {
+    // Observe errors while booting. Only show read progress if the bytes
+    // aren't already available when the page becomes ready.
+    let pending = true;
+    const settled = () => {
+      pending = false;
+    };
+    void reading.then(settled, settled);
+    if (!(await viewer.ready.wait()) || signal.aborted) {
       return;
     }
+    // workspace.fs.readFile has no cancellation token. Release callers
+    // waiting for the first load even if the filesystem never replies.
+    let cancel!: () => void;
+    const stopped = new Promise<undefined>(resolve => {
+      cancel = () => resolve(undefined);
+    });
+    signal.addEventListener('abort', cancel);
     try {
-      const selected = await reading;
-      if (viewer.stops !== stops) {
+      if (pending) {
+        await viewer.post({
+          type: 'startLoading',
+          fileName: uris.length === 1 ? uris[0].path.split('/').pop() : `${uris.length} files`,
+        });
+      }
+      const selected = await Promise.race([reading, stopped]);
+      if (!selected || signal.aborted) {
         return;
       }
       const hasModels = selected.some(file => isSceneModel(file.name));
@@ -182,25 +207,33 @@ export class WebPointCloudEditorProvider
         if (isSceneModel(name)) {
           const sourceId = crypto.randomUUID();
           viewer.sources.set(sourceId, uri);
-          await viewer.panel.webview.postMessage({
+          await viewer.post({
             type: 'sceneModelData',
             sourceId,
             fileName: name,
             data,
             resources,
           });
+          if (signal.aborted) {
+            return;
+          }
         } else if (!hasModels || !isModelCompanion(name)) {
           files.push({ name, data });
         }
       }
       if (files.length) {
-        await viewer.panel.webview.postMessage({ type: 'browserFiles', files });
+        await viewer.post({ type: 'browserFiles', files });
       }
     } catch (error) {
-      await viewer.panel.webview.postMessage({
+      if (signal.aborted) {
+        return;
+      }
+      await viewer.post({
         type: 'loadingError',
         error: `Could not read file: ${String(error)}`,
       });
+    } finally {
+      signal.removeEventListener('abort', cancel);
     }
   }
 
@@ -215,7 +248,7 @@ export class WebPointCloudEditorProvider
     }
     await viewer.initial;
     viewer.sequence = new Set(uris.map(uri => uri.toString()));
-    await viewer.panel.webview.postMessage({
+    await viewer.post({
       type: 'sequence:init',
       files: [...viewer.sequence],
       wildcard: pattern,
@@ -256,8 +289,8 @@ export class WebPointCloudEditorProvider
         viewer.pending.get(id)?.reject(error);
         viewer.pending.delete(id);
       };
-      void viewer.panel.webview
-        .postMessage({
+      void viewer
+        .post({
           type: 'nativeAgentRequest',
           id,
           operation,
@@ -279,7 +312,7 @@ export class WebPointCloudEditorProvider
     if (!message) {
       return;
     }
-    const post = (value: unknown) => viewer.panel.webview.postMessage(value);
+    const { post } = viewer;
     switch (message.type) {
       case 'webviewReady':
         await this.handleMessage(viewer, { type: 'requestDefaultDepthSettings' });
@@ -305,7 +338,8 @@ export class WebPointCloudEditorProvider
         void vscode.window.showInformationMessage(message.message);
         break;
       case 'stopLoading':
-        viewer.stops++;
+        viewer.reads.abort();
+        viewer.reads = new AbortController();
         await post({ type: 'loadingStopped' });
         break;
       case 'loadAgain':

@@ -1,4 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads';
+import { workerReady } from '../workerLifecycle';
 import { loadWebGlue } from './pointcloudWebGlue';
 import { withRanges, type DecodeSource, type ReadRange } from './fileRanges';
 import { loadRegistrationWasm } from '../../engine/src/registration/wasmLoader';
@@ -681,24 +682,32 @@ function wasmBytes(): number | undefined {
   return memory?.buffer.byteLength;
 }
 
-parentPort!.on('message', async ({ id, job }: { id: number; job: Job }) => {
-  try {
-    const wasm = (await loadRegistrationWasm()) as unknown as RowWasm | null;
-    if (!wasm || typeof wasm.row_stream !== 'function') {
-      throw new Error('The point-cloud WebAssembly module failed to load.');
-    }
-    const { result, transfer } = await run(wasm, job, progress =>
-      parentPort!.postMessage({ id, progress })
-    );
-    parentPort!.postMessage({ id, result, wasmBytes: wasmBytes() }, transfer);
-  } catch (error) {
-    // A corrupt file can grow the heap before it fails; report the size on
-    // failures too so the pool retires that worker as well.
-    parentPort!.postMessage({
-      id,
-      error: decoderFailureText(error, wasmBytes()),
-      crashed: isDecoderCrash(error),
-      wasmBytes: wasmBytes(),
-    });
+async function listen(): Promise<void> {
+  const wasm = (await loadRegistrationWasm()) as unknown as RowWasm | null;
+  if (!workerReady()) {
+    parentPort!.close();
+    return;
   }
-});
+  parentPort!.on('message', async ({ id, job }: { id: number; job: Job }) => {
+    try {
+      if (!wasm || typeof wasm.row_stream !== 'function') {
+        throw new Error('The point-cloud WebAssembly module failed to load.');
+      }
+      const { result, transfer } = await run(wasm, job, progress =>
+        parentPort!.postMessage({ id, progress })
+      );
+      parentPort!.postMessage({ id, result, wasmBytes: wasmBytes() }, transfer);
+    } catch (error) {
+      // A corrupt file can grow the heap before it fails; report the size on
+      // failures too so the pool retires that worker as well.
+      parentPort!.postMessage({
+        id,
+        error: decoderFailureText(error, wasmBytes()),
+        crashed: isDecoderCrash(error),
+        wasmBytes: wasmBytes(),
+      });
+    }
+  });
+}
+
+void listen();

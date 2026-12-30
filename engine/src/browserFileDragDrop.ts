@@ -332,6 +332,13 @@ export function setupPanelResizeAndDrag(host: BrowserFileDragDropHost): void {
   });
 }
 
+/** Snapshot the FileList before clearing it so choosing the same path again fires change. */
+export function takeFileSelection(input: HTMLInputElement): File[] {
+  const files = Array.from(input.files ?? []);
+  input.value = '';
+  return files;
+}
+
 export function setupBrowserFileHandlers(host: BrowserFileDragDropHost): void {
   setupRemoteFileLoader(host, isVSCode);
   const fileInput = document.getElementById('hiddenFileInput') as HTMLInputElement;
@@ -339,11 +346,8 @@ export function setupBrowserFileHandlers(host: BrowserFileDragDropHost): void {
   const mainPanel = document.getElementById('main-ui-panel');
 
   if (fileInput) {
-    host.lifetime.listen(fileInput, 'change', event => {
-      const files = (event.target as HTMLInputElement).files;
-      if (files) {
-        handleDroppedFiles(host, Array.from(files));
-      }
+    host.lifetime.listen(fileInput, 'change', () => {
+      void handleDroppedFiles(host, takeFileSelection(fileInput));
     });
   }
 
@@ -485,18 +489,14 @@ export async function handleDropEvent(
     if (filePaths.length > 0) {
       // One drop is one batch: forget the last load's messages, keep this one's together.
       host.clearError();
-      host.showImmediateLoading({ fileName: `${filePaths.length} dropped file(s)` });
-      filePaths.forEach((filePath, index) => {
-        // Each path finishes independently in the extension host, so each one
-        // needs a matching slot in the webview's pending-load counter.
-        if (index > 0) {
-          host.showImmediateLoading({ fileName: `${filePaths.length} dropped file(s)` });
-        }
+      // The host announces each path it starts. Counting it here too leaves
+      // one pending load per path after the host has finished.
+      for (const filePath of filePaths) {
         host.vscode.postMessage({
           type: 'addFileFromPath',
           path: filePath,
         });
-      });
+      }
       return;
     }
   }
@@ -910,7 +910,10 @@ async function openBrowserFiles(
   // A new load the user asked for: what the last one reported has been seen.
   // From here on every failure of this batch stays listed until closed.
   host.clearError();
-  host.showImmediateLoading({ fileName: `${files.length} files`, pointCount: 0 });
+  host.showImmediateLoading({
+    fileName: files.length === 1 ? files[0].name : `${files.length} files`,
+    pointCount: 0,
+  });
 
   try {
     if (!files.length) {
