@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/naming-convention -- Public agent and GLTF wire formats. */
 import * as vscode from 'vscode';
+import { exportUri } from '../../providerHandlers/saveExport';
 import type { WebPointCloudEditorProvider } from '../provider';
 
 function check(value: unknown, message: string): asserts value {
@@ -17,6 +18,17 @@ export async function run(): Promise<void> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri;
   check(root, 'Virtual workspace is open');
   check(root.scheme !== 'file', 'Test uses a virtual filesystem, not local Node filesystem access');
+  const subfolder = vscode.Uri.joinPath(root, 'Nested 3D');
+  check(
+    exportUri(vscode.Uri.joinPath(subfolder, 'scan.ply'), 'scan.ply')?.toString() ===
+      vscode.Uri.joinPath(subfolder, 'scan-export.ply').toString(),
+    'PLY export stays in the virtual source folder with its own filename'
+  );
+  check(
+    exportUri(vscode.Uri.parse('viz3d-agent:/scene'), 'view.png')?.toString() ===
+      vscode.Uri.joinPath(root, 'view.png').toString(),
+    'Scenes without a source file use the workspace folder'
+  );
   const ply = vscode.Uri.joinPath(root, 'web-smoke.ply');
   const xyz = vscode.Uri.joinPath(root, 'web-second.xyz');
   const depth = vscode.Uri.joinPath(root, 'web-depth.pfm');

@@ -10,6 +10,7 @@ import { renderWebviewHtml } from '../webviewHtml';
 import { viewerDefaultsSync } from '../viewerDefaults';
 import { createWebviewReadyGate } from '../providerHandlers/webviewReadyGate';
 import { readHostMessage } from '../../engine/src/hosts/hostProtocol';
+import { saveExport } from '../providerHandlers/saveExport';
 import { decodeCadInWebHost } from './cad';
 
 interface Viewer {
@@ -411,26 +412,12 @@ export class WebPointCloudEditorProvider
       case 'saveMeasurementPaths':
       case 'saveScreenshot':
       case 'saveVideo': {
-        const target = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.joinPath(
-            vscode.workspace.workspaceFolders?.[0]?.uri ?? this.context.globalStorageUri,
-            message.defaultFileName
-          ),
+        const result = await saveExport(message, {
+          source: viewer.files[0],
+          decodeBase64: data => Uint8Array.from(atob(data), char => char.charCodeAt(0)),
         });
-        let success = false;
-        try {
-          if (target) {
-            const bytes =
-              'content' in message
-                ? new TextEncoder().encode(message.content as string)
-                : Uint8Array.from(atob(message.dataBase64 as string), char => char.charCodeAt(0));
-            await vscode.workspace.fs.writeFile(target, bytes);
-            success = true;
-          }
-        } finally {
-          if (message.type === 'savePlyFile') {
-            await post({ type: 'savePlyFileResult', success });
-          }
+        if (result) {
+          await post(result);
         }
         break;
       }

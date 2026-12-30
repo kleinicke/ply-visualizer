@@ -4,9 +4,35 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { exportUri } from '../../providerHandlers/saveExport';
 
 suite('PLY Viewer Extension Test Suite', () => {
   vscode.window.showInformationMessage('Start all tests.');
+
+  test('Suggest a separate PLY next to the source even for a nested or mixed-case name', () => {
+    const folder = vscode.Uri.file(path.join(__dirname, 'Scan Ä #1'));
+    const source = vscode.Uri.joinPath(folder, 'scan.2.PLY');
+    const copy = vscode.Uri.joinPath(folder, 'scan.2-export.ply');
+    for (const name of ['scan.2.PLY', '../scan.2.PLY', '..\\scan.2.PLY']) {
+      assert.strictEqual(exportUri(source, name)?.toString(), copy.toString());
+    }
+    assert.strictEqual(exportUri(source, '..'), undefined);
+    assert.strictEqual(exportUri(source, '../'), undefined);
+  });
+
+  test('Keep the remote folder for screenshots and camera paths without a source query', () => {
+    const folder = vscode.Uri.parse('vscode-remote://ssh-remote+host/project/scan');
+    const source = vscode.Uri.joinPath(folder, 'model.obj').with({
+      query: 'v=3',
+      fragment: 'part',
+    });
+    for (const name of ['view.png', 'camera.json', 'video.mp4']) {
+      assert.strictEqual(
+        exportUri(source, name)?.toString(),
+        vscode.Uri.joinPath(folder, name).toString()
+      );
+    }
+  });
 
   test('Extension should be present', () => {
     assert.ok(vscode.extensions.getExtension('kleinicke.ply-visualizer'));

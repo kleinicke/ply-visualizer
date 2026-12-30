@@ -16,17 +16,22 @@ export function setDownloadsFolder(folder: vscode.Uri): void {
   downloadsFolder = folder;
 }
 
+export function isDownloadedModel(uri: vscode.Uri): boolean {
+  return (
+    !!downloadsFolder &&
+    uri.scheme === downloadsFolder.scheme &&
+    uri.authority === downloadsFolder.authority &&
+    uri.path.startsWith(downloadsFolder.path + '/')
+  );
+}
+
 /**
  * The address a downloaded model came from, for fetching its textures. Only
  * our own downloads have one: the same file in a workspace folder could make
  * the extension request any address as soon as a model there is opened.
  */
 async function remoteSourceOf(uri: vscode.Uri): Promise<string | undefined> {
-  if (
-    !downloadsFolder ||
-    uri.scheme !== downloadsFolder.scheme ||
-    !uri.path.startsWith(downloadsFolder.path + '/')
-  ) {
+  if (!isDownloadedModel(uri)) {
     return undefined;
   }
   try {
