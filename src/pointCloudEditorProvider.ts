@@ -56,7 +56,7 @@ import { detectFileType, isPlyBinary } from '../engine/src/fileHandler';
 
 export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProvider {
   private static readonly viewType = 'plyViewer.plyEditor';
-  private readonly webviewStartup = new WebviewStartup();
+  private readonly webviewStartup = new WebviewStartup(vscode);
   private activePanels = new Set<vscode.WebviewPanel>();
   private pathToPanel = new Map<string, vscode.WebviewPanel>();
   private panelToPath = new Map<vscode.WebviewPanel, string>();
@@ -194,7 +194,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     token: vscode.CancellationToken
   ): Promise<void> {
     const sequenceReader = new SequenceFileReader(message => sendToWebview(webviewPanel, message));
-    const startupDelay = this.webviewStartup.track(webviewPanel);
+    const startupDelay = this.webviewStartup.track(webviewPanel, document.uri);
     const readyGate = createWebviewReadyGate();
     const initialLoad = createWebviewReadyGate();
     let loadStartedAt = Date.now();

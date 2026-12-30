@@ -46,31 +46,34 @@ function roundTrip<T>(message: T, sizes = { min: 64, piece: 100 }): T {
 
 suite('Webview transport', () => {
   test('only an interrupted first webview delays its replacement', async () => {
-    const startup = new WebviewStartup();
+    const startup = new WebviewStartup({} as typeof vscode);
     function open(viewType = 'preview') {
       let reply = () => {};
       let close = () => {};
-      const wait = startup.track({
-        viewType,
-        webview: {
-          onDidReceiveMessage(fn: () => void) {
-            reply = fn;
+      const wait = startup.track(
+        {
+          viewType,
+          webview: {
+            onDidReceiveMessage(fn: () => void) {
+              reply = fn;
+              return {
+                dispose() {
+                  reply = () => {};
+                },
+              };
+            },
+          },
+          onDidDispose(fn: () => void) {
+            close = fn;
             return {
               dispose() {
-                reply = () => {};
+                close = () => {};
               },
             };
           },
-        },
-        onDidDispose(fn: () => void) {
-          close = fn;
-          return {
-            dispose() {
-              close = () => {};
-            },
-          };
-        },
-      } as unknown as vscode.WebviewPanel);
+        } as unknown as vscode.WebviewPanel,
+        {} as vscode.Uri
+      );
       return { wait, reply: () => reply(), close: () => close() };
     }
 
@@ -88,6 +91,110 @@ suite('Webview transport', () => {
     other.close();
     replacement.close();
     assert.strictEqual(open().wait, undefined, 'a warm webview is never delayed');
+  });
+
+  test('only reopens the same silent preview on request', async () => {
+    const uri = { toString: () => 'file:///test' } as vscode.Uri;
+    class TabInputCustom {
+      viewType = 'preview';
+      uri = uri;
+    }
+    const retry = async (scenario: string) => {
+      const calls: unknown[] = [];
+      const tab = {
+        label: 'test',
+        input: new TabInputCustom(),
+        isPreview: true,
+        isDirty: scenario === 'dirty',
+        isPinned: scenario === 'pinned',
+        group: { viewColumn: 1 },
+      };
+      const group = { activeTab: tab };
+      const host = {
+        // eslint-disable-next-line @typescript-eslint/naming-convention -- Match the VS Code export.
+        TabInputCustom,
+        window: {
+          tabGroups: {
+            activeTabGroup: group,
+            async close(target: unknown) {
+              assert.strictEqual(target, tab);
+              calls.push('close');
+              return scenario !== 'refused';
+            },
+          },
+          async showWarningMessage(_message: string, action: string) {
+            calls.push(action);
+            if (scenario === 'switched') {
+              group.activeTab = { ...tab };
+            }
+            if (scenario === 'loaded') {
+              reply();
+            }
+            if (scenario === 'closed') {
+              close();
+            }
+            return scenario === 'dismissed' ? undefined : action;
+          },
+        },
+        commands: {
+          async executeCommand(...args: unknown[]) {
+            calls.push(args);
+          },
+        },
+      };
+      const startup = new WebviewStartup(host as unknown as typeof vscode, 0);
+      let reply = () => {};
+      let close = () => {};
+      const open = () =>
+        startup.track(
+          {
+            viewType: 'preview',
+            active: true,
+            visible: scenario !== 'hidden',
+            viewColumn: 1,
+            webview: {
+              html: scenario === 'probing' ? '' : '<body/>',
+              onDidReceiveMessage(fn: () => void) {
+                reply = fn;
+                return { dispose() {} };
+              },
+            },
+            onDidDispose(fn: () => void) {
+              close = fn;
+              return { dispose() {} };
+            },
+          } as unknown as vscode.WebviewPanel,
+          uri
+        );
+      open();
+      if (scenario !== 'first') {
+        close();
+        const waiting = open();
+        if (scenario === 'answered') {
+          reply();
+        }
+        if (scenario === 'disposed') {
+          close();
+        }
+        await waiting;
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return calls;
+    };
+
+    const button = 'Reopen Preview';
+    for (const state of ['first', 'answered', 'disposed', 'probing', 'hidden', 'dirty', 'pinned']) {
+      assert.deepStrictEqual(await retry(state), [], state);
+    }
+    for (const state of ['dismissed', 'switched', 'loaded', 'closed']) {
+      assert.deepStrictEqual(await retry(state), [button], state);
+    }
+    assert.deepStrictEqual(await retry('refused'), [button, 'close']);
+    assert.deepStrictEqual(await retry('silent'), [
+      button,
+      'close',
+      ['vscode.openWith', uri, 'preview', { viewColumn: 1, preview: true }],
+    ]);
   });
 
   test('copies views that do not cover their buffer, and nothing else', () => {
