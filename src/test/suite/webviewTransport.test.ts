@@ -4,11 +4,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import {
+  canStreamFile,
   compactTypedArrayViews,
   registerWebviewTransport,
   releaseBuffer,
   sendToWebview,
   PIECE_BYTES,
+  PIECE_MIN_BYTES,
   PIECES_IN_FLIGHT,
   splitLargeBuffers,
   transportPieces,
@@ -307,6 +309,41 @@ suite('Webview transport', () => {
         new Uint8Array([9])
       );
     }
+  });
+
+  test('closing a ready tab drops a pending file and the visibility update behind it', async () => {
+    const ready = createWebviewReadyGate();
+    let closed = false;
+    let lateAccesses = 0;
+    const webview = { postMessage: async () => assert.fail('Unexpected post') };
+    const panel = {
+      get webview() {
+        if (closed) {
+          lateAccesses++;
+          throw new Error('Webview is disposed');
+        }
+        return webview;
+      },
+    } as unknown as vscode.WebviewPanel;
+    registerWebviewTransport(panel, ready, () => 0);
+    ready.markReady();
+    const file = {
+      byteLength: 1,
+      slice: async () => {
+        closed = true;
+        ready.dispose();
+        return new ArrayBuffer(1);
+      },
+      verify: async () => assert.fail('The closed tab cannot receive a file'),
+    };
+    const results = await Promise.all([
+      sendToWebview(panel, { type: 'depthData' }, { file }),
+      sendToWebview(panel, { type: 'viewVisibility', visible: false }),
+    ]);
+    assert.deepStrictEqual(results, [false, false]);
+    assert.strictEqual(await sendToWebview(panel, { type: 'viewerDefaults' }), false);
+    assert.strictEqual(canStreamFile(panel, PIECE_MIN_BYTES), false);
+    assert.strictEqual(lateAccesses, 0);
   });
 
   test('stopping a load also suppresses its queued small messages', async () => {

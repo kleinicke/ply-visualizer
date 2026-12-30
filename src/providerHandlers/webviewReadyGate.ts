@@ -1,4 +1,6 @@
 export interface WebviewReadyGate {
+  /** A ready panel can close while a read or a previous post is pending. */
+  readonly disposed: boolean;
   wait(): Promise<boolean>;
   markReady(): void;
   dispose(): void;
@@ -11,6 +13,7 @@ export interface WebviewReadyGate {
  */
 export function createWebviewReadyGate(): WebviewReadyGate {
   let settled = false;
+  let disposed = false;
   let resolveReady!: (ready: boolean) => void;
   const readyPromise = new Promise<boolean>(resolve => {
     resolveReady = resolve;
@@ -25,8 +28,14 @@ export function createWebviewReadyGate(): WebviewReadyGate {
   };
 
   return {
+    get disposed() {
+      return disposed;
+    },
     wait: () => readyPromise,
     markReady: () => settle(true),
-    dispose: () => settle(false),
+    dispose() {
+      disposed = true;
+      settle(false);
+    },
   };
 }

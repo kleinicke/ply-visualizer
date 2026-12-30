@@ -15,6 +15,7 @@ import { decodeCadInWebHost } from './cad';
 interface Viewer {
   panel: vscode.WebviewPanel;
   ready: ReturnType<typeof createWebviewReadyGate>;
+  post(message: unknown): Thenable<boolean>;
   initial: Promise<void>;
   /** What the tab was opened with, for "Load again". */
   files: readonly vscode.Uri[];
@@ -46,6 +47,8 @@ export class WebPointCloudEditorProvider
   ): Promise<void> {
     const key = document.uri.toString();
     const ready = createWebviewReadyGate();
+    const post = (message: unknown) =>
+      ready.disposed ? Promise.resolve(false) : panel.webview.postMessage(message);
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: [this.context.extensionUri],
@@ -53,6 +56,7 @@ export class WebPointCloudEditorProvider
     const viewer: Viewer = {
       panel,
       ready,
+      post,
       initial: Promise.resolve(),
       files: [],
       stops: 0,
@@ -60,7 +64,7 @@ export class WebPointCloudEditorProvider
       sequence: new Set(),
       pending: new Map(),
       sendDefaults: message => {
-        void ready.wait().then(live => live && panel.webview.postMessage(message));
+        void ready.wait().then(live => live && post(message));
       },
     };
     this.viewers.set(key, viewer);
@@ -94,7 +98,7 @@ export class WebPointCloudEditorProvider
     );
     subscriptions.push(
       panel.onDidChangeViewState(() => {
-        void panel.webview.postMessage({ type: 'viewVisibility', visible: panel.visible });
+        void post({ type: 'viewVisibility', visible: panel.visible });
       })
     );
     const files = this.queuedFiles.get(key) ?? [document.uri];
@@ -170,7 +174,7 @@ export class WebPointCloudEditorProvider
     }
     try {
       const selected = await reading;
-      if (viewer.stops !== stops) {
+      if (viewer.ready.disposed || viewer.stops !== stops) {
         return;
       }
       const hasModels = selected.some(file => isSceneModel(file.name));
@@ -182,7 +186,7 @@ export class WebPointCloudEditorProvider
         if (isSceneModel(name)) {
           const sourceId = crypto.randomUUID();
           viewer.sources.set(sourceId, uri);
-          await viewer.panel.webview.postMessage({
+          await viewer.post({
             type: 'sceneModelData',
             sourceId,
             fileName: name,
@@ -194,10 +198,10 @@ export class WebPointCloudEditorProvider
         }
       }
       if (files.length) {
-        await viewer.panel.webview.postMessage({ type: 'browserFiles', files });
+        await viewer.post({ type: 'browserFiles', files });
       }
     } catch (error) {
-      await viewer.panel.webview.postMessage({
+      await viewer.post({
         type: 'loadingError',
         error: `Could not read file: ${String(error)}`,
       });
@@ -215,7 +219,7 @@ export class WebPointCloudEditorProvider
     }
     await viewer.initial;
     viewer.sequence = new Set(uris.map(uri => uri.toString()));
-    await viewer.panel.webview.postMessage({
+    await viewer.post({
       type: 'sequence:init',
       files: [...viewer.sequence],
       wildcard: pattern,
@@ -256,8 +260,8 @@ export class WebPointCloudEditorProvider
         viewer.pending.get(id)?.reject(error);
         viewer.pending.delete(id);
       };
-      void viewer.panel.webview
-        .postMessage({
+      void viewer
+        .post({
           type: 'nativeAgentRequest',
           id,
           operation,
@@ -279,7 +283,7 @@ export class WebPointCloudEditorProvider
     if (!message) {
       return;
     }
-    const post = (value: unknown) => viewer.panel.webview.postMessage(value);
+    const { post } = viewer;
     switch (message.type) {
       case 'webviewReady':
         await this.handleMessage(viewer, { type: 'requestDefaultDepthSettings' });

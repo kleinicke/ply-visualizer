@@ -17,7 +17,8 @@ interface Transport {
   /** Settles once every message sent in pieces so far has been posted. */
   posting?: Promise<unknown>;
 }
-const transports = new WeakMap<vscode.Webview, Transport>();
+// Reading panel.webview throws after disposal, even to look up its transport.
+const transports = new WeakMap<vscode.WebviewPanel, Transport>();
 
 export function registerWebviewTransport(
   panel: vscode.WebviewPanel,
@@ -25,7 +26,7 @@ export function registerWebviewTransport(
   loadStartedAt: () => number,
   initialLoad?: WebviewReadyGate
 ): void {
-  transports.set(panel.webview, { gate, loadStartedAt, initialLoad });
+  transports.set(panel, { gate, loadStartedAt, initialLoad });
 }
 
 /** A binary payload read into the outgoing buffers by the desktop host. */
@@ -57,7 +58,7 @@ export function postLoadStatus(
 
 /** Only registered pages can assemble pieces into the message's data field. */
 export function canStreamFile(panel: vscode.WebviewPanel, size: number): boolean {
-  return size >= PIECE_MIN_BYTES && transports.has(panel.webview);
+  return size >= PIECE_MIN_BYTES && transports.get(panel)?.gate.disposed === false;
 }
 
 /**
@@ -87,7 +88,7 @@ export async function sendToWebview(
     file,
   }: { whole?: boolean; owned?: boolean; file?: FilePieces } = {}
 ): Promise<boolean> {
-  const transport = transports.get(panel.webview);
+  const transport = transports.get(panel);
   if (file && (!transport || whole)) {
     throw new Error('File delivery needs a viewer that accepts pieces.');
   }
@@ -95,7 +96,7 @@ export async function sendToWebview(
   if (transport && !(await transport.gate.wait())) {
     return false;
   }
-  if (stop?.aborted) {
+  if (stop?.aborted || transport?.gate.disposed) {
     return false;
   }
   if (
@@ -105,7 +106,7 @@ export async function sendToWebview(
   ) {
     return false;
   }
-  if (stop?.aborted) {
+  if (stop?.aborted || transport?.gate.disposed) {
     return false;
   }
   const dataMessage = message.type.endsWith('Data');
@@ -139,7 +140,7 @@ export async function sendToWebview(
   // A message waits for the pieces of the ones sent before it, so messages
   // keep the order of the calls that sent them.
   const sent = (transport.posting ?? Promise.resolve())
-    .then(() => postPieces(panel, large, outgoing, stop))
+    .then(() => postPieces(panel, transport.gate, large, outgoing, stop))
     .then(delivered => {
       // Undelivered, a caller may still fall back to sending them otherwise.
       if (owned && delivered) {
@@ -180,11 +181,13 @@ export async function sendToWebview(
  */
 async function postPieces(
   panel: vscode.WebviewPanel,
+  gate: WebviewReadyGate,
   large: LargeBuffer[],
   outgoing: unknown,
   stop?: AbortSignal
 ): Promise<boolean> {
-  if (stop?.aborted) {
+  const stopped = () => gate.disposed || stop?.aborted;
+  if (stopped()) {
     return false;
   }
   if (!large.length) {
@@ -203,7 +206,7 @@ async function postPieces(
   // Each lane takes the next offset only when the previous piece has left
   // the host. A delayed read never blocks the other lanes.
   async function pump(): Promise<void> {
-    while (!failed && !stop?.aborted) {
+    while (!failed && !stopped()) {
       let data: ArrayBuffer | undefined;
       try {
         const next = pieces.next();
@@ -212,7 +215,7 @@ async function postPieces(
         }
         const piece = next.value;
         data = piece.data instanceof ArrayBuffer ? piece.data : await piece.data;
-        if (failed || stop?.aborted) {
+        if (failed || stopped()) {
           return;
         }
         if (!(await panel.webview.postMessage({ ...piece, data }))) {
@@ -236,7 +239,7 @@ async function postPieces(
     if (failure) {
       throw failure.error;
     }
-    if (failed || stop?.aborted) {
+    if (failed || stopped()) {
       return false;
     }
     for (const { buffer } of large) {
@@ -244,13 +247,13 @@ async function postPieces(
         await buffer.verify();
       }
     }
-    if (stop?.aborted) {
+    if (stopped()) {
       return false;
     }
     delivered = await panel.webview.postMessage(outgoing);
     return delivered;
   } finally {
-    if (!delivered) {
+    if (!delivered && !gate.disposed) {
       try {
         await panel.webview.postMessage({
           type: TRANSPORT_DISCARD,
