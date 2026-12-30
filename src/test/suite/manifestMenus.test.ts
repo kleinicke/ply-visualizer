@@ -13,6 +13,18 @@ suite('Manifest menus', () => {
     fs.readFileSync(path.resolve(__dirname, '../../../../package.json'), 'utf8')
   );
 
+  // Match the pattern from the manifest, including the case-insensitive flag
+  // used by VS Code. A folder such as "archive.ply" must not offer file actions.
+  function filePattern(command: string): RegExp {
+    const item = manifest.contributes.menus['visualizer.submenu'].find(
+      (entry: { command: string }) => entry.command === command
+    );
+    assert.ok(item, command);
+    const match = /^!explorerResourceIsFolder && resourceExtname =~ \/(.+)\/i$/.exec(item.when);
+    assert.ok(match, command);
+    return new RegExp(match[1], 'i');
+  }
+
   test('the open entry covers every extension a custom editor is registered for', () => {
     const registered = new Set<string>();
     for (const editor of manifest.contributes.customEditors) {
@@ -29,13 +41,26 @@ suite('Manifest menus', () => {
       }
     }
     assert.ok(registered.size > 20, 'custom editor selectors were read');
-    const open = manifest.contributes.menus['visualizer.submenu'].find(
-      (item: { command: string }) => item.command === 'plyViewer.openFile'
+    const open = filePattern('plyViewer.openFile');
+    for (const ext of registered) {
+      assert.ok(open.test('.' + ext) && open.test('.' + ext.toUpperCase()), ext);
+    }
+    for (const other of ['.ply2', '.myxyz', 'ply', '.json', '.tif']) {
+      assert.ok(!open.test(other), other);
+    }
+  });
+
+  test('depth conversion and pose actions accept mixed case and match whole extensions', () => {
+    const depth = filePattern('plyViewer.convertDepthImageToPointCloud');
+    for (const ext of ['.tif', '.TIFF', '.Pfm', '.DpT', '.NpY', '.npz', '.PNG', '.EXR']) {
+      assert.ok(depth.test(ext), ext);
+    }
+    assert.ok(!depth.test('.tiff2') && !depth.test('.jpg'));
+    const title = manifest.contributes.menus['editor/title/context'].find(
+      (entry: { submenu: string }) => entry.submenu === 'visualizer.submenu'
     );
-    const offered = new Set(
-      [...(open.when as string).matchAll(/resourceExtname == \.(\w+)/g)].map(match => match[1])
-    );
-    const missing = [...registered].filter(extension => !offered.has(extension));
-    assert.deepStrictEqual(missing, []);
+    assert.strictEqual(title.when, 'resourceExtname =~ ' + depth.toString());
+    const pose = filePattern('plyViewer.loadJsonAsPose');
+    assert.ok(pose.test('.JsOn') && !pose.test('.jsonl'));
   });
 });

@@ -270,17 +270,20 @@ end_header
       );
 
       assert.ok(openFileItem, 'Open file context menu item should exist');
-      assert.ok(openFileItem.when.includes('resourceExtname == .bin'));
+      const fileExtensions = (when: string) => {
+        const match = /resourceExtname =~ \/(.+)\/i$/.exec(when);
+        assert.ok(match, when);
+        return new RegExp(match[1], 'i');
+      };
+      assert.ok(fileExtensions(openFileItem.when).test('.BIN'));
       assert.deepStrictEqual(
         convertItems.map((item: any) => item.command),
         ['plyViewer.convertDepthImageToPointCloud'],
         'One convert entry should cover every depth format'
       );
+      const depth = fileExtensions(convertItems[0].when);
       for (const extension of ['tif', 'tiff', 'pfm', 'dpt', 'npy', 'npz', 'png', 'exr']) {
-        assert.ok(
-          convertItems[0].when.split(' || ').includes(`resourceExtname == .${extension}`),
-          extension
-        );
+        assert.ok(depth.test('.' + extension), extension);
       }
       assert.ok(loadJsonPoseItem, 'Load JSON as 3D Pose context menu item should exist');
     }
