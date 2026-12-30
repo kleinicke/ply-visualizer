@@ -47,6 +47,7 @@ import { sendScalarFields } from './providerHandlers/lasStream';
 import { LoadContext, type LoadHost } from './providerHandlers/loadContext';
 import { loadFile } from './providerHandlers/loadFile';
 import { LoadSource } from './providerHandlers/loadSource';
+import { WebviewStartup } from './providerHandlers/webviewStartup';
 import { createWebviewReadyGate, type WebviewReadyGate } from './providerHandlers/webviewReadyGate';
 import { clearVolume, reextractVolume } from './providerHandlers/volumeSessions';
 
@@ -55,6 +56,7 @@ import { detectFileType, isPlyBinary } from '../engine/src/fileHandler';
 
 export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProvider {
   private static readonly viewType = 'plyViewer.plyEditor';
+  private readonly webviewStartup = new WebviewStartup();
   private activePanels = new Set<vscode.WebviewPanel>();
   private pathToPanel = new Map<string, vscode.WebviewPanel>();
   private panelToPath = new Map<vscode.WebviewPanel, string>();
@@ -192,6 +194,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     token: vscode.CancellationToken
   ): Promise<void> {
     const sequenceReader = new SequenceFileReader(message => sendToWebview(webviewPanel, message));
+    const startupDelay = this.webviewStartup.track(webviewPanel);
     const readyGate = createWebviewReadyGate();
     const initialLoad = createWebviewReadyGate();
     let loadStartedAt = Date.now();
@@ -459,7 +462,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
     if (document.uri.scheme === 'viz3d-agent') {
       initialLoad.markReady();
-      return;
+      return startupDelay;
     }
 
     // A COLMAP sparse model is several files that only mean anything together,
@@ -491,6 +494,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     // Continue parsing immediately so normal loading retains its overlap with
     // webview startup. Result messages wait at the ready gate if necessary.
     setImmediate(() => void loadDocument!());
+    return startupDelay;
   }
 
   /**

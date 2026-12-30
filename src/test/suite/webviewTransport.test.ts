@@ -16,6 +16,7 @@ import {
   transportPieces,
 } from '../../providerHandlers/webviewTransport';
 import { sendLocalFileToWebview } from '../../providerHandlers/filePieces';
+import { WebviewStartup } from '../../providerHandlers/webviewStartup';
 import { createWebviewReadyGate } from '../../providerHandlers/webviewReadyGate';
 import { runLoad, stopLoads } from '../../providerHandlers/loadCancellation';
 import {
@@ -44,6 +45,51 @@ function roundTrip<T>(message: T, sizes = { min: 64, piece: 100 }): T {
 }
 
 suite('Webview transport', () => {
+  test('only an interrupted first webview delays its replacement', async () => {
+    const startup = new WebviewStartup();
+    function open(viewType = 'preview') {
+      let reply = () => {};
+      let close = () => {};
+      const wait = startup.track({
+        viewType,
+        webview: {
+          onDidReceiveMessage(fn: () => void) {
+            reply = fn;
+            return {
+              dispose() {
+                reply = () => {};
+              },
+            };
+          },
+        },
+        onDidDispose(fn: () => void) {
+          close = fn;
+          return {
+            dispose() {
+              close = () => {};
+            },
+          };
+        },
+      } as unknown as vscode.WebviewPanel);
+      return { wait, reply: () => reply(), close: () => close() };
+    }
+
+    const first = open();
+    assert.strictEqual(first.wait, undefined);
+    const other = open();
+    assert.strictEqual(other.wait, undefined, 'no interruption yet');
+    first.close();
+    first.reply();
+    const replacement = open();
+    assert.ok(replacement.wait, 'a late reply from the closed page does not count');
+    assert.strictEqual(open('another editor').wait, undefined);
+    await replacement.wait;
+    replacement.reply();
+    other.close();
+    replacement.close();
+    assert.strictEqual(open().wait, undefined, 'a warm webview is never delayed');
+  });
+
   test('copies views that do not cover their buffer, and nothing else', () => {
     const archive = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
     const frames = new Uint16Array([10, 11, 12, 13]);
