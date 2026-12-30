@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { getRoundPointTexture, ROUND_POINT_THRESHOLD_PIXELS } from './PointCloudRenderer';
+import {
+  getRoundPointTexture,
+  releaseRoundPointTexture,
+  ROUND_POINT_THRESHOLD_PIXELS,
+} from './PointCloudRenderer';
 import { CHUNK_POINTS, chunkBoxes, nearestBoxDepth, retainChunkBounds } from './chunkBounds';
 import { computePositionBounds } from './fastBounds';
 import { gapPixelRatio, hasPointGaps, MAX_GAP_PIXELS } from './pointGaps';
@@ -91,6 +95,17 @@ export class AdaptivePointRenderer {
   /** Whether `source` is still a cloud this renderer draws. */
   hasView(source: THREE.Points): boolean {
     return this.views.has(source);
+  }
+
+  /** Drop the lost context's draw resources. The next frame reuses the source data. */
+  releaseContextBindings(): void {
+    this.pointSizeRange = null;
+    this.spread.dispose();
+    for (const { roundGeometry } of this.views.values()) {
+      // The shared buffers are already lost. Keep the CPU attributes attached.
+      roundGeometry.dispose();
+    }
+    releaseRoundPointTexture();
   }
 
   beforeRender(): void {

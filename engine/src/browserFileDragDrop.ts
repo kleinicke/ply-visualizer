@@ -332,6 +332,13 @@ export function setupPanelResizeAndDrag(host: BrowserFileDragDropHost): void {
   });
 }
 
+/** Snapshot the FileList before clearing it so choosing the same path again fires change. */
+export function takeFileSelection(input: HTMLInputElement): File[] {
+  const files = Array.from(input.files ?? []);
+  input.value = '';
+  return files;
+}
+
 export function setupBrowserFileHandlers(host: BrowserFileDragDropHost): void {
   setupRemoteFileLoader(host, isVSCode);
   const fileInput = document.getElementById('hiddenFileInput') as HTMLInputElement;
@@ -339,11 +346,8 @@ export function setupBrowserFileHandlers(host: BrowserFileDragDropHost): void {
   const mainPanel = document.getElementById('main-ui-panel');
 
   if (fileInput) {
-    host.lifetime.listen(fileInput, 'change', event => {
-      const files = (event.target as HTMLInputElement).files;
-      if (files) {
-        handleDroppedFiles(host, Array.from(files));
-      }
+    host.lifetime.listen(fileInput, 'change', () => {
+      void handleDroppedFiles(host, takeFileSelection(fileInput));
     });
   }
 

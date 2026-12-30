@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
 
 test('reports renderer startup failure without a WebGL context', async ({ page }) => {
   await page.addInitScript(() => {
@@ -48,6 +49,23 @@ test('retains a file selected while optional GPU initialization is pending', asy
   await expect
     .poll(() => page.evaluate(() => (window as any).visualizer.spatialFiles.length))
     .toBe(1);
+  await expect(page.locator('#hiddenFileInput')).toHaveValue('');
+});
+
+test('the picker can reopen the same file after removal', async ({ page }, testInfo) => {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  const input = page.locator('#hiddenFileInput');
+  // A real path lets Chromium recognise the second selection as the same file.
+  const file = testInfo.outputPath('again.xyz');
+  await writeFile(file, '0 0 0\n1 0 0\n0 1 0\n');
+  const count = () => page.evaluate(() => (window as any).visualizer.spatialFiles.length);
+  await input.setInputFiles(file);
+  await expect.poll(count).toBe(1);
+  await page.evaluate(() => (window as any).visualizer.removeFileByIndex(0));
+  await expect.poll(count).toBe(0);
+  await input.setInputFiles(file);
+  await expect.poll(count).toBe(1);
 });
 
 test('the WebGPU helpers start only when chosen, and the last choice wins', async ({ page }) => {

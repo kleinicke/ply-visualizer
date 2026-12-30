@@ -46,6 +46,11 @@ export function getRoundPointTexture(): THREE.Texture {
   return tex;
 }
 
+/** Release the lost context's listener while keeping the canvas for the next upload. */
+export function releaseRoundPointTexture(): void {
+  roundPointTexture?.dispose();
+}
+
 /**
  * Universal default point size, in world units, for every format.
  *

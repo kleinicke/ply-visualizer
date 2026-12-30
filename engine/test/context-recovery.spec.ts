@@ -184,6 +184,47 @@ const uniformGrid = () => {
   );
 };
 
+test('a restored viewer releases the last drawn cloud on removal', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  const buffer = Buffer.from(
+    Array.from({ length: 128 * 96 }, (_, i) =>
+      [i % 128, Math.floor(i / 128), i % 17, i % 256, 91, 180].join(' ')
+    ).join('\n') + '\n'
+  );
+  await page
+    .locator('#hiddenFileInput')
+    .setInputFiles({ name: 'color.xyz', mimeType: 'text/plain', buffer });
+  await page.waitForFunction(() => (window as any).visualizer.spatialFiles.length === 1);
+  await page.evaluate(() => {
+    const w = window as any;
+    const v = w.visualizer;
+    v.performRender();
+    // Draw both sizes so the second pass and its shared round mask are used.
+    v.updatePointSize(0, 1.85);
+    v.performRender();
+    w.beforeLoss = new WeakRef(v.spatialFiles[0].positionsArray);
+    w.oldRendererInfo = new WeakRef(v.renderer.info);
+    w.loseContext = v.renderer.getContext().getExtension('WEBGL_lose_context');
+    w.loseContext.loseContext();
+  });
+  const banner = page.getByRole('alert', { name: 'GPU recovery' });
+  await expect(banner).toBeVisible();
+  await page.evaluate(() => (window as any).loseContext.restoreContext());
+  await banner.getByRole('button').click();
+  await expect(banner).toBeHidden();
+  await page.evaluate(() => (window as any).visualizer.performRender());
+  const cdp = await page.context().newCDPSession(page);
+  const collected = async (key: string) => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    return page.evaluate(k => (window as any)[k].deref() === undefined, key);
+  };
+  // The replacement renderer should not keep the previous context's caches alive.
+  await expect.poll(() => collected('oldRendererInfo')).toBe(true);
+  await page.evaluate(() => (window as any).visualizer.removeFileByIndex(0));
+  await expect.poll(() => collected('beforeLoss')).toBe(true);
+});
+
 test('a hidden viewer keeps its context while releasing it would lose splat state', async ({
   page,
 }) => {

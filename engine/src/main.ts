@@ -780,16 +780,16 @@ export class PointCloudVisualizer {
       }
       const files =
         event.type === 'drop'
-          ? (event as DragEvent).dataTransfer?.files
+          ? Array.from((event as DragEvent).dataTransfer?.files ?? [])
           : (event.target as HTMLInputElement)?.id === 'hiddenFileInput'
-            ? (event.target as HTMLInputElement).files
+            ? browserFileDragDrop.takeFileSelection(event.target as HTMLInputElement)
             : null;
       if (!files?.length) {
         return;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      pendingFiles.push(Array.from(files));
+      pendingFiles.push(files);
     };
     document.addEventListener('change', captureFiles, true);
     document.addEventListener('drop', captureFiles, true);
@@ -1733,6 +1733,18 @@ export class PointCloudVisualizer {
       this.lifetime,
       () => {
         this.contextLost = true;
+        // Three.js replaces its binding cache on restore. Release the last
+        // draw's arrays now, while resetState still reaches the old cache.
+        this.webglRenderer?.resetState();
+        // These targets and geometries hold disposal listeners for the old
+        // context. Three.js recreates their GPU resources from the same
+        // scene and CPU arrays when the viewer resumes.
+        this.sceneDepthPass?.dispose();
+        this.edlPass?.dispose();
+        this.adaptivePointRenderer.releaseContextBindings();
+        for (const mesh of this.meshes) {
+          mesh.geometry.dispose();
+        }
         this.gpuTimer.dispose();
         this.gpuTimer = NULL_GPU_TIMER;
       },
