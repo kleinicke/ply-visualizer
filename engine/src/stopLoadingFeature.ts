@@ -1,6 +1,6 @@
 import { dropPointStreams } from './hosts/pointStream';
 import { dropTransportPieces } from './hosts/transportPieces';
-import { isJetBrainsHost } from './hosts/ideEnvironment';
+import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import { uiState } from './state/ui.svelte';
 import { loadsStopping, stopLoads } from './utils/loadStop';
 
@@ -34,7 +34,9 @@ export async function stopLoading(host: StopLoadingHost): Promise<void> {
   }
   const fileName = uiState.loadingFileName;
   let sources: Promise<void> | undefined;
-  if (host.runningInVSCode) {
+  // Web VS Code decodes in the page, but the extension still owns workspace reads.
+  const readsFromHost = host.runningInVSCode || isWebExtension;
+  if (readsFromHost) {
     sources = new Promise(resolve => (hostStopped = resolve));
     host.vscode.postMessage({ type: 'stopLoading' });
   }
@@ -50,7 +52,7 @@ export async function stopLoading(host: StopLoadingHost): Promise<void> {
   host.updateFileStats();
   // An IDE's tab was opened for this file: offer it again rather than leave
   // an empty view. The website shows its welcome card.
-  if (host.fileEntries.length === 0 && (host.runningInVSCode || isJetBrainsHost)) {
+  if (host.fileEntries.length === 0 && (readsFromHost || isJetBrainsHost)) {
     uiState.stoppedFileName = fileName;
   }
 }
