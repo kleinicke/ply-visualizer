@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads';
+import { launchWorker } from '../workerLifecycle';
 import { join } from 'node:path';
 
 export async function unpackArchive(
@@ -7,13 +7,12 @@ export async function unpackArchive(
   signal: AbortSignal
 ): Promise<void> {
   signal.throwIfAborted();
-  const worker = new Worker(join(__dirname, 'extractWorker.js'), {
-    // Don't start another debug adapter under F5.
-    execArgv: [],
-    workerData: { archive, destination },
+  const { worker, stop } = launchWorker(join(__dirname, 'extractWorker.js'), {
+    archive,
+    destination,
   });
   const cancel = () => {
-    void worker.terminate();
+    void stop();
   };
   signal.addEventListener('abort', cancel, { once: true });
   try {
@@ -32,7 +31,7 @@ export async function unpackArchive(
     });
   } finally {
     signal.removeEventListener('abort', cancel);
-    await worker.terminate();
+    await stop();
     signal.throwIfAborted();
   }
 }
