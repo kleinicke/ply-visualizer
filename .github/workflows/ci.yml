@@ -109,6 +109,11 @@ jobs:
           npm run build:python-viewer
           python -m pip install './packages/python[mcp]'
 
+      - name: Check Python sessions and local and browser MCP tools
+        run: |
+          python -m unittest -v packages/python/tests/test_session.py \
+            packages/python/tests/test_mcp.py packages/python/tests/test_browser_mcp.py
+
       - name: Install Playwright browsers
         run: npm exec -- playwright install --with-deps chromium
 

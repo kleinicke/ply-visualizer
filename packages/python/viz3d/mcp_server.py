@@ -96,6 +96,8 @@ def browser_default(ctx, requested):
 
 def create_server(roots, *, extensions=None, transport="stdio", task_store=None, tools="full", renderer="inline", scene_manager=None):
     if tools not in {"core", "full", "browser"}: raise ValueError("tools must be core, full or browser")
+    if tools == "browser" and not callable(getattr(scene_manager, "new_website_session", None)):
+        raise ValueError("The browser profile requires a website pairing manager")
     if renderer not in {"auto", "inline", "headless"}: raise ValueError("renderer must be auto, inline or headless")
     from mcp.server import MCPServer
     from mcp.server.mcpserver import Image, Context
@@ -150,11 +152,12 @@ def create_server(roots, *, extensions=None, transport="stdio", task_store=None,
         "Inspect 3D data inline. Reuse scene_id; replies are compact by default, detail=full adds attributes and coordinate conventions. Inspect after loading and capture to verify. Compare build IDs and rendered_revision; submitted is not rendered. Use source units, never assume meters. Browser opening and URL downloads must be explicit. Alignment is asynchronous: poll status; complex align-all is opt-in. Read viewer://capabilities for the active profile and rendering mode; viewer://workflows has task recipes. For depth/disparity, read viewer://depth-calibration and use accompanying files/context for calibration, never image appearance. A separate skill is optional.")
     server = MCPServer("3d-visualizer", version=VERSION, lifespan=lifespan, extensions=extensions,
         instructions=instructions)
-    def tool(**options):
+    def tool(*, browser_only=False, **options):
         def register(fn):
-            if tools == "full" or (tools == "core" and fn.__name__ in CORE_TOOLS | APP_TOOLS) or (tools == "browser" and fn.__name__ in BROWSER_TOOLS):
-                if tools == "browser":
+            if tools == "browser":
+                if fn.__name__ in BROWSER_TOOLS:
                     return server.tool(**{**options, "meta": None})(fn)
+            elif not browser_only and (tools == "full" or fn.__name__ in CORE_TOOLS | APP_TOOLS):
                 return server.tool(**options)(fn)
             return fn
         return register
@@ -180,7 +183,7 @@ def create_server(roots, *, extensions=None, transport="stdio", task_store=None,
             return manager.describe(scene_id)
         return manager.add(lambda: show(*files, open_browser=browser_default(ctx, open_browser)), ctx, bool(open_browser))
 
-    @tool(annotations=local, structured_output=True)
+    @tool(browser_only=True, annotations=local, structured_output=True)
     @explain_errors
     def pair_3d_website(open_browser: bool = False, source_url: str | None = None,
                         filename: str | None = None, current_url: str | None = None) -> dict[str, Any]:
@@ -320,6 +323,8 @@ def create_server(roots, *, extensions=None, transport="stdio", task_store=None,
             raise ValueError("Use rotation or target/up, not both")
         if not all(math.isfinite(v) for vector in (position, target, up, rotation) if vector is not None for v in vector):
             raise ValueError("Camera vectors must be finite")
+        if position is not None and position == target:
+            raise ValueError("Camera position and target must differ")
         if up is not None and not any(up): raise ValueError("up must be nonzero")
         return command(scene_id, "camera", dict(detail=detail, fit=fit, position=position, target=target, up=up, rotation=rotation, fov=fov))
 

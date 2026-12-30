@@ -1,3 +1,6 @@
+import threading
+from contextlib import ExitStack
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import struct
@@ -28,6 +31,34 @@ class SessionTests(unittest.TestCase):
     def fetch(self, url):
         with urlopen(url, timeout=5) as response:
             return response.read()
+
+    def test_startup_request_burst(self):
+        # Hold the accept loop while the browser requests the initial modules.
+        # All connections must survive until the server can dispatch them.
+        source = self.root / "sample.ply"
+        source.write_bytes(b"sample")
+        with show(source, open_browser=False) as viewer, ExitStack() as stack:
+            resume = threading.Event()
+            dispatch = viewer._server.process_request
+
+            def delayed_dispatch(request, address):
+                resume.wait(5)
+                dispatch(request, address)
+
+            viewer._server.process_request = delayed_dispatch
+            clients = []
+            try:
+                for _ in range(12):
+                    client = HTTPConnection(viewer.authority, timeout=2)
+                    stack.callback(client.close)
+                    client.request("GET", f"/{viewer._token}/session.json")
+                    clients.append(client)
+            finally:
+                resume.set()
+            for client in clients:
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response)["files"][0]["name"], source.name)
 
     def test_only_selected_files_are_served_and_manifest_hides_paths(self):
         file = self.root / "a cloud.ply"
