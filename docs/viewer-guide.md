@@ -22,6 +22,19 @@ in the [VS Code reference](vscode-commands.md),
 | Record a camera path                                                         | Camera keyframes and recording controls              |
 | Inspect point subsets, compare distances, or export selections with an agent | [MCP workflows](mcp-workflows.md)                    |
 
+## Defaults for new files
+
+Open **Info → Defaults for new files** to choose your point size, background,
+mouse controls, camera orientation, lighting and units. To reuse the current
+point size or background, click the star next to that control.
+
+- Choose **Back to automatic size** or double-click the default point size
+  slider to let the viewer choose the size.
+- Choose **Back to 13% background** or double-click the default background
+  slider to restore the original gray.
+- Choose **Reset defaults** to restore all settings in this section together.
+  The button appears when you have changed a default.
+
 ## Geometry and colors
 
 Use the display buttons in a file's panel. Point clouds provide point rendering;
@@ -77,6 +90,16 @@ Up to 20 million points are loaded at once. **Points loaded of such a scan**, in
 the same place, changes that to 10 or 40 million; more points show finer detail
 but need more memory and a faster graphics card. Where the limit leaves out
 detail, the points there are drawn up to 3 pixels wide to close the gaps.
+
+### Reopen LAZ and E57 scans faster
+
+In desktop VS Code, set `plyViewer.decodedCache.maxSizeGB` to allow a local disk
+cache. It starts at zero (off). A decoded scan can be several times as large as
+the original. The viewer removes older entries when it reaches the limit and
+expires unused entries after 30 days.
+
+Deleting the original can leave a copy in VS Code storage. Run **Clear Decoded
+File Cache** to remove all cached scans.
 
 ## Multiple objects and transforms
 
@@ -188,8 +211,9 @@ Gaussian splat files open as splats; **Points** shows them as colored points
 instead. A 3DGS PLY shows its points until the splats are ready. Its Y axis
 points down, so the view starts turned over and the scene stands upright; the
 coordinates stay as they are in the file. Press **Y** if a file was already
-turned. SPZ, SPLAT, KSPLAT, and SOG containers use the splat renderer.
-Point-cloud tools do not imply access to every splat parameter.
+turned. SPZ, SPLAT, KSPLAT, and SOG containers use the splat renderer. Use **Max
+splat size** to limit oversized background splats. In **Points** mode, color the
+centers by `opacity` to inspect stray points where that attribute is available.
 
 Volume inputs have their own controls for presentation and slicing. In VS Code,
 **Open DICOM Folder as Volume** opens a series from a directory. **Open COLMAP

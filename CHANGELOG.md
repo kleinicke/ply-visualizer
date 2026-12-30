@@ -2,123 +2,31 @@
 
 ## [1.10.0]
 
-### What works differently now
-
-- **Explorer menu:** all right-click entries are in a **Visualizer** submenu,
-  shared with the Scientific Image Visualizer. One command, **Convert Depth
-  Image to Point Cloud**, replaces the ones per format.
-- **Gaussian splat PLY** files open upright and as splats. The **Points** button
-  shows them as points.
-- **PCD** files open with the Z axis pointing up.
-- **Scans without colors** open in class colors when they have several classes.
-- **Eye Dome Lighting** also shades point clouds without colors in OBJ, glTF and
-  GLB files.
-- **Distances** have no unit for files that name none, except scans, which stay
-  in metres. LAS and LAZ files in feet read in feet.
-- **16-bit PNG depth images** are no longer 1000 times too large. A value you
-  entered to correct for this has to be changed back.
-- Point size, orientation, mouse controls, background and more can be set once
-  for all files under **Info → Defaults for new files**.
-
-### All changes
-
-- Explain what to do when the computer provides no WebGL (VS Code on a machine
-  without a graphics card): start VS Code with `--enable-unsafe-swiftshader`.
-- Fix 16-bit PNG depth images coming out 1000x too large: stored values are now
-  divided by the PNG setting once, so a millimetre PNG at the default 1000 gives
-  metres, as documented. The setting is now labelled **PNG stored steps per
-  metre** and shows the resulting resolution (e.g. "1 step = 1 mm (16-bit max
-  65.5 m)"). Disparity PNGs are unchanged.
-- Fix binary STL facet colours (VisCAM/SolidView and Materialise Magics)
-  blending into each other where facets meet: each facet now keeps its own flat
-  colour. Uncoloured STL files load exactly as before.
-- Open files in VS Code's Restricted Mode: a dataset folder no longer has to be
-  trusted before its 3D files can be viewed. The tools for AI agents still need
-  a trusted folder.
-- Stop labelling every measured distance in metres. STL, OBJ, OFF and other
-  models that store no unit, and gaussian splats, show plain numbers: a 50 mm
-  STL cube used to read "50.000 m". STEP, IGES and AMF read in millimetres, and
-  FBX and NRRD in the unit the file names.
-- Show a model's dimensions along X, Y and Z in the Info tab, in the file's unit
-  where it is known.
-- Double-clicking a point lists its coordinates, color, intensity and other
-  stored values in the Info tab, with a button to copy the coordinates.
-  Georeferenced clouds show the real coordinates.
-- Stop a file while it loads with the new **Stop** button, which frees the
-  memory it had taken. Closing the tab stops it too; VS Code used to decode the
-  file to the end. For very large point clouds the loading view shows roughly
-  how much memory they need.
-- Open LAZ files with colors or intensity faster (point formats 6 to 10): GPS
-  time, classification and the other attributes load when you first use them.
-- Open LAZ files 12 to 18% faster with an improved decoder.
-- ASCII PLY point clouds opened in VS Code keep every column (confidence, labels
-  and others) for coloring, as the website already did. Float colors stored as 0
-  to 255 are no longer shown as white, and a PLY or PCD that is cut short says so.
-- Color LAS classes and segmentation labels with one distinct color per value:
-  choose **(Classes)** in the Color selector. LAS and LAZ scans without color
-  open that way when they have several classes, instead of in their intensity.
-- The legend shows a color ramp with the smallest and largest value, or the
-  classes in the file with their names for LAS and LAZ.
-- Measurements list each segment's length along X, Y and Z.
-- **Check mesh** in the Info tab says whether a mesh is closed, with its surface
-  area and volume, and counts what keeps it from being closed.
-- Set the value range that intensity and other scalar colors span, or leave out
-  the lowest and highest 2%.
-- Gaussian splat PLY files open upright instead of upside down. Their
-  coordinates are unchanged.
-- Point clouds with a class or label field but no colors or intensity (or an
-  intensity of 0 everywhere, as in many LAZ files) open in class colors instead
-  of one flat color.
-- Depth images show the distance they cover, so that a wrong scale is easy to
-  see. PNG depth offers the scales of KITTI, TUM RGB-D and other common sources.
-- Point clouds whose colors are all 0, such as LAS files that were never
-  colored, open by intensity or class instead of completely black. **Original**
-  still shows the stored black.
-- Show or hide single classes of a cloud in class colors, for example only the
-  ground.
-- Save a screenshot with 2 or 4 times the pixels per side.
-- One command, **Convert Depth Image to Point Cloud**, replaces the separate ones
-  for TIFF, PFM, NPY/NPZ, PNG and EXR. Shortcuts set for those keep working.
-- Say in plain words what is wrong with a cut off or damaged GLB or glTF file,
-  and report a damaged depth image before asking for camera parameters.
-- **Defaults for new files** in the Info tab: choose the point size, camera
-  orientation, mouse controls, Eye Dome Lighting, background and gamma
-  correction every file opens with. The star beside a point size or the
-  background makes the current value the default.
-- Choose the unit of distances for files that name none, for one view or as a
-  default: metres, centimetres, millimetres, feet, US survey feet or inches.
-- LAS and LAZ files whose coordinate system is in feet read in feet. Their
-  distances used to be labelled as metres.
-- Open COPC scans (`.copc.laz`) with more points than fit into memory: the viewer
-  loads the points the current view shows, says how many that are, and loads more
-  as you zoom in. A new default does the same for scans from 20 million points.
-  Another sets how many points are loaded at once: 10, 20 or 40 million.
-- Gaussian splat PLY files open as splats, like SPZ and SPLAT files. The
-  **Points** button still shows them as points.
-- PCD files open with the Z axis pointing up, unless another camera orientation
-  is chosen under Defaults for new files.
-- Point Picking, Point Rendering and Performance moved under a closed
-  **Advanced** heading at the end of the Controls tab.
-- The axes and camera buttons say **Show** or **Hide**, whichever they do next,
-  instead of Toggle or always Show.
-- Lighting labels and loading errors say mesh or 3D data instead of PLY, because
-  they apply to every mesh or file format.
-- VS Code: files added with **+ Add Point Cloud**, added by path or dropped onto
-  the viewer now load exactly like opened ones. NRRD volumes and JSON poses can
-  be added every way, NPY point clouds are no longer taken for depth images,
-  dropped XYZN and XYZRGB files load, ASCII Gaussian splat PLYs keep their
-  colours, and an added or dropped OBJ gets its own materials.
-- VS Code: ASCII PCD files keep extra columns such as `ring` when opened, and a
-  file that cannot be added is reported in the viewer instead of a popup.
-- VS Code lists an STL file under its own name instead of `<name>_mesh.ply`.
-- Saving any file as PLY suggests a name that ends in `.ply`; a point cloud
-  opened from `scan.xyz` used to suggest `scan.xyz`.
-- JSON poses may contain `-Infinity`, which reads as a missing coordinate.
-- Website and JetBrains: a PCD file's `VIEWPOINT` now places the cloud, as it
-  already did in VS Code, and JSON poses may contain `NaN` and `Infinity`.
-- Reopen LAZ files in about half the time, and E57 files a little faster, from
-  decoded copies on disk. Off by default: set **Decoded Cache: Max Size GB** to
-  the disk space it may use. **Clear Decoded File Cache** deletes the copies.
+- Open large PLY, XYZ, LAZ and E57 point clouds faster and use less memory.
+  Cancel a load with **Stop** or close the tab.
+- Explore COPC scans larger than memory. The viewer loads more detail as you
+  zoom in.
+- Double-click a point to see its coordinates, color and other stored values
+  in **Info**. Copy its coordinates with one click.
+- Color points by class, hide individual classes and adjust the range for
+  intensity and other values. Scans without RGB colors can open in class colors.
+- Save your preferred point size, background, camera orientation and mouse
+  controls under **Info → Defaults for new files**. **Reset defaults** restores
+  the original settings.
+- Check whether a mesh is closed and see its surface area and volume. Distance
+  measurements now use the file's units when available.
+- Open Gaussian splat PLY files upright as splats. Choose **Points** to see
+  their centers. PCD files now open with Z pointing up.
+- Open Draco-compressed glTF models and use the photographs in E57 scans to
+  color their points.
+- Convert depth images faster and open Sintel `.dpt` files. Saved camera
+  settings now apply on the first view.
+- Fix the scale of 16-bit depth PNGs. If you adjusted the scale to compensate,
+  set **PNG stored steps per metre** back to 1000 for millimetre data.
+- Find the Explorer commands under **Visualizer**. **Convert Depth Image to
+  Point Cloud** works for all supported depth formats.
+- Fix files that stalled while loading and keep extra point attributes when
+  opening, dropping or adding files to a scene.
 
 ## [1.9.0] - 2026-10-21
 
