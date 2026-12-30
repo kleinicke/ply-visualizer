@@ -12,10 +12,11 @@ import {
 } from './providerHandlers/webviewTransport';
 import { runLoad, stopLoads, throwIfLoadStopped } from './providerHandlers/loadCancellation';
 import { nativeAgentPanels } from './agent/panels';
-import { handleModelResourceRequest } from './providerHandlers/sceneModels';
+import { handleModelResourceRequest, isDownloadedModel } from './providerHandlers/sceneModels';
 import { handleCadDecodeRequest } from './providerHandlers/cadModels';
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { homedir } from 'os';
 import * as fs from 'fs';
 import { DatasetManager } from './dataset/datasetManager';
 import {
@@ -377,15 +378,20 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           await handleCameraParametersWithScaleRequest(this.context, webviewPanel, message);
           break;
         case 'savePlyFile':
-          // Handle PLY file save request
-          await this.handleSaveSpatialFile(webviewPanel, message);
-          break;
         case 'saveScreenshot':
         case 'saveVideo':
         case 'saveCameraPath':
-        case 'saveMeasurementPaths':
-          await saveExport(message);
+        case 'saveMeasurementPaths': {
+          const result = await saveExport(message, {
+            source: isDownloadedModel(document.uri) ? undefined : document.uri,
+            home: vscode.Uri.file(homedir()),
+            decodeBase64: data => Buffer.from(data, 'base64'),
+          });
+          if (result) {
+            await sendToWebview(webviewPanel, result);
+          }
           break;
+        }
         case 'selectColorImage':
           await this.handleSelectColorImage(webviewPanel, message);
           break;
@@ -757,73 +763,6 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       } else {
         void vscode.window.showErrorMessage(`Failed to load PLY file: ${detail}`);
       }
-    }
-  }
-
-  private async handleSaveSpatialFile(
-    webviewPanel: vscode.WebviewPanel,
-    message: any
-  ): Promise<void> {
-    try {
-      console.log(`📁 Handling PLY save request for: ${message.defaultFileName}`);
-
-      // Show save dialog
-      const saveUri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(message.defaultFileName),
-        filters: {
-          'PLY Files': ['ply'],
-          'All Files': ['*'],
-        },
-      });
-
-      if (saveUri) {
-        // User selected a location, write the file
-        const plyContent = Buffer.from(message.content, 'utf8');
-        await vscode.workspace.fs.writeFile(saveUri, plyContent);
-
-        // Send success response back to webview
-        sendToWebview(webviewPanel, {
-          type: 'savePlyFileResult',
-          success: true,
-          filePath: saveUri.fsPath,
-          fileIndex: message.fileIndex,
-          entryId: message.entryId,
-        });
-
-        // Show success message to user
-        vscode.window.showInformationMessage(
-          `PLY file saved successfully: ${path.basename(saveUri.fsPath)}`
-        );
-        console.log(
-          `💾 Saving PLY file to: ${saveUri.fsPath}\n✅ PLY file saved successfully: ${saveUri.fsPath}`
-        );
-      } else {
-        // User cancelled the save dialog
-        console.log('🚫 User cancelled PLY save dialog');
-        sendToWebview(webviewPanel, {
-          type: 'savePlyFileResult',
-          success: false,
-          cancelled: true,
-          fileIndex: message.fileIndex,
-          entryId: message.entryId,
-        });
-      }
-    } catch (error) {
-      console.error('❌ Error saving PLY file:', error);
-
-      // Send error response back to webview
-      sendToWebview(webviewPanel, {
-        type: 'savePlyFileResult',
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-        fileIndex: message.fileIndex,
-        entryId: message.entryId,
-      });
-
-      // Show error message to user
-      vscode.window.showErrorMessage(
-        `Failed to save PLY file: ${error instanceof Error ? error.message : String(error)}`
-      );
     }
   }
 
