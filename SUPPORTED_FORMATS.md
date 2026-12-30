@@ -6,19 +6,20 @@ example MTL materials, color images or calibration files.
 
 ## Summary
 
-| Category               | Extensions                                                                                 | Notes                                                               |
-| ---------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| Point clouds           | `.ply`, `.xyz`, `.xyzn`, `.xyzrgb`, `.pcd`, `.pts`, `.npy`, `.las`, `.laz`, `.e57`, `.x3a` | `.npy` is treated as a point cloud when the array shape ends in `3` |
-| Meshes                 | `.ply`, `.obj`, `.stl`, `.off`, `.gltf`, `.glb`                                            | Meshes can also be shown as points/wireframes where applicable      |
-| Depth/disparity images | `.tif`, `.tiff`, `.png`, `.pfm`, `.npy`, `.npz`, `.exr`                                    | Converted to point clouds with camera parameters                    |
-| Pose data              | `.json`                                                                                    | 2D/3D body/keypoint JSON structures                                 |
-| Camera profiles        | `.json`                                                                                    | JSON with a top-level `cameras` object                              |
-| Auxiliary materials    | `.mtl`                                                                                     | Loaded for OBJ/material coloring workflows                          |
-| Auxiliary color images | `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, `.tif`, `.tiff`                                   | Applied to depth-derived point clouds                               |
-| Auxiliary calibration  | `.json`, `.yaml`, `.yml`, `.txt`, `.conf`                                                  | Loaded from depth settings/calibration controls                     |
-
-TIFF, EXR and 16-bit PNG are decoded by the bundled Rust/WebAssembly decoder;
-there is no JavaScript decoding fallback.
+| Data                                | File types                                                                              | How to open                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Point clouds                        | PLY, XYZ, XYZN, XYZRGB, PCD, PTS, LAS, LAZ, COPC, E57, X3A, X3R                         | Open a file. X3A and X3R support is experimental.                             |
+| NumPy points                        | NPY                                                                                     | Use an array whose last dimension is 3.                                       |
+| LiDAR frames                        | BIN                                                                                     | Use **Open With…** for KITTI or nuScenes data.                                |
+| Tables and height grids             | CSV, TSV, TXT, ASC                                                                      | Use **Open With…** and choose the XYZ columns or a height grid.               |
+| Meshes and CAD                      | PLY, OBJ, STL, OFF, glTF, GLB, FBX, DAE, 3DS, 3MF, AMF, WRL, STEP, STP, IGES, IGS, BREP | See [models and animations](docs/models-and-animations.md).                   |
+| Gaussian splats                     | 3DGS PLY, SPZ, SPLAT, KSPLAT, SOG                                                       | Choose **Points** to see the centers.                                         |
+| Depth and disparity                 | TIFF, PNG, PFM, DPT, NPY, NPZ, EXR                                                      | Use **Convert Depth Image to Point Cloud**.                                   |
+| Volumes                             | NRRD, NHDR, DICOM series                                                                | Open NRRD or NHDR directly. For a series use **Open DICOM Folder as Volume**. |
+| Reconstruction                      | COLMAP                                                                                  | Use **Open COLMAP Reconstruction**.                                           |
+| Pose data                           | JSON                                                                                    | Use **Load JSON as 3D Pose**.                                                 |
+| Camera profiles                     | JSON                                                                                    | Supply a top-level `cameras` object.                                          |
+| [Auxiliary files](#auxiliary-files) | Materials, color images, calibration files                                              | Load from the model or depth settings.                                        |
 
 ## Point Cloud Files
 
@@ -80,10 +81,6 @@ there is no JavaScript decoding fallback.
 
 ### Stonex X300 RAW Archives and Scans (`.x3a`, `.x3r`, experimental)
 
-See [Stonex X300 X3A reverse-engineering notes](docs/STONEX_X3A_FORMAT.md) for
-the observed binary layouts, calibration equations, image conversion, and X3R to
-PLY mapping.
-
 - **Container**: proprietary `CRAX` archive containing X300 `.x3r` scan, `.x3i`
   camera and `.cal` calibration records.
 - **Standalone scans**: extracted `.x3r` members can be opened directly; without
@@ -112,6 +109,12 @@ PLY mapping.
 - **Interpretation**: the final dimension is interpreted as `x y z`; other
   dimensions are flattened.
 
+### Text tables and height grids (`.csv`, `.tsv`, `.txt`, `.asc`)
+
+In VS Code, use **Open With… → 3D Visualizer (text / height grid)**. Choose
+columns for X, Y and Z to import points. For a rectangular grid with one height
+per cell, choose **Height grid** and set the horizontal spacing.
+
 ### LAS and LAZ Files (`.las`, `.laz`)
 
 - **Decoder**: the same optimized Rust/WASM implementation is used by VS Code
@@ -130,6 +133,10 @@ PLY mapping.
   GUID and VLR/EVLR summaries are retained with the loaded cloud. OGC WKT and
   GeoTIFF projection VLR values are decoded into the `crs` metadata object.
 - **Compression**: LAZ uses the native Rust LAZ decoder behind the same API.
+
+Cloud Optimized Point Cloud (COPC) files use the `.laz` extension. Large scans
+can load
+[only the detail in view](docs/viewer-guide.md#scans-larger-than-memory).
 
 ### E57 Files (`.e57`)
 
@@ -181,7 +188,7 @@ PLY mapping.
 
 ### GLTF/GLB Files (`.gltf`, `.glb`)
 
-- **Format**: glTF JSON and binary GLB.
+- **Format**: glTF JSON and binary GLB, including Draco-compressed geometry.
 - **Geometry**: mesh primitives with positions, indices and faces.
 - **Colors**: vertex colors are parsed when present.
 - **Normals**: normal attributes are parsed when present.
@@ -200,8 +207,8 @@ interpretation selected in the UI.
   G3/G4, JPEG, PNG, WebP, LZMA and LERC (including LERC with Deflate or Zstd).
   Lossy LERC preserves the encoded reconstruction. Masked float depths stay
   missing and do not produce points.
-- **Layouts**: striped and tiled, chunky and planar configuration, predictors 2
-  and 3, and sub-byte bit depths (10/12/14-bit).
+- **Layouts**: strips and tiles, chunky and planar configuration, predictors 2
+  and 3, and packed samples such as 10, 12 and 14 bits.
 - **Depth types**: Euclidean depth, orthogonal depth, disparity and inverse
   depth can be selected during conversion.
 
@@ -234,6 +241,14 @@ interpretation selected in the UI.
 - **Endian**: scale sign controls endian handling.
 - **Orientation**: bottom-up scanlines are flipped during load.
 
+### Sintel depth maps (`.dpt`)
+
+A Sintel depth map contains one float32 depth per pixel in metres. Choose
+**Convert Depth Image to Point Cloud** and supply the matching camera
+parameters. Optical flow files (`.flo`) use the same signature but contain two
+values per pixel. See the
+[depth guide](docs/viewer-guide.md#depth-and-disparity).
+
 ### NPY Depth Files (`.npy`)
 
 - **Detection**: if the NPY array does not end in dimension `3`, it is treated
@@ -244,7 +259,8 @@ interpretation selected in the UI.
 ### NPZ Depth Archives (`.npz`)
 
 - **Format**: ZIP archive containing NPY arrays.
-- **Compression**: uncompressed ZIP entries are supported.
+- Supports stored and Deflate-compressed arrays, including files created by
+  `numpy.savez_compressed`.
 - **Array selection**: priority is `depth`, `disparity`, `distance`, `z`, then
   `range`.
 - **Requirements**: at least one usable 2D array.
@@ -278,7 +294,8 @@ interpretation selected in the UI.
 
 ### Color Images
 
-- **Extensions**: `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, `.tif`, `.tiff`.
+- Supported sources include PNG, JPEG, BMP, GIF, TIFF, Netpbm, EXR, PFM and
+  NumPy (NPY and NPZ).
 - **Use case**: selected from the depth settings UI and projected onto a
   depth-derived point cloud.
 - **Validation**: dimensions are checked against the depth image when possible.
