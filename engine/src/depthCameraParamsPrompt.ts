@@ -16,7 +16,10 @@ export interface DepthCameraParamsHost extends Pick<
   processDepthWithParams(requestId: string, cameraParams: CameraParams): Promise<void>;
 }
 
-export async function promptForCameraParameters(fileName: string): Promise<CameraParams | null> {
+export async function promptForCameraParameters(
+  fileName: string,
+  initial: CameraParams
+): Promise<CameraParams | null> {
   if (loadsStopping()) {
     return null;
   }
@@ -28,6 +31,7 @@ export async function promptForCameraParameters(fileName: string): Promise<Camer
       target,
       props: {
         fileName,
+        initial,
         onSubmit: (params: CameraParams) => close(params),
         onCancel: () => close(null),
       },

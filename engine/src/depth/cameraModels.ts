@@ -45,7 +45,7 @@ export interface CameraModelParameters {
  * the only one with a choice: its 4, 5, 8, 12 and 14 coefficient layouts are
  * all valid, and a shorter list means the higher terms are zero.
  */
-const ACCEPTED_COEFFICIENT_COUNTS: Readonly<Record<CameraModel, readonly number[]>> = {
+export const ACCEPTED_COEFFICIENT_COUNTS: Readonly<Record<CameraModel, readonly number[]>> = {
   'pinhole-ideal': [0],
   'pinhole-opencv': [4, 5, 8, 12, 14],
   'fisheye-equidistant': [0],
@@ -250,13 +250,12 @@ export function validateCameraModelParameters(params: CameraModelParameters): st
     errors.push('cx and cy must be finite');
   }
   const coefficients = params.imageRectified ? [] : (params.coefficients ?? []);
-  const expected = CAMERA_MODEL_COEFFICIENTS[model].length;
-  const validCoefficientCount =
-    model === 'pinhole-opencv'
-      ? [4, 5, 8, 12, 14].includes(coefficients.length)
-      : coefficients.length === expected;
-  if (!validCoefficientCount) {
-    const expectedDescription = model === 'pinhole-opencv' ? '4, 5, 8, 12, or 14' : `${expected}`;
+  const lengths = ACCEPTED_COEFFICIENT_COUNTS[model];
+  if (!lengths.includes(coefficients.length)) {
+    const expectedDescription =
+      lengths.length > 1
+        ? lengths.slice(0, -1).join(', ') + ', or ' + lengths.at(-1)
+        : String(lengths[0]);
     errors.push(
       `${model} requires ${expectedDescription} coefficients (${CAMERA_MODEL_COEFFICIENTS[model].join(', ') || 'none'}), got ${coefficients.length}`
     );
@@ -367,6 +366,16 @@ function orderedLength(groups: readonly CoefficientGroup[]): number {
   );
 }
 
+/** Empty boxes mean zero. A missing term between commas would move
+ * every subsequent coefficient into a different slot. */
+export function parseCoefficientList(text: string): number[] | null {
+  if (!text.trim()) {
+    return [];
+  }
+  const terms = text.split(',').map(term => (term.trim() ? Number(term) : NaN));
+  return terms.every(Number.isFinite) ? terms : null;
+}
+
 /**
  * Assembles the ordered coefficient array from what each group's box holds.
  *
@@ -384,13 +393,14 @@ export function coefficientsFromGroups(
   }
   const ordered = new Array<number>(orderedLength(groups)).fill(0);
   groups.forEach((group, groupIndex) => {
-    const entered = (groupValues[groupIndex] ?? '')
-      .split(',')
-      .map(value => value.trim())
-      .filter(value => value !== '');
-    group.positions.forEach((position, termIndex) => {
-      const value = Number(entered[termIndex]);
-      ordered[position] = Number.isFinite(value) ? value : 0;
+    const entered = parseCoefficientList(groupValues[groupIndex] ?? '');
+    if (!entered || entered.length > group.positions.length) {
+      throw new Error(
+        `Invalid ${group.label.toLowerCase()} coefficients. Enter up to ${group.positions.length} numbers separated by commas.`
+      );
+    }
+    entered.forEach((value, i) => {
+      ordered[group.positions[i]] = value;
     });
   });
   return ordered;

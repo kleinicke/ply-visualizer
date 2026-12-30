@@ -1,11 +1,13 @@
 export interface CalibTxtData {
   cam0: {
     f: number; // focal length in pixels
+    fy?: number;
     cx: number; // principal point x
     cy: number; // principal point y
   };
   cam1: {
     f: number; // focal length in pixels
+    fy?: number;
     cx: number; // principal point x
     cy: number; // principal point y
   };
@@ -126,7 +128,7 @@ export class CalibTxtParser {
   /**
    * Parses camera matrix in format [f 0 cx; 0 f cy; 0 0 1]
    */
-  private static parseCamera(matrixStr: string): { f: number; cx: number; cy: number } {
+  private static parseCamera(matrixStr: string): CalibTxtData['cam0'] {
     // Remove brackets and split by semicolons
     const cleaned = matrixStr.replace(/[\[\]]/g, '').trim();
     const rows = cleaned.split(';').map(row => row.trim());
@@ -143,7 +145,7 @@ export class CalibTxtParser {
     const f = row1[0];
     const cx = row1[2];
 
-    // Parse second row: [0 f cy] - verify f matches and extract cy
+    // Rectified stereo cameras usually have matching focal lengths.
     const row2 = rows[1].split(/\s+/).map(parseFloat);
     if (row2.length !== 3) {
       throw new Error(`Invalid camera matrix second row: expected 3 values, got ${row2.length}`);
@@ -151,9 +153,8 @@ export class CalibTxtParser {
     const fy = row2[1];
     const cy = row2[2];
 
-    // Verify that fx == fy (as specified in the format)
-    if (Math.abs(f - fy) > 1e-6) {
-      console.warn(`Focal lengths differ: fx=${f}, fy=${fy}. Using fx=${f}`);
+    if (![f, fy, cx, cy].every(Number.isFinite) || !(f > 0 && fy > 0)) {
+      throw new Error('Invalid focal length or principal point in calibration');
     }
 
     // Parse third row: [0 0 1] - just verify format
@@ -162,20 +163,22 @@ export class CalibTxtParser {
       throw new Error(`Invalid camera matrix third row: expected [0 0 1], got [${row3.join(' ')}]`);
     }
 
-    return { f, cx, cy };
+    return { f, ...(fy === f ? {} : { fy }), cx, cy };
   }
 
   /**
    * Converts CalibTxtData to a format compatible with the existing calibration system
    * Returns cameras as an object with cam0 and cam1 entries
    */
-  static toCameraFormat(calibData: CalibTxtData): { cameras: Record<string, CalibTxtCamera> } {
+  static toCameraFormat(calibData: Pick<CalibTxtData, 'cam0' | 'cam1' | 'baseline'>): {
+    cameras: Record<string, CalibTxtCamera>;
+  } {
     return {
       cameras: {
         cam0: {
           name: 'cam0',
           fx: calibData.cam0.f,
-          fy: calibData.cam0.f, // fx == fy in this format
+          fy: calibData.cam0.fy ?? calibData.cam0.f,
           cx: calibData.cam0.cx,
           cy: calibData.cam0.cy,
           baseline: calibData.baseline,
@@ -183,7 +186,7 @@ export class CalibTxtParser {
         cam1: {
           name: 'cam1',
           fx: calibData.cam1.f,
-          fy: calibData.cam1.f, // fx == fy in this format
+          fy: calibData.cam1.fy ?? calibData.cam1.f,
           cx: calibData.cam1.cx,
           cy: calibData.cam1.cy,
           baseline: calibData.baseline,
@@ -208,7 +211,10 @@ export class CalibTxtParser {
     }
 
     // Check that baseline is positive
-    if (calibData.baseline <= 0) {
+    if (!Number.isFinite(calibData.doffs)) {
+      throw new Error('Invalid disparity offset in calibration');
+    }
+    if (!Number.isFinite(calibData.baseline) || calibData.baseline <= 0) {
       throw new Error(`Invalid baseline: ${calibData.baseline}. Must be positive.`);
     }
 
@@ -218,7 +224,9 @@ export class CalibTxtParser {
     }
 
     // Check image dimensions
-    if (calibData.width <= 0 || calibData.height <= 0) {
+    if (
+      ![calibData.width, calibData.height].every(value => Number.isSafeInteger(value) && value > 0)
+    ) {
       throw new Error('Invalid image dimensions. Must be positive.');
     }
   }

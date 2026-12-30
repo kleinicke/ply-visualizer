@@ -630,6 +630,32 @@ export class PointSpreadPass {
    */
   prewarm(
     renderer: THREE.WebGLRenderer,
+    sources: readonly THREE.Points[],
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    draws: readonly SceneDraw[]
+  ): void {
+    const programs = renderer.info.programs;
+    const before = programs?.length ?? 0;
+    for (const source of sources) {
+      // Even at maximum zoom-out the spread needs at least two chunks.
+      // Use the full buffer size, since a streamed draw range can grow.
+      const geometry = source.geometry;
+      const count = geometry.index?.count ?? geometry.getAttribute('position').count;
+      if (count >= 2 * MIN_CHUNK_POINTS) {
+        this.prewarmSource(renderer, source, scene, camera, draws);
+      }
+    }
+    // An idle viewer may have no next frame to submit these links before
+    // a depth edit disposes the programs. Chromium can then query a deleted
+    // program. Submit once per batch without waiting for compilation.
+    if (programs && programs.length > before) {
+      renderer.getContext().flush();
+    }
+  }
+
+  private prewarmSource(
+    renderer: THREE.WebGLRenderer,
     source: THREE.Points,
     scene: THREE.Scene,
     camera: THREE.Camera,

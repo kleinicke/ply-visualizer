@@ -85,25 +85,25 @@ export function createDepthForm(host: DepthFormHost, data: SpatialData, index: n
 export function depthParams(form: DepthForm): CameraParams {
   const { coefficientGroups, calibration: _calibration, ...values } = form;
   const fx = values.fx ?? 1000;
+  // Svelte binds a cleared number input to null.
+  const fy = values.fy ?? undefined;
   for (const [key, value] of Object.entries(values)) {
     if (typeof value === 'number' && !Number.isFinite(value)) {
       throw new Error(`Invalid ${key}: enter a finite number`);
     }
   }
-  if (fx <= 0 || (values.fy !== undefined && values.fy <= 0)) {
+  if (fx <= 0 || (fy !== undefined && fy <= 0)) {
     throw new Error('Focal lengths must be positive');
   }
   if (values.depthType === 'disparity' && (values.baseline ?? 120) <= 0) {
     throw new Error('Baseline must be positive');
   }
-  for (const group of coefficientGroups) {
-    if (group && group.split(',').some(value => !Number.isFinite(Number(value.trim())))) {
-      throw new Error('Invalid distortion coefficient');
-    }
-  }
   return {
     ...values,
     fx,
+    fy,
+    cx: values.cx ?? undefined,
+    cy: values.cy ?? undefined,
     coefficients: coefficientsFromGroups(values.cameraModel, coefficientGroups),
     baseline: values.depthType === 'disparity' ? (values.baseline ?? 120) : undefined,
     disparityOffset: values.depthType === 'disparity' ? (values.disparityOffset ?? 0) : undefined,
@@ -117,6 +117,15 @@ export function resetFormDefaults(form: DepthForm, defaults: CameraParams): void
     coefficientGroups: groupsFromCoefficients(offered.model, offered.coefficients),
     cx: form.cx,
     cy: form.cy,
+    disparityOffset: form.disparityOffset,
+    imageRectified: defaults.imageRectified ?? false,
+    baseline: defaults.baseline ?? 120,
+    depthScale: defaults.depthScale ?? 1,
+    depthBias: defaults.depthBias ?? 0,
+    pngScaleFactor: defaults.pngScaleFactor ?? 1000,
+    rgb24ConversionMode: defaults.rgb24ConversionMode ?? 'shift',
+    rgb24ScaleFactor: defaults.rgb24ScaleFactor ?? 1000,
+    rgb24InvalidValue: defaults.rgb24InvalidValue,
     fy: defaults.fy === defaults.fx ? undefined : defaults.fy,
   });
 }

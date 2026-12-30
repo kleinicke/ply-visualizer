@@ -30,27 +30,9 @@ export class TifReader implements DepthReader {
   }
 
   async read(arrayBuffer: ArrayBuffer): Promise<DepthReaderResult> {
-    // Headers only, and before the strip pool may take the buffer.
-    const bytes = new Uint8Array(arrayBuffer);
-    const { nodata, plan } = await inspectTiff(bytes);
-    // A native depth raster or a run of complete bands per worker. The
-    // ordinary decoder covers unsupported layouts and unavailable workers.
-    const wasm = (await decodeTiffInStrips(bytes, plan)) ?? (await decodeTiffWasm(arrayBuffer));
-    if (!wasm) {
-      throw new Error(
-        'Failed to read TIF file: the WASM TIFF decoder is unavailable. ' +
-          'Check that tiff_wasm_bg.wasm is reachable from the webview.'
-      );
-    }
-
+    const { samples: wasm, nodata } = await readTiffSamples(arrayBuffer);
     const { width, height, channels, data } = wasm;
     const pixelCount = width * height;
-    if (pixelCount === 0 || data.length < pixelCount * channels) {
-      throw new Error(
-        `Failed to read TIF file: truncated decode (${width}x${height}x${channels}, ` +
-          `got ${data.length} samples)`
-      );
-    }
 
     // RGB24 packing is defined on 8-bit channels: a 16-bit file contributes
     // the high byte of each sample, as the PNG reader does. Float and 32-bit
@@ -86,4 +68,31 @@ export class TifReader implements DepthReader {
     };
     return { image, meta };
   }
+}
+
+/** Decode and validate the original samples before choosing a depth channel. */
+export async function readTiffSamples(arrayBuffer: ArrayBuffer) {
+  // Headers only, and before the strip pool may take the buffer.
+  const bytes = new Uint8Array(arrayBuffer);
+  const { nodata, plan } = await inspectTiff(bytes);
+  // A native depth raster or a run of complete bands per worker. The
+  // ordinary decoder covers unsupported layouts and unavailable workers.
+  const wasm = (await decodeTiffInStrips(bytes, plan)) ?? (await decodeTiffWasm(arrayBuffer));
+  if (!wasm) {
+    throw new Error(
+      'Failed to read TIF file: the WASM TIFF decoder is unavailable. ' +
+        'Check that tiff_wasm_bg.wasm is reachable from the webview.'
+    );
+  }
+
+  const { width, height, channels, data } = wasm;
+  const pixelCount = width * height;
+  if (pixelCount === 0 || data.length < pixelCount * channels) {
+    throw new Error(
+      `Failed to read TIF file: truncated decode (${width}x${height}x${channels}, ` +
+        `got ${data.length} samples)`
+    );
+  }
+
+  return { samples: wasm, nodata };
 }

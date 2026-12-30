@@ -2530,7 +2530,7 @@ their own record ranges from the `File` (`decodePlyFileOnWorkers`,
 as it arrives. Reading a 600 MB file whole cost about as long as decoding it.
 Time to geometry and peak memory, same machine: PLY 40M 1.63 s to 1.04 s and
 1.96 GB to 1.52 GB, 10M 435 ms to 345 ms; PCD 40M 2.3 s to 1.25 s and 2.3 GB to
-1.5 GB, 10M 576 ms to 512 ms. Arrays hash identically. ASCII files, meshes and
+1.5 GB, 10M 576 ms to 512 ms. Arrays hash identically. ASCII PCD, meshes and
 `binary_compressed` PCD take the old path. The VS Code webview already fetches
 PLY in ranges and is unchanged. XYZ (and its variants) and PTS text clouds take
 the same route through the row workers (`parseTextRowsFromBlob`): 16 MB line
@@ -2538,6 +2538,42 @@ slices, taken in turn, each read by its worker in pieces while it parses. 10M
 points: XYZ 1.4 s to 1.1 s and 880 MB to 510 MB peak, PTS 1.7 s to 1.2 s and 1.0
 GB to 0.6 GB. A pool that read a large file is now released as soon as it falls
 idle, as one handed a large file already was, instead of 15 s later.
+
+Large ASCII PLY point clouds now use that same row parser on all three hosts. On
+the website each worker reads its own lines from the file. The JetBrains viewer
+starts decoding complete ranges as the download arrives, keeps one copy until
+the size and row count are confirmed and releases each transferred piece after
+copying it. A mesh, an unsupported layout or a failed worker can still take the
+whole-file route. A late float RGB value above 2 can change the scale of earlier
+vertices, even on a dropped NaN row. In that case a split load defers to the
+file parser.
+
+The Rust row reader finds the trailing partial line once per chunk and parses
+the remaining rows in one pass. For ordinary decimals with up to 15 digits it
+divides two exactly representable integers in f64. The general parser handles
+other forms, including scientific notation. A sample only decides which parser
+runs first. With 1, 2, 4 and 8 workers both large files below matched the
+previous arrays and metadata. The web and JetBrains tests also matched the
+rendered frames.
+
+Median time in ms to the first frame against `3c9a61d4` on 29 December 2026.
+
+| File                           | VS Code 1.151 |       Website | JetBrains server |
+| ------------------------------ | ------------: | ------------: | ---------------: |
+| 23,854,006 points, 894 MiB PLY |   1,101 → 822 | 1,519 → 1,136 |      2,171 → 955 |
+| 2,500,000 points, 92 MiB PLY   |   210.5 → 186 |     231 → 206 |        335 → 294 |
+| 3,272,296 points, 241 MiB XYZ  |     212 → 186 |     371 → 339 |        473 → 447 |
+| 40,256 points, 1.9 MiB PLY     |   124 → 121.5 |       61 → 61 |        187 → 187 |
+
+VS Code used eight sessions in ABBA/BAAB order with five warm opens per file per
+session. The largest PLY ranged from 936–1,952 to 742–1,556 ms. Omitting the
+busiest pair still gave 1,085 → 814 ms. The two Chromium tests used 12
+alternating pairs per file. The website timed a local file and the JetBrains
+test included navigation and a real Java viewer server, excluding IDE startup.
+The same PLY ranged from 1,402–2,161 to 1,053–1,187 ms on the website and
+1,827–2,874 to 892–1,835 ms on the server. In eight separate runs per build,
+sampled peak main-thread JavaScript buffer storage in the JetBrains viewer fell
+from 1,791 to 1,217 MiB. This excludes worker and native allocations.
 
 Georeferenced map tiles are a possible follow-up, not part of initial LAS/LAZ
 support. Correct CRS preservation and large-coordinate rendering come first.

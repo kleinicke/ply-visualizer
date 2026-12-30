@@ -5,6 +5,7 @@ import {
   projectToPointCloud,
   projectToPointCloudParallel,
 } from './DepthProjector';
+import { depthDecodeSettings } from './savedDepthSettings';
 import { PngReader } from './readers/PngReader';
 import { TifReader } from './readers/TifReader';
 import { DepthImage, DepthMetadata, type DepthReader } from './types';
@@ -124,39 +125,15 @@ export class DepthConverter {
     registerDefaultReaders();
     let configured: DepthReader | undefined;
 
-    // RGB24 conversion settings from user
-    const rgb24ConversionMode = cameraParams.rgb24ConversionMode || 'shift';
-    const rgb24ScaleFactor = cameraParams.rgb24ScaleFactor || 1000;
-    const rgb24InvalidValue = cameraParams.rgb24InvalidValue;
-
-    // Configure PNG reader with user settings
-    if (/\.png$/i.test(fileName)) {
+    const settings = depthDecodeSettings(fileName, cameraParams);
+    if (settings?.pngScaleFactor !== undefined) {
       const pngReader = new PngReader();
-      pngReader.setConfig({
-        pngScaleFactor: cameraParams.pngScaleFactor || 1000,
-        invalidValue: 0,
-        rgb24ConversionMode,
-        rgb24ScaleFactor,
-        rgb24InvalidValue,
-      });
+      pngReader.setConfig({ ...settings, invalidValue: 0 });
       configured = pngReader;
-      console.log(
-        `[DepthConverter] Configured PngReader: pngScale=${cameraParams.pngScaleFactor || 1000}, rgb24Scale=${rgb24ScaleFactor}, rgb24Mode=${rgb24ConversionMode}`
-      );
-    }
-
-    // Configure TIF reader with user settings
-    if (/\.tif(f)?$/i.test(fileName)) {
+    } else if (settings) {
       const tifReader = new TifReader();
-      tifReader.setConfig({
-        rgb24ConversionMode,
-        rgb24ScaleFactor,
-        rgb24InvalidValue,
-      });
+      tifReader.setConfig(settings);
       configured = tifReader;
-      console.log(
-        `[DepthConverter] Configured TifReader: rgb24Scale=${rgb24ScaleFactor}, rgb24Mode=${rgb24ConversionMode}`
-      );
     }
 
     const { image, meta } = await readDepth(fileName, depthData, configured);

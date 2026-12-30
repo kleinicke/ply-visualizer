@@ -19,6 +19,7 @@ import type { DecodedPcd, DecodedPoints } from '../formats/pointSpatialData';
 import { noteExpectedPoints, PLAIN_BYTES_PER_POINT } from '../utils/expectedMemory';
 import { LITTLE_ENDIAN, nativeFloat32 } from '../utils/nativeFloat32';
 import { takeConsumable } from '../utils/consumableBytes';
+import { releaseBuffer } from '../utils/releaseBuffer';
 import { RobustSampler, type RobustExtents } from '../visualization/robustSample';
 import {
   allocatePlyOutputs,
@@ -30,6 +31,7 @@ import {
 import { inspectStl } from './stlContent';
 import {
   averageRowBytes,
+  MIN_PARALLEL_BYTES,
   PcdAssembly,
   pcdRanges,
   pcdRowsPresent,
@@ -40,7 +42,7 @@ import {
   type PcdBinaryPlan,
   type RowPlan,
 } from './textRanges';
-import { collectBytes } from '../utils/collectBytes';
+import { collectBytes, downloadBytes } from '../utils/collectBytes';
 import { loadSignal, readUntilStopped } from '../utils/loadStop';
 import { loadRegistrationWasm } from '../registration/wasmLoader';
 import {
@@ -306,7 +308,8 @@ export function detectXyzColorMode(data: Uint8Array, variant: string): string {
  */
 export type ParallelRowParser = (
   data: Uint8Array | Blob,
-  plan: RowPlan
+  plan: RowPlan,
+  waitFor?: (end: number) => Promise<void>
 ) => Promise<(JoinedRows & { rows: number }) | null>;
 
 let parallelRowParser: ParallelRowParser | null = null;
@@ -489,16 +492,18 @@ function rowsResult(rows: JoinedRows | null): WasmPointCloudResult | null {
  */
 async function parseAsciiPlyInParallel(
   wasm: PointcloudWasm,
-  bytes: Uint8Array
+  head: Uint8Array,
+  source: Blob | Uint8Array = head,
+  waitFor?: (end: number) => Promise<void>
 ): Promise<PlyParseResult | null> {
   if (!parallelRowParser || !wasm.row_stream) {
     return null;
   }
-  const plan = planRows(wasm, bytes, 'ply', '');
+  const plan = planRows(wasm, head, 'ply', '');
   if (!plan?.header || plan.expected <= 0) {
     return null;
   }
-  const rows = await parallelRowParser(bytes, plan);
+  const rows = await parallelRowParser(source, plan, waitFor);
   if (!rows || rows.rows !== plan.expected) {
     return null;
   }
@@ -868,13 +873,13 @@ async function parsePlyFromReader(
 
 /**
  * For hosts that hand the page one file whose name is all they know about it
- * (JetBrains): a binary point cloud is decoded while it downloads, exactly as
- * `parsePlyFromResponse` does; anything else (ASCII, meshes, other formats)
- * comes back as its bytes so the normal file route - with its worker-split
- * text parsing - takes it.
+ * (JetBrains). Decode binary point records or large ASCII point rows as
+ * they arrive. Keep the ASCII input for the standard file route if the
+ * workers decline the layout or cannot account for every declared vertex.
  */
-export async function streamBinaryPlyOrCollect(
-  response: Response
+export async function streamPlyOrCollect(
+  response: Response,
+  ownsChunks = false
 ): Promise<{ parsed: PlyParseResult } | { bytes: Uint8Array }> {
   const wasm = await loadPointcloudWasm();
   if (!wasm?.memory || !wasm.PlyVertexStream || !response.body) {
@@ -903,6 +908,37 @@ export async function streamBinaryPlyOrCollect(
     } finally {
       stream.free?.();
     }
+  }
+  if (
+    headerEnd >= 0 &&
+    Number.isSafeInteger(declared) &&
+    declared >= MIN_PARALLEL_BYTES &&
+    parallelRowParser &&
+    wasm.row_stream
+  ) {
+    const download = downloadBytes(reader, declared, prefix, ownsChunks);
+    const [bytes, parsed] = await Promise.all([
+      download.complete,
+      // Use the very same 64 KiB sample as a file or in-memory parse.
+      // The response's first piece may hold only the header, with no colours.
+      download
+        .until(64 * 1024)
+        .then(() =>
+          parseAsciiPlyInParallel(
+            wasm,
+            download.bytes.subarray(0, 64 * 1024),
+            download.bytes,
+            download.until
+          )
+        ),
+    ]);
+    if (parsed) {
+      // The row workers returned independent arrays and no fallback needs
+      // the original file. Free it before building the GPU geometry.
+      releaseBuffer(bytes.buffer);
+      return { parsed };
+    }
+    return { bytes };
   }
   return { bytes: await collectBytes(reader, declared, prefix) };
 }
@@ -1427,15 +1463,14 @@ export async function parsePlyFromPushedRecords(
 }
 
 /**
- * A binary point cloud on the user's disk (a dropped or picked `File`),
- * decoded straight from the file in `parts` record ranges read at once, as
- * `parsePlyFromRanges` reads a served file. The page never holds the file:
+ * A point cloud on the user's disk (a dropped or picked `File`), decoded
+ * from binary record ranges or ASCII line ranges. The page avoids holding
+ * the entire file while the workers decode it. With a binary file,
  * reading it whole first cost as long as decoding it (0.75 s for 600 MB) and
  * left its bytes beside the decoded arrays until collected.
  *
- * Null - and the caller reads the bytes as before - for anything
- * `PlyVertexStream` declines (ASCII, meshes, list properties). Produces
- * exactly what `parsePlyBytes` gives for the same bytes.
+ * Null when neither parser accepts the layout or the row workers are
+ * unavailable. The caller then reads the entire file with `parsePlyBytes`.
  */
 export async function parsePlyFromBlob(blob: Blob, parts?: number): Promise<PlyParseResult | null> {
   const signal = loadSignal();
@@ -1462,7 +1497,11 @@ export async function parsePlyFromBlob(blob: Blob, parts?: number): Promise<PlyP
   try {
     const first = open();
     if (!first) {
-      return null;
+      // The binary reader declined it. Use the same Rust header plan and
+      // row parser as parsePlyBytes, with workers reading their own ranges.
+      const result = await parseAsciiPlyInParallel(wasm, head, blob);
+      signal.throwIfAborted();
+      return result;
     }
     const count = first.vertex_count;
     const stride = first.stride;
@@ -1874,7 +1913,7 @@ export interface NpyArrayInfo {
   dtype: string;
 }
 
-/** A decoded array. Every dtype arrives as f32 - both callers want floats. */
+/** A decoded array for geometry and depth projection. Every dtype arrives as f32. */
 export interface NpyArray extends NpyArrayInfo {
   values: Float32Array;
   /** RGB bytes per point, from the colour fields of a record array. */
@@ -1926,13 +1965,24 @@ export async function inspectNpyWasm(data: Uint8Array): Promise<NpyArrayInfo[]> 
  * Decode one array. `name` selects a member of an `.npz`; it is ignored for a
  * plain `.npy`, and an empty name takes the archive's first array.
  * A read-only depth image may borrow its source. Mutable geometry and
- * general callers always get their own buffer.
+ * general callers always get their own buffer. With keepBytes the original
+ * bytes of an unsigned 8-bit C-order raster can be borrowed as well.
  */
+export function readNpyWasm(
+  data: Uint8Array,
+  name: string,
+  options: { borrow: true; keepBytes: true }
+): Promise<NpyArrayInfo & { values: Float32Array | Uint8Array }>;
+export function readNpyWasm(
+  data: Uint8Array,
+  name?: string,
+  options?: { borrow?: boolean }
+): Promise<NpyArray>;
 export async function readNpyWasm(
   data: Uint8Array,
   name = '',
-  { borrow = false } = {}
-): Promise<NpyArray> {
+  { borrow = false, keepBytes = false }: { borrow?: boolean; keepBytes?: boolean } = {}
+): Promise<NpyArrayInfo & { values: Float32Array | Uint8Array }> {
   const wasm = await loadPointcloudWasm();
   if (!wasm) {
     throw new Error('point-cloud wasm unavailable');
@@ -1958,6 +2008,12 @@ export async function readNpyWasm(
   if (layout && !layout.fortranOrder && !layout.structured && wasm.npy_convert) {
     const count = layout.shape.reduce((product, size) => product * size, 1);
     // npy_layout checked the shape, dtype and complete body length in Rust.
+    // Unsigned byte colour images can stay in their original representation.
+    // Converting an RGB image to floats would quadruple its size.
+    if (keepBytes && borrow && layout.dtype === '|u1') {
+      const values = data.subarray(layout.dataStart, layout.dataStart + count);
+      return { name: '', shape: layout.shape, dtype: layout.dtype, values };
+    }
     if (LITTLE_ENDIAN && layout.dtype === '<f4') {
       const values = nativeFloat32(data, layout.dataStart, count, borrow);
       return { name: '', shape: layout.shape, dtype: layout.dtype, values };

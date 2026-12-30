@@ -417,6 +417,7 @@ impl Points {
             metadata: String::new(),
             scalars: vec![("reprojection_error".to_string(), self.errors)],
             skipped_rows: 0,
+            ply_byte_colors: false,
         }
     }
 }

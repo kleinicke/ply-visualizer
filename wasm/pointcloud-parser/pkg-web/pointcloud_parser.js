@@ -2306,6 +2306,13 @@ export class PointCloudResult {
         }
     }
     /**
+     * @returns {boolean}
+     */
+    get ply_byte_colors() {
+        const ret = wasm.pointcloudresult_ply_byte_colors(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string[]}
      */
     get scalar_field_names() {

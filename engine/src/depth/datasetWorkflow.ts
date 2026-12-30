@@ -1,82 +1,106 @@
-export interface DatasetWorkflowHost {
-  vscode: { postMessage(message: any): void };
-  datasetTextures: Map<
-    string,
-    { fileName: string; sceneName: string; data: ArrayBuffer; arrayBuffer: ArrayBuffer }
-  >;
-  showStatus(message: string): void;
-  showError(message: string): void;
+import type { ColorImageLoader } from '../colorImageLoader';
+import type { CameraParams } from '../interfaces';
+import { index, number, object, string } from '../hosts/protocolGuards';
+import { CalibTxtParser, type CalibTxtData } from './CalibTxtParser';
+import type { DepthCalibration } from './panelState';
+
+export interface StereoScene {
+  isDatasetScene: true;
+  sceneName: string;
+  calibration: Pick<CalibTxtData, 'cam0' | 'cam1' | 'baseline' | 'doffs' | 'width' | 'height'>;
+  textureUri: string;
 }
 
-export async function triggerDatasetCalibrationLoading(
-  host: DatasetWorkflowHost,
-  sceneMetadata: any
-): Promise<void> {
-  try {
-    console.log('📁 Step 1: Triggering calibration file loading...');
+const camera = (value: unknown) =>
+  object(value) &&
+  number(value.f) &&
+  value.f > 0 &&
+  (value.fy === undefined || (number(value.fy) && value.fy > 0)) &&
+  number(value.cx) &&
+  number(value.cy);
 
-    // Step 1: Load calibration file using VS Code extension
-    host.vscode.postMessage({
-      type: 'loadDatasetCalibration',
-      calibrationPath: sceneMetadata.calibrationPath,
-      fileIndex: 0, // Assuming depth file is file index 0
-      sceneName: sceneMetadata.sceneName,
-    });
-
-    // Note: We'll trigger next steps when we receive the calibration response
-  } catch (error) {
-    console.error('Error triggering dataset calibration loading:', error);
-    host.showError(
-      `Failed to load dataset calibration: ${error instanceof Error ? error.message : String(error)}`
-    );
+export function isStereoScene(value: unknown): value is StereoScene {
+  if (
+    !object(value) ||
+    value.isDatasetScene !== true ||
+    !string(value.sceneName) ||
+    !string(value.textureUri) ||
+    !value.textureUri ||
+    !object(value.calibration)
+  ) {
+    return false;
   }
+  const { cam0, cam1, baseline, doffs, width, height } = value.calibration;
+  return (
+    camera(cam0) &&
+    camera(cam1) &&
+    number(baseline) &&
+    baseline > 0 &&
+    number(doffs) &&
+    index(width) &&
+    width > 0 &&
+    index(height) &&
+    height > 0
+  );
 }
 
-export async function triggerDatasetImageLoading(
-  host: DatasetWorkflowHost,
-  sceneMetadata: any
-): Promise<void> {
-  try {
-    console.log('📷 Step 3: Triggering color image loading...');
-
-    // Step 3: Load color image using VS Code extension
-    host.vscode.postMessage({
-      type: 'loadDatasetImage',
-      imagePath: sceneMetadata.texturePath,
-      fileIndex: 0, // Assuming depth file is file index 0
-      sceneName: sceneMetadata.sceneName,
-    });
-  } catch (error) {
-    console.error('Error triggering dataset image loading:', error);
-    host.showError(
-      `Failed to load dataset image: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
+/** Middlebury and ETH3D supply rectified left-view disparity in pixels.
+ * The panel takes millimetres and the projector converts to metres once. */
+export function stereoCamera(
+  { calibration }: StereoScene,
+  convention: CameraParams['convention']
+): CameraParams {
+  const { cam0, baseline, doffs } = calibration;
+  return {
+    cameraModel: 'pinhole-ideal',
+    imageRectified: true,
+    fx: cam0.f,
+    fy: cam0.fy ?? cam0.f,
+    cx: cam0.cx,
+    cy: cam0.cy,
+    depthType: 'disparity',
+    baseline,
+    disparityOffset: doffs,
+    convention: convention ?? 'opengl',
+  };
 }
 
-export async function handleDatasetTexture(host: DatasetWorkflowHost, message: any): Promise<void> {
+export function stereoCalibration({ calibration }: StereoScene): DepthCalibration {
+  return {
+    fileName: 'calib.txt',
+    selectedCamera: 'cam0',
+    data: {
+      ...CalibTxtParser.toCameraFormat(calibration),
+      _calibTxtData: { doffs: calibration.doffs },
+    },
+  };
+}
+
+export const stereoImageName = 'im0.png';
+
+/** The host has granted access to this scene's image beside its disparity
+ * map. It travels with the request, independent of the order files finish. */
+export async function stereoColor(
+  loader: ColorImageLoader,
+  scene: StereoScene,
+  signal: AbortSignal
+): Promise<ImageData | null> {
   try {
-    console.log(`📷 Received dataset texture: ${message.fileName} for ${message.sceneName}`);
-
-    // Store texture data for later use when depth conversion happens
-    // Don't add as a separate file - it will be applied to the point cloud
-    const textureData = {
-      fileName: message.fileName,
-      sceneName: message.sceneName,
-      data: message.data,
-      arrayBuffer: message.data,
-    };
-
-    // Store in a class property for later use
-    host.datasetTextures.set(message.sceneName, textureData);
-
-    host.showStatus(
-      `📷 Pre-loaded dataset texture: ${message.fileName} for ${message.sceneName} (will apply during depth conversion)`
+    const response = await fetch(scene.textureUri, { signal });
+    if (!response.ok) {
+      return null;
+    }
+    const blob = await response.blob();
+    signal.throwIfAborted();
+    const color = await loader.loadAndValidate(
+      new File([blob], stereoImageName, { type: 'image/png' }),
+      scene.calibration
     );
+    signal.throwIfAborted();
+    return color;
   } catch (error) {
-    console.error('Error handling dataset texture:', error);
-    host.showError(
-      `Failed to handle texture: ${error instanceof Error ? error.message : String(error)}`
-    );
+    signal.throwIfAborted();
+    console.warn('Could not read the stereo colour image', error);
+    return null;
   }
 }

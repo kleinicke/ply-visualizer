@@ -3,8 +3,9 @@ import * as vscode from 'vscode';
 import type { ValidateFunction } from 'ajv/dist/2020';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { gunzipSync } from 'zlib';
+import { batchError, batchLimit as limit, readDownload } from './readDownload';
 import { nativeAgentPanels as panels } from './panels';
+import type { LocalAsset } from './localAssets';
 import type { PointCloudEditorProvider } from '../pointCloudEditorProvider';
 
 export const operations: Record<string, string> = {
@@ -25,7 +26,6 @@ export const operations: Record<string, string> = {
   compare_3d_clouds: 'comparison',
   preview_3d_views: 'multi_view',
 };
-const limit = 256 * 1024 * 1024;
 const contributions: any[] = require('../../package.json').contributes.languageModelTools;
 // Ajv and the tool schemas are only needed once an agent calls a tool; compiling
 // all of them used to cost about 40 ms of every activation.
@@ -74,21 +74,13 @@ async function allowedPath(value: string, writing = false): Promise<string> {
   }
   return resolved;
 }
-async function asset(value: string) {
+async function asset(value: string): Promise<LocalAsset> {
   const resolved = await allowedPath(value);
   const stat = await fs.stat(resolved);
   if (!stat.isFile() || stat.size > limit) {
     throw new Error('Expected a regular file of at most 256 MiB');
   }
-  return { name: path.basename(resolved), bytes: plainBytes(await fs.readFile(resolved)) };
-}
-/**
- * The bytes as a plain Uint8Array, which the webview transport posts as binary
- * (in pieces when large). A Buffer would be JSON-encoded, and base64 text of a
- * 132 MB depth image grew past V8's array limits when the page decoded it.
- */
-function plainBytes(buffer: Buffer): Uint8Array {
-  return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  return { path: resolved, stat };
 }
 async function newArtifact(value: string, suffix: string): Promise<string> {
   const target = await allowedPath(value, true);
@@ -110,6 +102,7 @@ async function download(
   url: string,
   filename: string | undefined,
   maxBytes: number,
+  remaining: number,
   token: vscode.CancellationToken
 ) {
   const parsed = new URL(url);
@@ -127,24 +120,12 @@ async function download(
     if (!response.ok || !response.body) {
       throw new Error(`Download failed: HTTP ${response.status}`);
     }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of response.body as any) {
-      size += chunk.length;
-      if (size > maxBytes) {
-        controller.abort();
-        throw new Error('Download exceeds max_bytes');
-      }
-      chunks.push(Buffer.from(chunk));
-    }
-    let bytes = Buffer.concat(chunks);
-    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
-      bytes = gunzipSync(bytes, { maxOutputLength: maxBytes });
-    }
+    const bytes = await readDownload(response.body, maxBytes, remaining, controller.signal);
     const name =
       filename ?? decodeURIComponent(new URL(response.url).pathname.split('/').pop() || 'download');
-    return { name: path.basename(name).replace(/\.gz$/i, ''), bytes: plainBytes(bytes) };
+    return { name: path.basename(name).replace(/\.gz$/i, ''), bytes };
   } finally {
+    controller.abort();
     clearTimeout(timer);
     cancelled.dispose();
   }
@@ -199,11 +180,12 @@ export async function invokeNativeTool(
   ) {
     // Epochs for the viewer's PERF line, as the editor's loads stamp them.
     const loadStartedAt = Date.now();
-    let files: any[] = [],
-      depth: any;
+    const assets: LocalAsset[] = [];
+    const files: { name: string; bytes: Uint8Array }[] = [];
+    let depth;
     if (name === 'open_3d_files') {
       for (const file of a.paths) {
-        files.push(await asset(file));
+        assets.push(await asset(file));
       }
     }
     if (name === 'open_3d_url') {
@@ -211,15 +193,18 @@ export async function invokeNativeTool(
       if (!urls.length || urls.length > 32 || (urls.length > 1 && a.filename)) {
         throw new Error('Provide 1..32 URLs; filename is only supported for one URL');
       }
+      let remaining = limit;
       for (const url of urls) {
-        files.push(await download(url, a.filename, a.max_bytes, token));
+        const file = await download(url, a.filename, a.max_bytes, remaining, token);
+        remaining -= file.bytes.byteLength;
+        files.push(file);
       }
     }
     if (name === 'open_depth_image') {
       const roles: Record<string, number> = {};
       const add = async (role: string, file: string) => {
-        roles[role] = files.length;
-        files.push(await asset(file));
+        roles[role] = assets.length;
+        assets.push(await asset(file));
       };
       if (a.colmap_image) {
         if (a.calibration || a.rgb || a.confidence || a.mask) {
@@ -276,32 +261,39 @@ export async function invokeNativeTool(
       }
       depth = {
         version: 1,
-        asset_count: files.length,
+        asset_count: assets.length,
         roles,
         calibration: a.calibration,
         colmap_image: a.colmap_image,
       };
     }
-    if (files.reduce((n, f) => n + f.bytes.byteLength, 0) > limit) {
-      throw new Error('One native load is limited to 256 MiB total; add files in separate calls');
+    // Check the whole batch before allocating payloads or creating a scene.
+    if (assets.reduce((n, f) => n + f.stat.size, 0) > limit) {
+      throw new Error(batchError);
     }
     const created = !a.scene_id;
     if (created) {
       a.scene_id = panels.id(await provider.createAgentScene());
     }
     try {
-      return await request('native_load', {
-        files,
-        depth,
-        points: a.points,
-        colors: a.colors,
-        target: a.target,
-        vectors: a.vectors,
-        vector_scale: a.vector_scale,
-        replace: name === 'update_3d_scene',
-        loadStartedAt,
-        postedAt: Date.now(),
-      });
+      return await panels.request(
+        a.scene_id,
+        'native_load',
+        {
+          files,
+          depth,
+          points: a.points,
+          colors: a.colors,
+          target: a.target,
+          vectors: a.vectors,
+          vector_scale: a.vector_scale,
+          replace: name === 'update_3d_scene',
+          loadStartedAt,
+          postedAt: Date.now(),
+        },
+        token,
+        assets
+      );
     } catch (error) {
       if (created) {
         panels.close(a.scene_id);

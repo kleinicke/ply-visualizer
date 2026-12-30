@@ -595,6 +595,7 @@ export class PointCloudResult {
     readonly has_intensity: boolean;
     readonly has_normals: boolean;
     readonly metadata_json: string;
+    readonly ply_byte_colors: boolean;
     readonly scalar_field_names: string[];
     readonly skipped_rows: number;
     readonly source_count: number;
@@ -1875,6 +1876,7 @@ export interface InitOutput {
     readonly pointcloudresult_has_intensity: (a: number) => number;
     readonly pointcloudresult_has_normals: (a: number) => number;
     readonly pointcloudresult_metadata_json: (a: number) => [number, number];
+    readonly pointcloudresult_ply_byte_colors: (a: number) => number;
     readonly pointcloudresult_scalar_field_names: (a: number) => [number, number];
     readonly pointcloudresult_skipped_rows: (a: number) => number;
     readonly pointcloudresult_source_count: (a: number) => number;

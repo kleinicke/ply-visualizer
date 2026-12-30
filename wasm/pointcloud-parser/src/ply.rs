@@ -596,7 +596,7 @@ pub(crate) fn ascii_row_header(data: &[u8]) -> Option<RowHeader> {
         count: vertex.count,
         data_start: header.data_start,
         color: if plan.unit_colors {
-            ColorMode::Unit
+            ColorMode::PlyFloat
         } else {
             ColorMode::Byte
         },
@@ -626,7 +626,12 @@ fn float_colours_exceed_unit(data: &[u8], start: usize, layout: &[Col]) -> bool 
 
 /// Float colours past this hold 0..255: a little headroom over 1 keeps
 /// HDR-ish values.
-const UNIT_COLOUR_PEAK: f64 = 2.0;
+pub(super) const UNIT_COLOUR_PEAK: f64 = 2.0;
+
+#[inline]
+pub(super) fn float_byte_color(v: f64) -> u8 {
+    full_scale_color(v, ScalarType::F32)
+}
 
 /// Parsed PLY, handed to JS. Large buffers move out with the `take_*` methods.
 #[wasm_bindgen]

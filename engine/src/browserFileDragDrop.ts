@@ -38,6 +38,7 @@ import { fetchCompressedExample } from './utils/fetchCompressedExample';
 import { errorText } from './utils/errorText';
 import { emptyFileMessage } from './utils/loadMessages';
 import { loadSignal, loadsSettled, trackLoad } from './utils/loadStop';
+import { initialDepthCamera } from './depth/savedDepthSettings';
 import { depthImageProblem } from './depth/depthSignature';
 import { depthFailureText } from './depth/depthDecodeError';
 import { uiState } from './state/ui.svelte';
@@ -782,7 +783,7 @@ const READ_WHEN_DECODED = /\.(stl|off|pcd|xyz|xyzn|xyzrgb|pts)$/i;
 const READ_WHEN_DECODED_MIN_BYTES = 16 * 1024 * 1024;
 
 /**
- * From this size a binary PLY or PCD point cloud, or an XYZ or PTS text cloud,
+ * From this size a PLY or PCD point cloud, or an XYZ or PTS text cloud,
  * is decoded straight from the file. Smaller ones are read whole: the gain is too small to notice.
  */
 const STREAMED_CLOUD_BYTES = 32 * 1024 * 1024;
@@ -1182,7 +1183,7 @@ async function openBrowserFiles(
         }
         // Ask for params (prompt); then convert via shared helper
         const params = isWebExtension
-          ? { ...host.defaultDepthSettings }
+          ? initialDepthCamera(host.defaultDepthSettings, depthFile.name)
           : await host.promptForCameraParameters(depthFile.name);
         if (!params) {
           console.log(`⏭️ Skipping ${depthFile.name} - camera parameters cancelled`);

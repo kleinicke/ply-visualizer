@@ -49,13 +49,18 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
       }
     }
     const bytes = new TextEncoder().encode(parts.join(''));
-    let calls = 0;
-    hooks.use(async (data: Uint8Array, plan: unknown) => {
-      calls++;
+    const file = new File([bytes], 'cloud.ply');
+    // Reading the whole file here would duplicate hundreds of MB on a large cloud.
+    file.arrayBuffer = () => Promise.reject(new Error('unexpected whole-file read'));
+    const calls: string[] = [];
+    hooks.use(async (data: Uint8Array | Blob, plan: unknown) => {
+      calls.push(data === file ? 'file' : 'bytes');
       return hooks.parseRowSlices(data, plan);
     });
-    const split = await hooks.parsePlyBytes(bytes);
+    const fromBytes = await hooks.parsePlyBytes(bytes);
+    const fromFile = await hooks.parsePlyFromBlob(file);
     hooks.use(null);
+    const withoutWorkers = await hooks.parsePlyFromBlob(file);
     const whole = await hooks.parsePlyWasm(bytes);
     hooks.use(hooks.parseRowSlices);
     const same = (a: ArrayLike<number> | null, b: ArrayLike<number> | null) => {
@@ -72,9 +77,7 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
       }
       return true;
     };
-    return {
-      bytes: bytes.length,
-      calls,
+    const compare = (split: typeof whole) => ({
       split: !!split.positionBox,
       vertexCount: [split.vertexCount, whole.vertexCount],
       positions: same(split.positionsArray, whole.positionsArray),
@@ -93,22 +96,63 @@ test('ASCII PLY: the worker split equals parse_ply', async ({ page }) => {
         [split.hasColors, split.hasNormals, split.hasIntensity],
         [whole.hasColors, whole.hasNormals, whole.hasIntensity],
       ],
+    });
+    return {
+      calls,
+      bytes: bytes.length,
+      withoutWorkers,
+      fromBytes: compare(fromBytes),
+      fromFile: fromFile && compare(fromFile),
     };
   });
   expect(result.bytes).toBeGreaterThan(32 * 1024 * 1024);
-  expect(result.calls).toBe(1);
-  expect(result.split).toBe(true);
-  // Six NaN rows (invalid range pixels) are dropped by both paths.
-  expect(result.vertexCount).toEqual([520_000 - 6, 520_000 - 6]);
-  expect(result.positions).toBe(true);
-  expect(result.colors).toBe(true);
-  expect(result.normals).toBe(true);
-  expect(result.intensity).toBe(true);
-  expect(result.scalarNames[0]).toEqual(result.scalarNames[1]);
-  expect(result.scalarNames[0]).toEqual(['intensity', 'confidence']);
-  expect(result.scalars).toBe(true);
-  expect(result.facts[0]).toEqual(result.facts[1]);
-  expect(result.flags[0]).toEqual(result.flags[1]);
+  expect(result.calls).toEqual(['bytes', 'file']);
+  expect(result.withoutWorkers).toBeNull();
+  expect(result.fromFile).not.toBeNull();
+  for (const match of [result.fromBytes, result.fromFile]) {
+    expect(match.split).toBe(true);
+    // Six NaN rows (invalid range pixels) are dropped by both paths.
+    expect(match.vertexCount).toEqual([520_000 - 6, 520_000 - 6]);
+    expect(match.positions).toBe(true);
+    expect(match.colors).toBe(true);
+    expect(match.normals).toBe(true);
+    expect(match.intensity).toBe(true);
+    expect(match.scalarNames[0]).toEqual(match.scalarNames[1]);
+    expect(match.scalarNames[0]).toEqual(['intensity', 'confidence']);
+    expect(match.scalars).toBe(true);
+    expect(match.facts[0]).toEqual(match.facts[1]);
+    expect(match.flags[0]).toEqual(match.flags[1]);
+  }
+});
+
+test('a late PLY float colour changes the scale of earlier slices', async ({ page }) => {
+  const values = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    const rows = 740_001;
+    const header =
+      'ply\nformat ascii 1.0\nelement vertex ' +
+      rows +
+      '\n' +
+      'property float x\nproperty float y\nproperty float z\n' +
+      'property float red\nproperty float green\nproperty float blue\nend_header\n';
+    const line = '1.000000 2.000000 3.000000 0.500000 1.000000 0.000000\r\n';
+    const bytes = new TextEncoder().encode(header + line.repeat(rows - 1) + '4 5 6 20 130 40');
+    const blob = new File([bytes], 'float.ply');
+    // When workers cannot establish a single scale from independent ranges,
+    // a picked file takes the same fallback as an in-memory cloud.
+    const decoded = (await hooks.parsePlyFromBlob(blob)) ?? (await hooks.parsePlyBytes(bytes));
+    const colors = decoded.colorsArray;
+    const reference = await hooks.parsePlyWasm(bytes);
+    return {
+      count: decoded.vertexCount,
+      first: [...colors.slice(0, 3)],
+      last: [...colors.slice(-3)],
+      equal:
+        colors.length === reference.colorsArray.length &&
+        colors.every((value: number, i: number) => value === reference.colorsArray[i]),
+    };
+  });
+  expect(values).toEqual({ count: 740_001, first: [1, 1, 0], last: [20, 130, 40], equal: true });
 });
 
 test('XYZRGB: the worker split equals the one-thread rows', async ({ page }) => {
@@ -199,9 +243,11 @@ test('ASCII PLY with colours the rows cannot scale stays on parse_ply', async ({
       return hooks.parseRowSlices(data, plan);
     });
     const parsed = await hooks.parsePlyBytes(new TextEncoder().encode(text));
+    const fromFile = await hooks.parsePlyFromBlob(new File([text], 'wide-colors.ply'));
     hooks.use(hooks.parseRowSlices);
-    return { calls, colors: Array.from(parsed.colorsArray) };
+    return { fromFile, calls, colors: Array.from(parsed.colorsArray) };
   });
+  expect(result.fromFile).toBeNull();
   expect(result.calls).toBe(0);
   expect(result.colors).toEqual([255, 0, 128, 0, 255, 0]);
 });

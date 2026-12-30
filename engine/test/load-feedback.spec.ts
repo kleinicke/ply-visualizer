@@ -259,6 +259,52 @@ test("in VS Code, asking for another file or starting a sequence clears the last
   await expect(page.locator('#error')).toBeHidden();
 });
 
+test('a repeated point stream part cannot replace a missing one in the VS Code viewer', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as any).acquireVsCodeApi = () => ({
+      postMessage() {},
+      getState: () => ({}),
+      setState() {},
+    });
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+  const deliver = (repeat: boolean) =>
+    page.evaluate(duplicate => {
+      const fileName = 'station.xyz';
+      const streamId = 'station';
+      window.postMessage({ type: 'startLoading', fileName }, '*');
+      for (const pointOffset of [0, duplicate ? 0 : 1]) {
+        const positions = new Float32Array([pointOffset, 2, 3]);
+        window.postMessage({ type: 'pointStreamPart', streamId, pointOffset, positions }, '*');
+      }
+      const data = {
+        vertexCount: 2,
+        hasColors: false,
+        hasNormals: false,
+        hasIntensity: false,
+        scalarNames: [],
+      };
+      const message = { fileName, variant: 'xyz', data };
+      window.postMessage({ type: 'pointStreamEnd', streamId, message }, '*');
+      window.postMessage({ type: 'backgroundOperationComplete' }, '*');
+    }, repeat);
+  await deliver(true);
+  await expect(error(page)).toContainText('station.xyz');
+  await expect(error(page)).toContainText('out of order');
+  await expect(page.locator('#file-list .file-item')).toHaveCount(0);
+  await page.locator('#add-file').click();
+  await deliver(false);
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  await expect(page.locator('#error')).toBeHidden();
+  const positions = await page.evaluate(() =>
+    Array.from((window as any).visualizer.spatialFiles[0].positionsArray)
+  );
+  expect(positions).toEqual([0, 2, 3, 1, 2, 3]);
+});
+
 const pcdHeader = (points: number, data: string) =>
   `# .PCD v0.7\nVERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n` +
   `WIDTH ${points}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS ${points}\nDATA ${data}\n`;

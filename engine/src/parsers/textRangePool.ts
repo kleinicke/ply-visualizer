@@ -51,6 +51,7 @@ import {
   inOrder,
   joinAsciiPcd,
   joinRows,
+  lineSlices,
   MIN_PARALLEL_BYTES,
   MIN_PARALLEL_PCD_ROWS,
   MIN_SLICE_BYTES,
@@ -106,7 +107,7 @@ const ended = new WeakSet<Worker>();
 let crashes = 0;
 const MAX_CRASHES = 3;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
-/** `decodeMeshWhileDownloading` calls under way: they hold the pool between requests. */
+/** Downloads and file reads hold the pool while waiting for the next slice. */
 let downloadsDecoding = 0;
 
 /** Terminate a worker, failing whatever it has not answered. */
@@ -299,7 +300,13 @@ function run(
   return new Promise<TextRangeReply>(resolve => {
     pending.set(request.id, { worker, resolve });
     busy.set(worker, (busy.get(worker) ?? 0) + 1);
-    worker.postMessage(request, [...transfer]);
+    try {
+      worker.postMessage(request, [...transfer]);
+    } catch (error) {
+      pending.delete(request.id);
+      settle(worker);
+      resolve({ id: request.id, ok: false, error: String(error) });
+    }
   });
 }
 
@@ -327,21 +334,33 @@ async function splittingPool(): Promise<Worker[] | null> {
 async function runInTurn(
   workers: Worker[],
   count: number,
-  request: (index: number) => Parameters<typeof run>[1],
+  request: (index: number) => PoolRequest | Promise<PoolRequest>,
   onReply: (index: number, reply: TextRangeReply) => void
 ): Promise<void> {
   let next = 0;
   let failure: Error | null = null;
   await Promise.all(
     workers.map(async worker => {
-      while (next < count && !failure) {
-        const index = next++;
-        const reply = await run(worker, request(index));
-        if (!reply.ok) {
-          failure ??= new Error(reply.error ?? 'decoder worker failed');
-          return;
+      try {
+        while (next < count && !failure) {
+          const index = next++;
+          const job = request(index);
+          const message = job instanceof Promise ? await job : job;
+          if (failure) {
+            return;
+          }
+          const reply = await run(worker, message);
+          if (!reply.ok) {
+            throw new Error(reply.error ?? 'decoder worker failed');
+          }
+          if (!failure) {
+            onReply(index, reply);
+          }
         }
-        onReply(index, reply);
+      } catch (error) {
+        // Stop scheduling slices on every worker, including a failed file
+        // read or join. Drain outstanding requests before the caller retries.
+        failure ??= error instanceof Error ? error : new Error(String(error));
       }
     })
   ).finally(releaseWhenIdle);
@@ -360,12 +379,12 @@ function countReadByWorkers(bytes: number): void {
 }
 
 /**
- * The rows of a header-less text cloud parsed on the page's workers, in line
+ * The rows of a text cloud parsed on the page's workers, in line
  * slices, joined in file order. Given the bytes, one slice per worker, each a
  * copy. Given the user's file, more slices than workers, which the workers
  * take in turn and read from the file themselves, so the page never holds it.
  */
-export const parseRowSlices: ParallelRowParser = async (source, plan) => {
+export const parseRowSlices: ParallelRowParser = async (source, plan, waitFor) => {
   const file = source instanceof Uint8Array ? null : source;
   const size = file ? file.size : (source as Uint8Array).length;
   const dataBytes = size - plan.start;
@@ -376,23 +395,32 @@ export const parseRowSlices: ParallelRowParser = async (source, plan) => {
   if (!workers) {
     return null;
   }
+  clearTimeout(idleTimer);
+  downloadsDecoding++;
   try {
-    const count = file
-      ? Math.max(workers.length * 2, Math.ceil(dataBytes / FILE_SLICE_BYTES))
-      : Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
+    const count =
+      file || waitFor
+        ? Math.max(workers.length * 2, Math.ceil(dataBytes / FILE_SLICE_BYTES))
+        : Math.max(2, Math.min(workers.length, Math.ceil(dataBytes / MIN_SLICE_BYTES)));
     const read = readFrom(source);
-    const rowBytes = averageRowBytes(await read(plan.start, 64 * 1024), 0);
-    const cuts = await cutLines(read, plan.start, size, count);
+    const ready: ReadBytes = waitFor
+      ? async (at, length) => {
+          await waitFor(Math.min(size, at + length));
+          return read(at, length);
+        }
+      : read;
+    const rowBytes = averageRowBytes(await ready(plan.start, 64 * 1024), 0);
+    const cut = lineSlices(ready, plan.start, size, count);
     const parts: RowPart[] = [];
     const counter = new RowCounter(plan.expected, part => parts.push(part));
     const inFileOrder = inOrder<RowPart>(part => counter.add(part));
     await runInTurn(
       workers,
       count,
-      index => {
-        const [start, end] = cuts[index];
+      async index => {
+        const [start, end] = await cut(index);
         return {
-          type: 'parse',
+          type: 'parse' as const,
           id: nextId++,
           // Copied: without shared memory a worker needs its own buffer, and
           // the slice's buffer is then transferred rather than cloned again.
@@ -410,8 +438,13 @@ export const parseRowSlices: ParallelRowParser = async (source, plan) => {
     }
     return counter.ambiguous ? null : { ...joinRows(parts), rows: counter.rows };
   } catch (error) {
-    console.warn('[pointcloud-wasm] parallel row parse failed, parsing on one thread:', error);
+    if (!loadsStopping()) {
+      console.warn('[pointcloud-wasm] parallel row parse failed, parsing on one thread:', error);
+    }
     return null;
+  } finally {
+    downloadsDecoding--;
+    releaseWhenIdle();
   }
 };
 

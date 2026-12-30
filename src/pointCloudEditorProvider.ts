@@ -429,23 +429,6 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
             }
           });
           break;
-        case 'requestDatasetTexture':
-          await this.handleRequestDatasetTexture(webviewPanel, message);
-          break;
-        case 'loadDatasetCalibration':
-          await this.loadCalibrationFileAutomatically(
-            webviewPanel,
-            message.calibrationPath,
-            message.fileIndex
-          );
-          break;
-        case 'loadDatasetImage':
-          await this.loadColorImageAutomatically(
-            webviewPanel,
-            message.imagePath,
-            message.fileIndex
-          );
-          break;
         case 'nativeAgentReply':
           break; // Answered where the request was sent, in agent/panels.ts.
         default:
@@ -912,97 +895,6 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       vscode.window.showErrorMessage(
         `Failed to select color image: ${error instanceof Error ? error.message : String(error)}`
       );
-    }
-  }
-
-  private async handleRequestDatasetTexture(
-    webviewPanel: vscode.WebviewPanel,
-    message: any
-  ): Promise<void> {
-    try {
-      console.log(`🖼️ Loading dataset texture: ${message.texturePath} for ${message.sceneName}`);
-
-      // Read the texture file
-      const textureUri = vscode.Uri.file(message.texturePath);
-      const textureData = await vscode.workspace.fs.readFile(textureUri);
-      const fileName = path.basename(message.texturePath);
-
-      // Send texture data to webview
-      sendToWebview(webviewPanel, {
-        type: 'datasetTexture',
-        fileName: fileName,
-        sceneName: message.sceneName,
-        data: textureData.buffer.slice(
-          textureData.byteOffset,
-          textureData.byteOffset + textureData.byteLength
-        ),
-      });
-
-      console.log(`✅ Dataset texture loaded: ${fileName} for ${message.sceneName}`);
-    } catch (error) {
-      console.error('❌ Error loading dataset texture:', error);
-      vscode.window.showErrorMessage(
-        `Failed to load dataset texture: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  // Helper function to load calibration file programmatically (no dialog)
-  private async loadCalibrationFileAutomatically(
-    webviewPanel: vscode.WebviewPanel,
-    calibPath: string,
-    fileIndex: number
-  ): Promise<void> {
-    try {
-      console.log(`📁 Auto-loading calibration file: ${calibPath}`);
-
-      // Read the calibration file data
-      const fileData = await vscode.workspace.fs.readFile(vscode.Uri.file(calibPath));
-      const fileName = path.basename(calibPath);
-      const fileContent = Buffer.from(fileData).toString('utf-8');
-
-      // Send calibration file data to webview (same format as manual selection)
-      sendToWebview(webviewPanel, {
-        type: 'calibrationFileSelected',
-        fileIndex: fileIndex,
-        fileName: fileName,
-        content: fileContent,
-        data: fileData,
-      });
-
-      console.log(`✅ Auto-loaded calibration file: ${fileName} for file index ${fileIndex}`);
-    } catch (error) {
-      console.error('❌ Error auto-loading calibration file:', error);
-      throw error;
-    }
-  }
-
-  // Helper function to load color image programmatically (no dialog)
-  private async loadColorImageAutomatically(
-    webviewPanel: vscode.WebviewPanel,
-    imagePath: string,
-    fileIndex: number
-  ): Promise<void> {
-    try {
-      console.log(`📷 Auto-loading color image: ${imagePath}`);
-
-      // Read the image file data
-      const fileData = await vscode.workspace.fs.readFile(vscode.Uri.file(imagePath));
-      const fileName = path.basename(imagePath);
-
-      // Send image data to webview (same format as manual selection)
-      sendToWebview(webviewPanel, {
-        type: 'colorImageData',
-        fileIndex: fileIndex,
-        data: fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength),
-        fileName: fileName,
-        mimeType: imageMimeType(fileName) ?? 'image/png',
-      });
-
-      console.log(`✅ Auto-loaded color image: ${fileName} for file index ${fileIndex}`);
-    } catch (error) {
-      console.error('❌ Error auto-loading color image:', error);
-      throw error;
     }
   }
 

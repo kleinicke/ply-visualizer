@@ -94,10 +94,17 @@ pub struct PointCloudResult {
     /// Rows dropped for a non-finite position by a row parser that skips
     /// them (PLY), so a caller can still check the declared row count.
     skipped_rows: u32,
+    /// This PLY slice proves the file uses byte-scale float colours.
+    ply_byte_colors: bool,
 }
 
 #[wasm_bindgen]
 impl PointCloudResult {
+    #[wasm_bindgen(getter)]
+    pub fn ply_byte_colors(&self) -> bool {
+        self.ply_byte_colors
+    }
+
     #[wasm_bindgen(getter)]
     pub fn skipped_rows(&self) -> u32 {
         self.skipped_rows
@@ -241,6 +248,8 @@ enum ColorMode {
     Byte,
     /// Declared float color (PLY `float`, PCD `TYPE F`): values are 0..1, scale ×255.
     Unit,
+    /// PLY floats may switch the whole cloud to byte colours on a later row.
+    PlyFloat,
 }
 
 /// Map a PCD field TYPE char (b'F'/b'U'/b'I') to a ColorMode for separate r/g/b.
@@ -279,10 +288,55 @@ fn is_comment(rest: &[u8]) -> bool {
     rest.first() == Some(&b'#') || rest.starts_with(b"//")
 }
 
+/// Most coordinates and RGB channels are short decimals. Within fifteen
+/// digits both the significand and the power of ten are exact, so dividing
+/// once gives the same f64 as parsing the token directly.
+#[inline]
+fn short_decimal(src: &[u8]) -> Option<(f64, usize)> {
+    const MAX_DIGITS: usize = 15;
+    let negative = src.first() == Some(&b'-');
+    let start = usize::from(negative);
+    let mut at = start;
+    let mut value = 0i64;
+    while let Some(&c) = src.get(at) {
+        if !c.is_ascii_digit() || at - start >= MAX_DIGITS {
+            break;
+        }
+        value = value * 10 + i64::from(c - b'0');
+        at += 1;
+    }
+    if at == start {
+        return None;
+    }
+    let mut scale = 1i64;
+    if src.get(at) == Some(&b'.') {
+        at += 1;
+        while let Some(&c) = src.get(at) {
+            if !c.is_ascii_digit() || at - start > MAX_DIGITS {
+                break;
+            }
+            value = value * 10 + i64::from(c - b'0');
+            scale *= 10;
+            at += 1;
+        }
+    }
+    let &end = src.get(at)?;
+    if !is_ws(end) && end != b'\n' {
+        return None;
+    }
+    let v = value as f64 / scale as f64;
+    Some((if negative { -v } else { v }, at))
+}
+
 /// Parse the numeric columns of the current line into `vals`, advancing `pos`
 /// past the trailing newline. Returns how many numbers were found.
 #[inline]
 fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
+    parse_line_inner(data, pos, vals, false)
+}
+
+#[inline]
+fn parse_line_inner(data: &[u8], pos: &mut usize, vals: &mut [f64], short: bool) -> usize {
     let len = data.len();
     let mut n = 0usize;
     let mut first = true;
@@ -306,8 +360,10 @@ fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
             }
         }
         // A numeric token (fast-float also accepts inf/nan).
-        match fast_float::parse_partial::<f64, _>(&data[*pos..]) {
-            Ok((val, consumed)) if consumed > 0 => {
+        let rest = &data[*pos..];
+        let value = if short { short_decimal(rest) } else { None };
+        match value.or_else(|| fast_float::parse_partial::<f64, _>(rest).ok()) {
+            Some((val, consumed)) if consumed > 0 => {
                 if n < vals.len() {
                     vals[n] = val;
                 }
@@ -332,6 +388,8 @@ fn parse_line(data: &[u8], pos: &mut usize, vals: &mut [f64]) -> usize {
 /// Shared by the whole-buffer `parse_rows` and the streaming `StreamParser`.
 struct Builder {
     layout: Vec<Col>,
+    /// XYZ, with or without RGB, in column order.
+    plain_xyz: bool,
     ncol: usize,
     uses_packed: bool,
     has_colors: bool,
@@ -344,13 +402,13 @@ struct Builder {
     min: [f32; 3],
     max: [f32; 3],
     color_mode: ColorMode,
-    /// PCL marks an invalid range pixel with NaN coordinates rather than
-    /// omitting the point, so PCD and PLY (which PCL and Open3D also write)
-    /// drop those rows instead of carrying a NaN into the geometry. The other
-    /// text formats have no such convention.
+    /// Drop non-finite positions, including NaN range pixels in organised clouds.
     skip_nan: bool,
     /// Rows `skip_nan` dropped.
     skipped: u32,
+    // Only the ambiguous 1.5..=2 range needs a second set of colour bytes.
+    byte_colors: Option<Vec<u8>>,
+    ply_byte_colors: bool,
     metadata: String,
     /// `(column, name)` of each `Col::Extra`, in index order. Empty names
     /// when only the column codes are known (`row_stream`).
@@ -391,6 +449,10 @@ impl Builder {
             .map(|_| Vec::with_capacity(cap))
             .collect();
         Builder {
+            plain_xyz: matches!(
+                layout.as_slice(),
+                [Col::X, Col::Y, Col::Z] | [Col::X, Col::Y, Col::Z, Col::R, Col::G, Col::B]
+            ),
             layout,
             ncol,
             uses_packed,
@@ -418,6 +480,8 @@ impl Builder {
             color_mode,
             skip_nan: false,
             skipped: 0,
+            byte_colors: None,
+            ply_byte_colors: false,
             metadata: String::new(),
             extra_columns,
             extras,
@@ -435,6 +499,54 @@ impl Builder {
         self.positions.len() / 3
     }
 
+    /// The whole-file reader decides colour scale before dropping non-finite
+    /// positions, so even a skipped vertex can change all earlier colours.
+    fn observe_ply_color(&mut self, r: f64, g: f64, b: f64) {
+        // Before the first 1.5, byte-scale rounding gives 0 or 1. Its
+        // threshold, 0.5, is exactly where unit-scale bytes reach 128.
+        // Keep both readings only while 1.5..=2 could still mean either.
+        let rounded = |v: u8| u8::from(v >= 128);
+        if r > ply::UNIT_COLOUR_PEAK || g > ply::UNIT_COLOUR_PEAK || b > ply::UNIT_COLOUR_PEAK {
+            self.ply_byte_colors = true;
+            if let Some(bytes) = self.byte_colors.take() {
+                self.colors = bytes;
+            } else {
+                for channel in &mut self.colors {
+                    *channel = rounded(*channel);
+                }
+            }
+        } else if self.byte_colors.is_none() {
+            self.byte_colors = Some(self.colors.iter().copied().map(rounded).collect());
+        }
+    }
+
+    #[inline]
+    fn push_rgb(&mut self, r: f64, g: f64, b: f64) {
+        // Declared integers stay bytes even for dark colours like 1 1 1.
+        let scale = match self.color_mode {
+            ColorMode::Byte => false,
+            ColorMode::Unit => true,
+            ColorMode::Auto => r <= 1.0 && g <= 1.0 && b <= 1.0,
+            ColorMode::PlyFloat => {
+                if self.ply_byte_colors {
+                    self.colors
+                        .extend_from_slice(&[r, g, b].map(ply::float_byte_color));
+                    return;
+                }
+                if let Some(bytes) = &mut self.byte_colors {
+                    bytes.extend_from_slice(&[r, g, b].map(ply::float_byte_color));
+                }
+                true
+            }
+        };
+        let channel = |value: f64| {
+            let v = if scale { value * 255.0 } else { value };
+            v.round() as u8
+        };
+        self.colors
+            .extend_from_slice(&[channel(r), channel(g), channel(b)]);
+    }
+
     #[inline]
     fn push_row(&mut self, vals: &[f64], n: usize) {
         let mut x = 0f32;
@@ -445,23 +557,40 @@ impl Builder {
         let (mut nx, mut ny, mut nz) = (0f32, 0f32, 0f32);
         let mut inten = 0f32;
         let take = self.ncol.min(n).min(vals.len());
-        for i in 0..take {
-            let v = vals[i];
-            match self.layout[i] {
-                Col::X => x = v as f32,
-                Col::Y => y = v as f32,
-                Col::Z => z = v as f32,
-                Col::R => r = v,
-                Col::G => g = v,
-                Col::B => b = v,
-                Col::PackedRgb => packed = (v as f32).to_bits(),
-                Col::PackedRgbInt => packed = (v as i64) as u32,
-                Col::Nx => nx = v as f32,
-                Col::Ny => ny = v as f32,
-                Col::Nz => nz = v as f32,
-                Col::Intensity => inten = v as f32,
-                Col::Extra(_) | Col::Skip => {}
+        if self.plain_xyz && take == self.ncol {
+            x = vals[0] as f32;
+            y = vals[1] as f32;
+            z = vals[2] as f32;
+            if self.has_colors {
+                r = vals[3];
+                g = vals[4];
+                b = vals[5];
             }
+        } else {
+            for i in 0..take {
+                let v = vals[i];
+                match self.layout[i] {
+                    Col::X => x = v as f32,
+                    Col::Y => y = v as f32,
+                    Col::Z => z = v as f32,
+                    Col::R => r = v,
+                    Col::G => g = v,
+                    Col::B => b = v,
+                    Col::PackedRgb => packed = (v as f32).to_bits(),
+                    Col::PackedRgbInt => packed = (v as i64) as u32,
+                    Col::Nx => nx = v as f32,
+                    Col::Ny => ny = v as f32,
+                    Col::Nz => nz = v as f32,
+                    Col::Intensity => inten = v as f32,
+                    Col::Extra(_) | Col::Skip => {}
+                }
+            }
+        }
+        if self.color_mode == ColorMode::PlyFloat
+            && !self.ply_byte_colors
+            && (r >= 1.5 || g >= 1.5 || b >= 1.5)
+        {
+            self.observe_ply_color(r, g, b);
         }
         if self.skip_nan && (!x.is_finite() || !y.is_finite() || !z.is_finite()) {
             self.skipped += 1;
@@ -494,26 +623,7 @@ impl Builder {
                 self.colors.push(((packed >> 8) & 0xff) as u8);
                 self.colors.push((packed & 0xff) as u8);
             } else {
-                // Byte: declared 0..255 ints — take as-is (so dark colors like
-                // `1 1 1` aren't mistaken for floats). Unit: declared 0..1 floats
-                // — scale ×255. Auto (XYZ, no type info): guess from the values.
-                let scale = match self.color_mode {
-                    ColorMode::Byte => false,
-                    ColorMode::Unit => true,
-                    ColorMode::Auto => r <= 1.0 && g <= 1.0 && b <= 1.0,
-                };
-                let (cr, cg, cb) = if scale {
-                    (
-                        (r * 255.0).round(),
-                        (g * 255.0).round(),
-                        (b * 255.0).round(),
-                    )
-                } else {
-                    (r.round(), g.round(), b.round())
-                };
-                self.colors.push(cr.clamp(0.0, 255.0) as u8);
-                self.colors.push(cg.clamp(0.0, 255.0) as u8);
-                self.colors.push(cb.clamp(0.0, 255.0) as u8);
+                self.push_rgb(r, g, b);
             }
         }
         if self.has_normals {
@@ -561,6 +671,7 @@ impl Builder {
                 .zip(self.extras)
                 .collect(),
             skipped_rows: self.skipped,
+            ply_byte_colors: self.ply_byte_colors,
         }
     }
 }
@@ -595,43 +706,6 @@ fn parse_rows(
         }
     }
     b.finish()
-}
-
-/// Parse all numeric tokens in a single line slice (no newline handling).
-#[inline]
-fn parse_numbers(line: &[u8], vals: &mut [f64]) -> usize {
-    let len = line.len();
-    let mut n = 0usize;
-    let mut i = 0usize;
-    let mut first = true;
-    while i < len {
-        let c = line[i];
-        if is_ws(c) || c == b'\n' {
-            i += 1;
-            continue;
-        }
-        if first {
-            first = false;
-            if is_comment(&line[i..]) {
-                return 0;
-            }
-        }
-        match fast_float::parse_partial::<f64, _>(&line[i..]) {
-            Ok((v, consumed)) if consumed > 0 => {
-                if n < vals.len() {
-                    vals[n] = v;
-                }
-                n += 1;
-                i += consumed;
-            }
-            _ => {
-                while i < len && !is_ws(line[i]) && line[i] != b'\n' {
-                    i += 1;
-                }
-            }
-        }
-    }
-    n
 }
 
 /// The separator of a delimited text cloud (`1,2,3` or `1;2;3`) whose first
@@ -1376,7 +1450,7 @@ impl PcdPointSink {
                     let v = pcd_read_num(data, o, d.size, d.ty);
                     // Use the declared TYPE: F → 0..1 float (×255), U/I → 0..255.
                     let c = match pcd_color_mode(d.ty) {
-                        ColorMode::Unit => (v * 255.0).round(),
+                        ColorMode::Unit | ColorMode::PlyFloat => (v * 255.0).round(),
                         ColorMode::Byte => v.round(),
                         ColorMode::Auto => {
                             if v <= 1.0 {
@@ -1454,6 +1528,7 @@ impl PcdPointSink {
             metadata: String::new(),
             scalars: self.scalars,
             skipped_rows: 0,
+            ply_byte_colors: false,
         }
     }
 }
@@ -1585,6 +1660,7 @@ fn pcd_binary_fast(
         metadata: String::new(),
         scalars: Vec::new(),
         skipped_rows: 0,
+        ply_byte_colors: false,
     })
 }
 
@@ -2125,7 +2201,7 @@ impl StreamParser {
     pub fn finish(&mut self) -> PointCloudResult {
         if !self.error && !self.carry.is_empty() {
             let line = std::mem::take(&mut self.carry);
-            self.process_line(&line);
+            self.process_lines(&line);
         }
         self.builder
             .take()
@@ -2169,29 +2245,39 @@ impl StreamParser {
             }
             let mut line = std::mem::take(&mut self.carry);
             line.extend_from_slice(&chunk[..nl]);
-            self.process_line(&line);
+            self.process_lines(&line);
             start = nl + 1;
         }
-        let mut line_start = start;
-        let mut i = start;
-        while i < len {
-            if chunk[i] == b'\n' {
-                self.process_line(&chunk[line_start..i]);
-                line_start = i + 1;
+        // Find only the incomplete tail. parse_line already finds each
+        // newline while reading the numbers, including comments and a BOM.
+        let rest = &chunk[start..];
+        let end = rest.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        self.process_lines(&rest[..end]);
+        self.carry.extend_from_slice(&rest[end..]);
+    }
+
+    fn process_lines(&mut self, data: &[u8]) {
+        let mut vals = [0f64; MAX_ROW_COLUMNS];
+        let mut pos = 0;
+        // A probe avoids scanning scientific notation and long decimals
+        // twice. It only chooses which parser tries each token first.
+        let mut short_count = 0;
+        let mut total = 0;
+        for word in data[..data.len().min(256)].split_inclusive(|&b| is_ws(b) || b == b'\n') {
+            if word.len() > 1 {
+                total += 1;
+                short_count += i32::from(short_decimal(word).is_some());
             }
-            i += 1;
         }
-        if line_start < len {
-            self.carry.extend_from_slice(&chunk[line_start..]);
+        let short = short_count * 2 > total;
+        while pos < data.len() && !self.error {
+            let n = parse_line_inner(data, &mut pos, &mut vals, short);
+            self.process_row(&vals, n);
         }
     }
 
-    fn process_line(&mut self, line: &[u8]) {
-        if self.error || line.is_empty() {
-            return;
-        }
-        let mut vals = [0f64; 16];
-        let n = parse_numbers(line, &mut vals);
+    #[inline]
+    fn process_row(&mut self, vals: &[f64], n: usize) {
         if n < 3 {
             return;
         }
@@ -2212,7 +2298,7 @@ impl StreamParser {
             if expected > 0 && b.count() + b.skipped as usize >= expected {
                 return;
             }
-            b.push_row(&vals, n);
+            b.push_row(vals, n);
         }
     }
 }

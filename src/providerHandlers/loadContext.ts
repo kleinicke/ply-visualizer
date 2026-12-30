@@ -1,5 +1,6 @@
 import type * as vscode from 'vscode';
 import type { CameraParams } from '../../engine/src/interfaces';
+import type { DatasetMetadata } from '../dataset/types';
 import type { LoadSource } from './loadSource';
 import { throwIfLoadStopped } from './loadCancellation';
 import { sendLocalFileToWebview } from './filePieces';
@@ -13,7 +14,7 @@ export interface LoadHost {
   /** Current defaults, before the viewer would need to request them. */
   initialDepthCamera?(fileName: string): CameraParams;
   /** Calibration and images found beside a dataset's depth image. */
-  getSceneMetadata?(fsPath: string): Promise<any>;
+  getSceneMetadata?(fsPath: string): Promise<DatasetMetadata | undefined>;
   /** Ties a volume's retained samples to the panel's life. */
   retainVolumeSession?(panel: vscode.WebviewPanel, key: string): void;
 }

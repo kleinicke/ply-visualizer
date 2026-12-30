@@ -732,3 +732,115 @@ test('stopping a URI load cannot leave a late camera request behind', async ({ p
   );
   expect(state).toEqual({ aborted: true, waiting: 0, requests: 0 });
 });
+test('a saved lens and PNG scale are used on the first decode and the first projection', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page.evaluate(() => {
+    (window as any).visualizer.vscode.postMessage({
+      type: 'saveDefaultDepthSettings',
+      settings: {
+        fx: 50,
+        fy: 51,
+        cameraModel: 'fisheye-opencv',
+        coefficients: [0.02, -0.01, 0, 0],
+        convention: 'opencv',
+        depthType: 'orthogonal',
+        pngScaleFactor: 5000,
+        depthScale: 2,
+        depthBias: 0.25,
+        imageRectified: true,
+      },
+    });
+  });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page.evaluate(() => {
+    const viewer = (window as any).visualizer;
+    const convert = viewer.processDepthToPointCloud.bind(viewer);
+    viewer.processDepthToPointCloud = async (...args: unknown[]) => {
+      const result = await convert(...args);
+      (window as any).reusedDecode = result.timings?.decodeCached;
+      return result;
+    };
+  });
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'plane.png',
+    mimeType: 'image/png',
+    buffer: png16(2500),
+  });
+  await expect(page.locator('#camera-model')).toHaveValue('fisheye624');
+  await expect(page.locator('#camera-coefficients')).toHaveValue(/^0\.02,-0\.01,/);
+  await expect(page.locator('#depth-rectified')).toBeChecked();
+  await page.locator('#depth-ok').click();
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  const result = await page.evaluate(() => {
+    const app = (window as any).visualizer;
+    return {
+      point: Array.from(app.spatialFiles[0].positionsArray.slice(0, 3)),
+      settings: app.getDepthSettings(0),
+      cached: (window as any).reusedDecode,
+    };
+  });
+  expect(result.cached).toBe(true);
+  expect(result.settings).toMatchObject({
+    fx: 50,
+    fy: 51,
+    imageRectified: true,
+    depthType: 'orthogonal',
+    convention: 'opencv',
+    pngScaleFactor: 5000,
+    depthScale: 2,
+    depthBias: 0.25,
+  });
+  // Rectified pixels use a pinhole even when the saved lens is a fisheye.
+  expect(result.point[0]).toBeCloseTo((-7 / 50) * 1.25, 6);
+  expect(result.point[1]).toBeCloseTo((-7 / 51) * 1.25, 6);
+  expect(result.point[2]).toBeCloseTo(1.25, 6);
+});
+
+test('changing the RGB channel makes a new default and Reset restores the saved depth', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'ply-visualizer-default-depth-settings',
+      JSON.stringify({
+        fx: 100,
+        depthType: 'orthogonal',
+        convention: 'opencv',
+        pngScaleFactor: 5000,
+        rgb24ConversionMode: 'green',
+        rgb24ScaleFactor: 50,
+        rgb24InvalidValue: 0,
+      })
+    )
+  );
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'rgb.png',
+    mimeType: 'image/png',
+    buffer: png(2, () => [200, 100, 10]),
+  });
+  await page.locator('#depth-ok').click();
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+  const z = () => page.evaluate(() => (window as any).visualizer.spatialFiles[0].positionsArray[2]);
+  expect(await z()).toBeCloseTo(2, 6);
+  if (!(await page.locator('#depth-panel-0').isVisible())) {
+    await page.locator('.depth-settings-toggle').first().click();
+  }
+  const button = page.locator('.use-as-default-settings');
+  await expect(button).toContainText('Current Default');
+  await page.locator('[data-section="rgb24-params-0"]').click();
+  const mode = page.locator('#rgb24-conversion-mode-0');
+  await expect(mode).toHaveValue('green');
+  await mode.selectOption('red');
+  await expect(button).toContainText('Use as Default');
+  await expect.poll(z).toBeCloseTo(4, 6);
+  await page.evaluate(async () => (window as any).visualizer.resetToDefaultSettings(0));
+  await expect(button).toContainText('Current Default');
+  await expect(mode).toHaveValue('green');
+  await expect.poll(z).toBeCloseTo(2, 6);
+});

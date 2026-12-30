@@ -119,6 +119,7 @@ pub(crate) fn decode(data: &[u8], fields: usize) -> Result<PointCloudResult, Str
         metadata: String::new(),
         scalars,
         skipped_rows: 0,
+        ply_byte_colors: false,
     })
 }
 

@@ -1,7 +1,7 @@
 import { getDepthForm, resetFormDefaults, type DepthFormHost } from './panelState';
 import { CameraParams, SpatialData } from '../interfaces';
 import { normalizeToOfferedCameraModel } from './cameraModels';
-import { isPngDerivedFile } from './commentSettings';
+import { depthDecodeSettings } from './savedDepthSettings';
 
 export interface DefaultDepthSettingsHost extends DepthFormHost {
   defaultDepthSettings: CameraParams;
@@ -38,12 +38,10 @@ export function updateSingleDefaultButtonState(
         depth: params.depthType,
         convention: params.convention ?? 'opengl',
         baseline: params.depthType === 'disparity' ? (params.baseline ?? 120) : undefined,
-        offset: params.depthType === 'disparity' ? (params.disparityOffset ?? 0) : undefined,
+        rectified: params.imageRectified ?? false,
         scale: params.depthScale ?? 1,
         bias: params.depthBias ?? 0,
-        pngScale: isPngDerivedFile(host.spatialFiles[fileIndex])
-          ? (params.pngScaleFactor ?? 1000)
-          : undefined,
+        ...depthDecodeSettings(host.spatialFiles[fileIndex].depthSource?.fileName ?? '', params),
       };
     };
     state.depthIsDefault =
@@ -61,11 +59,19 @@ export async function useAsDefaultSettings(
     // Get the current values from the form
     const currentParams = host.getDepthSettings(fileIndex);
 
-    // Store as default settings for future files (exclude cx and cy as they are auto-calculated per image)
+    // The image centre and the stereo pair's offset are file-specific.
+    const { cx: _cx, cy: _cy, disparityOffset: _offset, ...shared } = currentParams;
+    // Saving a camera from a DPT must not reset how the next PNG or TIFF
+    // interprets its samples. Only update controls used by this reader.
+    const saved = host.defaultDepthSettings;
+    const fileName = host.spatialFiles[fileIndex].depthSource?.fileName ?? '';
     host.defaultDepthSettings = {
-      ...currentParams,
-      cx: host.defaultDepthSettings.cx,
-      cy: host.defaultDepthSettings.cy,
+      ...shared,
+      pngScaleFactor: saved.pngScaleFactor,
+      rgb24ConversionMode: saved.rgb24ConversionMode,
+      rgb24ScaleFactor: saved.rgb24ScaleFactor,
+      rgb24InvalidValue: saved.rgb24InvalidValue,
+      ...depthDecodeSettings(fileName, currentParams),
     };
 
     // Save to extension global state for persistence across webview instances

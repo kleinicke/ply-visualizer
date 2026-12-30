@@ -54,7 +54,7 @@ export function applyDepthResultTypedArrays(
  */
 export function depthSpatialData(
   result: DepthConversionResult,
-  source: Pick<DepthSource, 'fileName' | 'originalData' | 'cameraParams'>,
+  source: Omit<DepthSource, 'depthDimensions'>,
   shortPath?: string
 ): SpatialData {
   const { fileName, cameraParams: camera } = source;

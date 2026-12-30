@@ -1,4 +1,4 @@
-import type * as vscode from 'vscode';
+import * as vscode from 'vscode';
 import { emptyFileMessage, loadFailureMessage } from '../../engine/src/utils/loadMessages';
 import { decodesInViewer, detectFileTypeWithContent } from '../../engine/src/fileHandler';
 import { parsePoseJson } from '../../engine/src/formats/poseJson';
@@ -417,10 +417,17 @@ async function loadDepthImage(context: LoadContext, size: number | null): Promis
   // bytes (depthBytes.ts).
   const rereadable =
     !adding && source.localPath && /^(tiff?|pfm|dpt|exr|png|npy|npz)$/.test(source.extension);
+  const scene = !adding && source.localPath && (await host.getSceneMetadata?.(source.localPath));
   await context.sendFile('depthData', size, {
     initialCamera: host.initialDepthCamera?.(source.fileName),
     ...(rereadable ? { fileUri: panel.webview.asWebviewUri(source.uri!).toString() } : {}),
-    sceneMetadata:
-      (!adding && source.uri && (await host.getSceneMetadata?.(source.uri.fsPath))) || undefined,
+    sceneMetadata: scene
+      ? {
+          isDatasetScene: true,
+          sceneName: scene.sceneName,
+          calibration: scene.calibration,
+          textureUri: panel.webview.asWebviewUri(vscode.Uri.file(scene.imagePath)).toString(),
+        }
+      : undefined,
   });
 }

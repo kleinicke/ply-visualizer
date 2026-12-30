@@ -595,6 +595,7 @@ export class PointCloudResult {
     readonly has_intensity: boolean;
     readonly has_normals: boolean;
     readonly metadata_json: string;
+    readonly ply_byte_colors: boolean;
     readonly scalar_field_names: string[];
     readonly skipped_rows: number;
     readonly source_count: number;

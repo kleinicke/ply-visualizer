@@ -35,6 +35,12 @@ export interface FilePieces {
   verify(): Promise<void>;
 }
 
+/** A local attachment to be reconstructed as bytes inside a message.
+ * Only the host can make one. Plain messages never select files to read. */
+export class FileBytes {
+  constructor(readonly source: FilePieces) {}
+}
+
 export type ViewerMessage = { type: string; [key: string]: unknown };
 type LargeBuffer = { id: string; buffer: ArrayBuffer | FilePieces };
 
@@ -289,7 +295,7 @@ export function splitLargeBuffers<T>(value: T, take: TakeBuffer, min = PIECE_MIN
   return split(value, 0, take, min) as T;
 }
 
-type TakeBuffer = (id: string, buffer: ArrayBuffer) => void;
+type TakeBuffer = (id: string, buffer: ArrayBuffer | FilePieces) => void;
 
 let pieceSequence = 0;
 function nextPieceId(): string {
@@ -310,6 +316,11 @@ export function* transportPieces(
 }
 
 function split(value: unknown, depth: number, take: TakeBuffer, min: number): unknown {
+  if (value instanceof FileBytes) {
+    const id = nextPieceId();
+    take(id, value.source);
+    return { [PIECE_REF]: id, view: 'Uint8Array', byteLength: value.source.byteLength };
+  }
   const binary = value instanceof ArrayBuffer;
   const view =
     ArrayBuffer.isView(value) &&

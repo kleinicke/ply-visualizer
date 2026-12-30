@@ -35,6 +35,24 @@ export function dialogDepthDefaults(saved: any) {
 }
 
 /**
+ * Decoder inputs shared by the reader, preflight cache and settings panel.
+ * Projection parameters never invalidate a cached raster. Other formats
+ * ignore the PNG scale and packed RGB controls entirely.
+ */
+export function depthDecodeSettings(fileName: string, params?: Partial<CameraParams>) {
+  const png = /\.png$/i.test(fileName);
+  if (!png && !/\.tiff?$/i.test(fileName)) {
+    return undefined;
+  }
+  return {
+    ...(png ? { pngScaleFactor: params?.pngScaleFactor || 1000 } : {}),
+    rgb24ConversionMode: params?.rgb24ConversionMode || 'shift',
+    rgb24ScaleFactor: params?.rgb24ScaleFactor || 1000,
+    rgb24InvalidValue: params?.rgb24InvalidValue,
+  };
+}
+
+/**
  * The same initial calibration for an open and for a camera request.
  * cx, cy and stereo offset belong to a particular image. The converter
  * centres each new image using the dimensions of its decoded raster.
@@ -43,20 +61,13 @@ export function initialDepthCamera(
   saved: Partial<CameraParams> | undefined,
   fileName: string
 ): CameraParams {
-  const { pngScaleFactor, ...camera } = dialogDepthDefaults(saved);
+  const { pngScaleFactor: _scale, ...camera } = dialogDepthDefaults(saved);
   return {
     ...camera,
     coefficients: saved?.coefficients,
     imageRectified: saved?.imageRectified,
     depthScale: saved?.depthScale,
     depthBias: saved?.depthBias,
-    ...(/\.png$/i.test(fileName) ? { pngScaleFactor } : {}),
-    ...(/\.(png|tiff?)$/i.test(fileName)
-      ? {
-          rgb24ConversionMode: saved?.rgb24ConversionMode,
-          rgb24ScaleFactor: saved?.rgb24ScaleFactor,
-          rgb24InvalidValue: saved?.rgb24InvalidValue,
-        }
-      : {}),
+    ...depthDecodeSettings(fileName, saved),
   };
 }

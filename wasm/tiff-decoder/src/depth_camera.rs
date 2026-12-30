@@ -194,6 +194,8 @@ impl DepthNormalization<'_> {
 
         let mut normalized_kind = kind.to_string();
         let mut normalized_unit = unit.to_string();
+        // Stereo disparity and inverse axial depth both recover camera Z.
+        // Only a range image scales a unit ray directly.
         if kind == "disparity" && fx > 0.0 && baseline > 0.0 {
             let eps = 1e-8f32;
             for v in values.iter_mut() {
@@ -204,7 +206,7 @@ impl DepthNormalization<'_> {
                     f32::NAN
                 };
             }
-            normalized_kind = "depth".to_string();
+            normalized_kind = "z".to_string();
             normalized_unit = "meter".to_string();
         } else if kind == "inverse_depth" {
             let inverse_scale = if unit == "millimeter" {
@@ -216,7 +218,7 @@ impl DepthNormalization<'_> {
                 let id = *v * inverse_scale;
                 *v = if id > 0.0 { 1.0 / id } else { f32::NAN };
             }
-            normalized_kind = "depth".to_string();
+            normalized_kind = "z".to_string();
             normalized_unit = "meter".to_string();
         }
 
@@ -737,8 +739,7 @@ impl DepthShades {
     }
 }
 
-// Pixel indices become f64 exactly: images are far below 2^52 pixels wide.
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+#[allow(clippy::too_many_arguments)]
 fn project_depth_impl(
     data: &[f32],
     width: u32,
@@ -772,6 +773,60 @@ fn project_depth_impl(
     };
     camera_models::validate(model, intrinsics, coefficients)
         .map_err(|error| JsValue::from_str(&error))?;
+    // Select once per run. In the usual depth-only view an ideal
+    // pinhole needs neither a distortion solver nor per-point indices.
+    let indices = outputs.pixel_coords || outputs.source_indices;
+    let project = match (model, kind, indices) {
+        (CameraModel::PinholeIdeal, "z", false) => project_validated::<true, true, false>,
+        (CameraModel::PinholeIdeal, "z", true) => project_validated::<true, true, true>,
+        (CameraModel::PinholeIdeal, _, false) => project_validated::<true, false, false>,
+        (CameraModel::PinholeIdeal, _, true) => project_validated::<true, false, true>,
+        _ => project_validated::<false, false, true>,
+    };
+    Ok(project(
+        &data[..expected],
+        width,
+        height,
+        row_offset,
+        first_row,
+        depth_range,
+        kind,
+        model,
+        convention,
+        intrinsics,
+        coefficients,
+        outputs,
+    ))
+}
+
+// Keep the arithmetic and output order identical in all specialisations.
+// Pixel indices fit exactly in f64. The general solver handles every
+// other camera with dynamic depth kind and optional indices.
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn project_validated<const IDEAL: bool, const PINHOLE_Z: bool, const INDEX: bool>(
+    data: &[f32],
+    width: u32,
+    height: u32,
+    row_offset: u32,
+    first_row: u32,
+    depth_range: Option<(f32, f32)>,
+    kind: &str,
+    model: CameraModel,
+    convention: &str,
+    intrinsics: Intrinsics,
+    coefficients: &[f64],
+    outputs: Outputs,
+) -> DepthProjectResult {
+    let width_px = width as usize;
+    let expected = data.len();
+    let outputs = if INDEX {
+        outputs
+    } else {
+        Outputs {
+            pixel_coords: false,
+            source_indices: false,
+        }
+    };
     let opencv = (model == CameraModel::PinholeOpenCv)
         .then(|| camera_models::OpenCvPinhole::new(coefficients));
     // The radial inversion's valid-domain scan depends on the calibration, not
@@ -779,7 +834,6 @@ fn project_depth_impl(
     // pixel: 512 polynomial evaluations that used to repeat 26 million times on
     // a single 5120x5120 frame. Measured 20x on the kernel, results identical.
     let radial_domain = camera_models::RadialDomain::new(model, coefficients);
-    let data = &data[..expected];
 
     // A supplied range is the whole image's. Without one this call is the
     // whole image and measures its own, which also sizes the output exactly;
@@ -810,7 +864,7 @@ fn project_depth_impl(
         Vec::new()
     };
 
-    let is_z_depth = kind == "z";
+    let is_z_depth = if IDEAL { PINHOLE_Z } else { kind == "z" };
     let convention_sign = if convention == "opengl" { -1.0 } else { 1.0 };
     let shades = DepthShades::new(min_depth, max_depth, capacity);
     // Neighbouring pixels often share a depth (always so in quantised images),
@@ -821,15 +875,16 @@ fn project_depth_impl(
     // An ideal pinhole's ray separates into a column and a row term, so the
     // normalised x and its square are computed once per column - the same
     // operations in the same order as `unproject_with_domain`.
-    let pinhole_columns: Option<Vec<(f64, f64)>> =
-        (model == CameraModel::PinholeIdeal).then(|| {
-            (0..width_px)
-                .map(|u| {
-                    let x = (u as f64 - intrinsics.cx) / intrinsics.fx;
-                    (x, x * x)
-                })
-                .collect()
-        });
+    let pinhole_columns: Vec<(f64, f64)> = if IDEAL {
+        (0..width_px)
+            .map(|u| {
+                let x = (u as f64 - intrinsics.cx) / intrinsics.fx;
+                (x, x * x)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut point_index = 0usize;
     let mut rejected_count = 0u32;
@@ -840,20 +895,20 @@ fn project_depth_impl(
         let row_y2 = row_y * row_y;
         let row_depths = &data[v * width_px..(v + 1) * width_px];
         for (u, &depth_value) in row_depths.iter().enumerate() {
-            if !depth_value.is_finite() || depth_value <= 0.0 {
+            // The unsigned bit patterns for positive finite depths
+            // lie strictly between +0 and +infinity, as in depth_stats.
+            if !(1..f32::INFINITY.to_bits()).contains(&depth_value.to_bits()) {
                 continue;
             }
-            let ray = if let Some(columns) = &pinhole_columns {
-                let (x, x2) = columns[u];
+            let direction = if IDEAL {
+                // Pixel coordinates fit u32 and the validated intrinsics
+                // come from f32. Even the squared ratios fit in f64.
+                let (x, x2) = pinhole_columns[u];
                 let inv_norm = 1.0 / (x2 + row_y2 + 1.0).sqrt();
-                camera_models::SolveResult {
-                    value: [x * inv_norm, row_y * inv_norm, inv_norm],
-                    converged: true,
-                    iterations: 0,
-                }
+                [x * inv_norm, row_y * inv_norm, inv_norm]
             } else {
                 let pixel = [u as f64, row as f64];
-                match &opencv {
+                let ray = match &opencv {
                     Some(distortion) => {
                         camera_models::unproject_opencv_pinhole(intrinsics, distortion, pixel)
                     }
@@ -864,29 +919,30 @@ fn project_depth_impl(
                         &radial_domain,
                         pixel,
                     ),
+                };
+                if !ray.converged || ray.value.iter().any(|value| !value.is_finite()) {
+                    rejected_count += 1;
+                    if ray.iterations > 0 {
+                        non_converged_count += 1;
+                    }
+                    continue;
                 }
+                ray.value
             };
-            if !ray.converged || ray.value.iter().any(|value| !value.is_finite()) {
-                rejected_count += 1;
-                if ray.iterations > 0 {
-                    non_converged_count += 1;
-                }
-                continue;
-            }
             let scale = if is_z_depth {
-                if ray.value[2] <= 1e-12 {
+                if direction[2] <= 1e-12 {
                     rejected_count += 1;
                     continue;
                 }
-                f64::from(depth_value) / ray.value[2]
+                f64::from(depth_value) / direction[2]
             } else {
                 f64::from(depth_value)
             };
             #[allow(clippy::cast_possible_truncation)] // Positions are stored as f32.
             positions.extend_from_slice(&[
-                (ray.value[0] * scale) as f32,
-                (ray.value[1] * scale * convention_sign) as f32,
-                (ray.value[2] * scale * convention_sign) as f32,
+                (direction[0] * scale) as f32,
+                (direction[1] * scale * convention_sign) as f32,
+                (direction[2] * scale * convention_sign) as f32,
             ]);
 
             #[allow(clippy::float_cmp)] // Equal depths give equal greys; that is the point.
@@ -916,7 +972,7 @@ fn project_depth_impl(
 
     #[allow(clippy::cast_possible_truncation)] // At most width * height points.
     let point_count = point_index as u32;
-    Ok(DepthProjectResult {
+    DepthProjectResult {
         positions,
         colors,
         pixel_coords,
@@ -927,7 +983,7 @@ fn project_depth_impl(
         has_pixel_coords: outputs.pixel_coords && point_index > 0,
         rejected_count,
         non_converged_count,
-    })
+    }
 }
 
 #[wasm_bindgen]
@@ -1378,7 +1434,17 @@ mod tests {
     #[allow(clippy::too_many_lines)] // One assertion block per output, across the matrix.
     fn tuned_projection_matches_the_reference_bit_for_bit() {
         let (width, height) = (61u32, 47u32);
-        let depth = varied_depths(width, height);
+        let mut depth = varied_depths(width, height);
+        // Probe the endpoints of the finite positive bit-pattern range.
+        depth[..7].copy_from_slice(&[
+            -0.0,
+            -f32::from_bits(1),
+            f32::from_bits(1),
+            f32::MIN_POSITIVE,
+            f32::MAX,
+            f32::NEG_INFINITY,
+            -f32::NAN,
+        ]);
         let opencv = [-0.28, 0.11, 0.0004, -0.0002, -0.02];
         let kb3 = [-0.02, 0.003, -0.0006, 0.00007];
         let models: [(&str, &[f64]); 5] = [
@@ -1494,6 +1560,15 @@ mod tests {
                                     "{label}"
                                 );
                                 assert_eq!(without.colors, reference.colors, "{label}");
+                                assert_eq!(
+                                    without.rejected_count, reference.rejected_count,
+                                    "{label}"
+                                );
+                                assert_eq!(
+                                    without.non_converged_count, reference.non_converged_count,
+                                    "{label}"
+                                );
+                                assert!(without.source_indices.is_empty());
                                 assert!(
                                     without.pixel_coords.is_empty() && !without.has_pixel_coords
                                 );
@@ -1583,6 +1658,10 @@ mod tests {
                 high,
             )
             .unwrap();
+            let converted =
+                kind == "inverse_depth" || (kind == "disparity" && fx > 0.0 && baseline > 0.0);
+            assert_eq!(whole.kind, if converted { "z" } else { kind });
+            assert_eq!(whole.unit, if converted { "meter" } else { unit });
             let mut session = DepthBandSession::new(band.to_vec(), width, rows, first);
             session.normalize(
                 kind,

@@ -37,6 +37,8 @@ export interface RowPlan {
 
 /** One slice's rows. */
 export interface RowPart {
+  /** A float colour above the PLY unit range changes the scale of every slice. */
+  plyByteColors?: boolean;
   positions: Float32Array;
   colors: Uint8Array | null;
   normals: Float32Array | null;
@@ -52,6 +54,7 @@ export interface RowPart {
 /** What `row_stream` returns, marshalled into a `RowPart` on every host. */
 export interface RawRowPart {
   /* eslint-disable @typescript-eslint/naming-convention -- wasm-bindgen surface */
+  ply_byte_colors?: boolean;
   has_colors: boolean;
   has_normals: boolean;
   has_intensity: boolean;
@@ -78,6 +81,7 @@ export function takeRowPart(raw: RawRowPart): RowPart {
       scalars: raw.scalar_field_names.map((_, index) => raw.take_scalar_at(index)),
       bbox: raw.bbox(),
       skippedRows: raw.skipped_rows,
+      ...(raw.ply_byte_colors ? { plyByteColors: true } : {}),
     };
   } finally {
     raw.free();
@@ -126,13 +130,18 @@ export async function cutLines(
   size: number,
   count: number
 ): Promise<Array<[from: number, to: number]>> {
+  const cut = lineSlices(read, start, size, count);
+  return Promise.all(Array.from({ length: count }, (_, index) => cut(index)));
+}
+
+/** Adjacent slices share a boundary. A download can start the first
+ * slice before the last boundary is available. */
+export function lineSlices(read: ReadBytes, start: number, size: number, count: number) {
   const step = Math.ceil((size - start) / count);
-  const cuts = await Promise.all(
-    Array.from({ length: count + 1 }, (_, index) =>
-      lineStartFrom(read, Math.min(size, start + index * step), start, size)
-    )
-  );
-  return Array.from({ length: count }, (_, index) => [cuts[index], cuts[index + 1]]);
+  const boundaries: Promise<number>[] = [];
+  const boundary = (index: number) =>
+    (boundaries[index] ??= lineStartFrom(read, Math.min(size, start + index * step), start, size));
+  return (index: number) => Promise.all([boundary(index), boundary(index + 1)]);
 }
 
 /** First line start at or after `at` (a line starts after a newline). */
@@ -186,7 +195,8 @@ export class RowCounter {
   rows = 0;
   /**
    * A slice that runs past the declared count dropped rows too: which ones is
-   * unknown, so it cannot be cut, and the file goes to a sequential parser.
+   * unknown, so it cannot be cut. A late change in PLY colour scale also
+   * requires a single decision across the file.
    */
   ambiguous = false;
 
@@ -201,6 +211,12 @@ export class RowCounter {
     const rows = points + part.skippedRows;
     const left = this.expected > 0 ? this.expected - this.rows : Infinity;
     if (left <= 0 || this.ambiguous) {
+      return;
+    }
+    if (part.plyByteColors) {
+      // Earlier slices may already have left for the webview in unit colours.
+      // Let the file parser make one decision across every declared vertex.
+      this.ambiguous = true;
       return;
     }
     if (rows <= left) {

@@ -10,7 +10,7 @@
   } from '../depth/pngScale';
   import {
     CAMERA_MODEL_COEFFICIENT_GROUPS,
-    normalizeToOfferedCameraModel,
+    groupsFromCoefficients,
   } from '../depth/cameraModels';
   import type { CameraModel } from '../depth/types';
   import CalibrationSection from './CalibrationSection.svelte';
@@ -98,7 +98,15 @@
     }
   }
 
+  // A pinhole's distortion is not the calibration of a fisheye.
+  // Keep the text (even unfinished input) when switching back and forth.
+  const lensDrafts = new Map<CameraModel, string[]>();
+
   function onCameraModelChange(e: Event) {
+    const next = (e.currentTarget as HTMLSelectElement).value as CameraModel;
+    lensDrafts.set(form.cameraModel, [...form.coefficientGroups]);
+    form.cameraModel = next;
+    form.coefficientGroups = lensDrafts.get(next) ?? groupsFromCoefficients(next, []);
     host.updateSingleDefaultButtonState(fileIndex);
   }
 
@@ -150,6 +158,7 @@
     await host.useAsDefaultSettings(fileIndex);
   }
   async function resetToDefaultSettings() {
+    lensDrafts.clear();
     await host.resetToDefaultSettings(fileIndex);
   }
   function savePlyFile() {
@@ -226,7 +235,7 @@
       <select
         id={`camera-model-${fileIndex}`}
         style="width: 100%; padding: 2px; font-size: 11px;"
-        bind:value={form.cameraModel}
+        value={form.cameraModel}
         onchange={onCameraModelChange}
       >
         <!-- Two general models, because every other one is a special case of
@@ -364,6 +373,10 @@
         id={`distortion-content-${fileIndex}`}
         style="display: {distortionOpen ? 'block' : 'none'}; margin-top: 4px;"
       >
+        <label style="display: block; font-size: 10px; margin-bottom: 4px;">
+          <input id={`depth-rectified-${fileIndex}`} type="checkbox" bind:checked={form.imageRectified} />
+          Image already rectified (ignore distortion)
+        </label>
         <div id={`camera-coefficient-params-${fileIndex}`}>
           {#each coefficientGroups as group, index (group.label)}
             <label
@@ -387,8 +400,8 @@
             </div>
           {/if}
           <div style="font-size: 9px; color: var(--vscode-descriptionForeground); margin-top: 2px;">
-            Comma-separated within each box; empty is zero, so only the terms
-            the calibration gives need typing.
+            Separate terms with commas. Leave a box empty for all zeros.
+            Use 0 for a missing term between two values.
             {isPinholeOpencv
               ? ' OpenCV layouts: radial/tangential (4/5), rational (8), thin prism (12), tilted sensor (14); trailing zero groups take the fast path.'
               : ''}

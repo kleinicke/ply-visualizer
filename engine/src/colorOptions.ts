@@ -103,9 +103,7 @@ export function getPointCloudColorOptions(
       value: 'original',
       label: hasProjectedSourceColor(data)
         ? 'Camera colour (projected)'
-        : isConvertedDepthCloud(data) &&
-            !data.depthSource?.colorImageData &&
-            !(data as any).datasetTexture
+        : isConvertedDepthCloud(data) && !data.depthSource?.colorImageData
           ? 'Depth (grayscale)'
           : 'Original',
     });

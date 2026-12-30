@@ -307,7 +307,10 @@ export const DEFAULT_DEPTH_SETTINGS = {
 /**
  * Camera parameter interface for depth conversion
  */
-export interface CameraParams {
+export interface CameraParams extends Pick<
+  DepthCamera,
+  'rgb24ConversionMode' | 'rgb24ScaleFactor' | 'rgb24InvalidValue'
+> {
   fx: number;
   fy?: number;
   cx?: number;
@@ -520,19 +523,25 @@ export async function collectCameraParamsForBrowserPrompt(
         `Click OK to use defaults, or Cancel to customize.`
     );
 
+    const calibration = {
+      rgb24ConversionMode: base.rgb24ConversionMode,
+      rgb24ScaleFactor: base.rgb24ScaleFactor,
+      rgb24InvalidValue: base.rgb24InvalidValue,
+      imageRectified: base.imageRectified,
+      depthScale: defaults?.depthScale,
+      depthBias: defaults?.depthBias,
+    };
     if (useDefaults) {
       return {
+        ...calibration,
         fx: base.fx,
         fy: base.fy ?? base.fx,
         coefficients: base.coefficients,
-        imageRectified: base.imageRectified,
         cameraModel: base.cameraModel,
         depthType: base.depthType,
         convention: base.convention || 'opengl',
         baseline: base.baseline,
         pngScaleFactor: base.pngScaleFactor,
-        depthScale: (defaults as any)?.depthScale,
-        depthBias: (defaults as any)?.depthBias,
       };
     }
 
@@ -605,15 +614,13 @@ export async function collectCameraParamsForBrowserPrompt(
     return {
       fx,
       fy,
+      ...calibration,
       coefficients: cameraModel === base.cameraModel ? base.coefficients : undefined,
-      imageRectified: base.imageRectified,
       cameraModel,
       depthType,
       convention,
       baseline,
       pngScaleFactor,
-      depthScale: (defaults as any)?.depthScale,
-      depthBias: (defaults as any)?.depthBias,
     };
   } catch (err) {
     console.error('Camera parameter collection error:', err);
@@ -648,31 +655,25 @@ export async function convertDepthToUnified(
   perf.file(fileName);
   perf.note('MB', (data.byteLength / 1048576).toFixed(2));
 
-  let result: DepthConversionResult;
-  if (convert) {
-    const started = performance.now();
-    result = await convert(data, fileName, cameraParams);
-    const timings = result.timings;
-    if (timings) {
-      perf.add(timings.decodeCached ? 'decode(cached)' : 'decode', timings.decodeMs);
-      perf.add('project', timings.projectMs);
-      const workerIo = performance.now() - started - timings.decodeMs - timings.projectMs;
-      if (workerIo > 0.5) {
-        perf.add('worker-io', workerIo);
-      }
-      if (timings.info) {
-        perf.note('layout', timings.info);
-      }
-      if (timings.thread) {
-        perf.note('on', `${timings.thread}${timings.bands ? `/${timings.bands} bands` : ''}`);
-      }
-    } else {
-      perf.mark('convert');
+  const started = performance.now();
+  const result = await (convert ?? projectDepthHere)(data, fileName, cameraParams);
+  const timings = result.timings;
+  if (timings) {
+    perf.add(timings.decodeCached ? 'decode(cached)' : 'decode', timings.decodeMs);
+    perf.add('project', timings.projectMs);
+    const workerIo = performance.now() - started - timings.decodeMs - timings.projectMs;
+    if (workerIo > 0.5) {
+      perf.add('worker-io', workerIo);
+    }
+    if (timings.info) {
+      perf.note('layout', timings.info);
+    }
+    if (timings.thread) {
+      perf.note('on', `${timings.thread}${timings.bands ? `/${timings.bands} bands` : ''}`);
     }
   } else {
-    result = await projectDepthHere(fileName, data, cameraParams, perf);
+    perf.mark('convert');
   }
-
   const unified = depthSpatialData(result, { fileName, originalData: data, cameraParams });
 
   perf.note('verts', result.pointCount);
@@ -681,91 +682,9 @@ export async function convertDepthToUnified(
   return { data: unified, type: 'spatialData' };
 }
 
-/** Decode and project on the calling thread (no depth worker available). */
-async function projectDepthHere(
-  fileName: string,
-  data: ArrayBuffer,
-  cameraParams: CameraParams & { depthScale?: number; depthBias?: number },
-  perf: PerfTimer
-): Promise<DepthConversionResult> {
-  const { registerDefaultReaders, readDepth } = await import('./depth/DepthRegistry');
-  const { normalizeDepth, projectToPointCloud } = await import('./depth/DepthProjector');
-  const { PngReader } = await import('./depth/readers/PngReader');
-  const { initTiffWasm } = await import('./depth/readers/tiffWasm');
-
-  // Normalization and projection are Rust-only; there is no JavaScript path
-  // left to fall back to, so the module is loaded before either is called.
-  if (!(await initTiffWasm())) {
-    throw new Error('Depth conversion requires the Rust/WASM kernel, which failed to load');
-  }
-
-  registerDefaultReaders();
-  let configured;
-
-  if (/\.png$/i.test(fileName) && cameraParams.pngScaleFactor) {
-    const pngReader = new PngReader();
-    pngReader.setConfig({ pngScaleFactor: cameraParams.pngScaleFactor, invalidValue: 0 });
-    configured = pngReader;
-  }
-
-  const { image, meta: baseMeta } = await readDepth(fileName, data, configured);
-  perf.mark('decode');
-  if ((baseMeta as any).decodeInfo) {
-    perf.note('layout', (baseMeta as any).decodeInfo);
-  }
-
-  const cx = cameraParams.cx ?? (image.width - 1) / 2;
-  const cy = cameraParams.cy ?? (image.height - 1) / 2;
-  const fx = cameraParams.fx;
-  const fy = cameraParams.fy ?? cameraParams.fx;
-
-  const meta: any = { ...baseMeta };
-  if (cameraParams.depthType === 'disparity') {
-    if (cameraParams.fx > 0 && (cameraParams.baseline ?? 0) > 0) {
-      meta.kind = 'disparity';
-      meta.baseline = (cameraParams.baseline as number) / 1000; // mm -> m
-      meta.disparityOffset = (cameraParams as any).disparityOffset || 0;
-    }
-  } else if (cameraParams.depthType === 'orthogonal') {
-    meta.kind = 'z';
-  } else if (cameraParams.depthType === 'euclidean') {
-    meta.kind = 'depth';
-  } else if (cameraParams.depthType === 'inverse_depth') {
-    meta.kind = 'inverse_depth';
-  }
-
-  const norm = normalizeDepth(image, {
-    ...meta,
-    fx,
-    fy,
-    cx,
-    cy,
-    baseline: meta.baseline,
-    depthScale: (cameraParams as any).depthScale,
-    depthBias: (cameraParams as any).depthBias,
-  });
-
-  const projectionParams = {
-    kind: meta.kind,
-    fx,
-    fy,
-    cx,
-    cy,
-    cameraModel: cameraParams.cameraModel,
-    coefficients: cameraParams.coefficients,
-    imageRectified: cameraParams.imageRectified,
-    convention: cameraParams.convention || 'opengl',
-    k1: (cameraParams as any).k1 ? parseFloat(String((cameraParams as any).k1)) : undefined,
-    k2: (cameraParams as any).k2 ? parseFloat(String((cameraParams as any).k2)) : undefined,
-    k3: (cameraParams as any).k3 ? parseFloat(String((cameraParams as any).k3)) : undefined,
-    k4: (cameraParams as any).k4 ? parseFloat(String((cameraParams as any).k4)) : undefined,
-    k5: (cameraParams as any).k5 ? parseFloat(String((cameraParams as any).k5)) : undefined,
-    p1: (cameraParams as any).p1 ? parseFloat(String((cameraParams as any).p1)) : undefined,
-    p2: (cameraParams as any).p2 ? parseFloat(String((cameraParams as any).p2)) : undefined,
-  } as any;
-
-  const result = projectToPointCloud(norm, projectionParams) as unknown as DepthConversionResult;
-
-  perf.mark('project');
-  return result;
+/** Use the same camera and normalization as a file opened in the viewer. */
+async function projectDepthHere(data: ArrayBuffer, fileName: string, cameraParams: DepthCamera) {
+  const signal = loadSignal();
+  const { DepthConverter } = await import('./depth/DepthConverter');
+  return new DepthConverter().processDepthToPointCloud(data, fileName, cameraParams, signal);
 }

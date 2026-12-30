@@ -140,6 +140,12 @@ The depth settings show the distance the image covers ("Depth from 0.4 m to 8.2
 m"), so a wrong scale is easy to see. For PNG depth, pick how the values are
 stored from a list (millimetres, KITTI, TUM RGB-D and others) or enter a number.
 
+**Euclidean** measures the distance along each viewing ray. **Orthogonal**
+measures Z along the camera axis. **Inverse Depth** uses 1/Z. For rectified
+stereo, **Disparity** gives Z in metres as
+`fx × (baseline in mm / 1000) / (disparity + offset)`. Use pixels for fx,
+disparity and offset. A constant disparity should produce a flat plane.
+
 Depth inputs include TIFF, PNG, PFM, DPT, NPY/NPZ, and EXR. Supported camera
 options include pinhole and fisheye variants. A normal color photograph is not a
 depth map. This workflow does not estimate depth from RGB.
@@ -149,6 +155,19 @@ For an [MPI Sintel depth map](https://sintel.is.tuebingen.mpg.de/depth)
 camera parameters. The file contains one float32 depth in metres per pixel, with
 no camera intrinsics. Optical flow (`.flo`) uses the same signature but stores
 two components per pixel and cannot be opened as depth.
+
+### Open a stereo example in VS Code
+
+Run **Select Dataset Scene** from the Command Palette, choose Middlebury or
+ETH3D, then choose a scene. The viewer uses the calibration and left image that
+belong to the disparity map. A check mark means the files are cached locally.
+You can reopen those scenes offline.
+
+Middlebury downloads the three files for the selected scene. ETH3D distributes
+the images and disparity maps in two archives, so the first download also caches
+the other available training scenes. You can cancel the download from the
+progress notification. To remove both datasets from extension storage, run
+**Clear Dataset Cache** and confirm **Clear Cache**.
 
 ## Alignment
 
