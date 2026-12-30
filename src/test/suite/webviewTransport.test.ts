@@ -183,17 +183,19 @@ suite('Webview transport', () => {
     };
 
     const button = 'Reopen Preview';
-    for (const state of ['first', 'answered', 'disposed', 'probing', 'hidden', 'dirty', 'pinned']) {
-      assert.deepStrictEqual(await retry(state), [], state);
-    }
-    for (const state of ['dismissed', 'switched', 'loaded', 'closed']) {
-      assert.deepStrictEqual(await retry(state), [button], state);
-    }
-    assert.deepStrictEqual(await retry('refused'), [button, 'close']);
-    assert.deepStrictEqual(await retry('silent'), [
-      button,
-      'close',
-      ['vscode.openWith', uri, 'preview', { viewColumn: 1, preview: true }],
+    const noPrompt = ['first', 'answered', 'disposed', 'probing', 'hidden', 'dirty', 'pinned'];
+    const noReopen = ['dismissed', 'switched', 'loaded', 'closed'];
+    await Promise.all([
+      ...noPrompt.map(async state => assert.deepStrictEqual(await retry(state), [], state)),
+      ...noReopen.map(async state => assert.deepStrictEqual(await retry(state), [button], state)),
+      retry('refused').then(calls => assert.deepStrictEqual(calls, [button, 'close'])),
+      retry('silent').then(calls =>
+        assert.deepStrictEqual(calls, [
+          button,
+          'close',
+          ['vscode.openWith', uri, 'preview', { viewColumn: 1, preview: true }],
+        ])
+      ),
     ]);
   });
 

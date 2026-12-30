@@ -1,5 +1,9 @@
 import type * as vscode from 'vscode';
 
+// In a fresh profile VS Code can still be installing the service worker
+// 150 ms after the first tab closes. Only its immediate replacement waits.
+const interruptedStartupGraceMs = 225;
+
 /**
  * Closing the first preview while VS Code installs its webview service worker
  * can leave its replacement waiting for a controller forever. This happens
@@ -37,7 +41,7 @@ export class WebviewStartup {
     const closed = panel.onDidDispose(() => {
       finish();
       if (!this.started.has(type)) {
-        this.resumeAt.set(type, performance.now() + 75);
+        this.resumeAt.set(type, performance.now() + interruptedStartupGraceMs);
       }
     });
 
