@@ -1,3 +1,4 @@
+const { DefinePlugin } = require('webpack');
 const path = require('path');
 const { readFileSync } = require('node:fs');
 const CopyPlugin = require('copy-webpack-plugin');
@@ -53,6 +54,9 @@ module.exports = [
       vscode: 'commonjs vscode',
     },
     plugins: [
+      // 7z-wasm calls createRequire(import.meta.url). In the CommonJS
+      // worker it takes the installed filename, never the build directory.
+      new DefinePlugin({ 'import.meta.url': '__filename' }),
       new CopyPlugin({
         patterns: [
           {
@@ -267,6 +271,9 @@ module.exports = [
     },
     plugins: [
       new MinifyCssPlugin(),
+      // Keep the unused Draco fallback URLs relative to the viewer. Webpack
+      // resolves the actual decoder and worker assets via new URL at build time.
+      new DefinePlugin({ 'import.meta.url': 'document.baseURI' }),
       new MiniCssExtractPlugin({
         filename: 'bundle.css',
       }),

@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -40,6 +42,31 @@ suite('7z extraction (WASM)', () => {
       fs.readFileSync(path.join(outDir, 'nested', 'inner.txt'), 'utf8'),
       'inner\n'
     );
+  });
+
+  test('the built worker extracts an archive from its installed location', async function () {
+    this.timeout(30000);
+    const workerFile = path.resolve(__dirname, '../../../extractWorker.js');
+    if (!fs.existsSync(workerFile)) {
+      // Running test:node without the preceding extension build.
+      this.skip();
+      return;
+    }
+    const archive = path.join(tmpDir, 'sample.7z');
+    fs.writeFileSync(archive, Buffer.from(SAMPLE_7Z_BASE64, 'base64'));
+    const destination = path.join(tmpDir, 'output folder');
+    fs.mkdirSync(destination);
+    const worker = new Worker(workerFile, { workerData: { archive, destination } });
+    try {
+      const [result] = await once(worker, 'message');
+      assert.deepStrictEqual(result, { ok: true });
+      assert.strictEqual(
+        fs.readFileSync(path.join(destination, 'nested', 'inner.txt'), 'utf8'),
+        'inner\n'
+      );
+    } finally {
+      await worker.terminate();
+    }
   });
 
   test('rejects a corrupt archive instead of silently producing nothing', async function () {

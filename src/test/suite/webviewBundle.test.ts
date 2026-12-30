@@ -53,6 +53,28 @@ suite('Web bundles', () => {
     }
   });
 
+  test('the worker and Draco bundles do not include build-machine file URLs', function () {
+    const directories = ['out', 'out/webview', 'engine/dist/chunks'];
+    const bundles = directories.flatMap(dir => {
+      const location = path.join(root, dir);
+      if (!fs.existsSync(location)) {
+        return [];
+      }
+      return fs
+        .readdirSync(location)
+        .filter(f => f.endsWith('.js'))
+        .map(f => path.join(dir, f));
+    });
+    if (!bundles.length) {
+      this.skip();
+      return;
+    }
+    for (const file of bundles) {
+      const source = readIfPresent(file)!;
+      assert.doesNotMatch(source, /file:\/\/\/[^"'\n]+\/node_modules\/(?:7z-wasm|three)\//, file);
+    }
+  });
+
   test('built extension resolves the Node wasm loader', function () {
     const source = readIfPresent('out/extension.js');
     if (!source) {

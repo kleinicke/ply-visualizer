@@ -73,6 +73,9 @@ module.exports = {
   devtool: false,
   module: { rules: [...base.module.rules, { test: /\.wasm$/, type: 'asset/inline' }] },
   plugins: [
+    // Match the inert base for srcdoc frames in mcpApp.ts. The unused
+    // Draco defaults still construct URLs when loading an ordinary glTF.
+    new webpack.DefinePlugin({ 'import.meta.url': JSON.stringify('https://ply-assets.invalid/') }),
     ...require('./agentBuild.cjs'),
     new MiniCssExtractPlugin({ filename: 'app.css', runtime: false }),
     new InlineAppPlugin(),
