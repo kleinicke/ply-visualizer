@@ -75,10 +75,15 @@ export class LoadContext {
   }
 
   /** Files decoded in the viewer can cross from disk in bounded pieces. */
-  async sendFile(type: string, size: number | null, fields: ViewerFields = {}): Promise<void> {
+  async sendFile(
+    type: string,
+    size: number | null,
+    fields: ViewerFields = {},
+    buffered?: Uint8Array
+  ): Promise<void> {
     const { localPath } = this.source;
     let delivered: boolean | undefined;
-    if (localPath && size !== null) {
+    if (!buffered && localPath && size !== null) {
       delivered = await sendLocalFileToWebview(
         this.panel,
         { type, ...this.fields(), ...fields },
@@ -88,7 +93,7 @@ export class LoadContext {
     }
     if (delivered === undefined) {
       // Dropped bytes may still be read as another file's companion.
-      const bytes = await this.source.bytes();
+      const bytes = buffered ?? (await this.source.bytes());
       delivered = await this.send(
         type,
         { data: ownBuffer(bytes), ...fields },

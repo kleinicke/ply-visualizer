@@ -1,9 +1,14 @@
-import { normalizeViewerDefaults, type ViewerDefaults } from './viewerDefaults';
+import { preferenceStorage } from './preferenceStorage';
+import {
+  mergeViewerDefaults,
+  normalizeViewerDefaults,
+  type ViewerDefaults,
+} from './viewerDefaults';
 
 /**
  * Preferences that VS Code keeps in the extension's global state, kept in
  * browser storage where there is no extension host: the website and the
- * JetBrains plugin (whose host mirrors this storage across editors).
+ * JetBrains plugin (whose host shares preferences across editors).
  */
 const DEPTH_KEY = 'ply-visualizer-default-depth-settings';
 const CONVENTION_KEY = 'ply-visualizer-camera-convention';
@@ -11,7 +16,7 @@ const VIEWER_DEFAULTS_KEY = 'ply-visualizer-viewer-defaults';
 
 function read(key: string): string | null {
   try {
-    return localStorage.getItem(key);
+    return preferenceStorage().getItem(key);
   } catch {
     return null;
   }
@@ -19,7 +24,7 @@ function read(key: string): string | null {
 
 function write(key: string, value: string): void {
   try {
-    localStorage.setItem(key, value);
+    preferenceStorage().setItem(key, value);
   } catch {
     // Storage can be unavailable (private mode, sandboxed frames).
   }
@@ -37,16 +42,31 @@ export function saveBrowserCameraConvention(convention: unknown): void {
   }
 }
 
-export function saveBrowserViewerDefaults(defaults: unknown): void {
-  write(VIEWER_DEFAULTS_KEY, JSON.stringify(normalizeViewerDefaults(defaults)));
-}
-
-export function loadBrowserViewerDefaults(): ViewerDefaults {
+function parseViewerDefaults(json: string | null): ViewerDefaults {
   try {
-    return normalizeViewerDefaults(JSON.parse(read(VIEWER_DEFAULTS_KEY) || 'null'));
+    return normalizeViewerDefaults(JSON.parse(json || 'null'));
   } catch {
     return normalizeViewerDefaults(null);
   }
+}
+
+export function saveBrowserViewerDefaults(changes: unknown): void {
+  const update = (json: string | null) =>
+    JSON.stringify(mergeViewerDefaults(parseViewerDefaults(json), changes));
+  try {
+    const storage = preferenceStorage();
+    if (typeof storage.updateItem === 'function') {
+      storage.updateItem(VIEWER_DEFAULTS_KEY, update);
+    } else {
+      storage.setItem(VIEWER_DEFAULTS_KEY, update(storage.getItem(VIEWER_DEFAULTS_KEY)));
+    }
+  } catch {
+    // The viewer also runs without browser storage.
+  }
+}
+
+export function loadBrowserViewerDefaults(): ViewerDefaults {
+  return parseViewerDefaults(read(VIEWER_DEFAULTS_KEY));
 }
 
 /** The same shape as the extension's `defaultDepthSettings` reply, or null when nothing was saved. */

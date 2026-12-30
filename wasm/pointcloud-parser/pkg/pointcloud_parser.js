@@ -2081,6 +2081,16 @@ class PlyVertexStream {
         wasm.__wbg_plyvertexstream_free(ptr, 0);
     }
     /**
+     * The alternative colours for the last chunk, until some sample exceeds
+     * the default range. A null pointer means we have switched permanently.
+     * The caller can then discard the old scale for earlier chunks as well.
+     * @returns {number}
+     */
+    alternate_colors_ptr() {
+        const ret = wasm.plyvertexstream_alternate_colors_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * [min_x, min_y, min_z, max_x, max_y, max_z] over everything decoded.
      * @returns {Float32Array}
      */
@@ -2138,6 +2148,13 @@ class PlyVertexStream {
     get first_non_finite() {
         const ret = wasm.plyvertexstream_first_non_finite(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get has_color_scale() {
+        const ret = wasm.plyvertexstream_has_color_scale(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * @returns {boolean}
@@ -2215,6 +2232,18 @@ class PlyVertexStream {
         const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.plyvertexstream_open(ptr0, len0);
+        return ret === 0 ? undefined : PlyVertexStream.__wrap(ret);
+    }
+    /**
+     * When a later record can affect the colour scale, a caller must keep
+     * both encodings until the scale is decided across all its streams.
+     * @param {Uint8Array | number[]} head
+     * @returns {PlyVertexStream | undefined}
+     */
+    static open_with_color_scale(head) {
+        const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.plyvertexstream_open_with_color_scale(ptr0, len0);
         return ret === 0 ? undefined : PlyVertexStream.__wrap(ret);
     }
     /**

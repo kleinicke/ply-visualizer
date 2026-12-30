@@ -17,6 +17,7 @@ const BACKGROUND_CHANGE_MESSAGES = new Set([
   'splatContainerUri',
   'ultimateRawBinaryData',
   'ultimateRawBinaryUri',
+  'addedPlyRecords',
   'directTypedArrayData',
   'binarySpatialData',
   'addFiles',

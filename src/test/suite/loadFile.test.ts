@@ -10,6 +10,9 @@ import {
 import type { LoadHost } from '../../providerHandlers/loadContext';
 import { loadFile } from '../../providerHandlers/loadFile';
 import { LoadSource } from '../../providerHandlers/loadSource';
+import { registerWebviewTransport } from '../../providerHandlers/webviewTransport';
+import { createWebviewReadyGate } from '../../providerHandlers/webviewReadyGate';
+import { receiveTransportMessage } from '../../../engine/src/hosts/transportPieces';
 import { handleCameraParametersRequest } from '../../providerHandlers/cameraParamsHandlers';
 import { initialDepthCamera } from '../../../engine/src/depth/savedDepthSettings';
 import { clearVolume } from '../../providerHandlers/volumeSessions';
@@ -223,6 +226,117 @@ suite('One loader for every way a file arrives', () => {
       assert.deepStrictEqual(message.data.joints[0], [0, 0, null], way);
       assert.deepStrictEqual(message.data.joints[1], [1, null, 1], way);
     }
+  });
+
+  test('a refused binary PLY URI reports the file in the viewer and Output', async () => {
+    const header = Buffer.from(
+      'ply\nformat binary_little_endian 1.0\nelement vertex 1\n' +
+        'property float x\nproperty float y\nproperty float z\nend_header\n'
+    );
+    const name = 'refused.ply';
+    const file = write(name, Buffer.concat([header, Buffer.alloc(12)]));
+    const received: Array<{ type: string; error?: string; fileName?: string }> = [];
+    const panel = {
+      webview: {
+        asWebviewUri: (uri: vscode.Uri) => uri,
+        postMessage: async (message: { type: string }) => {
+          received.push(message);
+          return message.type !== 'ultimateRawBinaryUri';
+        },
+      },
+    } as unknown as vscode.WebviewPanel;
+    const before = output.length;
+    await loadFile(host, panel, LoadSource.file(vscode.Uri.file(file), name), {
+      mode: 'open',
+      loadStartedAt: 123,
+    });
+    assert.deepStrictEqual(
+      received.map(m => m.type),
+      ['timing', 'ultimateRawBinaryUri', 'loadingError']
+    );
+    assert.strictEqual(received[2].fileName, name);
+    assert.match(received[2].error ?? '', /viewer did not receive/);
+    assert.ok(
+      output
+        .slice(before)
+        .some(line => line.includes(name) && line.includes('viewer did not receive'))
+    );
+  });
+
+  test('binary PLY additions send the complete source in bounded pieces and wait for delivery', async () => {
+    const header = Buffer.from(
+      'ply\nformat binary_little_endian 1.0\nelement vertex 400000\n' +
+        'property float x\nproperty float y\nproperty float z\nend_header\n'
+    );
+    const data = Buffer.alloc(header.length + 400000 * 12);
+    header.copy(data);
+    data.writeFloatLE(123.25, header.length);
+    data.writeFloatLE(-12.75, data.length - 4);
+    const file = write('add-binary.ply', data);
+    for (const refuse of [false, true]) {
+      const source = LoadSource.file(vscode.Uri.file(file), 'add-binary.ply');
+      source.bytes = async () => {
+        throw new Error('read the entire file into the extension');
+      };
+      const received: any[] = [];
+      let pieces = 0;
+      const panel = {
+        webview: {
+          postMessage: async (message: any) => {
+            if (message.type === 'transportPiece') {
+              pieces++;
+              if (refuse && pieces === 2) {
+                return false;
+              }
+              await new Promise(resolve => setTimeout(resolve, message.offset === 0 ? 8 : 1));
+            }
+            const result = receiveTransportMessage(message);
+            if (result) {
+              received.push(result.message);
+            }
+            return true;
+          },
+        },
+      } as unknown as vscode.WebviewPanel;
+      const gate = createWebviewReadyGate();
+      registerWebviewTransport(panel, gate, () => 10);
+      gate.markReady();
+      await loadFile(host, panel, source, { mode: 'add', loadStartedAt: 123 });
+      assert.strictEqual(received.length, 1);
+      const [message] = received;
+      if (refuse) {
+        assert.strictEqual(message.type, 'loadingError');
+        assert.match(message.error, /viewer did not receive/);
+      } else {
+        assert.ok(pieces > 1);
+        assert.strictEqual(message.type, 'ultimateRawBinaryData');
+        assert.strictEqual(message.messageType, 'addFiles');
+        assert.strictEqual(message.fileSizeInBytes, data.length);
+        assert.strictEqual(message.loadStartedAt, 123);
+        assert.ok(data.equals(Buffer.from(message.data)));
+      }
+    }
+  });
+
+  test('a dropped binary PLY preserves its exact byte view for the viewer and companions', async () => {
+    const header = Buffer.from(
+      'ply\nformat binary_big_endian 1.0\nelement vertex 1\n' +
+        'property float x\nproperty float y\nproperty float z\nend_header\n'
+    );
+    const bytes = Buffer.concat([header, Buffer.alloc(12)]);
+    bytes.writeFloatBE(1.5, header.length);
+    const padded = Buffer.concat([Buffer.alloc(7), bytes, Buffer.alloc(3)]);
+    const view = padded.subarray(7, 7 + bytes.length);
+    const [message] = await messagesFrom(panel =>
+      loadFile(host, panel, LoadSource.bytes('dropped.ply', view), {
+        mode: 'add',
+        loadStartedAt: 123,
+      })
+    );
+    assert.strictEqual(message.type, 'ultimateRawBinaryData');
+    assert.strictEqual(message.fileSizeInBytes, bytes.length);
+    assert.ok(bytes.equals(Buffer.from(message.data)));
+    assert.ok(bytes.equals(view));
   });
 
   test('An ASCII Gaussian splat PLY keeps its splats every way', async () => {

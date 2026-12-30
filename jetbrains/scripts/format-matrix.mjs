@@ -47,7 +47,7 @@ try {
   const specsArgument = process.argv.find(argument => argument.startsWith('--specs='));
   const specs = specsArgument
     ? specsArgument.slice('--specs='.length).split(',')
-    : ['format-matrix'];
+    : ['format-matrix', 'jetbrains-preferences'];
   const extra = process.argv.slice(2).filter(argument => argument !== specsArgument);
   run('npx', ['playwright', 'test', ...specs, '--project=chromium', ...extra], {
     cwd: path.join(repo, 'engine'),

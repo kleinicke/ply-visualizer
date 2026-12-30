@@ -252,6 +252,36 @@ export function parseLidarWasm(
 }
 
 /**
+ * Only stream vertex records when the viewer will not need the rest of the
+ * file. A Gaussian cloud still needs its complete source for splat mode.
+ */
+export function plyAdditionRange(head: Uint8Array, size: number) {
+  try {
+    const stream = load()?.PlyVertexStream?.open_with_color_scale(head);
+    if (!stream) {
+      return null;
+    }
+    try {
+      const dataStart = stream.data_start;
+      const dataEnd = dataStart + stream.stride * stream.vertex_count;
+      if (
+        stream.is_gaussian_splat ||
+        dataStart !== head.length ||
+        dataEnd <= dataStart ||
+        dataEnd > size
+      ) {
+        return null;
+      }
+      return { dataStart, dataEnd };
+    } finally {
+      stream.free();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Parse XYZ/XYZN/XYZRGB. `colorMode` ('auto' | 'byte' | 'unit') is only used for
  * colored variants: XYZ formats carry no type info, so the caller decides whether
  * colors are 0-255 ints or 0-1 floats by checking the color tokens' text (see

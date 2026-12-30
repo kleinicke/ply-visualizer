@@ -270,3 +270,27 @@ test('a background starred in the controls is used by the next page', async ({ p
   await page.locator('#background-brightness-slider').dblclick();
   await expect(page.locator('#background-brightness-slider')).toHaveValue('70');
 });
+
+test('two tabs can change different defaults before opening the next file', async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage();
+  await start(page);
+  await start(other);
+  await info(page);
+  await info(other);
+  await page.locator('#default-background').fill('37');
+  await other.locator('#default-point-size-slider').fill('5');
+
+  await reload(page);
+  await info(page);
+  await expect(page.locator('#default-background')).toHaveValue('37');
+  await expect(page.locator('#default-point-size-slider')).toHaveValue('5');
+  // A deliberate reset still replaces every saved field.
+  await page.getByRole('button', { name: 'Reset defaults' }).click();
+  await reload(other);
+  await info(other);
+  await expect(other.locator('#default-background')).toHaveValue('13');
+  await expect(other.locator('#default-point-size')).toHaveValue('Auto');
+});

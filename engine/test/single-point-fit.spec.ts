@@ -35,3 +35,48 @@ for (const [name, points] of [
     }
   });
 }
+
+test('the first fit follows a late tab resize until the user moves the camera', async ({
+  page,
+}) => {
+  // VS Code can lay out its 32px tab strip after the first scene is already visible.
+  await page.setViewportSize({ width: 786, height: 809 });
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.dataset.visualizerReady === 'true');
+  await page.locator('#hiddenFileInput').setInputFiles({
+    name: 'fit.ply',
+    mimeType: 'application/octet-stream',
+    buffer: cloud(['-2 0 -2', '2 0 2', '0 1 1']),
+  });
+  await expect(page.locator('#file-list .file-item')).toHaveCount(1);
+
+  const distance = () =>
+    page.evaluate(() => {
+      const v = (window as any).visualizer;
+      return v.camera.position.distanceTo(v.controls.target);
+    });
+  const resize = async (height: number) => {
+    await page.setViewportSize({ width: 786, height });
+    await page.waitForFunction(h => {
+      const v = (window as any).visualizer;
+      return Math.abs(v.camera.aspect - 786 / h) < 1e-6;
+    }, height);
+    return distance();
+  };
+  const initial = await distance();
+  const adjusted = await resize(777);
+  expect(adjusted).not.toBeCloseTo(initial, 5);
+  expect(await resize(809)).toBeCloseTo(initial, 8);
+  expect(await resize(777)).toBeCloseTo(adjusted, 8);
+  await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    v.camera.position.lerp(v.controls.target, 0.3);
+    v.controls.update();
+  });
+  const moved = await distance();
+  expect(await resize(809)).toBeCloseTo(moved, 8);
+
+  // The automatic adjustment must match an explicit fit at the final size.
+  await page.evaluate(() => (window as any).visualizer.fitCameraToAllObjects());
+  expect(await distance()).toBeCloseTo(initial, 8);
+});

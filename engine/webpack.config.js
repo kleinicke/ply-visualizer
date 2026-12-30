@@ -1,3 +1,4 @@
+const { DefinePlugin } = require('webpack');
 const path = require('path');
 const zlib = require('zlib');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
@@ -108,6 +109,9 @@ module.exports = {
     geotiff: 'GeoTIFF',
   },
   plugins: [
+    // Keep the unused Draco fallback URLs relative to the viewer. Webpack
+    // resolves the actual decoder and worker assets via new URL at build time.
+    new DefinePlugin({ 'import.meta.url': 'document.baseURI' }),
     new PrerenderWelcomePlugin(),
     // After the prerender: both rewrite dist/index.html once emitted.
     new InlineStylesPlugin(),

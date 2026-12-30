@@ -84,7 +84,8 @@ export class PerfTimer {
 
   /**
    * @param loadStartedAt wall-clock epoch (Date.now) when the extension began the
-   *   load — drives `read+parse` and the honest `total`. Omitted on the website.
+   *   load. For a URI without a host timestamp, use receipt so time spent
+   *   fetching and parsing before this timer is created counts toward `total`.
    * @param postedAt wall-clock epoch (Date.now) stamped just before the extension
    *   posted the data — drives `transfer`.
    */

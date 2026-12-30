@@ -175,10 +175,8 @@ suite('Extension Advanced Test Suite', () => {
     const own: unknown[] = [];
     const other: { defaults: { pointSize: number; pointSizeMode: string } }[] = [];
     const sendOwn = (message: unknown) => void own.push(message);
-    const attached = [
-      viewerDefaultsSync.attach(sendOwn),
-      viewerDefaultsSync.attach(message => void other.push(message)),
-    ];
+    const sendOther = (message: (typeof other)[number]) => void other.push(message);
+    const attached = [viewerDefaultsSync.attach(sendOwn), viewerDefaultsSync.attach(sendOther)];
     try {
       const chosen = { ...BUILT_IN_DEFAULTS, pointSizeMode: 'scene', pointSize: 0.02 };
       await viewerDefaultsSync.save(chosen, sendOwn);
@@ -186,6 +184,25 @@ suite('Extension Advanced Test Suite', () => {
       assert.deepStrictEqual(readViewerDefaults(), chosen);
       assert.strictEqual(own.length, 0, 'the viewer that saved is not told again');
       assert.strictEqual(other.at(-1)?.defaults.pointSize, 0.02);
+
+      await Promise.all([
+        viewerDefaultsSync.save({ background: 37 }, sendOther),
+        viewerDefaultsSync.save({ controls: 'orbit' }, sendOwn),
+      ]);
+      const merged = { ...chosen, background: 37, controls: 'orbit' };
+      assert.deepStrictEqual(readViewerDefaults(), merged);
+      assert.deepStrictEqual(own.at(-1), { type: 'viewerDefaults', defaults: merged });
+      assert.deepStrictEqual(other.at(-1)?.defaults, merged);
+
+      // Both controls changed locally, even though the last edit brings
+      // the settings file back to its starting value.
+      own.length = other.length = 0;
+      await Promise.all([
+        viewerDefaultsSync.save({ background: 44 }, sendOwn),
+        viewerDefaultsSync.save({ background: 37 }, sendOther),
+      ]);
+      assert.deepStrictEqual(own.at(-1), { type: 'viewerDefaults', defaults: merged });
+      assert.deepStrictEqual(other.at(-1)?.defaults, merged);
 
       await viewerDefaultsSync.save(BUILT_IN_DEFAULTS);
       assert.strictEqual(config().inspect('pointSize')?.globalValue, undefined);

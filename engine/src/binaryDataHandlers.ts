@@ -65,7 +65,7 @@ export async function loadWithPerf(
 interface PlyPrefetch {
   parsed: Promise<PlyParseResult>;
   expiry: ReturnType<typeof setTimeout>;
-  cancel?: () => void;
+  push?: { id: string; cancel: () => void };
 }
 
 const plyPrefetches = new Map<string, PlyPrefetch>();
@@ -75,16 +75,20 @@ function forgetPrefetch(uri: string): void {
   if (entry) {
     clearTimeout(entry.expiry);
     plyPrefetches.delete(uri);
-    entry.cancel?.();
+    entry.push?.cancel();
   }
 }
 
-function keepPrefetch(uri: string, parsed: Promise<PlyParseResult>, cancel?: () => void): void {
+function keepPrefetch(
+  uri: string,
+  parsed: Promise<PlyParseResult>,
+  push?: PlyPrefetch['push']
+): void {
   // A failure is handled at pickup. The host might never ask for the file.
   parsed.catch(() => undefined);
   forgetPrefetch(uri);
   const expiry = setTimeout(() => forgetPrefetch(uri), 60_000);
-  plyPrefetches.set(uri, { parsed, expiry, cancel });
+  plyPrefetches.set(uri, { parsed, expiry, push });
 }
 
 onLoadStop(() => plyPrefetches.forEach((_, uri) => forgetPrefetch(uri)));
@@ -132,12 +136,19 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
  * decoder as they arrive. The decode is registered as the file's prefetch, so
  * the URI message that follows picks it up - or, if it failed, fetches.
  */
-const recordStreams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+const recordStreams = new Map<
+  string,
+  {
+    controller: ReadableStreamDefaultController<Uint8Array>;
+    offset: number;
+  }
+>();
 
 export function startPlyPush(message: {
   id: string;
   fileUri: string;
   head: ArrayBuffer | Uint8Array;
+  wholeSize?: number;
 }): void {
   const { id } = message;
   if (loadsStopping() || recordStreams.has(id)) {
@@ -148,7 +159,7 @@ export function startPlyPush(message: {
   const reader = readUntilStopped(
     new ReadableStream<Uint8Array>({
       start(controller) {
-        recordStreams.set(id, controller);
+        recordStreams.set(id, { controller, offset: 0 });
       },
       cancel() {
         recordStreams.delete(id);
@@ -160,21 +171,82 @@ export function startPlyPush(message: {
   // queued by the time this runs, so the warm-up parse only held the decode
   // back by ~10 ms. It exercises another code path anyway; the stream decode
   // took the same ~50 ms for 7.3M points with or without it.
-  const parsed = parsePlyFromPushedRecords(bytesOf(message.head), reader).finally(cancel);
-  keepPrefetch(message.fileUri, parsed, cancel);
+  const parsed = parsePlyFromPushedRecords(
+    bytesOf(message.head),
+    reader,
+    message.wholeSize
+  ).finally(cancel);
+  keepPrefetch(message.fileUri, parsed, { id, cancel });
 }
 
 function bytesOf(data: ArrayBuffer | Uint8Array): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
 }
 
-export function pushPlyBytes(message: { id: string; data: ArrayBuffer | Uint8Array }): void {
-  recordStreams.get(message.id)?.enqueue(bytesOf(message.data));
+export function pushPlyBytes(message: {
+  id: string;
+  offset: number;
+  data: ArrayBuffer | Uint8Array;
+}): void {
+  const stream = recordStreams.get(message.id);
+  if (!stream) {
+    return;
+  }
+  // A repeated or out-of-order piece can still yield the advertised number
+  // of vertices. Never let it replace another part of the cloud.
+  if (message.offset !== stream.offset) {
+    recordStreams.delete(message.id);
+    stream.controller.error(new Error('Out-of-order PLY records'));
+    return;
+  }
+  stream.offset += message.data.byteLength;
+  stream.controller.enqueue(bytesOf(message.data));
 }
 
-export function endPlyPush(message: { id: string }): void {
-  recordStreams.get(message.id)?.close();
-  recordStreams.delete(message.id);
+export async function endPlyPush(
+  message: { id: string; confirm?: boolean; discard?: boolean },
+  host?: BinaryDataHandlersHost
+): Promise<void> {
+  const { id } = message;
+  recordStreams.get(id)?.controller.close();
+  recordStreams.delete(id);
+  if (message.discard) {
+    forgetPrefetch(id);
+  } else if (message.confirm && host) {
+    // Only the sender can read an added file outside the editor's folder.
+    // Ask for the complete file if this stream was short or needs splat data.
+    const entry = plyPrefetches.get(id);
+    const parsed = entry?.push?.id === id && (await entry.parsed.catch(() => null));
+    const ok = !!parsed && !parsed.isGaussianSplat && plyPrefetches.get(id) === entry;
+    if (!ok) {
+      forgetPrefetch(id);
+    }
+    host.vscode.postMessage({ type: 'plyRecordsReady', id, ok });
+  }
+}
+
+export async function addPlyRecords(
+  host: BinaryDataHandlersHost,
+  message: { id: string; fileName: string }
+): Promise<void> {
+  const signal = loadSignal();
+  try {
+    const parsed = await takePlyPrefetch(message.id);
+    if (signal.aborted) {
+      return;
+    }
+    if (!parsed) {
+      throw new Error('The prepared PLY is no longer available.');
+    }
+    await host.handleUltimateRawBinaryData(
+      { ...message, parseMode: 'binary-rust-prefetch' },
+      parsed
+    );
+  } catch (error) {
+    if (!signal.aborted) {
+      host.showError(loadFailureMessage(message.fileName, String(error), 'PLY'));
+    }
+  }
 }
 
 export function takePlyPrefetch(uri: string): Promise<PlyParseResult> | null {
@@ -203,10 +275,18 @@ export async function handleUltimateRawBinaryUri(
   if (signal.aborted) {
     return;
   }
+  // A failed prefetch and its retry share this arrival time. Otherwise the
+  // wait for the first attempt would also be charged to transfer.
   const fetchStart = performance.now();
+  message.uriReceivedAt = Date.now();
+  // The host posts the URI after all records and the end marker. Never
+  // wait on a stream with a missing end, even if delivery was acknowledged.
+  const push = plyPrefetches.get(message.fileUri)?.push;
+  if (message.discardPrefetch || (push && recordStreams.has(push.id))) {
+    forgetPrefetch(message.fileUri);
+  }
   const prefetched = takePlyPrefetch(message.fileUri);
   if (prefetched) {
-    message.uriReceivedAt = Date.now();
     let parsed: PlyParseResult | null = null;
     try {
       parsed = await prefetched;
@@ -223,7 +303,7 @@ export async function handleUltimateRawBinaryUri(
     if (parsed) {
       // Only the part of the fetch that was still outstanding when the URI
       // arrived; the rest overlapped the viewer's startup.
-      message.fetchMs = performance.now() - fetchStart;
+      message.prefetchWaitMs = performance.now() - fetchStart;
       message.parseMode = 'binary-rust-prefetch';
       try {
         await host.handleUltimateRawBinaryData(message, parsed);
@@ -237,10 +317,6 @@ export async function handleUltimateRawBinaryUri(
   }
   let response: Response;
   try {
-    // Stamp when the (small) URI message arrived, BEFORE the fetch, so the
-    // timer's `transfer` is just the URI crossing and the fetch is its own
-    // phase (no double counting).
-    message.uriReceivedAt = Date.now();
     response = await fetch(message.fileUri, { signal });
     if (!response.ok) {
       throw new Error(`fetch failed: ${response.status}`);
@@ -267,7 +343,7 @@ export async function handleUltimateRawBinaryUri(
     if (signal.aborted) {
       return;
     }
-    message.fetchMs = performance.now() - fetchStart;
+    message.fetchParseMs = performance.now() - fetchStart;
     await host.handleUltimateRawBinaryData(message, parsed);
   } catch (error) {
     if (signal.aborted) {
@@ -285,11 +361,18 @@ export async function handleUltimateRawBinaryData(
   /** Supplied by the fetch route, which parses out of wasm memory directly. */
   preparsed?: PlyParseResult
 ): Promise<void> {
-  const startTime = performance.now();
-  const perf = new PerfTimer('ply', message.loadStartedAt, message.postedAt, message.uriReceivedAt);
+  const startTime = performance.now() - (message.prefetchWaitMs ?? message.fetchParseMs ?? 0);
+  const perf = new PerfTimer(
+    'ply',
+    message.loadStartedAt ?? message.postedAt ?? message.uriReceivedAt,
+    message.postedAt,
+    message.uriReceivedAt
+  );
   perf.file(message.fileName);
-  if (message.fetchMs != null) {
-    perf.add('fetch', message.fetchMs);
+  if (message.prefetchWaitMs != null) {
+    perf.add('prefetch-wait', message.prefetchWaitMs);
+  } else if (message.fetchParseMs != null) {
+    perf.add('fetch+parse', message.fetchParseMs);
   }
 
   // The whole PLY file arrives here — from a fetch of the document URI, or
@@ -298,13 +381,13 @@ export async function handleUltimateRawBinaryData(
   // only, driven by a property/offset table the extension host computed: a
   // second binary PLY decoder, with its own idea of splat colour and scalar
   // fields, sitting a message boundary away from the first.
-  const rawData = message.rawBinaryData ? new Uint8Array(message.rawBinaryData) : null;
+  const rawData = message.data ? bytesOf(message.data) : null;
   const parsed = preparsed ?? (await parsePlyBytes(rawData!));
   const isSplat = parsed.isGaussianSplat;
 
-  const parseTime = performance.now();
-  perf.mark('parse');
-  console.log(`Load: parse ${message.fileName} ${(parseTime - startTime).toFixed(1)}ms`);
+  if (!preparsed) {
+    perf.mark('parse');
+  }
 
   const spatialData: SpatialData = {
     vertices: [],

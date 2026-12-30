@@ -314,27 +314,29 @@ pub(crate) fn undo_byte_differences<const EXR: bool>(row: &mut [u8]) {
             i8x16_shuffle, u16x8_splat, u8x16_add, u8x16_splat, v128, v128_load, v128_store,
             v128_xor,
         };
-        /// `v` moved up by N lanes, the vacated low lanes taken from `zero`.
+        // Keep the masks contiguous across the two inputs: zero's high
+        // bytes followed by v's low bytes. This lets a SIMD backend use
+        // a single extract instead of a lookup table for each step.
         #[inline]
         fn shift_lanes_1(zero: v128, v: v128) -> v128 {
-            i8x16_shuffle::<0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
+            i8x16_shuffle::<15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
         }
         #[inline]
         fn shift_lanes_2(zero: v128, v: v128) -> v128 {
-            i8x16_shuffle::<0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
+            i8x16_shuffle::<14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
         }
         #[inline]
         fn shift_lanes_4(zero: v128, v: v128) -> v128 {
-            i8x16_shuffle::<0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
+            i8x16_shuffle::<12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
         }
         #[inline]
         fn shift_lanes_8(zero: v128, v: v128) -> v128 {
-            i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
+            i8x16_shuffle::<8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
         }
 
-        let zero = u8x16_splat(0);
-        let mut carry = u8x16_splat(0);
-        for chunk in row.as_chunks_mut::<16>().0 {
+        #[inline]
+        fn restore<const EXR: bool>(chunk: &mut [u8; 16], carry: v128) -> v128 {
+            let zero = u8x16_splat(0);
             // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
             let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
             // Log-step inclusive scan within the vector: lane i gains lane
@@ -344,9 +346,10 @@ pub(crate) fn undo_byte_differences<const EXR: bool>(row: &mut [u8]) {
             v = u8x16_add(v, shift_lanes_4(zero, v));
             v = u8x16_add(v, shift_lanes_8(zero, v));
             v = u8x16_add(v, carry);
-            carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
-                v, v,
-            );
+            let next =
+                i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
+                    v, v,
+                );
             // EXR stores (difference + 128) modulo 256 after its
             // first byte. Only odd indices need correction, and the raw
             // carry is already right for the next group of 16 bytes.
@@ -355,6 +358,22 @@ pub(crate) fn undo_byte_differences<const EXR: bool>(row: &mut [u8]) {
             }
             // SAFETY: as above.
             unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
+            next
+        }
+
+        // Four independent prefix sums can run ahead of their carries.
+        // Keep complete vectors in the tail on the same path.
+        let mut carry = u8x16_splat(0);
+        let (vectors, _) = row.as_chunks_mut::<16>();
+        let (groups, rest) = vectors.as_chunks_mut::<4>();
+        for [a, b, c, d] in groups {
+            carry = restore::<EXR>(a, carry);
+            carry = restore::<EXR>(b, carry);
+            carry = restore::<EXR>(c, carry);
+            carry = restore::<EXR>(d, carry);
+        }
+        for chunk in rest {
+            carry = restore::<EXR>(chunk, carry);
         }
         (row.len() / 16 * 16).max(1)
     };
@@ -363,6 +382,30 @@ pub(crate) fn undo_byte_differences<const EXR: bool>(row: &mut [u8]) {
     let bias = if EXR { 128 } else { 0 };
     for i in start..row.len() {
         row[i] = row[i].wrapping_add(row[i - 1]).wrapping_sub(bias);
+    }
+}
+
+#[cfg(all(test, any(feature = "tiff", feature = "exr")))]
+#[test]
+fn byte_differences_keep_the_carry_across_groups_and_tails() {
+    let input = (0u32..259)
+        .map(|i| (i * 173 + i * i + 241).to_le_bytes()[0])
+        .collect::<Vec<_>>();
+    for len in 0..=input.len() {
+        for exr in [false, true] {
+            let mut row = input[..len].to_vec();
+            if exr {
+                undo_byte_differences::<true>(&mut row);
+            } else {
+                undo_byte_differences::<false>(&mut row);
+            }
+            let mut previous = 0u8;
+            for (i, &v) in row.iter().enumerate() {
+                let bias = if exr && i != 0 { 128 } else { 0 };
+                assert_eq!(v.wrapping_sub(previous).wrapping_add(bias), input[i]);
+                previous = v;
+            }
+        }
     }
 }
 

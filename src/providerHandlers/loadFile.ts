@@ -32,7 +32,7 @@ import { sendSceneModel } from './sceneModels';
 import { loadStonexArchive } from './stonexLoad';
 import { loadTextCloudFromDisk, sendStreamedTextCloud, sendTextCloud } from './textCloudLoad';
 import { buildInitialVolumeData, decorateVolumeData, retainVolume } from './volumeSessions';
-import { sendToWebview } from './webviewTransport';
+import { postLoadStatus, sendToWebview } from './webviewTransport';
 
 /**
  * The one way a file gets from VS Code into the viewer.
@@ -122,7 +122,7 @@ export async function loadFile(
       throwIfLoadStopped();
       const error = emptyFileMessage([fileName]);
       host.logPerf(error);
-      void sendToWebview(panel, {
+      postLoadStatus(panel, {
         type: 'loadingError',
         fileName,
         empty: true,
@@ -152,7 +152,7 @@ export async function loadFile(
     console.error(`Loading ${fileName} failed:`, error);
     const detail = error instanceof Error ? error.message : String(error);
     host.logPerf(loadFailureMessage(fileName, detail));
-    void sendToWebview(panel, {
+    postLoadStatus(panel, {
       type: 'loadingError',
       fileName,
       fileType: source.extension.toUpperCase() || 'file',

@@ -29,11 +29,9 @@ async function main() {
   try {
     delete process.env.ELECTRON_RUN_AS_NODE;
 
-    // The folder containing the Extension Manifest package.json
-    // Passed to `--extensionDevelopmentPath`
-    // __dirname at runtime is .../out/src/test
-    // We need the repository root as the extension development path
-    const extensionDevelopmentPath = path.resolve(__dirname, '../../../');
+    // Keep the test suite, VS Code cache and download helpers in the checkout.
+    const root = path.resolve(__dirname, '../../../');
+    const extensionDevelopmentPath = process.env.PLY_TEST_EXTENSION_PATH || root;
 
     // The path to test runner
     // Passed to --extensionTestsPath
@@ -51,16 +49,13 @@ async function main() {
     const vscodeExecutablePath = await downloadWithRetries(() =>
       downloadAndUnzipVSCode({
         version,
-        cachePath: path.join(extensionDevelopmentPath, '.vscode-test'),
+        cachePath: path.join(root, '.vscode-test'),
         extensionDevelopmentPath,
       })
     );
     execFileSync(
       process.execPath,
-      [
-        path.join(extensionDevelopmentPath, 'scripts/prune-vscode-test-cache.cjs'),
-        vscodeExecutablePath,
-      ],
+      [path.join(root, 'scripts/prune-vscode-test-cache.cjs'), vscodeExecutablePath],
       { stdio: 'inherit' }
     );
 

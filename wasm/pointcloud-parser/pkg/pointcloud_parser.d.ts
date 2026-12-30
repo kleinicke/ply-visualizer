@@ -526,6 +526,12 @@ export class PlyVertexStream {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The alternative colours for the last chunk, until some sample exceeds
+     * the default range. A null pointer means we have switched permanently.
+     * The caller can then discard the old scale for earlier chunks as well.
+     */
+    alternate_colors_ptr(): number;
+    /**
      * [min_x, min_y, min_z, max_x, max_y, max_z] over everything decoded.
      */
     bbox(): Float32Array;
@@ -548,6 +554,11 @@ export class PlyVertexStream {
      * the file cannot be streamed (see the type).
      */
     static open(head: Uint8Array | number[]): PlyVertexStream | undefined;
+    /**
+     * When a later record can affect the colour scale, a caller must keep
+     * both encodings until the scale is decided across all its streams.
+     */
+    static open_with_color_scale(head: Uint8Array | number[]): PlyVertexStream | undefined;
     positions_ptr(): number;
     scalar_ptr(index: number): number;
     /**
@@ -563,6 +574,7 @@ export class PlyVertexStream {
      * The first vertex (1-based) with a non-finite coordinate, or 0.
      */
     readonly first_non_finite: number;
+    readonly has_color_scale: boolean;
     readonly has_colors: boolean;
     readonly has_intensity: boolean;
     readonly has_normals: boolean;

@@ -1,8 +1,8 @@
 # Vendored image decoder backend
 
 The Rust sources and tests in `crates/image-decoders` come from
-[tiff-visualizer](https://github.com/kleinicke/tiff-visualizer/tree/33aa34558f9ca7f8c6ed30c08084399b5b1ea932/crates/image-decoders)
-at commit `33aa34558f9ca7f8c6ed30c08084399b5b1ea932`. Both viewers use the same
+[tiff-visualizer](https://github.com/kleinicke/tiff-visualizer/tree/bf045d23a6fdaadce2a87deb399d2e25412dd103/crates/image-decoders)
+at commit `bf045d23a6fdaadce2a87deb399d2e25412dd103`. Both viewers use the same
 Rust parsers, sample conversion, predictors and block decoders. This checkout
 builds independently of the image viewer. The host bindings and camera
 projection live in `wasm/tiff-decoder`.
@@ -27,8 +27,10 @@ from the same commit, with their upstream notices and `VENDORING.md` files.
   reversed strip order require copying the strips in image order.
 - TIFF workers receive full-width bands with every tile column and plane. Only
   supported layouts use workers. ZIP16 EXR workers use source offsets and the
-  same depth channel selection as the complete-file reader. Colour images paired
-  with depth use the display channels instead.
+  same depth channel selection as the complete-file reader. Floating-point TIFF
+  predictor 3 and ZIP and RLE OpenEXR blocks share the SIMD routine that
+  reconstructs the original bytes. Colour images paired with depth use the
+  display channels instead.
 - Rust reads PFM sample offsets, byte order and scale together. The projection
   applies the magnitude once. Raw depth tools retain the unscaled samples.
 - For ordinary 8/16-bit PNGs, Rust converts bands into a single float array

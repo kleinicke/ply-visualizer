@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import {
   BUILT_IN_DEFAULTS,
+  mergeViewerDefaults,
   normalizeViewerDefaults,
   VIEWER_DEFAULT_KEYS,
   type ViewerDefaults,
@@ -52,11 +53,13 @@ class ViewerDefaultsSync {
 
   /** Write a viewer's defaults to the user settings and pass them to the others. */
   save(raw: unknown, origin?: Send): Promise<void> {
-    const next = normalizeViewerDefaults(raw);
+    let resync = this.pending > 0;
     this.pending++;
     this.writes = this.writes.then(async () => {
       try {
+        // Earlier writes may have finished while this edit was queued.
         const current = readViewerDefaults();
+        const next = mergeViewerDefaults(current, raw);
         const config = vscode.workspace.getConfiguration(SECTION);
         for (const key of VIEWER_DEFAULT_KEYS) {
           if (current[key] !== next[key]) {
@@ -66,22 +69,25 @@ class ViewerDefaultsSync {
           }
         }
       } catch (error) {
+        resync = true;
         void vscode.window.showErrorMessage(
           `Could not save the 3D Visualizer defaults: ${error instanceof Error ? error.message : String(error)}`
         );
       } finally {
         if (--this.pending === 0) {
-          this.publish(origin);
+          // A failed save or two edits that cancel each other can leave
+          // the editors out of sync even when the stored value is unchanged.
+          this.publish(resync ? undefined : origin, resync);
         }
       }
     });
     return this.writes;
   }
 
-  private publish(origin?: Send): void {
+  private publish(origin?: Send, force = false): void {
     const defaults = readViewerDefaults();
     const serialized = JSON.stringify(defaults);
-    if (serialized === this.known) {
+    if (!force && serialized === this.known) {
       return;
     }
     this.known = serialized;

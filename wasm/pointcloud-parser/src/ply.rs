@@ -199,11 +199,25 @@ struct PlyHeader {
     data_start: usize,
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
+/// Offset of the first record. A comment or property name can contain
+/// `end_header`. Consume just the marker line and its own line ending:
+/// the first byte of a binary float can itself be 0x0a or 0x0d.
+fn header_end(data: &[u8]) -> Result<usize, String> {
+    let mut offset = 0;
+    let mut saw_lf = false;
+    for line in data.split_inclusive(|&c| matches!(c, b'\r' | b'\n')) {
+        offset += line.len();
+        if line.trim_ascii() == b"end_header" {
+            return match line.last() {
+                Some(b'\n') => Ok(offset),
+                // With CR-only lines, a following LF belongs to the first record.
+                Some(b'\r') => Ok(offset + usize::from(saw_lf && data.get(offset) == Some(&b'\n'))),
+                _ => Err("end_header is not terminated by a newline".into()),
+            };
+        }
+        saw_lf |= line.ends_with(b"\n");
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    Err("missing end_header".into())
 }
 
 fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
@@ -212,7 +226,7 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
     if !data.starts_with(b"ply") && !data.starts_with(b"\xEF\xBB\xBFply") {
         return Err("missing PLY magic".into());
     }
-    let end = find_subslice(data, b"end_header").ok_or("missing end_header")?;
+    let end = header_end(data)?;
     let text = std::str::from_utf8(&data[..end]).map_err(|_| "non-utf8 header")?;
 
     let mut header = PlyHeader {
@@ -220,10 +234,10 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
         version: "1.0".into(),
         comments: Vec::new(),
         elements: Vec::new(),
-        data_start: 0,
+        data_start: end,
     };
 
-    for line in text.lines() {
+    for line in text.split(['\r', '\n']) {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed == "ply" {
             continue;
@@ -283,27 +297,6 @@ fn parse_header(data: &[u8]) -> Result<PlyHeader, String> {
         }
     }
 
-    let mut start = end + b"end_header".len();
-    // Some writers pad header lines; spaces and tabs before the newline are
-    // still part of the header.
-    while matches!(data.get(start), Some(b' ' | b'\t')) {
-        start += 1;
-    }
-    // Consume exactly the line ending that terminates `end_header`. Binary
-    // payload bytes are arbitrary: the first byte of a valid float may itself
-    // be 0x0a or 0x0d, so skipping all newline-looking bytes corrupts the
-    // record alignment and turns otherwise valid positions into NaNs.
-    match data.get(start).copied() {
-        Some(b'\r') => {
-            start += 1;
-            if data.get(start) == Some(&b'\n') {
-                start += 1;
-            }
-        }
-        Some(b'\n') => start += 1,
-        _ => return Err("end_header is not terminated by a newline".into()),
-    }
-    header.data_start = start;
     Ok(header)
 }
 
@@ -739,6 +732,7 @@ struct VertexSink {
     /// of the type's full scale, used instead when any value exceeds 255.
     full_scale_colors: Vec<u8>,
     color_peak: f64,
+    scaled_rgb: bool,
     normals: Vec<f32>,
     intensity: Vec<f32>,
     scalars: Vec<Vec<f32>>,
@@ -756,12 +750,9 @@ impl VertexSink {
             } else {
                 Vec::new()
             },
-            full_scale_colors: if plan.wide_color_max.is_some() {
-                Vec::with_capacity(count * 3)
-            } else {
-                Vec::new()
-            },
+            full_scale_colors: Vec::new(),
             color_peak: 0.0,
+            scaled_rgb: false,
             normals: if plan.has_normals {
                 Vec::with_capacity(count * 3)
             } else {
@@ -786,9 +777,6 @@ impl VertexSink {
         self.positions.resize(n * 3, 0.0);
         if self.plan.has_colors {
             self.colors.resize(n * 3, 0);
-        }
-        if self.plan.wide_color_max.is_some() {
-            self.full_scale_colors.resize(n * 3, 0);
         }
         if self.plan.has_normals {
             self.normals.resize(n * 3, 0.0);
@@ -903,6 +891,13 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     let body_bytes = data.len().saturating_sub(header.data_start);
     let reserve = vertex_count.min(body_bytes / vertex_element.min_record_bytes(header.encoding));
     let mut sink = VertexSink::new(plan, reserve);
+    // Variable-length records need both encodings as they arrive. Fixed
+    // records can settle the scale directly from the file before writing RGB.
+    if sink.plan.wide_color_max.is_some()
+        && (header.encoding == Encoding::Ascii || sink.plan.stride.is_none())
+    {
+        sink.full_scale_colors.reserve_exact(reserve * 3);
+    }
     let mut faces = Faces::default();
 
     match header.encoding {
@@ -1210,6 +1205,12 @@ impl PlyVertexStream {
     /// `head` is the start of the file, through `end_header`. Undefined when
     /// the file cannot be streamed (see the type).
     pub fn open(head: &[u8]) -> Option<PlyVertexStream> {
+        Self::open_with_color_scale(head).filter(|s| !s.has_color_scale())
+    }
+
+    /// When a later record can affect the colour scale, a caller must keep
+    /// both encodings until the scale is decided across all its streams.
+    pub fn open_with_color_scale(head: &[u8]) -> Option<PlyVertexStream> {
         let header = parse_header(head).ok()?;
         if header.encoding == Encoding::Ascii {
             return None;
@@ -1227,11 +1228,6 @@ impl PlyVertexStream {
             return None;
         }
         let plan = plan_vertex(first).ok()?;
-        // Wide integer colours are scaled by what the whole body holds, which a
-        // chunk-at-a-time decode cannot know yet.
-        if plan.wide_color_max.is_some() {
-            return None;
-        }
         let stride = plan.stride.filter(|stride| *stride > 0)?;
         let fields: Vec<BinaryField> = plan
             .targets
@@ -1245,6 +1241,9 @@ impl PlyVertexStream {
             })
             .collect();
         let layout = fast_layout(&fields, &plan);
+        if plan.wide_color_max.is_some() && layout.as_ref().and_then(|l| l.scaled_rgb).is_none() {
+            return None;
+        }
         // About 4 MB of records per chunk: large enough that the per-call cost
         // vanishes, small enough to stay in cache and keep the heap small.
         let chunk_records = (4 << 20) / stride + 1;
@@ -1378,6 +1377,35 @@ impl PlyVertexStream {
 
     pub fn positions_ptr(&self) -> *const f32 {
         self.sink.positions.as_ptr()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn has_color_scale(&self) -> bool {
+        self.sink.plan.wide_color_max.is_some()
+    }
+
+    /// The alternative colours for the last chunk, until some sample exceeds
+    /// the default range. A null pointer means we have switched permanently.
+    /// The caller can then discard the old scale for earlier chunks as well.
+    pub fn alternate_colors_ptr(&mut self) -> *const u8 {
+        if self.sink.scaled_rgb || self.sink.colors.is_empty() {
+            return std::ptr::null();
+        }
+        let Some((ty, offsets)) = self.layout.as_ref().and_then(|l| l.scaled_rgb) else {
+            return std::ptr::null();
+        };
+        let colors = &mut self.sink.full_scale_colors;
+        colors.resize(self.sink.colors.len(), 0);
+        let len = (colors.len() / 3) * self.stride;
+        read_scaled_rgb(
+            &self.input[..len],
+            self.stride,
+            self.little,
+            ty,
+            offsets,
+            colors,
+            true,
+        );
+        colors.as_ptr()
     }
     pub fn colors_ptr(&self) -> *const u8 {
         self.sink.colors.as_ptr()
@@ -1644,6 +1672,8 @@ struct FastLayout {
     xyz: [usize; 3],
     xyz_f64: bool,
     rgb: Option<[usize; 3]>,
+    /// Integer or float RGB whose scale depends on the entire vertex element.
+    scaled_rgb: Option<(ScalarType, [usize; 3])>,
     /// Offsets of a splat's three float32 DC coefficients, instead of byte RGB.
     dc: Option<[usize; 3]>,
     normals: Option<[usize; 3]>,
@@ -1653,12 +1683,13 @@ struct FastLayout {
 }
 
 fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> {
-    if plan.unit_colors || (plan.is_splat && fields.iter().any(|f| f.ty != ScalarType::F32)) {
+    if plan.is_splat && fields.iter().any(|f| f.ty != ScalarType::F32) {
         return None;
     }
     let mut xyz = [usize::MAX; 3];
     let mut xyz_ty = None;
     let mut rgb = [usize::MAX; 3];
+    let mut rgb_ty = None;
     let mut normals = [usize::MAX; 3];
     let mut intensity = None;
     let mut columns = Vec::new();
@@ -1668,14 +1699,15 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
             Target::Y => 1,
             Target::Z => 2,
             Target::Red | Target::Green | Target::Blue => {
-                if !plan.is_splat && field.ty != ScalarType::U8 {
-                    return None;
-                }
                 let i = match field.target {
                     Target::Red => 0,
                     Target::Green => 1,
                     _ => 2,
                 };
+                // Earlier duplicate channels can still determine the peak.
+                if rgb[i] != usize::MAX || *rgb_ty.get_or_insert(field.ty) != field.ty {
+                    return None;
+                }
                 rgb[i] = field.offset;
                 continue;
             }
@@ -1730,7 +1762,12 @@ fn fast_layout(fields: &[BinaryField], plan: &VertexPlan) -> Option<FastLayout> 
         xyz,
         xyz_f64: xyz_ty == Some(ScalarType::F64),
         dc: if plan.is_splat { colors } else { None },
-        rgb: if plan.is_splat { None } else { colors },
+        rgb: colors.filter(|_| rgb_ty.is_some_and(ScalarType::is_byte)),
+        scaled_rgb: if plan.wide_color_max.is_some() {
+            rgb_ty.zip(colors)
+        } else {
+            None
+        },
         normals: if normals.contains(&usize::MAX) {
             None
         } else {
@@ -2070,12 +2107,131 @@ fn read_vertices_fast(
         }
         _ => vertex_loop_dynamic(data, start, stride, n, little, layout, sink),
     }
+    if let Some((ty, offsets)) = layout.scaled_rgb {
+        sink.scaled_rgb = read_scaled_rgb(
+            records,
+            stride,
+            little,
+            ty,
+            offsets,
+            &mut sink.colors,
+            sink.scaled_rgb,
+        );
+    }
     for column in &layout.columns {
         let out = match column.target {
             Target::Scalar(index) => &mut sink.scalars[index],
             _ => &mut sink.intensity,
         };
         read_column(records, stride, little, column, out);
+    }
+}
+
+/// The last channel of the last record can change every earlier colour.
+/// Try the default scale while checking for larger values. Once one is
+/// found, restart at the final scale without keeping a second RGB buffer.
+fn read_scaled_rgb(
+    records: &[u8],
+    stride: usize,
+    little: bool,
+    ty: ScalarType,
+    offsets: [usize; 3],
+    out: &mut [u8],
+    force: bool,
+) -> bool {
+    #[inline]
+    fn encode<T: Copy + PartialOrd>(
+        records: std::slice::ChunksExact<'_, u8>,
+        out: &mut [[u8; 3]],
+        read: impl Fn(&[u8]) -> [T; 3],
+        limit: T,
+        default: impl Fn(T) -> u8,
+        alternate: impl Fn(T) -> u8,
+        force: bool,
+    ) -> bool {
+        let mut switch = force;
+        if !force {
+            for (record, rgb) in records.clone().zip(out.iter_mut()) {
+                let values = read(record);
+                if values.iter().any(|&v| v > limit) {
+                    switch = true;
+                    break;
+                }
+                *rgb = values.map(&default);
+            }
+        }
+        if switch {
+            for (record, rgb) in records.zip(out) {
+                *rgb = read(record).map(&alternate);
+            }
+        }
+        switch
+    }
+    let pixels = out.as_chunks_mut::<3>().0;
+    let input = records.chunks_exact(stride);
+
+    // The widened product is exact. Each type maximum is odd, so adding
+    // half the divisor rounds to the closest byte without a tie.
+    macro_rules! integer {
+        ($ty:ty, $wide:ty) => {{
+            let read = |r: &[u8]| {
+                offsets.map(|at| {
+                    const N: usize = std::mem::size_of::<$ty>();
+                    let mut bytes = [0u8; N];
+                    bytes.copy_from_slice(&r[at..at + N]);
+                    if little {
+                        <$ty>::from_le_bytes(bytes)
+                    } else {
+                        <$ty>::from_be_bytes(bytes)
+                    }
+                })
+            };
+            encode(
+                input,
+                pixels,
+                read,
+                255,
+                |v| v.clamp(0, 255) as u8,
+                |v| {
+                    let full = <$wide>::from(<$ty>::MAX);
+                    ((<$wide>::from(v).max(0) * 255 + full / 2) / full) as u8
+                },
+                force,
+            )
+        }};
+    }
+    match ty {
+        ScalarType::U16 => integer!(u16, i32),
+        ScalarType::I16 => integer!(i16, i32),
+        ScalarType::U32 => integer!(u32, i64),
+        ScalarType::I32 => integer!(i32, i64),
+        ScalarType::F32 => {
+            let read = |r: &[u8]| offsets.map(|at| read_f32_at(r, at, little));
+            // Widen before scaling so values next to a rounding boundary
+            // match encode_color. The final cast saturates to the byte range.
+            encode(
+                input,
+                pixels,
+                read,
+                UNIT_COLOUR_PEAK as f32,
+                |v| (f64::from(v) * 255.0 + 0.5) as u8,
+                |v| (f64::from(v) + 0.5) as u8,
+                force,
+            )
+        }
+        ScalarType::F64 => {
+            let read = |r: &[u8]| offsets.map(|at| read_f64_at(r, at, little));
+            encode(
+                input,
+                pixels,
+                read,
+                UNIT_COLOUR_PEAK,
+                |v| encode_color(v, false, true),
+                |v| full_scale_color(v, ty),
+                force,
+            )
+        }
+        ScalarType::I8 | ScalarType::U8 => unreachable!("byte colours require no scale"),
     }
 }
 
@@ -2270,6 +2426,9 @@ fn read_vertices_generic(
     let is_splat = sink.plan.is_splat;
     let unit_colors = sink.plan.unit_colors;
     let wide_colors = sink.plan.wide_color_max.is_some();
+    if wide_colors {
+        sink.full_scale_colors.resize(n * 3, 0);
+    }
     let mut color_peak = sink.color_peak;
 
     for i in 0..n {
@@ -2524,6 +2683,50 @@ mod tests {
     }
 
     #[test]
+    fn earlier_duplicate_colour_fields_still_affect_the_peak() {
+        let mut bytes = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\n\
+            property float x\nproperty float y\nproperty float z\n\
+            property ushort red\nproperty ushort green\nproperty ushort blue\n\
+            property ushort red\nend_header\n"
+            .to_vec();
+        bytes.extend([0; 12]);
+        for v in [u16::MAX, 127, 255, 7] {
+            bytes.extend(v.to_le_bytes());
+        }
+        // The last red wins, while the first red selects the full 16-bit scale.
+        assert_eq!(parse_ply_inner(&bytes).unwrap().colors, [0, 0, 1]);
+    }
+
+    #[test]
+    fn streaming_float_colours_switch_once_across_chunks() {
+        let header = b"ply\nformat binary_little_endian 1.0\nelement vertex 3\n\
+            property float x\nproperty float y\nproperty float z\n\
+            property float red\nproperty float green\nproperty float blue\nend_header\n";
+        // Callers that cannot revisit an earlier chunk still use the full reader.
+        assert!(PlyVertexStream::open(header).is_none());
+        let mut stream = PlyVertexStream::open_with_color_scale(header).unwrap();
+        assert!(stream.has_color_scale());
+        let decode = |stream: &mut PlyVertexStream, red: f32| {
+            stream.input.clear();
+            for value in [0.0, 0.0, 0.0, red, 0.25, 1.0] {
+                stream.input.extend(value.to_le_bytes());
+            }
+            assert_eq!(stream.decode(1), 1);
+        };
+
+        decode(&mut stream, 0.5);
+        assert_eq!(stream.sink.colors, [128, 64, 255]);
+        assert!(!stream.alternate_colors_ptr().is_null());
+        assert_eq!(stream.sink.full_scale_colors, [1, 0, 1]);
+        decode(&mut stream, 127.0);
+        assert_eq!(stream.sink.colors, [127, 0, 1]);
+        assert!(stream.alternate_colors_ptr().is_null());
+        decode(&mut stream, 0.5);
+        assert_eq!(stream.sink.colors, [1, 0, 1]);
+        assert!(stream.alternate_colors_ptr().is_null());
+    }
+
+    #[test]
     fn wide_integer_colours_are_scaled_only_when_they_exceed_a_byte() {
         let head = |ty: &str, encoding: &str| {
             format!("ply\nformat {encoding} 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nproperty {ty} red\nproperty {ty} green\nproperty {ty} blue\nend_header\n")
@@ -2593,7 +2796,7 @@ mod tests {
         bytes: &[u8],
         piece: usize,
     ) -> (PlyVertexStream, Vec<f32>, Vec<u8>, Vec<Vec<f32>>) {
-        let head_end = find_subslice(bytes, b"end_header\n").unwrap() + 11;
+        let head_end = header_end(bytes).unwrap();
         let mut stream = PlyVertexStream::open(&bytes[..head_end]).expect("streamable");
         let stride = stream.stride();
         let mut positions = Vec::new();
@@ -2928,7 +3131,54 @@ mod tests {
         assert_eq!(result.take_scalar_at(0), vec![-2.5, 0.5]);
     }
 
-    /// Every type and byte order of the extra columns, and both position
+    /// Check every 16-bit code and the nearest floats around each half-byte
+    /// boundary in a normalized channel.
+    #[test]
+    fn scaled_rgb_rounds_like_the_general_reader() {
+        let codes: Vec<_> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let mut pixels = vec![0; 65536 * 3];
+        read_scaled_rgb(&codes, 2, true, ScalarType::U16, [0; 3], &mut pixels, false);
+        for (code, &rgb) in (0..=u16::MAX).zip(pixels.as_chunks::<3>().0) {
+            assert_eq!(rgb, [full_scale_color(f64::from(code), ScalarType::U16); 3]);
+        }
+        let mut values = vec![f32::NEG_INFINITY, f32::NAN, -0.5, 0.0, 1.0, 1.5, 2.0];
+        for i in 0..255 {
+            let at = (i as f32 + 0.5) / 255.0;
+            values.extend([at.next_down(), at, at.next_up()]);
+        }
+        let mut floats: Vec<_> = values.iter().flat_map(|x| x.to_be_bytes()).collect();
+        pixels.resize(3 * values.len(), 0);
+        read_scaled_rgb(
+            &floats,
+            4,
+            false,
+            ScalarType::F32,
+            [0; 3],
+            &mut pixels,
+            false,
+        );
+        for (&v, &rgb) in values.iter().zip(pixels.as_chunks::<3>().0) {
+            assert_eq!(rgb, [encode_color(f64::from(v), false, true); 3]);
+        }
+        // A single late value over the limit must rescale the entire prefix.
+        values.push(2_f32.next_up());
+        floats.extend(2_f32.next_up().to_be_bytes());
+        pixels.resize(3 * values.len(), 0);
+        read_scaled_rgb(
+            &floats,
+            4,
+            false,
+            ScalarType::F32,
+            [0; 3],
+            &mut pixels,
+            false,
+        );
+        for (&v, &rgb) in values.iter().zip(pixels.as_chunks::<3>().0) {
+            assert_eq!(rgb, [full_scale_color(f64::from(v), ScalarType::F32); 3]);
+        }
+    }
+
+    /// Every type and byte order of the extra columns and RGB, and both position
     /// widths, read the same through the fast layout as through the generic
     /// loop that covers everything.
     #[test]
@@ -2939,13 +3189,16 @@ mod tests {
         let count = 257usize;
         for little in [true, false] {
             for position in ["float", "double"] {
-                for intensity in types {
+                for (intensity, color) in types
+                    .into_iter()
+                    .flat_map(|ty| [(ty, "uchar"), ("float", ty)])
+                {
                     let mut header = format!(
                         "ply\nformat binary_{}_endian 1.0\nelement vertex {count}\n",
                         if little { "little" } else { "big" }
                     );
-                    let mut properties = vec![(position, "x"), (position, "y"), ("uchar", "red")];
-                    properties.extend([("uchar", "green"), ("uchar", "blue"), (position, "z")]);
+                    let mut properties = vec![(position, "x"), (position, "y"), (color, "red")];
+                    properties.extend([(color, "green"), (color, "blue"), (position, "z")]);
                     properties.push((intensity, "intensity"));
                     let names: Vec<String> = types.iter().map(|ty| format!("field_{ty}")).collect();
                     properties.extend(types.iter().copied().zip(names.iter().map(String::as_str)));
@@ -2993,7 +3246,18 @@ mod tests {
                         values.iter().map(bits).collect()
                     };
                     assert_eq!(bits(&fast.positions), bits(&generic.positions));
-                    assert_eq!(fast.colors, generic.colors);
+                    let limit = if generic.plan.unit_colors {
+                        UNIT_COLOUR_PEAK
+                    } else {
+                        255.0
+                    };
+                    let expected = if generic.color_peak > limit {
+                        &generic.full_scale_colors
+                    } else {
+                        &generic.colors
+                    };
+                    assert_eq!(&fast.colors, expected);
+                    assert!(fast.full_scale_colors.is_empty());
                     assert_eq!(bits(&fast.intensity), bits(&generic.intensity));
                     assert_eq!(fast.scalars.len(), types.len());
                     for (a, b) in fast.scalars.iter().zip(&generic.scalars) {
@@ -3025,6 +3289,45 @@ mod tests {
         }
         let mut parsed = parse_ply_inner(&binary).unwrap();
         assert_eq!(parsed.take_face_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn only_a_complete_end_header_line_starts_the_records() {
+        for newline in ["\n", "\r\n", "\r"] {
+            let header = [
+                "ply",
+                "format binary_little_endian 1.0",
+                "comment end_header in Zürich",
+                "element vertex 1",
+                "property float x",
+                "property float y",
+                "property float z",
+                "comment end_header",
+                " \tend_header \t",
+                "",
+            ]
+            .join(newline);
+            let mut data = header.as_bytes().to_vec();
+            let x = f32::from_bits(0x3f80_000a);
+            for value in [x, 2.5, 3.75] {
+                data.extend(value.to_le_bytes());
+            }
+            assert_eq!(parse_header(&data).unwrap().data_start, header.len());
+            assert_eq!(
+                parse_ply_inner(&data).unwrap().take_positions(),
+                [x, 2.5, 3.75]
+            );
+            let stream = PlyVertexStream::open(&data[..header.len()]).unwrap();
+            assert_eq!(stream.data_start(), header.len());
+        }
+        let ascii = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\ncomment end_header\nend_header\n1 2 3\n";
+        assert_eq!(
+            parse_ply_inner(ascii).unwrap().take_positions(),
+            [1.0, 2.0, 3.0]
+        );
+        assert!(parse_header(b"ply\ncomment end_header\n").is_err());
+        assert!(parse_header(b"ply\nend_header suffix\n").is_err());
+        assert!(parse_header(b"ply\nend_header").is_err());
     }
 
     #[test]

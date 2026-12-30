@@ -1949,7 +1949,18 @@ pub fn decode_tiff_preview(data: &[u8]) -> Result<TiffResult, DecodeError> {
                     height: bh,
                 },
             )?;
-            let (low, high, _) = pipeline::stats::finite_range_mono_f32(&region.data_f32);
+            let (low, high) = if channels == 4 {
+                let (lo, hi) = pipeline::stats::compute_min_max_f32(
+                    &region.data_f32,
+                    region.region.width,
+                    region.region.height,
+                    4,
+                );
+                (lo as f32, hi as f32)
+            } else {
+                let (lo, hi, _) = pipeline::stats::finite_range_mono_f32(&region.data_f32);
+                (lo, hi)
+            };
             if low < min {
                 min = low;
             }
@@ -2104,7 +2115,9 @@ pub fn decode_tiff_preview_range(
                 }
                 integers.as_slice()
             };
-            let (low, high) = if size == 1 {
+            let (low, high) = if channels == 4 {
+                tiff_rgba_range(values, plan.bits_per_sample)
+            } else if size == 1 {
                 raw_range_u8(values)
             } else {
                 raw_range_u16_le(values)
@@ -2144,20 +2157,6 @@ pub fn decode_tiff_preview_range(
             }
             continue;
         }
-        if !swap && inner.compression == 1 && inner.predictor == 1 && inner.is_tiled() {
-            let first_row = inner.first_row(unit);
-            if let Some((low, high)) =
-                raw_tile_row_preview_f32(&blocks, &inner, width, rows, first_row, step, &mut out)
-            {
-                if low < min {
-                    min = low;
-                }
-                if high > max {
-                    max = high;
-                }
-                continue;
-            }
-        }
         if (plan.sample_format, plan.bits_per_sample) != (3, 32) {
             // Signed, 32- and 64-bit integer, half and double samples.
             let size = plan.bits_per_sample as usize / 8;
@@ -2174,6 +2173,20 @@ pub fn decode_tiff_preview_range(
                 }
             }
             continue;
+        }
+        if !swap && inner.compression == 1 && inner.predictor == 1 && inner.is_tiled() {
+            let first_row = inner.first_row(unit);
+            if let Some((low, high)) =
+                raw_tile_row_preview_f32(&blocks, &inner, width, rows, first_row, step, &mut out)
+            {
+                if low < min {
+                    min = low;
+                }
+                if high > max {
+                    max = high;
+                }
+                continue;
+            }
         }
         let native = if !swap
             && inner.compression == 1
@@ -3834,8 +3847,8 @@ pub fn decode_tiff_strip_range_raw(
 ///
 /// The strip workers used to scan every decoded sample in JavaScript for this,
 /// at roughly 2 ns a sample: about a third of the decode itself on a large
-/// float image. The scan has the same semantics here: every sample of every
-/// channel, finite values only, `(inf, -inf)` when there are none. `None` for a
+/// float image. Only finite samples count. For 8/16-bit RGBA the range covers
+/// RGB, just as on the whole page. Returns `(inf, -inf)` for no samples and `None` for a
 /// carrier the raw path does not produce, in which case the caller scans.
 ///
 /// # Errors
@@ -3850,6 +3863,9 @@ pub fn decode_tiff_strip_range_raw_with_range(
 ) -> Result<RawStripRange, DecodeError> {
     let data = decode_tiff_strip_range_raw(blob, counts, first_strip, plan)?;
     let range = match (plan.bits_per_sample, plan.sample_format) {
+        (8 | 16, 1) if plan.channels == 4 && plan.photometric_interpretation == 2 => {
+            Some(tiff_rgba_range(&data, plan.bits_per_sample))
+        }
         (8, 1) => Some(raw_range_u8(&data)),
         (16, 1) => Some(raw_range_u16_le(&data)),
         (32, 3) => Some(raw_range_f32_le(&data)),
@@ -3911,6 +3927,60 @@ pub fn split_sample_planes(
         _ => planes.copy_from_slice(interleaved),
     }
     planes
+}
+
+/// Colour range of interleaved unsigned RGBA samples in TIFF decoder byte
+/// order. The fourth sample is retained for rendering and measurement, but
+/// does not participate in RGB auto-normalization. Empty rasters and other
+/// sample widths return the empty range.
+#[cfg(feature = "tiff")]
+#[must_use]
+pub fn tiff_rgba_range(bytes: &[u8], bits: u32) -> (f64, f64) {
+    // Each lane always receives the same component. Reduce all lanes in
+    // parallel, then ignore the fourth component once, outside the hot loop.
+    fn scan<T: Copy + Ord + Into<f64>, const SIZE: usize, const LANES: usize>(
+        bytes: &[u8],
+        read: impl Fn([u8; SIZE]) -> T,
+        low: T,
+        high: T,
+    ) -> (f64, f64) {
+        let samples = bytes.as_chunks::<SIZE>().0;
+        let (blocks, tail) = samples.as_chunks::<LANES>();
+        let mut minima = [high; LANES];
+        let mut maxima = [low; LANES];
+        for block in blocks {
+            for i in 0..LANES {
+                let v = read(block[i]);
+                minima[i] = minima[i].min(v);
+                maxima[i] = maxima[i].max(v);
+            }
+        }
+        let mut lo = high;
+        let mut hi = low;
+        for i in 0..LANES {
+            if i % 4 != 3 {
+                lo = lo.min(minima[i]);
+                hi = hi.max(maxima[i]);
+            }
+        }
+        for pixel in tail.as_chunks::<4>().0 {
+            for &sample in &pixel[..3] {
+                let v = read(sample);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        if lo > hi {
+            (f64::INFINITY, f64::NEG_INFINITY)
+        } else {
+            (lo.into(), hi.into())
+        }
+    }
+    match bits {
+        8 => scan::<u8, 1, 32>(bytes, u8::from_le_bytes, 0, u8::MAX),
+        16 => scan::<u16, 2, 16>(bytes, u16::from_le_bytes, 0, u16::MAX),
+        _ => (f64::INFINITY, f64::NEG_INFINITY),
+    }
 }
 
 #[cfg(feature = "tiff")]
@@ -4072,6 +4142,65 @@ mod raw_range_tests {
     }
 
     #[test]
+    fn raw_tile_previews_observe_the_32_bit_sample_format() {
+        // Keep the native-endian float shortcut available. An integer tile
+        // has exactly the same length and alignment as a float tile.
+        #[repr(align(4))]
+        struct Tile([u8; 32]);
+
+        for little_endian in [true, false] {
+            for sample_format in [1, 2, 3] {
+                let plan = super::TiffFloatStripPlan {
+                    width: 3,
+                    height: 2,
+                    channels: 1,
+                    bits_per_sample: 32,
+                    compression: 1,
+                    predictor: 1,
+                    sample_format,
+                    planar_configuration: 1,
+                    orientation: 1,
+                    photometric_interpretation: 1,
+                    little_endian,
+                    rows_per_strip: 2,
+                    tile_width: 4,
+                    tile_length: 2,
+                    blocks_across: 1,
+                    lerc_additional_compression: 0,
+                    offsets: vec![0],
+                    counts: vec![32],
+                    jpeg_tables: Vec::new(),
+                };
+                let mut tile = Tile([0; 32]);
+                // Fourth column is padding. The second row contains both
+                // extremes but falls between preview samples.
+                let samples = [11_i32, 13, 17, 1000, 5, 23, 19, 1000];
+                for (bytes, value) in tile.0.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
+                    let word = match sample_format {
+                        1 => value.cast_unsigned(),
+                        2 => (-value).cast_unsigned(),
+                        _ => (value as f32 * 0.5).to_bits(),
+                    };
+                    bytes.copy_from_slice(&if little_endian {
+                        word.to_le_bytes()
+                    } else {
+                        word.to_be_bytes()
+                    });
+                }
+                let preview =
+                    super::decode_tiff_preview_range(&tile.0, &[32], 0, &plan, 2).unwrap();
+                let (data, range) = match sample_format {
+                    1 => ([11.0, 17.0], (5.0, 23.0)),
+                    2 => ([-11.0, -17.0], (-23.0, -5.0)),
+                    _ => ([5.5, 8.5], (2.5, 11.5)),
+                };
+                assert_eq!(preview.data, data);
+                assert_eq!((preview.min, preview.max), range);
+            }
+        }
+    }
+
+    #[test]
     fn f32_range_matches_the_javascript_scan() {
         let cases: Vec<Vec<f32>> = vec![
             vec![],
@@ -4104,6 +4233,43 @@ mod raw_range_tests {
         ];
         for case in cases {
             assert_eq!(raw_range_f32_le(&le(&case)), js_scan(&case), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn rgba_extrema_ignore_alpha_and_stop_at_pixel_boundaries() {
+        for bits in [8, 16] {
+            let max = if bits == 8 { 255 } else { u16::MAX };
+            for count in 0..=41 {
+                for channel in 0..3 {
+                    let mut data = vec![31]; // deliberately odd byte offset
+                    for pixel in 0..count {
+                        let mut values = [
+                            max / 3,
+                            max / 2,
+                            max / 4,
+                            if pixel % 2 == 0 { max } else { 0 },
+                        ];
+                        if pixel == 0 {
+                            values[channel] = 9;
+                        }
+                        if pixel == count - 1 {
+                            values[(channel + 1) % 3] = max - 7;
+                        }
+                        for value in values {
+                            data.extend_from_slice(&value.to_le_bytes()[..(bits / 8) as usize]);
+                        }
+                    }
+                    let expected = if count == 0 {
+                        (f64::INFINITY, f64::NEG_INFINITY)
+                    } else {
+                        (9.0, f64::from(max - 7))
+                    };
+                    assert_eq!(super::tiff_rgba_range(&data[1..], bits), expected);
+                    data.push(0);
+                    assert_eq!(super::tiff_rgba_range(&data[1..], bits), expected);
+                }
+            }
         }
     }
 

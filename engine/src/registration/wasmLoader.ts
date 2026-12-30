@@ -17,7 +17,7 @@
 declare const __non_webpack_require__: ((id: string) => unknown) | undefined;
 // eslint-disable-next-line @typescript-eslint/naming-convention -- CommonJS globals
 declare const __dirname: string;
-declare const require: ((id: string) => unknown) | undefined;
+declare const module: { require(id: string): unknown } | undefined;
 
 export interface RegistrationWasm {
   register_pair(source: Float32Array, target: Float32Array, settings: string): any;
@@ -58,7 +58,13 @@ export async function loadRegistrationWasm(): Promise<RegistrationWasm | null> {
   }
   attempted = true;
   try {
-    const req = typeof __non_webpack_require__ !== 'undefined' ? __non_webpack_require__ : require;
+    // In unbundled CommonJS, resolve the same absolute paths from this module.
+    const req =
+      typeof __non_webpack_require__ !== 'undefined'
+        ? __non_webpack_require__
+        : typeof module === 'undefined'
+          ? undefined
+          : module.require.bind(module);
     if (!req || typeof __dirname === 'undefined') {
       return null;
     }

@@ -2,10 +2,14 @@ import { setFallbackLog } from './providerHandlers/decodeFallback';
 import { renderWebviewHtml, type BinaryPlyStartup } from './webviewHtml';
 import { readViewerDefaults, viewerDefaultsSync } from './viewerDefaults';
 import { closeCopc, readCopc, setCopcStreamingChoice } from './providerHandlers/copcSource';
-import { pushablePly } from './providerHandlers/plyPush';
+import { plyHeaderText, pushablePly } from './providerHandlers/plyPush';
 import { SequenceFileReader } from './providerHandlers/sequenceFiles';
 import { readHostMessage } from '../engine/src/hosts/viewerProtocol';
-import { sendToWebview, registerWebviewTransport } from './providerHandlers/webviewTransport';
+import {
+  postLoadStatus,
+  sendToWebview,
+  registerWebviewTransport,
+} from './providerHandlers/webviewTransport';
 import { runLoad, stopLoads, throwIfLoadStopped } from './providerHandlers/loadCancellation';
 import { nativeAgentPanels } from './agent/panels';
 import { handleModelResourceRequest } from './providerHandlers/sceneModels';
@@ -19,15 +23,12 @@ import {
   isImageFile,
   MAX_TEXTURES,
 } from '../engine/src/formats/colmap/colmapFiles';
-import { PlyParser } from '../engine/src/parsers/plyParser';
+import { postPlyFile } from './providerHandlers/plyLoad';
 import { MtlParser, mtlPayload } from '../engine/src/parsers/mtlParser';
 import { initialDepthCamera, viewerDepthDefaults } from '../engine/src/depth/savedDepthSettings';
 import { imageMimeType } from '../engine/src/utils/imageMimeType';
 import { saveExport } from './providerHandlers/saveExport';
-import {
-  resendSplatContainerBytes,
-  sendUltimateRawBinary,
-} from './providerHandlers/binaryTransfer';
+import { resendSplatContainerBytes } from './providerHandlers/binaryTransfer';
 import {
   handleCameraParametersRequest,
   handleCameraParametersWithScaleRequest,
@@ -43,7 +44,7 @@ import {
   cancelRegistrationRequest,
 } from './providerHandlers/registration';
 import { sendScalarFields } from './providerHandlers/lasStream';
-import type { LoadHost } from './providerHandlers/loadContext';
+import { LoadContext, type LoadHost } from './providerHandlers/loadContext';
 import { loadFile } from './providerHandlers/loadFile';
 import { LoadSource } from './providerHandlers/loadSource';
 import { createWebviewReadyGate, type WebviewReadyGate } from './providerHandlers/webviewReadyGate';
@@ -478,7 +479,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
           }
         };
     loadDocument = async () => {
-      void sendToWebview(webviewPanel, { type: 'startLoading', fileName });
+      postLoadStatus(webviewPanel, { type: 'startLoading', fileName });
       try {
         await runLoad(webviewPanel, loadContent);
       } finally {
@@ -552,7 +553,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         error instanceof Error ? error.message : String(error)
       }`;
       vscode.window.showErrorMessage(message);
-      void sendToWebview(webviewPanel, { type: 'loadingError', error: message });
+      postLoadStatus(webviewPanel, { type: 'loadingError', error: message });
     }
   }
 
@@ -709,11 +710,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     );
   }
 
-  /**
-   * Fallback for transfer-via-fetch: the webview couldn't fetch the file
-   * directly, so resend the vertex bytes over postMessage (the original path).
-   * Uses the retained header + bytes when available, otherwise re-reads.
-   */
+  /** A failed URI fetch can retry through the opened file's panel. */
   private async handlePlyFetchFallback(message: any): Promise<void> {
     const key = message.docUri as string;
     let fallbackPanel: vscode.WebviewPanel | undefined;
@@ -724,26 +721,17 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       if (!fallbackPanel) {
         return;
       }
-      // Re-read and reparse from the URI, then resend over the proven path.
-      const bytes = await vscode.workspace.fs.readFile(uri);
-      const parser = new PlyParser();
-      const headerResult = await parser.parseHeaderOnly(bytes);
-      const parsedData = headerResult.headerInfo;
-      parsedData.fileName = path.basename(uri.fsPath);
-      parsedData.shortPath = this.getShortPath(uri.fsPath);
-      parsedData.fileIndex = 0;
-      await sendUltimateRawBinary(
-        fallbackPanel,
-        parsedData,
-        bytes,
-        message.messageType || 'multiSpatialData',
-        this.logPerf.bind(this)
-      );
+      const source = LoadSource.file(uri, this.getShortPath(uri.fsPath));
+      const context = new LoadContext(this.loadHost, fallbackPanel, source, {
+        mode: 'open',
+        loadStartedAt: Date.now(),
+      });
+      await postPlyFile(context, await source.size());
     } catch (error) {
       console.error('PLY fetch fallback failed:', error);
       const detail = error instanceof Error ? error.message : String(error);
       if (fallbackPanel) {
-        void sendToWebview(fallbackPanel, {
+        postLoadStatus(fallbackPanel, {
           type: 'loadingError',
           fileName: message.fileName,
           fileType: 'PLY',
@@ -1068,11 +1056,8 @@ function binaryPlyStartup(uri: vscode.Uri, webview: vscode.Webview): BinaryPlySt
       }
       // The size lets the page fetch a large file as several ranges at once,
       // and the header lets it start them before its decoder has loaded.
-      const text = head.toString('latin1', 0, read);
-      const end = text.indexOf('end_header');
-      const newline = end < 0 ? -1 : text.indexOf('\n', end);
+      const header = plyHeaderText(head.subarray(0, read)) || undefined;
       const size = fs.fstatSync(fd).size;
-      const header = newline < 0 ? undefined : text.slice(0, newline + 1);
       // The extension posts these itself (plyPush.ts), faster than a fetch.
       if (header !== undefined && pushablePly(header, size)) {
         return 'pushed';

@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,35 +30,44 @@ export const PYTHON_FILES =
 export async function startExternalHost(files: string[]) {
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin/java') : 'java';
   const host = JETBRAINS_CLASSPATH
-    ? spawn(
-        java,
-        [
-          '-cp',
-          JETBRAINS_CLASSPATH,
-          path.join(repo, 'jetbrains/scripts/smoke-server.java'),
-          files[0],
-          'ply',
-        ],
-        { stdio: ['pipe', 'pipe', 'ignore'] }
-      )
-    : spawn(VIZ3D_PYTHON!, [path.join(repo, 'packages/python/tests/serve_files.py'), ...files], {
-        stdio: ['pipe', 'pipe', 'ignore'],
-      });
+    ? spawn(java, [
+        '-cp',
+        JETBRAINS_CLASSPATH,
+        path.join(repo, 'jetbrains/scripts/smoke-server.java'),
+        files[0],
+        'ply',
+      ])
+    : spawn(VIZ3D_PYTHON!, [path.join(repo, 'packages/python/tests/serve_files.py'), ...files]);
+  // A missing file or a Java/Python startup error can close the process
+  // before it prints a URL. Keep the diagnostic instead of waiting for a timeout.
+  let diagnostic = '';
+  host.stderr.setEncoding('utf8').on('data', chunk => {
+    diagnostic = (diagnostic + chunk).slice(-4096);
+  });
   const url = await new Promise<string>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Viewer host startup timed out')), 30000);
-    host.stdout.once('data', data => {
+    const timeout = setTimeout(() => {
+      host.kill();
+      reject(new Error(`Viewer host startup timed out: ${diagnostic}`));
+    }, 30000);
+    const lines = createInterface({ input: host.stdout });
+    lines.once('line', line => {
       clearTimeout(timeout);
-      resolve(data.toString().trim());
+      lines.close();
+      resolve(line.trim());
     });
     host.once('error', error => {
       clearTimeout(timeout);
       reject(error);
     });
+    host.once('close', (code, signal) => {
+      clearTimeout(timeout);
+      reject(new Error(`Viewer host exited (${code ?? signal}): ${diagnostic}`));
+    });
   });
   return {
     url,
     stop: () => {
-      host.stdin.end('\n');
+      host.stdin.end();
       host.kill();
     },
   };
@@ -73,10 +83,14 @@ export async function openBytes(page: Page, name: string, bytes: Uint8Array) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ply-host-file-'));
     const file = path.join(directory, name);
     fs.writeFileSync(file, bytes);
-    const host = await startExternalHost([file]);
+    const cleanup = () => fs.rmSync(directory, { recursive: true, force: true });
+    const host = await startExternalHost([file]).catch(error => {
+      cleanup();
+      throw error;
+    });
     page.on('close', () => {
       host.stop();
-      fs.rmSync(directory, { recursive: true, force: true });
+      cleanup();
     });
     await page.goto(host.url);
     return;

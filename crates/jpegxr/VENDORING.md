@@ -36,16 +36,13 @@ untouched.
    `from_slice` goes through it. The file-based constructors are still there
    and still work.
 
-2. **`src/image/sys/strcodec.rs` — `read_ws_memory` clamps instead of failing.**
-   The translation made an over-long read return `BufferOverflow`; the C
-   original (`ReadWS_Memory`, `strcodec.c:395`) clamps to what is left, copies
-   it, advances to the end and succeeds. The decoder depends on the C
-   behaviour: it reads the bitstream one 4096-byte packet at a time, the last
-   packet of an image is nearly always short, and it only tolerates a failed
-   read when the stream reports EOS — which a read that consumes nothing never
-   does. With the strict version every in-memory decode failed with
-   `Codec(Fail)` at the last packet, which is why the file path worked and the
-   memory path did not.
+2. **`src/image/sys/strcodec.rs` and `src/jxrgluelib/jxrmeta.rs` — short reads.**
+   The bitstream reader looks ahead in 4096-byte packets. It needs to read a
+   final short packet from memory, just as it does from a file. The shared
+   `read_packet_at` keeps those bytes and clears the unused part of the buffer
+   on both initial reads and refills. Ordinary memory reads still require all
+   requested bytes. The metadata reader checks that out-of-line values fit in
+   the input before allocating space for them.
 
 3. **`src/image/decode/segdec.rs` — `decode_significant_run` checks its tables.**
    A corrupt stream can ask for a run longer than `gSignificantRunBin` covers
@@ -75,11 +72,12 @@ untouched.
 7. **`src/image/decode/strdec.rs` - `icc_cmyk`.** The translation had an inverse
    CMYK transform of its own in six places; it is now jxrlib's `_ICC_CMYK`.
 
-8. **`src/image/decode/strdec.rs` - rows decoded from data that exists.** The bit
-   reader goes on with its old buffer content at the end of the data. The
-   decoder now compares its position with the stream's size after every
-   macroblock row (`read_past_end`), and `Decoder::complete_rows` reports how
-   many image rows precede that point.
+8. **`src/image/decode/strdec.rs` and `src/image/sys/strcodec.rs` — complete rows.**
+   After each macroblock row, `read_past_end` checks if the decoder consumed
+   any padding, down to a single bit. At a row boundary the cursor can wrap
+   before the next packet refill, so `get_size_read` accounts for the wrap
+   when locating the cursor. `Decoder::complete_rows` only counts rows whose
+   data and neighboring samples were available for the overlap filters.
 
 9. **`src/jxrgluelib/jxrglue_jxr.rs` - one bit per pixel.** The buffer check
    rounded a pixel up to a byte and refused every black-and-white file.

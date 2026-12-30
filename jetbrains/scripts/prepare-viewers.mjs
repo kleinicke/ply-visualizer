@@ -50,7 +50,8 @@ const earlySource = (await readFile(path.join(root, 'scripts/early-source.js'), 
   'DECODER_ASSET',
   JSON.stringify(decoderAsset)
 );
-html = html.replace('<head>', () => `<head>\n    <script>\n${earlySource}</script>`);
+const storage = await readFile(path.join(root, 'scripts/session-storage.js'), 'utf8');
+html = html.replace('<head>', () => `<head>\n    <script>\n${earlySource}\n${storage}</script>`);
 await writeFile(index, html);
 // License collection needs an offline Cargo cache; format checks skip it.
 if (process.env.SKIP_NOTICES !== '1') await import('./collect-notices.mjs');

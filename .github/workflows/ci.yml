@@ -163,7 +163,10 @@ jobs:
           path: engine/playwright-report/
           retention-days: 7
 
+  # The host tests exercise the VSIX so files missing from the package
+  # cannot be supplied by the development checkout.
   web-extension:
+    needs: build
     name: VS Code for the Web
     runs-on: ubuntu-latest
     steps:
@@ -173,9 +176,16 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm run compile
+      - uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: ${{ runner.temp }}
+      - name: Extract the packaged extension
+        run: unzip -q "$RUNNER_TEMP/ply-visualizer-ci.vsix" 'extension/*' -d "$RUNNER_TEMP/ply"
       - run: npm exec -- playwright install --with-deps chromium
       - run: npm run test:web
+        env:
+          PLY_WEB_EXTENSION_PATH: ${{ runner.temp }}/ply/extension
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -186,6 +196,7 @@ jobs:
   # The tests that need a real VS Code instance. Slowest job, and the only one
   # needing a display, so it is kept separate from the fast gate.
   extension:
+    needs: build
     name: VS Code integration (${{ matrix.vscode }})
     strategy:
       fail-fast: false
@@ -203,11 +214,19 @@ jobs:
       - name: Install
         run: npm ci
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: ${{ runner.temp }}
+      - name: Extract the packaged extension
+        run: unzip -q "$RUNNER_TEMP/ply-visualizer-ci.vsix" 'extension/*' -d "$RUNNER_TEMP/ply"
+
       # VS Code is an Electron app: without a display it exits before the
       # extension host starts.
       - name: Run VS Code tests
         run: xvfb-run -a npm test
         env:
+          PLY_TEST_EXTENSION_PATH: ${{ runner.temp }}/ply/extension
           VSCODE_TEST_VERSION: ${{ matrix.vscode }}
           VSCODE_TEST_SOFTWARE_GL: '1'
 

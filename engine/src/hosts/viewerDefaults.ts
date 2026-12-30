@@ -5,7 +5,7 @@ import type { LengthUnitChoice } from '../utils/lengthUnit';
  *
  * VS Code keeps them as the `plyViewer.defaults.*` settings and names them in
  * the page before the viewer starts; the website and the JetBrains plugin keep
- * them in browser storage. This module is shared with the extension host, so
+ * them in browser and IDE storage respectively. It is shared with the extension host, so
  * it must stay free of DOM and three.js imports.
  */
 export interface ViewerDefaults {
@@ -50,6 +50,15 @@ const CHOICES = {
   lengthUnit: ['automatic', 'm', 'cm', 'mm', 'ft', 'us-ft', 'in', 'none'],
   copcMillionPoints: [10, 20, 40],
 } as const;
+
+/** Apply an edit against the latest defaults, even if it came from an older tab.
+ * A reset supplies all built-in values, replacing every field. */
+export function mergeViewerDefaults(current: ViewerDefaults, changes: unknown): ViewerDefaults {
+  return normalizeViewerDefaults({
+    ...current,
+    ...(changes && typeof changes === 'object' ? changes : {}),
+  });
+}
 
 /** Stored values are hand-editable: anything unusable falls back to the built-in value. */
 export function normalizeViewerDefaults(raw: unknown): ViewerDefaults {

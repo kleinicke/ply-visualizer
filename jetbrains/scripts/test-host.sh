@@ -6,8 +6,9 @@
 # full check on a machine with a local IDE.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="${TMPDIR:-/tmp}/jetbrains-host-tests"
-rm -rf "$out" && mkdir -p "$out/classes" "$out/lib"
+out=$(mktemp -d "${TMPDIR:-/tmp}/jetbrains-host-tests.XXXXXXXX")
+trap 'rm -rf "$out"' EXIT
+mkdir -p "$out/classes" "$out/lib"
 # JUnit 4 from JUNIT_CLASSPATH, the distribution's junit4 package, or Maven Central.
 if [ -n "${JUNIT_CLASSPATH:-}" ]; then
   cp="$JUNIT_CLASSPATH"
@@ -22,13 +23,28 @@ else
   cp="$out/lib/junit.jar:$out/lib/hamcrest.jar"
 fi
 # Classes that do not import the IDE platform, and the tests that use only them.
-mapfile -t sources < <(grep -L 'com\.intellij\.' src/main/java/de/kleinicke/*/*.java)
-mapfile -t platform < <(grep -l 'com\.intellij\.' src/main/java/de/kleinicke/*/*.java | xargs -r -n1 basename | sed 's/\.java$//')
-ide="com\.intellij\.|com\.google\.gson"
-for name in "${platform[@]}"; do ide="$ide|\\b$name\\b"; done
-mapfile -t testSources < <(grep -L -E "$ide" src/test/java/de/kleinicke/*/*.java)
-javac -encoding UTF-8 --release 21 -d "$out/classes" -cp "$cp" "${sources[@]}" "${testSources[@]}"
+# Use globs and arrays available in the Bash that ships with macOS.
+sources=()
+ide='com\.intellij\.|com\.google\.gson'
+for file in src/main/java/de/kleinicke/*/*.java; do
+  if grep -q 'com\.intellij\.' "$file"; then
+    name="${file##*/}"
+    ide="$ide|(^|[^[:alnum:]_])${name%.java}([^[:alnum:]_]|$)"
+  else
+    sources+=("$file")
+  fi
+done
+tests=()
+for file in src/test/java/de/kleinicke/*/*.java; do
+  if grep -Eq "$ide" "$file"; then continue; fi
+  sources+=("$file")
+  if [[ "$file" == *Test.java ]]; then
+    name="${file#src/test/java/}"
+    name="${name%.java}"
+    tests+=("${name//\//.}")
+  fi
+done
+javac -encoding UTF-8 --release 21 -d "$out/classes" -cp "$cp" "${sources[@]}"
 cp -R src/main/resources/. "$out/classes/"
-mapfile -t tests < <(printf '%s\n' "${testSources[@]}" | grep 'Test\.java$' | sed 's#^src/test/java/##; s#\.java$##; s#/#.#g')
 echo "Running ${tests[*]}"
 java -Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8 -cp "$out/classes:$cp" org.junit.runner.JUnitCore "${tests[@]}"

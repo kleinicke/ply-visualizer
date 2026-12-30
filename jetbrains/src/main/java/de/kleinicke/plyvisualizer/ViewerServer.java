@@ -179,8 +179,18 @@ public final class ViewerServer implements AutoCloseable {
         if (body.length > ViewerSessionStorage.MAX_BYTES || !ViewerSessionStorage.acceptable(json)) {
             exchange.sendResponseHeaders(413, -1); return;
         }
-        ViewerSessionStorage.snapshot(json.strip());
-        exchange.sendResponseHeaders(204, -1);
+        var result = ViewerSessionStorage.update(exchange.getRequestHeaders().getFirst("If-Match"), json.strip());
+        exchange.getResponseHeaders().set("ETag", result.tag());
+        if (result.conflict() == null) {
+            exchange.sendResponseHeaders(204, -1);
+            return;
+        }
+        // Another editor wrote first. Return its state so the page can
+        // reapply only its own edits without a separate GET.
+        byte[] current = result.conflict().getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.sendResponseHeaders(412, current.length);
+        exchange.getResponseBody().write(current);
     }
     private static String mime(String path) {
         String extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
