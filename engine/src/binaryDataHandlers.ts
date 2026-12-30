@@ -1,7 +1,7 @@
 import { loadFailureMessage } from './utils/loadMessages';
 import { ScalarArray, SpatialData } from './interfaces';
 import { scalarArrayFromBuffer } from './utils/scalarFields';
-import { loadSignal, loadsStopping } from './utils/loadStop';
+import { loadSignal, loadsStopping, onLoadStop, readUntilStopped } from './utils/loadStop';
 import { PerfTimer } from './utils/perfLog';
 import { noteContainerScanLoaded } from './utils/containerPerf';
 import { boundsFromDecoder, sentBounds } from './visualization/positionBounds';
@@ -62,7 +62,32 @@ export async function loadWithPerf(
  * is a local binary PLY; the URI message that follows then picks up this
  * in-flight result instead of fetching a second time.
  */
-let plyPrefetch: { uri: string; parsed: Promise<PlyParseResult> } | null = null;
+interface PlyPrefetch {
+  parsed: Promise<PlyParseResult>;
+  expiry: ReturnType<typeof setTimeout>;
+  cancel?: () => void;
+}
+
+const plyPrefetches = new Map<string, PlyPrefetch>();
+
+function forgetPrefetch(uri: string): void {
+  const entry = plyPrefetches.get(uri);
+  if (entry) {
+    clearTimeout(entry.expiry);
+    plyPrefetches.delete(uri);
+    entry.cancel?.();
+  }
+}
+
+function keepPrefetch(uri: string, parsed: Promise<PlyParseResult>, cancel?: () => void): void {
+  // A failure is handled at pickup. The host might never ask for the file.
+  parsed.catch(() => undefined);
+  forgetPrefetch(uri);
+  const expiry = setTimeout(() => forgetPrefetch(uri), 60_000);
+  plyPrefetches.set(uri, { parsed, expiry, cancel });
+}
+
+onLoadStop(() => plyPrefetches.forEach((_, uri) => forgetPrefetch(uri)));
 
 /** Below this one request is about as fast as several. */
 const MIN_BYTES_FOR_RANGES = 32 * 1024 * 1024;
@@ -72,13 +97,14 @@ const MIN_BYTES_FOR_RANGES = 32 * 1024 * 1024;
  *   point cloud is fetched as four ranges at once (`parsePlyFromRanges`).
  */
 export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown): void {
-  if (typeof uri !== 'string' || !uri || plyPrefetch) {
+  if (typeof uri !== 'string' || !uri || plyPrefetches.has(uri) || loadsStopping()) {
     return;
   }
   // Optimise the parser while the bytes are still in flight (see the helper).
   void warmUpPlyParser().catch(() => undefined);
+  const signal = loadSignal();
   const whole = () =>
-    fetch(uri, { signal: loadSignal() }).then(response => {
+    fetch(uri, { signal }).then(response => {
       if (!response.ok) {
         throw new Error(`fetch failed: ${response.status}`);
       }
@@ -91,24 +117,13 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
         // the single decoding thread keep up with.
         parsePlyFromRanges(uri, size, 4, typeof header === 'string' ? header : undefined).catch(
           error => {
-            loadSignal().throwIfAborted();
+            signal.throwIfAborted();
             console.warn('[PLY] ranged fetch declined, fetching in one request:', error);
             return whole();
           }
         )
       : whole();
-  // Rejections are handled where the result is taken; never let an unused
-  // prefetch surface as an unhandled rejection.
-  parsed.catch(() => undefined);
-  const entry = { uri, parsed };
-  plyPrefetch = entry;
-  // If the extension never asks for it (it reported an error instead), do not
-  // hold a parsed cloud for the life of the page.
-  setTimeout(() => {
-    if (plyPrefetch === entry) {
-      plyPrefetch = null;
-    }
-  }, 60_000);
+  keepPrefetch(uri, parsed);
 }
 
 /**
@@ -117,91 +132,60 @@ export function startPlyPrefetch(uri: unknown, size?: unknown, header?: unknown)
  * decoder as they arrive. The decode is registered as the file's prefetch, so
  * the URI message that follows picks it up - or, if it failed, fetches.
  */
-interface PushedPly {
-  id: string;
-  queue: Uint8Array[];
-  ended: boolean;
-  cancelled: boolean;
-  wake: (() => void) | null;
-}
-let pushedPly: PushedPly | null = null;
+const recordStreams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
 
 export function startPlyPush(message: {
   id: string;
   fileUri: string;
   head: ArrayBuffer | Uint8Array;
 }): void {
-  const push: PushedPly = { id: message.id, queue: [], ended: false, cancelled: false, wake: null };
-  pushedPly = push;
-  const reader = {
-    async read() {
-      while (!push.queue.length && !push.ended && !push.cancelled) {
-        await new Promise<void>(resolve => (push.wake = resolve));
-      }
-      const value = push.cancelled ? undefined : push.queue.shift();
-      return value ? { done: false as const, value } : { done: true as const, value: undefined };
-    },
-    async cancel() {
-      push.cancelled = true;
-      push.queue.length = 0;
-      wakePush(push);
-    },
-  } as unknown as ReadableStreamDefaultReader<Uint8Array>;
+  const { id } = message;
+  if (loadsStopping() || recordStreams.has(id)) {
+    return;
+  }
+  // Files can arrive interleaved. The stream queues only its own records,
+  // and Stop also wakes a pending read after the URI has claimed the result.
+  const reader = readUntilStopped(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        recordStreams.set(id, controller);
+      },
+      cancel() {
+        recordStreams.delete(id);
+      },
+    })
+  );
+  const cancel = () => void reader.cancel().catch(() => undefined);
   // No parser warm-up here, unlike the fetches: the pieces are usually all
   // queued by the time this runs, so the warm-up parse only held the decode
   // back by ~10 ms. It exercises another code path anyway; the stream decode
   // took the same ~50 ms for 7.3M points with or without it.
-  const parsed = parsePlyFromPushedRecords(bytesOf(message.head), reader).finally(() => {
-    // Nothing more is read: drop whatever is still queued or yet to come.
-    void reader.cancel();
-    if (pushedPly === push) {
-      pushedPly = null;
-    }
-  });
-  parsed.catch(() => undefined);
-  const entry = { uri: message.fileUri, parsed };
-  plyPrefetch = entry;
-  // As for a fetched prefetch: never hold a cloud nobody asks for.
-  setTimeout(() => {
-    if (plyPrefetch === entry) {
-      plyPrefetch = null;
-    }
-  }, 60_000);
+  const parsed = parsePlyFromPushedRecords(bytesOf(message.head), reader).finally(cancel);
+  keepPrefetch(message.fileUri, parsed, cancel);
 }
 
 function bytesOf(data: ArrayBuffer | Uint8Array): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
 }
 
-function wakePush(push: PushedPly): void {
-  const wake = push.wake;
-  push.wake = null;
-  wake?.();
-}
-
 export function pushPlyBytes(message: { id: string; data: ArrayBuffer | Uint8Array }): void {
-  const push = pushedPly;
-  if (push?.id === message.id && !push.cancelled) {
-    push.queue.push(bytesOf(message.data));
-    wakePush(push);
-  }
+  recordStreams.get(message.id)?.enqueue(bytesOf(message.data));
 }
 
 export function endPlyPush(message: { id: string }): void {
-  const push = pushedPly;
-  if (push?.id === message.id) {
-    push.ended = true;
-    wakePush(push);
-  }
+  recordStreams.get(message.id)?.close();
+  recordStreams.delete(message.id);
 }
 
 export function takePlyPrefetch(uri: string): Promise<PlyParseResult> | null {
-  if (plyPrefetch?.uri !== uri) {
+  const entry = plyPrefetches.get(uri);
+  if (!entry) {
     return null;
   }
-  const { parsed } = plyPrefetch;
-  plyPrefetch = null;
-  return parsed;
+  // No timer should keep the parsed arrays alive after their file is closed.
+  clearTimeout(entry.expiry);
+  plyPrefetches.delete(uri);
+  return entry.parsed;
 }
 
 /**
@@ -215,6 +199,10 @@ export async function handleUltimateRawBinaryUri(
   host: BinaryDataHandlersHost,
   message: any
 ): Promise<void> {
+  const signal = loadSignal();
+  if (signal.aborted) {
+    return;
+  }
   const fetchStart = performance.now();
   const prefetched = takePlyPrefetch(message.fileUri);
   if (prefetched) {
@@ -223,8 +211,14 @@ export async function handleUltimateRawBinaryUri(
     try {
       parsed = await prefetched;
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
       // Fall through to a fresh fetch, which has its own fallback.
       console.warn('[PLY] prefetch failed, fetching again:', error);
+    }
+    if (signal.aborted) {
+      return;
     }
     if (parsed) {
       // Only the part of the fetch that was still outstanding when the URI
@@ -247,12 +241,12 @@ export async function handleUltimateRawBinaryUri(
     // timer's `transfer` is just the URI crossing and the fetch is its own
     // phase (no double counting).
     message.uriReceivedAt = Date.now();
-    response = await fetch(message.fileUri, { signal: loadSignal() });
+    response = await fetch(message.fileUri, { signal });
     if (!response.ok) {
       throw new Error(`fetch failed: ${response.status}`);
     }
   } catch (error) {
-    if (loadsStopping()) {
+    if (signal.aborted) {
       return;
     }
     console.warn('[PLY] fetch path failed, requesting postMessage fallback:', error);
@@ -270,9 +264,15 @@ export async function handleUltimateRawBinaryUri(
     // exists as a JavaScript buffer. `fetch` and `parse` are one phase here
     // because they overlap by construction - the timer records the pair.
     const parsed = await parsePlyFromResponse(response);
+    if (signal.aborted) {
+      return;
+    }
     message.fetchMs = performance.now() - fetchStart;
     await host.handleUltimateRawBinaryData(message, parsed);
   } catch (error) {
+    if (signal.aborted) {
+      return;
+    }
     const detail = error instanceof Error ? error.message : String(error);
     console.error('[PLY] parsing failed:', error);
     host.showError(loadFailureMessage(message.fileName, detail, 'PLY'));

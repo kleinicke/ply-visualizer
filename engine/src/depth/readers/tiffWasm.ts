@@ -299,7 +299,7 @@ export function projectDepthWasmSync(
  * must also pre-shift the principal point (`cy - rowOffset`), because the rays
  * are computed from row indices within the slice it hands over.
  */
-/** A stripped TIFF's layout and block table (`TiffStripPlan` in the adapter). */
+/** A TIFF's layout and block table (`TiffStripPlan` in the adapter). */
 export interface TiffStripPlanInfo {
   width: number;
   height: number;
@@ -308,7 +308,9 @@ export interface TiffStripPlanInfo {
   sampleFormat: number;
   compression: number;
   predictor: number;
-  stackable: boolean;
+  blocksPerBand: number;
+  rawF32Offset?: number;
+  rawF32Strips?: boolean;
   offsets: Float64Array;
   counts: Float64Array;
   fields: Float64Array;
@@ -346,7 +348,10 @@ export function tiffStripPlanSync(bytes: Uint8Array): TiffStripPlanInfo | null {
       sampleFormat: plan.sample_format,
       compression: plan.compression,
       predictor: plan.predictor,
-      stackable: plan.stackable,
+      // An older cached module only supports ordinary strips.
+      blocksPerBand: plan.blocks_per_band ?? (plan.stackable ? 1 : 0),
+      rawF32Offset: plan.raw_f32_offset,
+      rawF32Strips: plan.raw_f32_strips,
       offsets: new Float64Array(plan.offsets()),
       counts: new Float64Array(plan.counts()),
       fields: new Float64Array(plan.fields()),
@@ -366,8 +371,10 @@ export interface ExrZipPlanInfo {
   displayedChannels: string[];
   counts: Uint32Array;
   yCoordinates: Int32Array;
-  /** The compressed blocks back to back, in file order. */
-  compressed: Uint8Array;
+  /** Each block starts at offsets[i] in source. Without offsets,
+   * source is the compressed blocks joined by the planner. */
+  offsets?: Uint32Array;
+  source: Uint8Array;
 }
 
 /** Null when the module is not ready or the EXR is not a ZIP16 scanline file. */
@@ -383,10 +390,23 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
   try {
     const counts = new Uint32Array(plan.counts);
     const yCoordinates = new Int32Array(plan.y_coordinates);
-    const taken: Uint8Array = plan.take_compressed();
-    const compressed =
-      taken.length || !counts.length ? taken : joinExrBlocksInFile(bytes, counts, yCoordinates);
-    if (!compressed) {
+    const positions: Uint32Array | undefined = plan.offsets;
+    const offsets = positions?.length ? positions : undefined;
+    const source: Uint8Array = offsets ? bytes : plan.take_compressed();
+    if (counts.length !== yCoordinates.length || (offsets && offsets.length !== counts.length)) {
+      return null;
+    }
+    // Validate the entire run before any transfers. An older cached
+    // adapter may provide neither offsets nor joined bytes.
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const start = offsets ? offsets[i] : total;
+      if (start + counts[i] > source.length) {
+        return null;
+      }
+      total += counts[i];
+    }
+    if (!offsets && total !== source.length) {
       return null;
     }
     return {
@@ -398,49 +418,12 @@ export function exrZipPlanSync(bytes: Uint8Array): ExrZipPlanInfo | null {
       displayedChannels: Array.from(plan.displayed_names as string[]),
       counts,
       yCoordinates,
-      compressed,
+      offsets,
+      source,
     };
   } finally {
     plan.free?.();
   }
-}
-
-/**
- * The blocks of a plain single-part ZIP16 EXR, joined. For that layout the
- * planner leaves its joined copy empty and records only where each block lies
- * (`block_offsets_in_file`, which this adapter does not expose): after the
- * offset table, every block follows its 4-byte y and 4-byte size, one after
- * another to the end of the file. Null if the file is not laid out so.
- */
-function joinExrBlocksInFile(
-  bytes: Uint8Array,
-  counts: Uint32Array,
-  yCoordinates: Int32Array
-): Uint8Array | null {
-  let stored = 0;
-  for (const count of counts) {
-    stored += count + 8;
-  }
-  let position = bytes.length - stored;
-  if (position < counts.length * 8) {
-    return null;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const joined = new Uint8Array(stored - counts.length * 8);
-  let written = 0;
-  for (let block = 0; block < counts.length; block++) {
-    const count = counts[block];
-    if (
-      view.getInt32(position, true) !== yCoordinates[block] ||
-      view.getUint32(position + 4, true) !== count
-    ) {
-      return null;
-    }
-    joined.set(bytes.subarray(position + 8, position + 8 + count), written);
-    written += count;
-    position += 8 + count;
-  }
-  return joined;
 }
 
 /** A run of ZIP16 blocks, as the interleaved channels `decode_exr_fast` gives. */
@@ -654,7 +637,8 @@ export function projectDepthBandSessionInRunsSync(
   depthMax: number,
   params: DepthProjectWasmParams,
   /** Keep each point's source pixel; only a colour pass reads them. */
-  withPixelCoords = true
+  withPixelCoords = true,
+  projection?: { imageCy: number; valid: number }
 ): DepthProjectWasmResult | null {
   const wasmApi = getWasmBindgen();
   if (
@@ -665,9 +649,12 @@ export function projectDepthBandSessionInRunsSync(
   }
   const rowsPerRun = Math.max(1, Math.floor(SESSION_RUN_PIXELS / Math.max(1, width)));
   const coefficients = new Float64Array(params.coefficients);
-  const pixels = width * height;
-  let vertices = new Float32Array(pixels * 3);
-  let colors = new Uint8Array(pixels * 3);
+  // The range pass has already counted finite positive depths. Invalid
+  // pixels never emit points. Size each buffer once, especially for sparse
+  // images where trimming to the actual count can copy the entire result.
+  const capacity = projection?.valid ?? width * height;
+  let vertices = new Float32Array(capacity * 3);
+  let colors = new Uint8Array(capacity * 3);
   let pixelCoords: Uint16Array | undefined;
   let pointCount = 0;
   let rejectedCount = 0;
@@ -688,7 +675,8 @@ export function projectDepthBandSessionInRunsSync(
         params.cx,
         params.cy,
         coefficients,
-        withPixelCoords
+        withPixelCoords,
+        projection?.imageCy
       );
       const points: number = result.point_count;
       if (points > 0) {
@@ -699,7 +687,7 @@ export function projectDepthBandSessionInRunsSync(
         vertices.set(new Float32Array(memory, result.positions_ptr(), points * 3), pointCount * 3);
         colors.set(new Uint8Array(memory, result.colors_ptr(), points * 3), pointCount * 3);
         if (result.has_pixel_coords) {
-          pixelCoords ??= new Uint16Array(pixels * 2);
+          pixelCoords ??= new Uint16Array(capacity * 2);
           pixelCoords.set(
             new Uint16Array(memory, result.pixel_coords_ptr(), points * 2),
             pointCount * 2

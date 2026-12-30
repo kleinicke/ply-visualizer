@@ -19,6 +19,32 @@ lazy heavy-codec retry path. JPEG XR remains disabled.
 
 Local patches to preserve when updating:
 
+- Backports from `tiff-visualizer` in December 2026 include the 8-bit horizontal
+  predictor SIMD path (`062928c3`) and the compact LZW dictionary (`19deebe6`).
+  The 3D adapter consumes the core's existing full-width bands, including tile
+  rows and separate planes. Preserve the block ordering and the raw float offset
+  checks in `wasm/tiff-decoder/src/decoder_bindings.rs`.
+
+- TIFF Zstandard uses a reusable zrip decoder with the ruzstd fallback from
+  `c10df50e`. The bounded Deflate path and ZIP16 EXR byte reconstruction come
+  from `3d4a9f7e`. Keep the exact-length and checksum checks, and retain the
+  older decoder for tolerated TIFF padding, gzip and short streams.
+- The 3D EXR plan checks the stored scanline coordinates before handing
+  consecutive runs to workers. In a contiguous single-part file it returns
+  source offsets, avoiding a second copy of every compressed block. Preserve the
+  joined-buffer fallback for irregular layouts and older adapters.
+
+- Share the `ImageBytes` interface introduced in `df1380fa`. The 3D reader uses
+  the EXR crate's validated header and checks the table entries, block sizes and
+  row order before returning source offsets. A long header or a nonstandard
+  block layout still uses the complete-file reader. Use a single reader type
+  across EXR paths to avoid emitting the same header parser twice in the
+  WebAssembly build.
+- The raw float strip check in `decoder_bindings.rs` validates the layout and
+  every count, including the last partial strip. Only consecutive bytes permit a
+  direct view. Gaps or reversed file order require copying the strips into one
+  raster, after checking every extent against the file.
+
 - The TIFF-only feature combination enables the JSON metadata module needed by
   GeoTIFF metadata (`feature = "tiff"` in the `json_value` gate of
   `formats/mod.rs`). The upstream all-format build hides this dependency.

@@ -61,7 +61,7 @@ const toFile = (bytes, name) => {
 };
 // The 3D viewer may already have claimed the source (window.jetbrainsSource) to
 // decode a binary PLY while it downloads; it then displays that file itself.
-const sourceRequest = window.jetbrainsSource
+let sourceRequest = window.jetbrainsSource
   ? window.jetbrainsSource.then(source =>
       source.handled || source.file ? source.file || source : toFile(source.bytes, source.name)
     )
@@ -71,6 +71,9 @@ const sourceRequest = window.jetbrainsSource
       // JCEF can reject large response.blob() reads despite a successful HTTP response.
       return toFile(await source.arrayBuffer(), await filename.text());
     });
+// This script takes ownership of the one-shot handoff. Its promise can
+// contain a whole file, including the bytes used to construct the File.
+delete window.jetbrainsSource;
 // Reported through the delivery stage below, not as an unhandled rejection.
 sourceRequest.catch(() => {});
 window.addEventListener(
@@ -118,6 +121,8 @@ window.addEventListener(
         'position:fixed;top:0;left:0;right:0;z-index:100000;padding:12px;background:#722;color:white';
       message.textContent = `Could not open the IDE file (${stage}): ${error.message}`;
       document.body.append(message);
+    } finally {
+      sourceRequest = null;
     }
   },
   { once: true }

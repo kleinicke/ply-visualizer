@@ -94,8 +94,8 @@ codec-lerc = ["dep:lerc-reader"]
 codec-lzma = ["dep:xz4rust"]
 codec-webp = ["tiff?/webp"]
 
-tiff = ["demosaic", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
-exr = ["dep:exr", "dep:zune-inflate"]
+tiff = ["demosaic", "dep:fdeflate", "dep:zrip-decode", "dep:tiff", "dep:ruzstd", "dep:weezl", "dep:flate2", "dep:zune-inflate", "dep:zune-jpeg", "dep:hayro-ccitt", "dep:png"]
+exr = ["dep:exr", "dep:fdeflate", "dep:zune-inflate"]
 png = ["dep:png"]
 hdr = []
 # Standalone `.jxr`/`.wdp`/`.hdp` files. The decoder itself is `codec-jpegxr`,
@@ -134,8 +134,12 @@ demosaic = []
 # rare, so `codec-webp` turns it on for the codec module only.
 tiff = { version = "0.11.3", features = ["deflate", "fax", "jpeg", "lzw"], default-features = false, optional = true }
 exr = { version = "1.74", default-features = false, optional = true }
+# The decoder png already uses. Full strips can inflate straight into their destination.
+fdeflate = { version = "0.3.7", optional = true }
 zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"], optional = true }
 png = { version = "0.18", default-features = false, optional = true }
+# Fast exact Zstandard frames with ruzstd as the compatibility decoder.
+zrip-decode = { version = "0.8", optional = true }
 ruzstd = { version = "0.9", optional = true }
 xz4rust = { version = "0.2.1", default-features = false, features = ["alloc", "crc64", "delta", "std"], optional = true }
 # LERC decoding only; `default-features = false` drops its ndarray dependency.

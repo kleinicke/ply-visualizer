@@ -128,7 +128,10 @@ const BLOB_PIECE_BYTES = 8 * 1024 * 1024;
  * decodes the current one. `Blob.stream()` delivers 64 KiB chunks, and their
  * per-chunk cost made a 600 MB cloud decode 60% slower than from memory.
  */
-export function blobPieceReader(blob: Blob): ReadableStreamDefaultReader<Uint8Array> {
+export function blobPieceReader(
+  blob: Blob,
+  signal?: AbortSignal
+): ReadableStreamDefaultReader<Uint8Array> {
   let at = 0;
   let cancelled = false;
   const next = (): Promise<ArrayBuffer> | null => {
@@ -144,12 +147,15 @@ export function blobPieceReader(blob: Blob): ReadableStreamDefaultReader<Uint8Ar
   let pending = next();
   return {
     async read() {
+      signal?.throwIfAborted();
       const current = pending;
       if (!current) {
         return { done: true as const, value: undefined };
       }
       pending = next();
-      return { done: false as const, value: new Uint8Array(await current) };
+      const bytes = await current;
+      signal?.throwIfAborted();
+      return { done: false as const, value: new Uint8Array(bytes) };
     },
     async cancel() {
       cancelled = true;

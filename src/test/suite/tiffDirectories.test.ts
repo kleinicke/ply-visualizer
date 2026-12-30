@@ -30,6 +30,8 @@ function headerAnswers(wasm: any, bytes: Uint8Array) {
   const answers = {
     plan: plan && {
       stackable: plan.stackable,
+      blocksPerBand: plan.blocks_per_band,
+      rawF32Offset: plan.raw_f32_offset,
       fields: Array.from(plan.fields() as Float64Array),
       offsets: Array.from(plan.offsets() as Float64Array),
       counts: Array.from(plan.counts() as Float64Array),
@@ -151,6 +153,30 @@ suite('TIFF directory copy for header-only wasm calls', () => {
     const last = headerAnswers(wasm, directoryLastTiff(true));
     assert.strictEqual(last.nodata, -9999);
     assert.strictEqual(last.plan?.counts.length, 16);
+  });
+
+  test('a direct depth raster requires contiguous complete native strips', () => {
+    const file = directoryLastTiff(true);
+    const plan = headerAnswers(wasm, file).plan;
+    assert.strictEqual(plan.blocksPerBand, 1);
+    assert.strictEqual(plan.rawF32Offset, 8);
+    assert.strictEqual(headerAnswers(wasm, directoryLastTiff(false)).plan.rawF32Offset, undefined);
+
+    // Gaps in the offsets or a short final strip must go through the decoder.
+    for (const tag of [273, 279]) {
+      const bad = file.slice();
+      const view = new DataView(bad.buffer);
+      const ifd = view.getUint32(4, true);
+      const count = view.getUint16(ifd, true);
+      for (let i = 0; i < count; i++) {
+        const at = ifd + 2 + i * 12;
+        if (view.getUint16(at, true) === tag) {
+          const last = view.getUint32(at + 8, true) + (view.getUint32(at + 4, true) - 1) * 4;
+          view.setUint32(last, view.getUint32(last, true) + (tag === 273 ? 2 : -4), true);
+        }
+      }
+      assert.strictEqual(headerAnswers(wasm, bad).plan?.rawF32Offset, undefined);
+    }
   });
 
   test('files the walk cannot vouch for are left whole', () => {

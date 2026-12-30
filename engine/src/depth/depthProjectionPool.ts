@@ -29,6 +29,7 @@ import {
 import { combinePositionBoxes, type PositionBoxPart } from '../visualization/positionBounds';
 import { robustSampleStride } from '../visualization/robustBounds';
 import { spawnWorker, WorkerScript } from '../utils/webviewWorker';
+import { loadSignal } from '../utils/loadStop';
 import { BAND_ROWS_MISSING } from './depthBandProtocol';
 
 export interface DepthBandRequest {
@@ -54,6 +55,8 @@ export interface DepthBandRequest {
   measure?: boolean;
   /** Return each point's source pixel (default true); only colouring reads them. */
   pixelCoords?: boolean;
+  /** Original camera centre and point upper bound from the range pass. */
+  projection?: { imageCy: number; valid: number };
   /** Return the band's share of the cloud's box (`positionBoxPart`). */
   measureBox?: boolean;
   /**
@@ -127,9 +130,15 @@ function poolSize(): number {
   return Math.max(2, Math.min(8, cores - 1));
 }
 
-let workers: Promise<Worker[] | null> | undefined;
+type DepthPool = {
+  members: Worker[];
+  users: number;
+  stopped: boolean;
+  successor?: Promise<DepthPool | null>;
+};
+let workers: Promise<DepthPool | null> | undefined;
 let nextRequestId = 1;
-const pending = new Map<number, { resolve: (value: DepthBandResponse) => void }>();
+const pending = new WeakMap<Worker, Map<number, (reply: DepthBandResponse) => void>>();
 
 /** The band worker's script, for a worker that will start this pool itself. */
 export function bandWorkerScript(): WorkerScript {
@@ -138,178 +147,163 @@ export function bandWorkerScript(): WorkerScript {
   return new WorkerScript(new URL('./depthProjectionWorker.ts', import.meta.url));
 }
 
-function getWorkers(): Promise<Worker[] | null> {
-  workers ??= startWorkers();
-  return workers;
+/** A failure belongs to this pool alone. In particular a failed replacement
+ * cannot discard requests that the previous workers are still answering. */
+function stopWorkers(pool: DepthPool): void {
+  if (pool.stopped) {
+    return;
+  }
+  pool.stopped = true;
+  for (const worker of pool.members) {
+    const requests = pending.get(worker);
+    pending.delete(worker);
+    heldBands.delete(worker);
+    worker.terminate();
+    for (const [id, resolve] of requests ?? []) {
+      resolve({ id, ok: false, error: 'Depth projection worker error' });
+    }
+    requests?.clear();
+  }
 }
 
-async function startWorkers(): Promise<Worker[] | null> {
+async function startWorkers(): Promise<DepthPool | null> {
   if (typeof Worker === 'undefined') {
     return null;
   }
+  const pool: DepthPool = { members: [], users: 0, stopped: false };
   try {
     const glueUrl = (globalThis as any).__TIFF_WASM_GLUE_URL__ as string | undefined;
     const scripts = glueUrl ? [new URL(glueUrl, location.href).href] : [];
-    const started: Worker[] = [];
-    // Set when a sibling fails while others are still starting: those are
-    // stopped as they arrive, and the pool is never armed.
-    let failed = false;
-    const pool = await Promise.all(
+    await Promise.all(
       Array.from({ length: poolSize() }, async (_, index) => {
         const worker = await spawnWorker(bandWorkerScript(), {
           name: `depth-projection-${index}`,
           scripts,
         });
-        started.push(worker);
-        if (failed) {
-          released.add(worker);
+        if (pool.stopped) {
           worker.terminate();
-          return worker;
+          return;
         }
+        pool.members.push(worker);
+        const requests = new Map<number, (reply: DepthBandResponse) => void>();
+        pending.set(worker, requests);
         worker.onmessage = (event: MessageEvent<DepthBandResponse>) => {
-          const entry = pending.get(event.data.id);
-          if (entry) {
-            pending.delete(event.data.id);
-            entry.resolve(event.data);
+          const resolve = requests.get(event.data.id);
+          if (resolve) {
+            requests.delete(event.data.id);
+            resolve(event.data);
           }
         };
         worker.onerror = event => {
-          // Handled here: the bands fail and the caller projects in one pass.
-          // Left alone, the error would also reach the worker that owns this
-          // pool and fail its whole conversion.
+          // The caller falls back to one pass. Keep the error from also
+          // failing the worker that owns this pool.
           event.preventDefault();
-          failed = true;
-          // A worker that failed - typically one that could not even start -
-          // never answers again, and a later job posted to it would wait
-          // forever. Give the pool up for good; callers then work in one pass.
-          workers = Promise.resolve(null);
-          startedPool = null;
-          for (const other of started) {
-            // Also refused by `runBand`, for a caller that already holds it.
-            released.add(other);
-            other.terminate();
-          }
-          for (const [id, entry] of pending) {
-            pending.delete(id);
-            entry.resolve({ id, ok: false, error: 'Depth projection worker error' });
-          }
+          stopWorkers(pool);
         };
-        return worker;
+        worker.onmessageerror = () => stopWorkers(pool);
       })
     );
-    if (failed) {
-      return null;
-    }
-    startedPool = pool;
-    return pool;
+    return pool.stopped ? null : pool;
   } catch (error) {
+    stopWorkers(pool);
     console.warn('[DepthProjection] workers unavailable, projecting in one pass:', error);
     return null;
   }
 }
 
-/**
- * The pool is let go after this long without work. Each worker's wasm memory
- * only grows - to its largest band or strip run, tens of megabytes on a big
- * image - and seven of them idling for the life of the view is memory the
- * machine needs back. Starting them again is cheap: the script and the
- * compiled kernel are both kept.
- */
 const IDLE_RELEASE_MS = 15_000;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
-/** The started pool, once known, so the release can run synchronously. */
-let startedPool: Worker[] | null = null;
-/** Released workers: a caller still holding one gets an immediate failure. */
-const released = new WeakSet<Worker>();
 
-function releaseWhenIdle(): void {
-  clearTimeout(idleTimer);
-  if (pending.size > 0) {
-    return;
-  }
-  idleTimer = setTimeout(() => {
-    // A pool given up after an error stays given up; only a healthy idle one
-    // is let go.
-    if (pending.size > 0 || !startedPool) {
-      return;
-    }
-    const pool = startedPool;
-    startedPool = null;
-    workers = undefined;
-    for (const worker of pool) {
-      released.add(worker);
-      worker.terminate();
+function releaseWhenIdle(current: Promise<DepthPool | null> | undefined): void {
+  // Idle workers can hold tens of megabytes each. A failed pool stays
+  // disabled. Only a healthy idle one can be started again later.
+  idleTimer = setTimeout(async () => {
+    const idle = await current;
+    if (workers === current && idle && !idle.stopped && !idle.users) {
+      workers = undefined;
+      stopWorkers(idle);
     }
   }, IDLE_RELEASE_MS);
 }
 
-function runBand(worker: Worker, request: DepthBandRequest): Promise<DepthBandResponse> {
+/** Each decode leaves large WASM heaps behind. Start one replacement while
+ * decoding, but keep the current workers alive until every overlapping image
+ * has finished, including the gap between measuring and projecting its rows. */
+async function withPool<T>(
+  kind: 'decode' | 'project',
+  run: (members: Worker[], tiffWasm: WebAssembly.Module | null) => Promise<T | null>
+): Promise<T | null> {
+  const owner = (workers ??= startWorkers());
+  const [pool, tiffWasm] = await Promise.all([owner, tiffWasmModule()]);
+  if (!pool || pool.stopped || pool.members.length < 2) {
+    return null;
+  }
   clearTimeout(idleTimer);
-  if (released.has(worker)) {
+  pool.users++;
+  try {
+    const result = run(pool.members, tiffWasm);
+    if (kind === 'decode' && !pool.stopped) {
+      pool.successor ??= startWorkers();
+    }
+    return await result;
+  } finally {
+    if (--pool.users === 0) {
+      if (pool.successor) {
+        stopWorkers(pool);
+        workers = pool.successor;
+      }
+      releaseWhenIdle(workers);
+    }
+  }
+}
+
+function runBand(worker: Worker, request: DepthBandRequest): Promise<DepthBandResponse> {
+  const requests = pending.get(worker);
+  if (!requests) {
     return Promise.resolve({ id: request.id, ok: false, error: 'Depth worker was released' });
   }
   return new Promise<DepthBandResponse>(resolve => {
-    pending.set(request.id, { resolve });
-    worker.postMessage(request, [request.strips?.blob ?? request.exrBlocks?.blob ?? request.depth]);
-  }).finally(releaseWhenIdle);
-}
-
-/**
- * Replace the pool that just decoded an image with `successor`, started while
- * it decoded. A decode leaves each worker's wasm memory at its run's
- * compressed plus decoded bytes - 49 MB per worker on an 8K float TIFF, three
- * times the rows its band keeps afterwards - and wasm memory never shrinks,
- * nor does the received run leave before that worker collects. Ending the
- * workers is the only way to give it back, and the projection that follows
- * would otherwise start in them.
- */
-function retireDecodePool(
-  pool: Worker[],
-  poolPromise: Promise<Worker[] | null>,
-  successor: Promise<Worker[] | null>
-): void {
-  for (const worker of pool) {
-    released.add(worker);
-    heldBands.delete(worker);
-    worker.terminate();
-  }
-  if (startedPool === pool) {
-    startedPool = null;
-  }
-  const usable = successor.then(next =>
-    next && next.every(worker => !released.has(worker)) ? next : null
-  );
-  if (workers === poolPromise) {
-    // `startWorkers` arms the successor (`startedPool`) once it is up.
-    workers = usable;
-    return;
-  }
-  // The pool was given up meanwhile (a worker failed): stay given up.
-  void usable.then(next => {
-    for (const worker of next ?? []) {
-      released.add(worker);
-      worker.terminate();
-    }
-    if (next && startedPool === next) {
-      startedPool = null;
+    requests.set(request.id, resolve);
+    try {
+      worker.postMessage(request, [
+        request.strips?.blob ?? request.exrBlocks?.blob ?? request.depth,
+      ]);
+    } catch (error) {
+      requests.delete(request.id);
+      resolve({ id: request.id, ok: false, error: String(error) });
     }
   });
+}
+
+/** Join a validated run in directory order and preserve every sample bit. */
+function gatherBlocks(
+  bytes: Uint8Array,
+  offsets: Float64Array | Uint32Array,
+  counts: Float64Array | Uint32Array,
+  first: number,
+  end: number,
+  length: number
+): Uint8Array<ArrayBuffer> {
+  const blob = new Uint8Array(length);
+  let at = 0;
+  for (let i = first; i < end; i++) {
+    blob.set(bytes.subarray(offsets[i], offsets[i] + counts[i]), at);
+    at += counts[i];
+  }
+  return blob;
 }
 
 /** Below this a TIFF decodes faster on one thread than it splits. */
 const MIN_PIXELS_TO_DECODE_IN_STRIPS = 4_000_000;
 
 /**
- * Decode a large stripped TIFF on the pool, a run of strips per worker.
+ * Read native float depth directly, or decode a large TIFF in full-width bands.
  *
  * The decode was the larger half of opening a big depth TIFF once projection
  * ran in bands: 410 ms of a 930 ms load for 26 megapixels of deflate float.
- * Strips are independent, so each worker gets a contiguous run of them (only
- * those compressed bytes cross) and the runs stack back in order into exactly
- * the samples `decode_tiff_fast` returns - verified byte for byte on every
- * TIFF layout the test data has. Null whenever the file or the page does not
- * suit it (tiles, planes, orientation, a small image, no workers); the caller
- * then decodes in one call as before.
+ * Each worker gets whole bands, including every tile column and plane
+ * the Rust plan groups together. It decodes and clips its own edges. The
+ * returned samples concatenate in order, as in a one-call decode.
  */
 export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
   width: number;
@@ -325,73 +319,100 @@ export async function decodeTiffInStrips(bytes: Uint8Array): Promise<{
     return null;
   }
   const plan = tiffStripPlanSync(bytes);
-  if (
-    !plan ||
-    !plan.stackable ||
-    plan.width * plan.height < MIN_PIXELS_TO_DECODE_IN_STRIPS ||
-    plan.counts.length < 8
-  ) {
+  if (!plan || !plan.blocksPerBand || plan.width * plan.height < MIN_PIXELS_TO_DECODE_IN_STRIPS) {
     return null;
   }
-  const poolPromise = getWorkers();
-  const [pool, tiffWasm] = await Promise.all([poolPromise, tiffWasmModule()]);
-  if (!pool || pool.length < 2) {
+  const {
+    width,
+    height,
+    channels,
+    bitsPerSample,
+    sampleFormat,
+    compression,
+    predictor,
+    blocksPerBand,
+  } = plan;
+  const samples = width * height * channels;
+  const bands = plan.counts.length / blocksPerBand;
+  if (!Number.isInteger(bands) || !samples || samples > 0x7fffffff / 4) {
     return null;
   }
-  const strips = plan.counts.length;
-  const perRun = Math.ceil(strips / pool.length);
-  const jobs: Array<Promise<DepthBandResponse>> = [];
-  for (let first = 0, index = 0; first < strips; first += perRun, index++) {
-    const end = Math.min(strips, first + perRun);
-    const counts = new Uint32Array(end - first);
-    let length = 0;
-    for (let strip = first; strip < end; strip++) {
-      counts[strip - first] = plan.counts[strip];
-      length += plan.counts[strip];
+  const layout = { width, height, channels, bitsPerSample, sampleFormat, compression, predictor };
+  const signal = loadSignal();
+  signal.throwIfAborted();
+
+  // Rust verified every strip, including the last short one. A misaligned
+  // float needs one byte copy. Also copy when a view would pin other pages
+  // in the decoded depth cache. Never shift data over the source header.
+  const start = plan.rawF32Offset;
+  const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+  if (start !== undefined && littleEndian) {
+    const end = start + samples * 4;
+    if (end > bytes.length) {
+      return null;
     }
-    const blob = new Uint8Array(length);
-    let at = 0;
-    for (let strip = first; strip < end; strip++) {
-      const offset = plan.offsets[strip];
-      const count = plan.counts[strip];
-      if (offset + count > bytes.length) {
-        return null; // truncated file: let the whole-file decoder report it
+    const offset = bytes.byteOffset + start;
+    if (offset % 4 === 0 && bytes.buffer.byteLength - samples * 4 <= 64 * 1024) {
+      return { ...layout, data: new Float32Array(bytes.buffer, offset, samples) };
+    }
+    const data = new Float32Array(samples);
+    new Uint8Array(data.buffer).set(bytes.subarray(start, end));
+    return { ...layout, data };
+  }
+
+  // Validate all ranges before allocating any jobs or transferring bytes.
+  // Duplicated blocks whose packed size exceeds the file stay on the
+  // ordinary path. The directory can refer to data beyond its own prefix.
+  let packed = 0;
+  for (let i = 0; i < plan.counts.length; i++) {
+    const count = plan.counts[i];
+    packed += count;
+    if (count > 0xffffffff || plan.offsets[i] + count > bytes.length || packed > bytes.length) {
+      return null;
+    }
+  }
+  // Gaps between native strips prevent a single view. Copy them once
+  // into their final positions, without sending the samples through WASM.
+  if (plan.rawF32Strips && littleEndian && packed === samples * 4) {
+    const blob = gatherBlocks(bytes, plan.offsets, plan.counts, 0, bands, packed);
+    return { ...layout, data: new Float32Array(blob.buffer) };
+  }
+  if (bands < 8) {
+    return null;
+  }
+  return withPool('decode', async (pool, tiffWasm) => {
+    const perRun = Math.ceil(bands / pool.length);
+    const jobs: Array<Promise<DepthBandResponse>> = [];
+    for (let firstBand = 0, index = 0; firstBand < bands; firstBand += perRun, index++) {
+      signal.throwIfAborted();
+      const first = firstBand * blocksPerBand;
+      const end = Math.min(bands, firstBand + perRun) * blocksPerBand;
+      const counts = new Uint32Array(end - first);
+      let length = 0;
+      for (let strip = first; strip < end; strip++) {
+        counts[strip - first] = plan.counts[strip];
+        length += plan.counts[strip];
       }
-      blob.set(bytes.subarray(offset, offset + count), at);
-      at += count;
+      const blob = gatherBlocks(bytes, plan.offsets, plan.counts, first, end, length);
+      jobs.push(
+        runBand(pool[index % pool.length], {
+          ...decodeRequest(tiffWasm),
+          strips: { blob: blob.buffer, counts, firstStrip: firstBand, fields: plan.fields },
+        })
+      );
     }
-    jobs.push(
-      runBand(pool[index % pool.length], {
-        ...decodeRequest(tiffWasm),
-        strips: { blob: blob.buffer, counts, firstStrip: first, fields: plan.fields },
-      })
+    const responses = await Promise.all(jobs);
+    if (responses.some(response => !response.ok || !response.samples)) {
+      const failure = responses.find(response => !response.ok);
+      console.warn('[DepthDecode] strip run failed, decoding in one call:', failure?.error);
+      return null;
+    }
+    const data = concat(
+      responses.map(response => response.samples!),
+      length => new Float32Array(length)
     );
-  }
-  const successor = startWorkers();
-  const responses = await Promise.all(jobs);
-  retireDecodePool(pool, poolPromise, successor);
-  if (responses.some(response => !response.ok || !response.samples)) {
-    const failure = responses.find(response => !response.ok);
-    console.warn('[DepthDecode] strip run failed, decoding in one call:', failure?.error);
-    return null;
-  }
-  const data = concat(
-    responses.map(response => response.samples!),
-    length => new Float32Array(length)
-  );
-  if (data.length !== plan.width * plan.height * plan.channels) {
-    return null;
-  }
-  return {
-    width: plan.width,
-    height: plan.height,
-    channels: plan.channels,
-    bitsPerSample: plan.bitsPerSample,
-    sampleFormat: plan.sampleFormat,
-    compression: plan.compression,
-    predictor: plan.predictor,
-    data,
-  };
+    return data.length === samples ? { ...layout, data } : null;
+  });
 }
 
 /**
@@ -504,11 +525,20 @@ export async function projectDepthInBands(
   if (width * height < MIN_PIXELS_TO_SPLIT || height < 8) {
     return null;
   }
-  const [pool, tiffWasm] = await Promise.all([getWorkers(), tiffWasmModule()]);
-  if (!pool || pool.length < 2) {
-    return null;
-  }
+  return withPool('project', (pool, tiffWasm) =>
+    projectRows(data, width, height, params, options, pool, tiffWasm)
+  );
+}
 
+async function projectRows(
+  data: Float32Array,
+  width: number,
+  height: number,
+  params: DepthProjectWasmParams,
+  options: BandProjectionOptions,
+  pool: Worker[],
+  tiffWasm: WebAssembly.Module | null
+) {
   const rangeStarted = performance.now();
   const bandCount = Math.min(pool.length, height);
   const rowsPerBand = Math.ceil(height / bandCount);
@@ -629,9 +659,10 @@ export async function projectDepthInBands(
     sendOrResend(band, {
       depthMin,
       depthMax,
-      // The rays are computed from row indices inside the slice, so the
-      // principal point moves with it.
+      // Older kernels only accept a band-relative principal point. Current
+      // ones use the original cy and absolute rows, as a single call does.
       params: { ...params, cy: params.cy - band.rowOffset },
+      projection: { imageCy: params.cy, valid: (ranges[index] as BandRange).valid },
       pixelCoords,
       measureBox: true,
       robustSample: { at: offsets[index], stride: robustStride },
@@ -644,7 +675,7 @@ export async function projectDepthInBands(
         result.pointCount > (ranges[index] as BandRange).valid ||
         result.vertices.length !== result.pointCount * VERTEX_STRIDE ||
         result.colors.length !== result.pointCount * COLOR_STRIDE ||
-        (pixels && result.pixelCoords?.length !== result.pointCount * PIXEL_STRIDE)
+        (pixels && (result.pixelCoords?.length ?? 0) !== result.pointCount * PIXEL_STRIDE)
       ) {
         return { response: { ...response, ok: false, error: 'band result out of layout' } };
       }
@@ -652,8 +683,9 @@ export async function projectDepthInBands(
       const at = offsets[index];
       vertices.set(result.vertices, at * VERTEX_STRIDE);
       colors.set(result.colors, at * COLOR_STRIDE);
-      if (pixels) {
-        pixels.set(result.pixelCoords!, at * PIXEL_STRIDE);
+      // An empty band has no pixel coordinate buffer.
+      if (pixels && result.pixelCoords) {
+        pixels.set(result.pixelCoords, at * PIXEL_STRIDE);
       }
       copyMs += performance.now() - copyStarted;
       const summary = {
@@ -663,7 +695,7 @@ export async function projectDepthInBands(
         boxPart: response.boxPart,
         robustSample: response.robustSample,
       };
-      if (!onBand?.(valid, at, result.vertices)) {
+      if (!result.pointCount || !onBand?.(valid, at, result.vertices)) {
         release(result.vertices);
       }
       release(result.colors);
@@ -675,13 +707,13 @@ export async function projectDepthInBands(
   );
   // The page can allocate the cloud's GPU buffer while the bands project.
   onCapacity?.(valid);
-  // While the bands project, this thread would only wait: allocate the joined
-  // arrays and write them once, so their pages are mapped before the copies
-  // instead of during them (a third of the copying time on 33M points).
+  // Typed arrays start zeroed. Leave pages untouched until a band lands:
+  // eagerly writing the entire cloud here delays collecting ready bands,
+  // particularly for the hundreds of MB a large depth map can produce.
   const allocateStarted = performance.now();
-  vertices = new Float32Array(valid * VERTEX_STRIDE).fill(0);
-  colors = new Uint8Array(valid * COLOR_STRIDE).fill(0);
-  pixels = pixelCoords ? new Uint16Array(valid * PIXEL_STRIDE).fill(0) : undefined;
+  vertices = new Float32Array(valid * VERTEX_STRIDE);
+  colors = new Uint8Array(valid * COLOR_STRIDE);
+  pixels = pixelCoords ? new Uint16Array(valid * PIXEL_STRIDE) : undefined;
   const allocateMs = performance.now() - allocateStarted;
   const done = await Promise.all(jobs);
   const joinStarted = performance.now();
@@ -796,64 +828,60 @@ export async function decodeExrInBlocks(bytes: Uint8Array): Promise<{
   ) {
     return null;
   }
-  const poolPromise = getWorkers();
-  const [pool, tiffWasm] = await Promise.all([poolPromise, tiffWasmModule()]);
-  if (!pool || pool.length < 2) {
-    return null;
-  }
-  // ZIP compresses sixteen scanlines per block; the last block may be short.
-  const end = plan.dataY + plan.height;
-  const rows = Uint32Array.from(plan.yCoordinates, y => Math.max(0, Math.min(16, end - y)));
-  const blocks = plan.counts.length;
-  const perRun = Math.ceil(blocks / pool.length);
-  const jobs: Array<Promise<DepthBandResponse>> = [];
-  let offset = 0;
-  for (let first = 0, index = 0; first < blocks; first += perRun, index++) {
-    const last = Math.min(blocks, first + perRun);
-    let length = 0;
-    for (let block = first; block < last; block++) {
-      length += plan.counts[block];
+  return withPool('decode', async (pool, tiffWasm) => {
+    // ZIP compresses sixteen scanlines per block; the last block may be short.
+    const end = plan.dataY + plan.height;
+    const rows = Uint32Array.from(plan.yCoordinates, y => Math.max(0, Math.min(16, end - y)));
+    const blocks = plan.counts.length;
+    const perRun = Math.ceil(blocks / pool.length);
+    const jobs: Array<Promise<DepthBandResponse>> = [];
+    let offset = 0;
+    for (let first = 0, index = 0; first < blocks; first += perRun, index++) {
+      const last = Math.min(blocks, first + perRun);
+      let length = 0;
+      for (let block = first; block < last; block++) {
+        length += plan.counts[block];
+      }
+      // Give each worker its own transferable run directly from the file.
+      // Avoid joining the entire compressed image and then slicing it again.
+      const blob = plan.offsets
+        ? gatherBlocks(plan.source, plan.offsets, plan.counts, first, last, length)
+        : new Uint8Array(plan.source.subarray(offset, offset + length));
+      offset += length;
+      jobs.push(
+        runBand(pool[index % pool.length], {
+          ...decodeRequest(tiffWasm),
+          exrBlocks: {
+            blob: blob.buffer,
+            counts: plan.counts.slice(first, last),
+            rows: rows.slice(first, last),
+            width: plan.width,
+            kinds: plan.kinds,
+            selection: plan.selection,
+          },
+        })
+      );
     }
-    if (offset + length > plan.compressed.length) {
+    const responses = await Promise.all(jobs);
+    if (responses.some(response => !response.ok || !response.samples)) {
+      const failure = responses.find(response => !response.ok);
+      console.warn('[DepthDecode] EXR block run failed, decoding in one call:', failure?.error);
       return null;
     }
-    const blob = plan.compressed.slice(offset, offset + length);
-    offset += length;
-    jobs.push(
-      runBand(pool[index % pool.length], {
-        ...decodeRequest(tiffWasm),
-        exrBlocks: {
-          blob: blob.buffer,
-          counts: plan.counts.slice(first, last),
-          rows: rows.slice(first, last),
-          width: plan.width,
-          kinds: plan.kinds,
-          selection: plan.selection,
-        },
-      })
+    const data = concat(
+      responses.map(response => response.samples!),
+      length => new Float32Array(length)
     );
-  }
-  const successor = startWorkers();
-  const responses = await Promise.all(jobs);
-  retireDecodePool(pool, poolPromise, successor);
-  if (responses.some(response => !response.ok || !response.samples)) {
-    const failure = responses.find(response => !response.ok);
-    console.warn('[DepthDecode] EXR block run failed, decoding in one call:', failure?.error);
-    return null;
-  }
-  const data = concat(
-    responses.map(response => response.samples!),
-    length => new Float32Array(length)
-  );
-  const channels = plan.selection.length;
-  if (data.length !== plan.width * plan.height * channels) {
-    return null;
-  }
-  return {
-    width: plan.width,
-    height: plan.height,
-    channels,
-    displayedChannels: plan.displayedChannels,
-    data,
-  };
+    const channels = plan.selection.length;
+    if (data.length !== plan.width * plan.height * channels) {
+      return null;
+    }
+    return {
+      width: plan.width,
+      height: plan.height,
+      channels,
+      displayedChannels: plan.displayedChannels,
+      data,
+    };
+  });
 }

@@ -408,14 +408,7 @@ impl DepthBandSession {
     #[allow(clippy::cast_precision_loss)]
     pub fn depth_range(&self) -> Vec<f64> {
         let pixels = (self.width as usize).saturating_mul(self.height as usize);
-        let (mut low, mut high, mut count) = (f32::INFINITY, f32::NEG_INFINITY, 0usize);
-        for &v in &self.data[..pixels.min(self.data.len())] {
-            if v.is_finite() && v > 0.0 {
-                low = low.min(v);
-                high = high.max(v);
-                count += 1;
-            }
-        }
+        let (low, high, count) = depth_stats(&self.data[..pixels.min(self.data.len())]);
         vec![f64::from(low), f64::from(high), count as f64]
     }
 
@@ -461,6 +454,8 @@ impl DepthBandSession {
     /// same points, in the same order, as that stretch of a whole-band call.
     /// `pixel_coords` keeps each point's source pixel, which only a colour
     /// pass reads: 4 bytes a point that are otherwise copied and thrown away.
+    /// `image_cy` supplies the original principal point for absolute image rows.
+    /// Without it, `cy` is relative to the start of the band as in `project`.
     ///
     /// The kernel's output vectors live in wasm memory, which never shrinks, so
     /// a whole-band call left every band worker holding its band's full point
@@ -487,6 +482,7 @@ impl DepthBandSession {
         cy: f32,
         coefficients: &[f64],
         pixel_coords: bool,
+        image_cy: Option<f32>,
     ) -> Result<DepthProjectResult, JsValue> {
         let width = self.width as usize;
         let pixels = width
@@ -504,12 +500,24 @@ impl DepthBandSession {
         } else {
             positive_depth_range(&self.data[..pixels])
         };
+        // A whole-image projection rounds the principal point to f32 once.
+        // Rounding (cy - offset) separately in each band moves points, even
+        // after narrowing the final positions to f32. Use the same absolute
+        // rows for both rays and source pixels when the caller provides cy.
+        let (offset, origin, center) = if let Some(center) = image_cy {
+            self.row_offset
+                .checked_add(end)
+                .ok_or_else(|| JsValue::from_str("Depth row offset overflow"))?;
+            (0, self.row_offset + first, center)
+        } else {
+            (self.row_offset, first, cy)
+        };
         project_depth_impl(
             &self.data[first as usize * width..end as usize * width],
             self.width,
             end - first,
-            self.row_offset,
-            first,
+            offset,
+            origin,
             Some(range),
             kind,
             camera_model,
@@ -517,7 +525,7 @@ impl DepthBandSession {
             fx,
             fy,
             cx,
-            cy,
+            center,
             coefficients,
             Outputs {
                 pixel_coords,
@@ -536,15 +544,73 @@ pub fn depth_wasm_memory() -> JsValue {
 
 /// The range of the finite, positive depths: (inf, -inf) when there are none.
 fn positive_depth_range(data: &[f32]) -> (f32, f32) {
-    let mut min_depth = f32::INFINITY;
-    let mut max_depth = f32::NEG_INFINITY;
+    let (low, high, _) = depth_stats(data);
+    (low, high)
+}
+
+/// Finite positive range and sample count, shared by full and banded projections.
+fn depth_stats(data: &[f32]) -> (f32, f32, usize) {
+    let (mut low, mut high, mut count) = (f32::INFINITY, f32::NEG_INFINITY, 0usize);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let data = {
+        use std::arch::wasm32::*;
+        let mut lo = f32x4_splat(low);
+        let mut hi = u32x4_splat(0);
+        let mut counts = u32x4_splat(0);
+        let (chunks, tail) = data.as_chunks::<4>();
+        for &[a, b, c, d] in chunks {
+            let v = f32x4(a, b, c, d);
+            // Positive finite f32 bit patterns are in 1..+Inf. Subtract
+            // one before comparing so both signed zeros fail the same test.
+            let valid = u32x4_lt(
+                u32x4_sub(v, u32x4_splat(1)),
+                u32x4_splat(f32::INFINITY.to_bits() - 1),
+            );
+            // The mask is all ones for each valid lane. Positive floats
+            // sort in unsigned integer order. Give invalid lanes the
+            // neutral values MAX and zero for the two reductions.
+            counts = u32x4_sub(counts, valid);
+            lo = u32x4_min(lo, v128_or(v, v128_not(valid)));
+            hi = u32x4_max(hi, v128_and(v, valid));
+        }
+        for v in [
+            f32x4_extract_lane::<0>(lo),
+            f32x4_extract_lane::<1>(lo),
+            f32x4_extract_lane::<2>(lo),
+            f32x4_extract_lane::<3>(lo),
+        ] {
+            if v < low {
+                low = v;
+            }
+        }
+        for v in [
+            f32x4_extract_lane::<0>(hi),
+            f32x4_extract_lane::<1>(hi),
+            f32x4_extract_lane::<2>(hi),
+            f32x4_extract_lane::<3>(hi),
+        ] {
+            if v > 0.0 && v > high {
+                high = v;
+            }
+        }
+        count += (u32x4_extract_lane::<0>(counts)
+            + u32x4_extract_lane::<1>(counts)
+            + u32x4_extract_lane::<2>(counts)
+            + u32x4_extract_lane::<3>(counts)) as usize;
+        tail
+    };
     for &v in data {
         if v.is_finite() && v > 0.0 {
-            min_depth = min_depth.min(v);
-            max_depth = max_depth.max(v);
+            count += 1;
+            if v < low {
+                low = v;
+            }
+            if v > high {
+                high = v;
+            }
         }
     }
-    (min_depth, max_depth)
+    (low, high, count)
 }
 
 #[wasm_bindgen]
@@ -648,18 +714,7 @@ fn project_depth_impl(
     let (capacity, min_depth, max_depth) = if let Some((low, high)) = supplied {
         (expected, low, high)
     } else {
-        let (mut valid, mut low, mut high) = (0usize, f32::INFINITY, f32::NEG_INFINITY);
-        for &v in data {
-            if v.is_finite() && v > 0.0 {
-                valid += 1;
-                if v < low {
-                    low = v;
-                }
-                if v > high {
-                    high = v;
-                }
-            }
-        }
+        let (low, high, valid) = depth_stats(data);
         (valid, low, high)
     };
 
@@ -1442,6 +1497,59 @@ mod tests {
     }
 
     #[test]
+    fn runs_with_an_image_principal_point_use_absolute_rows() {
+        let (width, height) = (37, 29);
+        let data = rows_of(width, height);
+        let (low, high) = positive_depth_range(&data);
+        let cy = 7.376_19_f32;
+        let whole = project_depth_fast(
+            &data,
+            width,
+            height,
+            "z",
+            "pinhole-ideal",
+            "opengl",
+            40.3,
+            41.7,
+            18.21,
+            cy,
+            &[],
+        )
+        .unwrap();
+        let mut positions = Vec::new();
+        let mut coords = Vec::new();
+        for first in (0..height).step_by(9) {
+            let rows = (height - first).min(9);
+            let band = data[(first * width) as usize..((first + rows) * width) as usize].to_vec();
+            let session = DepthBandSession::new(band, width, rows, first);
+            for row in (0..rows).step_by(4) {
+                let part = session
+                    .project_rows(
+                        row,
+                        4,
+                        low,
+                        high,
+                        "z",
+                        "pinhole-ideal",
+                        "opengl",
+                        40.3,
+                        41.7,
+                        18.21,
+                        0.0,
+                        &[],
+                        true,
+                        Some(cy),
+                    )
+                    .unwrap();
+                positions.extend(part.positions);
+                coords.extend(part.pixel_coords);
+            }
+        }
+        assert_eq!(bits(&positions), bits(&whole.positions));
+        assert_eq!(coords, whole.pixel_coords);
+    }
+
+    #[test]
     fn row_runs_stack_into_the_whole_band() {
         let (width, height, row_offset) = (37u32, 29u32, 113u32);
         let session = DepthBandSession::new(rows_of(width, height), width, height, row_offset);
@@ -1483,6 +1591,7 @@ mod tests {
                         -98.37,
                         &coefficients,
                         true,
+                        None,
                     )
                     .unwrap();
                 positions.extend_from_slice(&part.positions);

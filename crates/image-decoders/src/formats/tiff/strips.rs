@@ -195,15 +195,9 @@ pub(crate) fn try_decode_uncompressed_strips(
 /// Deflate) into exactly `expected_len` bytes, shared by
 /// `try_decode_subbit_strips` and `try_decode_general_strips_tiles`.
 ///
-/// LZW is decoded through weezl's low-level `decode_bytes` (rather than the
-/// `decode()`/`into_vec()` convenience wrapper) precisely because it does
-/// *not* require an end-of-information code: it simply stops once the
-/// caller-provided output buffer is full. Some encoders (seen in tiled TIFFs)
-/// omit the EOI code on the last tile of an image, which the `tiff` crate's
-/// own LZW reader rejects with "no lzw end code found"; libtiff tolerates
-/// this, and so does this path, since we already know the exact decompressed
-/// size from the image/tile geometry and don't need the stream to tell us
-/// when to stop.
+/// The fast LZW decoder and its weezl fallback both stop once the expected
+/// byte count is reached. Some writers omit the end-of-information code on
+/// the last tile. As in libtiff, a complete tile remains readable.
 pub(crate) fn decompress_strip_or_tile(
     block: &[u8],
     compression: u32,
@@ -1065,9 +1059,8 @@ pub(crate) fn try_decode_subbit_strips(
 ///    end-of-information code on the final tile of an image; the `tiff`
 ///    crate's LZW reader treats a stream that runs out of input before EOI as
 ///    a hard error ("no lzw end code found"), where libtiff tolerates it.
-///    `decompress_strip_or_tile` decodes LZW through weezl's low-level
-///    buffer API, which naturally tolerates this since it stops once the
-///    (known in advance, from the tile geometry) output size is reached.
+///    `decompress_strip_or_tile` stops at the known tile size in both
+///    the fast decoder and its fallback.
 ///
 /// Chunky, non-tiled images are left alone (`Ok(None)`) so the faster
 /// existing paths (`try_decode_uncompressed_strips`, `try_decode_subbit_strips`,
@@ -1967,19 +1960,30 @@ pub(crate) fn float_predictor_plan(
 /// history, but independent strips and tiles reuse its allocated window.
 #[derive(Default)]
 pub(crate) struct BlockScratch {
-    zstd: ruzstd::decoding::FrameDecoder,
+    zstd: ZstdDecoders,
     predicted: Vec<u8>,
+}
+
+#[derive(Default)]
+struct ZstdDecoders {
+    fast: zrip_decode::DecompressContext,
+    /// Decides about every block that `fast` does not decode exactly.
+    reference: Option<ruzstd::decoding::FrameDecoder>,
 }
 
 /// Valid blocks normally contain one exact frame. The streaming fallback
 /// also accepts encoders that pad a complete frame out to a word boundary.
 fn zstd_into(
-    decoder: &mut ruzstd::decoding::FrameDecoder,
+    decoder: &mut ZstdDecoders,
     block: &[u8],
     target: &mut [u8],
 ) -> Result<(), DecodeError> {
     let expected = target.len();
-    if matches!(decoder.decode_all(block, target), Ok(n) if n == expected) {
+    if matches!(decoder.fast.decompress_to_slice(block, target), Ok(n) if n == expected) {
+        return Ok(());
+    }
+    let reference = decoder.reference.get_or_insert_default();
+    if matches!(reference.decode_all(block, target), Ok(n) if n == expected) {
         return Ok(());
     }
     let bytes = decompress_block(block, 50000, expected, "Strip decode", None)?;
@@ -1997,7 +2001,7 @@ fn zstd_concatenation_padding_and_reset() {
     // printf ABCD | zstd -q --no-check -c and the same for EFGH.
     let a = [40, 181, 47, 253, 0, 88, 33, 0, 0, 65, 66, 67, 68];
     let b = [40, 181, 47, 253, 0, 88, 33, 0, 0, 69, 70, 71, 72];
-    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    let mut decoder = ZstdDecoders::default();
     let mut out = [0; 8];
     zstd_into(&mut decoder, &[a, b].concat(), &mut out).unwrap();
     assert_eq!(&out, b"ABCDEFGH");
@@ -2051,14 +2055,22 @@ pub(crate) fn decode_block_rows(
     }
 
     let mut owned;
-    let decompressed = if plan.compression == 50000 {
+    let decompressed = if matches!(plan.compression, 8 | 32946 | 50000) {
         let target = if plan.predictor == 1 {
             &mut out[..expected]
         } else {
             scratch.predicted.resize(expected, 0);
             &mut scratch.predicted[..]
         };
-        zstd_into(&mut scratch.zstd, block, target)?;
+        if plan.compression == 50000 {
+            zstd_into(&mut scratch.zstd, block, target)?;
+        } else if !crate::formats::compression::try_inflate_exact(block, target) {
+            // Keep compatibility with padded blocks and short last strips.
+            let bytes = crate::formats::compression::inflate_zlib(block, expected, "Strip decode")?;
+            target.copy_from_slice(bytes.get(..expected).ok_or_else(|| {
+                DecodeError::new("Strip decode: strip shorter than its declared geometry")
+            })?);
+        }
         if plan.predictor == 1 {
             return Ok(());
         }
@@ -2122,13 +2134,7 @@ fn prefix_sum_bytes(row: &mut [u8], channels: usize) {
         }
         return;
     }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    let start = simd128::prefix_sum_bytes(row);
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    let start = 1;
-    for i in start..row.len() {
-        row[i] = row[i].wrapping_add(row[i - 1]);
-    }
+    crate::formats::compression::undo_byte_differences::<false>(row);
 }
 
 /// De-planarize one predictor-3 row: `planes` holds `bytes_per_sample` planes of
@@ -2147,9 +2153,8 @@ fn planes_to_le_samples(planes: &[u8], dst: &mut [u8], samples: usize, bytes_per
     }
 }
 
-/// WebAssembly SIMD kernels for predictor 3. Each handles a whole number of
-/// 16-byte vectors and returns how far it got; the scalar loops above finish
-/// the row, so both paths always produce identical bytes.
+/// WebAssembly SIMD kernels for TIFF predictors. Process complete 16-byte
+/// vectors and finish any remaining samples with scalar arithmetic.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod simd128 {
     use core::arch::wasm32::{
@@ -2180,52 +2185,61 @@ mod simd128 {
         i8x16_shuffle::<8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31>(a, b)
     }
 
-    /// `v` moved up by N lanes, the vacated low lanes taken from `zero`.
-    #[inline]
-    fn shift_lanes_1(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_2(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_4(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27>(zero, v)
-    }
-    #[inline]
-    fn shift_lanes_8(zero: v128, v: v128) -> v128 {
-        i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 16, 17, 18, 19, 20, 21, 22, 23>(zero, v)
-    }
-
-    /// In-place running byte sum over whole vectors; returns the first index
-    /// the scalar loop must continue from (always at least 1).
-    pub(super) fn prefix_sum_bytes(row: &mut [u8]) -> usize {
-        let zero = u8x16_splat(0);
-        let mut carry = u8x16_splat(0);
-        let mut chunks = row.chunks_exact_mut(16);
-        for chunk in &mut chunks {
-            // SAFETY: `chunk` is exactly 16 bytes; unaligned v128 access is legal.
-            let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
-            // Log-step inclusive scan within the vector: lane i gains lane
-            // i-1, then i-2, i-4, i-8 (lanes below the shift take `zero`'s 0).
-            v = u8x16_add(v, shift_lanes_1(zero, v));
-            v = u8x16_add(v, shift_lanes_2(zero, v));
-            v = u8x16_add(v, shift_lanes_4(zero, v));
-            v = u8x16_add(v, shift_lanes_8(zero, v));
-            v = u8x16_add(v, carry);
-            carry = i8x16_shuffle::<15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15>(
-                v, v,
-            );
-            // SAFETY: as above.
-            unsafe { v128_store(chunk.as_mut_ptr().cast(), v) };
+    /// Predictor 2. Scan interleaved components in parallel while copying
+    /// into the output. The distance between two samples of a component is
+    /// one pixel, even when a vector ends partway through an RGB pixel.
+    pub(super) fn horizontal_u8<const C: usize>(src: &[u8], dst: &mut [u8]) {
+        const fn shift(step: usize) -> [u8; 16] {
+            let mut lanes = [0x80; 16];
+            let mut i = step;
+            while i < 16 {
+                lanes[i] = (i - step) as u8;
+                i += 1;
+            }
+            lanes
         }
-        let done = row.len() - row.len() % 16;
-        if done > 0 && done < row.len() {
-            row[done] = row[done].wrapping_add(row[done - 1]);
-            done + 1
-        } else {
-            done.max(1)
+        const fn carry(stride: usize) -> [u8; 16] {
+            let mut lanes = [0; 16];
+            let mut i = 0;
+            while i < 16 {
+                lanes[i] = (16 - stride + i % stride) as u8;
+                i += 1;
+            }
+            lanes
+        }
+        #[inline]
+        fn mask(bytes: [u8; 16]) -> v128 {
+            // SAFETY: exactly 16 bytes, unaligned loads are allowed.
+            unsafe { v128_load(bytes.as_ptr().cast()) }
+        }
+        let mut previous = u8x16_splat(0);
+        for (input, output) in src
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<16>().0)
+        {
+            // SAFETY: both slices have exactly 16 bytes.
+            let mut v = unsafe { v128_load(input.as_ptr().cast()) };
+            // Each doubling step adds the preceding group of differences.
+            // A swizzle index above 15 gives zero for lanes with no predecessor.
+            v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(C) })));
+            v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(2 * C) })));
+            if 4 * C < 16 {
+                v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(4 * C) })));
+            }
+            if 8 * C < 16 {
+                v = u8x16_add(v, u8x16_swizzle(v, mask(const { shift(8 * C) })));
+            }
+            // The final C lanes hold the starting values for the next vector
+            // in precisely the component order that vector will need.
+            previous = u8x16_add(v, u8x16_swizzle(previous, mask(const { carry(C) })));
+            // SAFETY: the matching output chunk has 16 bytes.
+            unsafe { v128_store(output.as_mut_ptr().cast(), previous) };
+        }
+        // The caller guarantees a complete vector before the scalar tail.
+        for i in src.len() / 16 * 16..src.len() {
+            dst[i] = src[i].wrapping_add(dst[i - C]);
         }
     }
 
@@ -2257,8 +2271,7 @@ mod simd128 {
         // Lane j continues from the previous vector's last lane of its component.
         let carry_lanes = lanes(&|j| 16 - stride + j % stride);
         let mut previous = u8x16_splat(0);
-        let mut chunks = row.chunks_exact_mut(16);
-        for chunk in &mut chunks {
+        for chunk in row.as_chunks_mut::<16>().0 {
             // SAFETY: `chunk` is exactly 16 bytes.
             let mut v = unsafe { v128_load(chunk.as_ptr().cast()) };
             for shift in &steps[..step_count] {
@@ -2533,9 +2546,6 @@ pub(crate) fn decode_unit_range(
     Ok(raster)
 }
 
-/// Undo TIFF predictor 2 for one row, in place, for byte-aligned sample widths.
-/// Each sample is added to the sample `channels` positions earlier, wrapping at
-/// the sample width, and samples are stored in the file's byte order.
 /// Undo horizontal differencing while moving `src` into `dst` (equal length),
 /// so the row is touched once. Differencing is per sample, in the sample's own
 /// width and byte order; the first pixel is stored as-is. Running sums are held
@@ -2548,6 +2558,16 @@ fn undo_horizontal_predictor_into(
     bytes_per_sample: usize,
     little_endian: bool,
 ) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if bytes_per_sample == 1 && src.len() >= 64 {
+        match channels {
+            1 => return simd128::horizontal_u8::<1>(src, dst),
+            2 => return simd128::horizontal_u8::<2>(src, dst),
+            3 => return simd128::horizontal_u8::<3>(src, dst),
+            4 => return simd128::horizontal_u8::<4>(src, dst),
+            _ => {}
+        }
+    }
     fn run<const N: usize, const C: usize, T: Copy + Default>(
         src: &[u8],
         dst: &mut [u8],

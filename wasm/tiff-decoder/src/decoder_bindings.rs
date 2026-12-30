@@ -383,7 +383,7 @@ pub fn decode_png_low_samples(data: &[u8]) -> Result<PngLowResult, JsValue> {
         .map_err(js_error)
 }
 
-/// A stripped TIFF's block table and layout, for decoding it in row ranges on
+/// A TIFF's block table and layout, for decoding it in row ranges on
 /// several workers (`decode_tiff_strip_range`). Undefined for files the
 /// range decoder does not cover; those take `decode_tiff_fast`.
 #[wasm_bindgen]
@@ -440,7 +440,80 @@ impl TiffStripPlan {
             && plan.jpeg_tables.is_empty()
             && plan.offsets.len() == plan.counts.len()
     }
-    /// Byte offset of each strip within the file.
+    /// One unit always covers complete image rows. The core orders the
+    /// blocks by tile column, then component, even for separate planes.
+    /// A zero result keeps the single-call decoder.
+    #[wasm_bindgen(getter)]
+    pub fn blocks_per_band(&self) -> u32 {
+        let p = &self.inner;
+        // A header can describe codecs that this depth module omits. Keep
+        // their ordinary unsupported-codec error without starting workers.
+        if !matches!(p.compression, 1 | 5 | 7 | 8 | 32946 | 32773 | 50000 | 34933)
+            || p.orientation != 1
+            || p.photometric_interpretation == 5
+            || !p.jpeg_tables.is_empty()
+            || p.rows_per_strip == 0
+            || p.offsets.len() != p.counts.len()
+        {
+            return 0;
+        }
+        let blocks = p.blocks_per_unit();
+        let bands = p.height.div_ceil(p.rows_per_strip) as usize;
+        if blocks.checked_mul(bands) != Some(p.counts.len()) {
+            return 0;
+        }
+        u32::try_from(blocks).unwrap_or(0)
+    }
+
+    /// Native little-endian float strips in directory order. The bytes
+    /// of each strip can be copied unchanged, even if stored out of order.
+    #[wasm_bindgen(getter)]
+    pub fn raw_f32_strips(&self) -> bool {
+        let p = &self.inner;
+        if !self.stackable()
+            || !p.little_endian
+            || p.compression != 1
+            || p.predictor != 1
+            || p.channels != 1
+            || p.bits_per_sample != 32
+            || p.sample_format != 3
+            || p.photometric_interpretation != 1
+            || self.blocks_per_band() != 1
+        {
+            return false;
+        }
+        let mut remaining = p.height;
+        for (&offset, &count) in p.offsets.iter().zip(&p.counts) {
+            let rows = remaining.min(p.rows_per_strip);
+            if offset == 0 || u64::from(rows).checked_mul(u64::from(p.width) * 4) != Some(count) {
+                return false;
+            }
+            remaining -= rows;
+        }
+        remaining == 0
+    }
+
+    /// Byte offset of an ordinary native depth raster. The plan can come
+    /// from a compact copy of the directories, so the caller checks the
+    /// final extent against the original file before constructing a view.
+    #[wasm_bindgen(getter)]
+    pub fn raw_f32_offset(&self) -> Option<u32> {
+        if !self.raw_f32_strips() {
+            return None;
+        }
+        let p = &self.inner;
+        let start = *p.offsets.first()?;
+        let mut next = start;
+        for (&offset, &count) in p.offsets.iter().zip(&p.counts) {
+            if offset != next {
+                return None;
+            }
+            next = next.checked_add(count)?;
+        }
+        u32::try_from(start).ok()
+    }
+
+    /// Byte offset of each block within the file.
     pub fn offsets(&self) -> Vec<f64> {
         #[allow(clippy::cast_precision_loss)] // file offsets stay far below 2^53
         self.inner
@@ -449,7 +522,7 @@ impl TiffStripPlan {
             .map(|&offset| offset as f64)
             .collect()
     }
-    /// Compressed length of each strip.
+    /// Compressed length of each block.
     pub fn counts(&self) -> Vec<f64> {
         #[allow(clippy::cast_precision_loss)] // strip lengths stay far below 2^53
         self.inner
@@ -488,9 +561,8 @@ pub fn tiff_strip_plan(data: &[u8]) -> Option<TiffStripPlan> {
     core::tiff_float_strip_plan(data).map(|inner| TiffStripPlan { inner })
 }
 
-/// Decode strips `first_strip..first_strip + counts.len()` from their
-/// concatenated compressed bytes, as the f32 samples `decode_tiff_fast`
-/// produces for those rows. `fields` comes from `TiffStripPlan::fields`.
+/// Decode complete bands starting at `first_strip`, one count per block,
+/// as the f32 samples `decode_tiff_fast` produces for those rows. `fields` comes from `TiffStripPlan::fields`.
 #[wasm_bindgen]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // fields are u32 values sent as f64
 pub fn decode_tiff_strip_range(
@@ -574,9 +646,30 @@ impl ExrZipPlanJs {
     pub fn y_coordinates(&self) -> Vec<i32> {
         self.inner.y_coordinates.clone()
     }
+    /// Block positions in the original file, empty for joined blocks.
+    #[wasm_bindgen(getter)]
+    pub fn offsets(&self) -> Vec<u32> {
+        self.inner.offsets.clone()
+    }
     /// Move the compressed blocks out, back to back in file order.
     pub fn take_compressed(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.inner.compressed)
+    }
+}
+
+struct JsImageBytes<'a>(&'a js_sys::Uint8Array);
+
+impl core::ImageBytes for JsImageBytes<'_> {
+    fn len(&self) -> usize {
+        self.0.length() as usize
+    }
+    #[allow(clippy::cast_possible_truncation)] // within `len()`, which is a u32
+    fn read(&self, offset: usize, length: usize) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Owned(
+            self.0
+                .subarray(offset as u32, (offset + length) as u32)
+                .to_vec(),
+        )
     }
 }
 
@@ -584,10 +677,10 @@ impl ExrZipPlanJs {
 ///
 /// A malformed EXR header.
 #[wasm_bindgen]
-pub fn exr_zip_plan(data: &[u8]) -> Result<Option<ExrZipPlanJs>, JsValue> {
+pub fn exr_zip_plan(data: &js_sys::Uint8Array) -> Result<Option<ExrZipPlanJs>, JsValue> {
     prepare();
     // The same depth-first channel selection as `decode_exr_fast`.
-    core::exr_zip_f32_depth_plan(data)
+    core::exr_zip_f32_depth_plan_from(&JsImageBytes(data))
         .map(|plan| plan.map(|inner| ExrZipPlanJs { inner }))
         .map_err(js_error)
 }

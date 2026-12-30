@@ -208,6 +208,8 @@ let wasm_bindgen = (function(exports) {
          * same points, in the same order, as that stretch of a whole-band call.
          * `pixel_coords` keeps each point's source pixel, which only a colour
          * pass reads: 4 bytes a point that are otherwise copied and thrown away.
+         * `image_cy` supplies the original principal point for absolute image rows.
+         * Without it, `cy` is relative to the start of the band as in `project`.
          *
          * The kernel's output vectors live in wasm memory, which never shrinks, so
          * a whole-band call left every band worker holding its band's full point
@@ -231,9 +233,10 @@ let wasm_bindgen = (function(exports) {
          * @param {number} cy
          * @param {Float64Array | number[]} coefficients
          * @param {boolean} pixel_coords
+         * @param {number | null} [image_cy]
          * @returns {DepthProjectResult}
          */
-        project_rows(first_row, row_count, depth_min, depth_max, kind, camera_model, convention, fx, fy, cx, cy, coefficients, pixel_coords) {
+        project_rows(first_row, row_count, depth_min, depth_max, kind, camera_model, convention, fx, fy, cx, cy, coefficients, pixel_coords, image_cy) {
             const val5 = +first_row;
             const val6 = +row_count;
             const val7 = +depth_min;
@@ -243,6 +246,7 @@ let wasm_bindgen = (function(exports) {
             const val11 = +cx;
             const val12 = +cy;
             const val13 = +pixel_coords;
+            const val14 = +(isLikeNone(image_cy) ? Number.MAX_SAFE_INTEGER : Math.fround(image_cy));
             let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
             try {
                 ptr0 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -260,7 +264,7 @@ let wasm_bindgen = (function(exports) {
                 if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
                 throw e;
             }
-            const ret = wasm.depthbandsession_project_rows(this.__wbg_ptr, val5, val6, val7, val8, ptr0, len0, ptr1, len1, ptr2, len2, val9, val10, val11, val12, ptr3, len3, val13);
+            const ret = wasm.depthbandsession_project_rows(this.__wbg_ptr, val5, val6, val7, val8, ptr0, len0, ptr1, len1, ptr2, len2, val9, val10, val11, val12, ptr3, len3, val13, val14);
             if (ret[2]) {
                 throw takeFromExternrefTable0(ret[1]);
             }
@@ -674,6 +678,16 @@ let wasm_bindgen = (function(exports) {
         get height() {
             const ret = wasm.exrzipplanjs_height(this.__wbg_ptr);
             return ret >>> 0;
+        }
+        /**
+         * Block positions in the original file, empty for joined blocks.
+         * @returns {Uint32Array}
+         */
+        get offsets() {
+            const ret = wasm.exrzipplanjs_offsets(this.__wbg_ptr);
+            var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+            return v1;
         }
         /**
          * The displayed channels as indices into the file's channels (-1: absent).
@@ -1294,7 +1308,7 @@ let wasm_bindgen = (function(exports) {
     exports.TiffResult = TiffResult;
 
     /**
-     * A stripped TIFF's block table and layout, for decoding it in row ranges on
+     * A TIFF's block table and layout, for decoding it in row ranges on
      * several workers (`decode_tiff_strip_range`). Undefined for files the
      * range decoder does not cover; those take `decode_tiff_fast`.
      */
@@ -1323,6 +1337,16 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
+         * One unit always covers complete image rows. The core orders the
+         * blocks by tile column, then component, even for separate planes.
+         * A zero result keeps the single-call decoder.
+         * @returns {number}
+         */
+        get blocks_per_band() {
+            const ret = wasm.tiffstripplan_blocks_per_band(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
          * @returns {number}
          */
         get channels() {
@@ -1337,7 +1361,7 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
-         * Compressed length of each strip.
+         * Compressed length of each block.
          * @returns {Float64Array}
          */
         counts() {
@@ -1364,7 +1388,7 @@ let wasm_bindgen = (function(exports) {
             return ret >>> 0;
         }
         /**
-         * Byte offset of each strip within the file.
+         * Byte offset of each block within the file.
          * @returns {Float64Array}
          */
         offsets() {
@@ -1379,6 +1403,25 @@ let wasm_bindgen = (function(exports) {
         get predictor() {
             const ret = wasm.tiffstripplan_predictor(this.__wbg_ptr);
             return ret >>> 0;
+        }
+        /**
+         * Byte offset of an ordinary native depth raster. The plan can come
+         * from a compact copy of the directories, so the caller checks the
+         * final extent against the original file before constructing a view.
+         * @returns {number | undefined}
+         */
+        get raw_f32_offset() {
+            const ret = wasm.tiffstripplan_raw_f32_offset(this.__wbg_ptr);
+            return ret === Number.MAX_SAFE_INTEGER ? undefined : ret;
+        }
+        /**
+         * Native little-endian float strips in directory order. The bytes
+         * of each strip can be copied unchanged, even if stored out of order.
+         * @returns {boolean}
+         */
+        get raw_f32_strips() {
+            const ret = wasm.tiffstripplan_raw_f32_strips(this.__wbg_ptr);
+            return ret !== 0;
         }
         /**
          * @returns {number}
@@ -1940,9 +1983,8 @@ let wasm_bindgen = (function(exports) {
     exports.decode_tiff_page_fast = decode_tiff_page_fast;
 
     /**
-     * Decode strips `first_strip..first_strip + counts.len()` from their
-     * concatenated compressed bytes, as the f32 samples `decode_tiff_fast`
-     * produces for those rows. `fields` comes from `TiffStripPlan::fields`.
+     * Decode complete bands starting at `first_strip`, one count per block,
+     * as the f32 samples `decode_tiff_fast` produces for those rows. `fields` comes from `TiffStripPlan::fields`.
      * @param {Uint8Array | number[]} blob
      * @param {Uint32Array | number[]} counts
      * @param {number} first_strip
@@ -1989,13 +2031,11 @@ let wasm_bindgen = (function(exports) {
      * # Errors
      *
      * A malformed EXR header.
-     * @param {Uint8Array | number[]} data
+     * @param {Uint8Array} data
      * @returns {ExrZipPlanJs | undefined}
      */
     function exr_zip_plan(data) {
-        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.exr_zip_plan(ptr0, len0);
+        const ret = wasm.exr_zip_plan(data);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -2394,6 +2434,10 @@ let wasm_bindgen = (function(exports) {
                     wasm.__wbindgen_free(deferred0_0, deferred0_1, 1);
                 }
             },
+            __wbg_length_186163212ffe79c3: function(arg0) {
+                const ret = arg0.length;
+                return ret;
+            },
             __wbg_new_bb74001155cb8ca8: function() {
                 const ret = new Error();
                 return ret;
@@ -2402,12 +2446,19 @@ let wasm_bindgen = (function(exports) {
                 const ret = Date.now();
                 return ret;
             },
+            __wbg_prototypesetcall_13162965d1fe7aa3: function(arg0, arg1, arg2) {
+                Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
+            },
             __wbg_stack_575c4e0918581b9c: function(arg0, arg1) {
                 const ret = arg1.stack;
                 const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
                 const len1 = WASM_VECTOR_LEN;
                 getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
                 getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+            },
+            __wbg_subarray_58f388a9247ac0bb: function(arg0, arg1, arg2) {
+                const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
+                return ret;
             },
             __wbindgen_generic_0000000000000001: function(arg0, arg1) {
                 // Cast intrinsic for `Ref(String) -> Externref`.
@@ -2566,6 +2617,10 @@ let wasm_bindgen = (function(exports) {
             cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
         }
         return cachedUint8ArrayMemory0;
+    }
+
+    function isLikeNone(x) {
+        return x === undefined || x === null;
     }
 
     function passArray32ToWasm0(arg, malloc) {

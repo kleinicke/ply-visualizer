@@ -32,8 +32,8 @@ export class TifReader implements DepthReader {
   async read(arrayBuffer: ArrayBuffer): Promise<DepthReaderResult> {
     // Headers only, and before the strip pool may take the buffer.
     const nodata = await tiffGdalNodata(new Uint8Array(arrayBuffer));
-    // Large stripped files decode on the projection pool, a run of strips per
-    // worker; anything else (or a page without workers) in one call.
+    // A native depth raster or a run of complete bands per worker. The
+    // ordinary decoder covers unsupported layouts and unavailable workers.
     const wasm =
       (await decodeTiffInStrips(new Uint8Array(arrayBuffer))) ??
       (await decodeTiffWasm(arrayBuffer));

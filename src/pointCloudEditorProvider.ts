@@ -1,5 +1,5 @@
 import { setFallbackLog } from './providerHandlers/decodeFallback';
-import { renderWebviewHtml } from './webviewHtml';
+import { renderWebviewHtml, type BinaryPlyStartup } from './webviewHtml';
 import { readViewerDefaults, viewerDefaultsSync } from './viewerDefaults';
 import { closeCopc, readCopc, setCopcStreamingChoice } from './providerHandlers/copcSource';
 import { pushablePly } from './providerHandlers/plyPush';
@@ -457,7 +457,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     webviewPanel.webview.html = this.getHtmlForWebview(
       webviewPanel.webview,
       fileType?.extension === 'ply'
-        ? binaryPlyPrefetchUri(document.uri, webviewPanel.webview)
+        ? binaryPlyStartup(document.uri, webviewPanel.webview)
         : undefined,
       webviewPanel.visible
     );
@@ -706,7 +706,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 
   private getHtmlForWebview(
     webview: vscode.Webview,
-    plyPrefetchUri?: { uri: string; size: number; header?: string },
+    plyStartup?: BinaryPlyStartup,
     visible = true
   ): string {
     // Read the shared index.html file (single source of truth)
@@ -718,7 +718,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       html,
       webview,
       this.context.extensionUri,
-      plyPrefetchUri,
+      plyStartup,
       false,
       visible ? 'shown' : 'hidden'
     );
@@ -1156,14 +1156,11 @@ class SpatialDocument implements vscode.CustomDocument {
 }
 
 /**
- * The webview URI of a local binary PLY, for the page to start fetching while
- * it boots; undefined for ASCII PLYs (parsed in the extension host) and for
- * anything not on disk. Reads only the header's first kilobyte.
+ * The first 16 KiB tell the page whether to start just the decoder
+ * (pushed records) or fetch a local binary PLY too. ASCII and remote files
+ * take the normal route.
  */
-function binaryPlyPrefetchUri(
-  uri: vscode.Uri,
-  webview: vscode.Webview
-): { uri: string; size: number; header?: string } | undefined {
+function binaryPlyStartup(uri: vscode.Uri, webview: vscode.Webview): BinaryPlyStartup | undefined {
   if (uri.scheme !== 'file') {
     return undefined;
   }
@@ -1184,7 +1181,7 @@ function binaryPlyPrefetchUri(
       const header = newline < 0 ? undefined : text.slice(0, newline + 1);
       // The extension posts these itself (plyPush.ts), faster than a fetch.
       if (header !== undefined && pushablePly(header, size)) {
-        return undefined;
+        return 'pushed';
       }
       return { uri: webview.asWebviewUri(uri).toString(), size, header };
     } finally {

@@ -282,3 +282,69 @@ test('XYZ and PTS text clouds parsed from the file on the workers equal the in-m
     expect(fromFile).toEqual(expected);
   }
 });
+
+test('medium RGB files stream into the final arrays and Stop cancels read-ahead', async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const hooks = (window as any).__plyTextRows;
+    const count = 2_000_003;
+    const header = new TextEncoder().encode(
+      'ply\nformat binary_little_endian 1.0\n' +
+        `element vertex ${count}\nproperty float x\nproperty float y\nproperty float z\n` +
+        'property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n'
+    );
+    const records = new Uint8Array(count * 15);
+    const view = new DataView(records.buffer);
+    for (let i = 0; i < count; i++) {
+      view.setFloat32(i * 15, i === 12 ? NaN : i, true);
+      records[i * 15 + 14] = i & 255;
+    }
+    const file = new File([header, records], 'rgb.ply');
+    let dispatched = false;
+    hooks.usePlyFile(async () => {
+      dispatched = true;
+      return null;
+    });
+    try {
+      const parsed = await hooks.parsePlyFromBlob(file);
+      // Stop after the first piece is requested. A previously started read
+      // may finish but must never trigger another piece or restart decoding.
+      let reads = 0;
+      const read = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = function () {
+        const bytes = read.call(this);
+        if (++reads === 2) {
+          (window as any).visualizer.stopLoading();
+        }
+        return bytes;
+      };
+      try {
+        const end = await hooks.parsePlyFromBlob(file).then(
+          () => 'loaded',
+          (e: Error) => e.name
+        );
+        return {
+          dispatched,
+          count: parsed.vertexCount,
+          last: Array.from(parsed.positionsArray.slice(-3)),
+          afterNaN: Array.from(parsed.colorsArray.slice(36, 39)),
+          end,
+          reads,
+        };
+      } finally {
+        Blob.prototype.arrayBuffer = read;
+      }
+    } finally {
+      hooks.usePlyFile(hooks.decodePlyFileOnWorkers);
+    }
+  });
+  expect(result).toEqual({
+    dispatched: false,
+    count: 2_000_002,
+    last: [2_000_002, 0, 0],
+    afterNaN: [0, 0, 13],
+    end: 'AbortError',
+    reads: 2,
+  });
+});

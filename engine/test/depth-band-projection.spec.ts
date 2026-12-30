@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+declare const wasm_bindgen: any;
+
 /**
  * The banded projection must equal the single-pass one, byte for byte.
  *
@@ -208,4 +210,103 @@ test('re-projecting kept rows with new parameters matches a whole-image projecti
     { fx: 1400, banded: true, same: true, sample: true },
     { fx: 900, banded: true, same: true, sample: true },
   ]);
+});
+
+test('sparse bands keep pixel coordinates and fractional camera centres match a single call', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyDepthPool && (window as any).__plyDepth);
+  const outcomes = await page.evaluate(async () => {
+    const depth = (window as any).__plyDepth;
+    const { projectDepthInBands } = (window as any).__plyDepthPool;
+    if (!(await depth.initTiffWasm())) {
+      throw new Error('Depth module unavailable');
+    }
+    const width = 1280,
+      height = 824;
+    const same = (left: ArrayBufferView, right: ArrayBufferView) => {
+      const expected = new Uint8Array(left.buffer, left.byteOffset, left.byteLength);
+      const actual = new Uint8Array(right.buffer, right.byteOffset, right.byteLength);
+      return actual.length === expected.length && actual.every((v, i) => v === expected[i]);
+    };
+    const results = [];
+    for (const sparse of [false, true]) {
+      const data = new Float32Array(width * height);
+      // A file can have empty bands even with many good points overall.
+      // Keep just the last few rows in one case to exercise that boundary.
+      data.fill(NaN);
+      const start = sparse ? data.length - width * 17 : 0;
+      for (let i = start; i < data.length; i++) {
+        data[i] = i % 13 ? 1 + (i % 64) : 0;
+      }
+      for (const cy of [203.37619, 412]) {
+        const params = {
+          cameraModel: 'pinhole-ideal',
+          convention: 'opengl',
+          kind: 'euclidean',
+          fx: 932.5,
+          fy: 924.4,
+          cx: 630.35,
+          cy,
+          coefficients: [],
+        };
+        const whole = depth.projectDepthWasmSync(data, width, height, params);
+        const banded = await projectDepthInBands(data, width, height, params, {
+          pixelCoords: true,
+        });
+        results.push({
+          sparse,
+          cy,
+          parallel: !!banded && banded.bands > 1,
+          positions: !!banded && same(whole.vertices, banded.vertices),
+          colors: !!banded && same(whole.colors, banded.colors),
+          pixels: !!banded?.pixelCoords && same(whole.pixelCoords, banded.pixelCoords),
+        });
+      }
+    }
+    return results;
+  });
+  for (const result of outcomes) {
+    expect.soft(result, JSON.stringify(result)).toMatchObject({
+      parallel: true,
+      positions: true,
+      colors: true,
+      pixels: true,
+    });
+  }
+});
+
+test('band ranges count exactly the finite positive depths in every lane and tail', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => (window as any).__plyDepth !== undefined);
+  const mismatch = await page.evaluate(async () => {
+    const depth = (window as any).__plyDepth;
+    if (!(await depth.initTiffWasm())) {
+      throw new Error('Depth module unavailable');
+    }
+    const values = [0, -0, NaN, -Infinity, Infinity, -1, 1e-45, 17.5, 3.40282346e38];
+    for (let start = 0; start < values.length; start++) {
+      for (let size = 1; size < 24; size++) {
+        const data = Float32Array.from(
+          { length: size },
+          (_, i) => values[(i + start) % values.length]
+        );
+        const valid = data.filter(x => Number.isFinite(x) && x > 0);
+        const session = new wasm_bindgen.DepthBandSession(data, size, 1, 0);
+        try {
+          const [low, high, count] = session.depth_range();
+          if (count !== valid.length || low !== Math.min(...valid) || high !== Math.max(...valid)) {
+            return { start, size, low, high, count };
+          }
+        } finally {
+          session.free();
+        }
+      }
+    }
+    return null;
+  });
+  expect(mismatch).toBeNull();
 });

@@ -2,11 +2,14 @@ import * as vscode from 'vscode';
 import { VIEWER_INBOX_SCRIPT } from '../engine/src/hosts/viewerInbox';
 import { readViewerDefaults } from './viewerDefaults';
 
+/** Both paths need the decoder. Only the URI path fetches the file. */
+export type BinaryPlyStartup = 'pushed' | { uri: string; size: number; header?: string };
+
 export function renderWebviewHtml(
   html: string,
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
-  plyPrefetchUri?: { uri: string; size: number; header?: string },
+  plyStartup?: BinaryPlyStartup,
   webHost = false,
   /**
    * The host posts `viewVisibility` right after assigning this page and on
@@ -65,21 +68,22 @@ export function renderWebviewHtml(
   // A binary PLY open needs the point-cloud decoder: its download and compile
   // start here, at the top of the page, instead of after the bundle has
   // downloaded and run.
-  const decoderScript = plyPrefetchUri
-    ? `\n    <script nonce="${nonce}">window.__PLY_POINTCLOUD_WASM__ = ${compileWasmScript(
-        webview
-          .asWebviewUri(
-            vscode.Uri.joinPath(
-              extensionUri,
-              'out',
-              'wasm',
-              'pointcloud-parser',
-              'pointcloud_parser_bg.wasm'
+  const decoderScript =
+    plyStartup && startWhenShown !== 'hidden'
+      ? `\n    <script nonce="${nonce}">window.__PLY_POINTCLOUD_WASM__ = ${compileWasmScript(
+          webview
+            .asWebviewUri(
+              vscode.Uri.joinPath(
+                extensionUri,
+                'out',
+                'wasm',
+                'pointcloud-parser',
+                'pointcloud_parser_bg.wasm'
+              )
             )
-          )
-          .toString()
-      )};</script>`
-    : '';
+            .toString()
+        )};</script>`
+      : '';
   // The page's mailbox: the first script it runs, so nothing the extension
   // posts is lost while the bundle and renderer start (see viewerInbox.ts).
   const inboxScript = `\n    <script nonce="${nonce}">${VIEWER_INBOX_SCRIPT}</script>`;
@@ -119,6 +123,7 @@ export function renderWebviewHtml(
   const defaults = `window.__PLY_VIEWER_DEFAULTS__ = ${JSON.stringify(readViewerDefaults())};\n      `;
   // A local binary PLY is fetched by the page itself; naming it here lets
   // that fetch start while the viewer boots (see startPlyPrefetch).
+  const plyPrefetchUri = plyStartup === 'pushed' ? undefined : plyStartup;
   const prefetch = plyPrefetchUri
     ? `window.__PLY_PREFETCH__ = ${JSON.stringify(plyPrefetchUri.uri)};\n      ` +
       `window.__PLY_PREFETCH_SIZE__ = ${plyPrefetchUri.size};\n      ` +
