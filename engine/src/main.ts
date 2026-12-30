@@ -4058,7 +4058,12 @@ export class PointCloudVisualizer {
     // binding state until another geometry is drawn. After removing the last
     // file nothing else is, so that cache pinned the removed arrays (320 MB
     // for a 4M-triangle STL). Resetting the state drops the reference.
-    this.webglRenderer?.resetState();
+    if (this.webglRenderer) {
+      this.webglRenderer.resetState();
+      // resetState forgets the cached clear depth. Restore it so the next
+      // reversed-depth pass can switch from 1 to 0 and draw the scene.
+      this.webglRenderer.state.buffers.depth.setClear(1);
+    }
 
     this.releaseDroppedGeometryCaches();
 

@@ -122,6 +122,33 @@ test('a scene the canvas depth already resolved keeps every pixel', async ({ pag
   expect(direct).toEqual(precise);
 });
 
+test('removing a file keeps both remaining and newly opened clouds visible', async ({ page }) => {
+  await open(page, 1, 0.1);
+  const original = await frame(page, 1);
+  expect(original.front).toBeGreaterThan(5000);
+
+  const files = page.locator('#file-list .file-item');
+  const add = async (name: string, count: number) => {
+    await page.locator('#hiddenFileInput').setInputFiles({
+      name,
+      mimeType: 'application/octet-stream',
+      buffer: walls(1, 0.1),
+    });
+    await expect(files).toHaveCount(count);
+    await expect(page.locator('#file-activity-indicator')).toHaveCount(0);
+  };
+
+  await add('second.ply', 2);
+  await files.last().locator('.remove-file').click();
+  await expect(files).toHaveCount(1);
+  expect(await frame(page, 1)).toEqual(original);
+
+  await files.locator('.remove-file').click();
+  await expect(files).toHaveCount(0);
+  await add('reopened.ply', 1);
+  expect(await frame(page, 1)).toEqual(original);
+});
+
 test('an antialiased canvas is still drawn directly', async ({ page }) => {
   await open(page, 1, 0.1, '?antialias=1');
   const seen = await frame(page, 1);
