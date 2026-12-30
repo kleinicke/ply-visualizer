@@ -81,10 +81,21 @@ class BridgeTests(unittest.TestCase):
 
 @unittest.skipIf(Client is None, 'Install the mcp extra')
 class MCPTests(unittest.IsolatedAsyncioTestCase):
+    def assert_local_catalog(self, tools):
+        names = [tool.name for tool in tools]
+        self.assertNotIn('pair_3d_website', names)
+        self.assertIn('open_3d_files', names)
+        self.assertIn('open_depth_image', names)
+        self.assertEqual(len(names), 27)
+
+    def test_browser_profile_requires_pairing_manager(self):
+        with self.assertRaisesRegex(ValueError, 'browser.*manager'):
+            create_server([Path.cwd()], tools='browser')
+
     async def test_agent_workflow(self):
         async with Client(create_server([Path.cwd()])) as client:
             tools = (await client.list_tools()).tools
-            self.assertEqual(len(tools), 27)
+            self.assert_local_catalog(tools)
             self.assertTrue(all(not t.description.startswith("Use this viewer") for t in tools))
             named = next(t for t in tools if t.name == "manage_3d_selections").input_schema["properties"]
             self.assertFalse(named["isolate"]["default"])
@@ -122,6 +133,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(updated['revision'], scene['revision'])
             invalid = await client.call_tool('set_3d_camera', {'scene_id': scene['scene_id'], 'position': [0,0,0], 'target': [0,0,0]})
             self.assertTrue(invalid.is_error)
+            self.assertEqual(invalid.structured_content['error']['code'], 'invalid_argument')
             await call('close_3d_scene', {'scene_id': scene['scene_id']})
             missing = await client.call_tool('update_3d_scene', {'scene_id': scene['scene_id'], 'points': [[0,0,0]]})
             self.assertTrue(missing.is_error)
@@ -157,6 +169,6 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             args=['-m', 'viz3d.mcp_server', '--tools', 'full', '--renderer', 'inline', '--root', str(Path.cwd())],
             env={**os.environ, 'PYTHONPATH': source})
         async with Client(process) as client:
-            self.assertEqual(len((await client.list_tools()).tools), 27)
+            self.assert_local_catalog((await client.list_tools()).tools)
             resource = await client.read_resource('viewer://capabilities')
             self.assertEqual(json.loads(resource.contents[0].text)['transport'], 'stdio')

@@ -70,6 +70,12 @@ def _points_file(points, colors, directory: Path) -> Path:
     return target
 
 
+class _ViewerServer(ThreadingHTTPServer):
+    # Browsers request many modules together. On older Python versions the
+    # default backlog of five can reset connections before we accept them.
+    request_queue_size = max(64, ThreadingHTTPServer.request_queue_size)
+
+
 class _Handler(BaseHTTPRequestHandler):
     def __init__(self, *args, session, **kwargs):
         self.session = session
@@ -211,7 +217,7 @@ class ViewerSession:
         self._downloads = []
         self._token = secrets.token_urlsafe(32)
         self._closed = threading.Event()
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Handler, session=self))
+        self._server = _ViewerServer(("127.0.0.1", 0), partial(_Handler, session=self))
         self.authority = f"127.0.0.1:{self._server.server_port}"
         self.url = f"http://{self.authority}/{self._token}/"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
