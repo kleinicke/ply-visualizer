@@ -11,7 +11,9 @@ export function longPressFileReorder(
   let startY = 0;
   let y = 0;
   let active = false;
-  let suppressClick = false;
+  let immediate = false;
+  let listeners: AbortController | undefined;
+  let suppress: AbortController | undefined;
   let frame = 0;
   let beforeId: number | null = null;
   let marker: HTMLDivElement | null = null;
@@ -56,18 +58,25 @@ export function longPressFileReorder(
   function finish(commit = false) {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
+    listeners?.abort();
+    listeners = undefined;
     if (active && commit) {
       const entries = fileRows(options.host, options.host.fileEntries.all).map(item => item.entry);
-      const moving = entries.find(entry => entry.id === options.entryId);
-      const remaining = entries.filter(entry => entry.id !== options.entryId);
+      const scope = options.host.comparison.groupIds;
+      const shown = scope ? entries.filter(entry => scope.has(entry.id)) : entries;
+      const moving = shown.find(entry => entry.id === options.entryId);
+      const remaining = shown.filter(entry => entry.id !== options.entryId);
       if (moving) {
         const index =
           beforeId === null
             ? remaining.length
             : remaining.findIndex(entry => entry.id === beforeId);
         remaining.splice(index < 0 ? remaining.length : index, 0, moving);
-        remaining.forEach((entry, order) => {
-          entry.state.listOrder = order;
+        // Reorder only the displayed group's slots. Other scenes keep their order.
+        let at = 0;
+        entries.forEach((entry, order) => {
+          const position = scope && !scope.has(entry.id) ? entry : remaining[at++];
+          position.state.listOrder = order;
         });
       }
     }
@@ -82,39 +91,56 @@ export function longPressFileReorder(
       node.releasePointerCapture(releasedPointer);
     }
   }
-  function down(event: PointerEvent) {
-    if (event.button !== 0 || !event.isPrimary) {
+  function begin() {
+    if (pointer === null || active) {
       return;
     }
-    // Expanded settings keep their own pointer gestures (sliders, inputs, etc.).
-    if (event.target instanceof Element && event.target.closest('.file-item-content')) {
+    clearTimeout(timer);
+    node.setPointerCapture(pointer);
+    active = true;
+    // The release click can target a control in the same card, including Remove.
+    suppress = new AbortController();
+    const flags = { capture: true, signal: suppress.signal };
+    window.addEventListener('pointerdown', resetClick, flags);
+    window.addEventListener('click', blockClick, flags);
+    row.style.opacity = '0.55';
+    node.style.cursor = 'grabbing';
+    marker = document.createElement('div');
+    Object.assign(marker.style, {
+      position: 'fixed',
+      height: '2px',
+      background: 'var(--vscode-focusBorder, #3794ff)',
+      pointerEvents: 'none',
+      zIndex: '10000',
+    });
+    document.body.append(marker);
+    paint();
+  }
+
+  function down(event: PointerEvent) {
+    if (event.button !== 0 || !event.isPrimary || !(event.target instanceof Element)) {
+      return;
+    }
+    if (event.target.closest('.file-item-content, .file-alias')) {
+      return;
+    }
+    if (list.querySelectorAll('[data-entry-id]').length < 2) {
       return;
     }
     finish();
-    suppressClick = false;
+    resetClick();
     pointer = event.pointerId;
     startX = event.clientX;
     startY = y = event.clientY;
-    timer = setTimeout(() => {
-      if (pointer === null) {
-        return;
-      }
-      active = true;
-      suppressClick = true;
-      node.setPointerCapture(pointer);
-      row.style.opacity = '0.55';
-      node.style.cursor = 'grabbing';
-      marker = document.createElement('div');
-      Object.assign(marker.style, {
-        position: 'fixed',
-        height: '2px',
-        background: 'var(--vscode-focusBorder, #3794ff)',
-        pointerEvents: 'none',
-        zIndex: '10000',
-      });
-      document.body.append(marker);
-      paint();
-    }, 400);
+    immediate = event.pointerType === 'mouse' && !!event.target.closest('.file-name');
+    listeners = new AbortController();
+    const flags = { signal: listeners.signal };
+    window.addEventListener('pointermove', move, { ...flags, passive: false });
+    window.addEventListener('pointerup', up, flags);
+    window.addEventListener('pointercancel', cancel, flags);
+    window.addEventListener('blur', cancel, flags);
+    window.addEventListener('keydown', key, { ...flags, capture: true });
+    timer = setTimeout(begin, 400);
   }
   function move(event: PointerEvent) {
     if (event.pointerId !== pointer) {
@@ -122,7 +148,11 @@ export function longPressFileReorder(
     }
     y = event.clientY;
     if (!active && Math.hypot(event.clientX - startX, y - startY) > 6) {
-      finish();
+      if (immediate) {
+        begin();
+      } else {
+        finish();
+      }
     }
     if (active) {
       event.preventDefault();
@@ -133,34 +163,32 @@ export function longPressFileReorder(
       finish(active);
     }
   }
-  function cancel() {
+  function cancel(event: Event) {
+    if (event instanceof PointerEvent && event.pointerId !== pointer) {
+      return;
+    }
     finish();
   }
   function key(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && pointer !== null) {
+      event.preventDefault();
+      event.stopPropagation();
       finish();
     }
   }
-  function click(event: MouseEvent) {
-    if (!suppressClick) {
-      return;
+  function blockClick(event: MouseEvent) {
+    if (event.detail !== 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
     }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    suppressClick = false;
+    resetClick();
   }
   function resetClick() {
-    suppressClick = false;
+    suppress?.abort();
+    suppress = undefined;
   }
   node.addEventListener('pointerdown', down);
-  window.addEventListener('pointerdown', resetClick, true);
-  window.addEventListener('click', click, true);
   node.addEventListener('lostpointercapture', cancel);
-  window.addEventListener('pointermove', move, { passive: false });
-  window.addEventListener('pointerup', up);
-  window.addEventListener('pointercancel', cancel);
-  window.addEventListener('blur', cancel);
-  window.addEventListener('keydown', key);
   return {
     update(value: typeof options) {
       options = value;
@@ -168,14 +196,8 @@ export function longPressFileReorder(
     destroy() {
       finish();
       node.removeEventListener('pointerdown', down);
-      window.removeEventListener('click', click, true);
-      window.removeEventListener('pointerdown', resetClick, true);
+      resetClick();
       node.removeEventListener('lostpointercapture', cancel);
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      window.removeEventListener('blur', cancel);
-      window.removeEventListener('keydown', key);
     },
   };
 }

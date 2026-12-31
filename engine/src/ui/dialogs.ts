@@ -25,7 +25,9 @@ export function addTooltipsToTruncatedFilenames(): void {
     // but always include the actual row name the tooltip is revealing.
     const shortPath = element.getAttribute('data-short-path');
     if (shortPath) {
-      element.title = filenameTooltip(shortPath, displayedName);
+      const sourceName = element.dataset.sourceName || displayedName;
+      const source = filenameTooltip(shortPath, sourceName);
+      element.title = sourceName === displayedName ? source : displayedName + '\n' + source;
     } else if (element.scrollWidth > element.clientWidth) {
       // Fallback: if no short path, show full text when truncated
       element.title = displayedName;

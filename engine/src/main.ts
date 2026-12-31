@@ -187,6 +187,10 @@ import type { AgentViewerHost } from './hosts/agentBridge';
 import { mountPerformanceStats } from './performanceStatsMount';
 import { mountSequenceControls } from './sequenceControlsMount';
 import { mountFileList } from './fileListMount';
+import { FileComparison } from './comparison/comparison';
+import { FlyNavigation } from './flyNavigation';
+import { installPanelResize } from './panelResize';
+import { resetMotion } from './comparison/view';
 import { mountGlobalAlignMenu } from './globalAlignMenuMount';
 import { runBenchmarkScenario, type BenchmarkStep } from './benchmarkScenario';
 import { mountStats } from './statsMount';
@@ -520,7 +524,10 @@ export class PointCloudVisualizer {
   // state/fileEntries.ts for why that derivation was unsafe.
   readonly fileEntries = new FileEntryRegistry(createEntryPresentation, entries => {
     filesState.entries = entries;
+    this.comparison.registryChanged();
   });
+  readonly comparison = new FileComparison(this);
+  readonly navigation = new FlyNavigation(this);
   /** Model and photo batches may all be in the inbox when the page starts. */
   private colmapQueue = Promise.resolve();
   private colmapCameraId?: string;
@@ -853,7 +860,7 @@ export class PointCloudVisualizer {
       this.updateWelcomeMessageVisibility();
 
       // Setup drag handle in both environments
-      this.setupPanelResizeAndDrag();
+      installPanelResize(this.lifetime);
       this.setupBrowserFileHandlers();
 
       if (isVSCode) {
@@ -1130,6 +1137,7 @@ export class PointCloudVisualizer {
       orbitControls.maxDistance = 50000; // Increased to match camera far plane
     }
 
+    this.navigation.controlsChanged();
     // Set up axes visibility for all control types
     this.setupAxesVisibility();
 
@@ -1515,6 +1523,7 @@ export class PointCloudVisualizer {
 
     // Update controls
     this.controls.update();
+    this.navigation.update(modelNow);
 
     // Update measurement label positions
     if (this.measurementManager) {
@@ -2405,6 +2414,8 @@ export class PointCloudVisualizer {
     // File list - Svelte component (components/FileList.svelte), see
     // updateFileList() and docs/SVELTE_MIGRATION_PLAN.md Phase 3.
     mountFileList(this.lifetime, this);
+    this.comparison.install(this.lifetime);
+    this.navigation.install(this.lifetime);
     mountGlobalAlignMenu(this.lifetime, this);
     mountStats(this.lifetime, this);
     mountViewerDefaults(this.lifetime, this);
@@ -3216,10 +3227,6 @@ export class PointCloudVisualizer {
 
   // # VSCode changes: the functions below are used in the browser and were not used for the extension
   // Browser file handling methods
-  private setupPanelResizeAndDrag(): void {
-    browserFileDragDrop.setupPanelResizeAndDrag(this);
-  }
-
   private setupBrowserFileHandlers(): void {
     browserFileDragDrop.setupBrowserFileHandlers(this);
   }
@@ -3384,7 +3391,13 @@ export class PointCloudVisualizer {
     }
   }
 
-  private fitCameraToAllObjects(initial = false): void {
+  fitComparisonGroup(ids: ReadonlySet<number>): void {
+    resetMotion(this);
+    this.fitCameraToAllObjects(false, ids);
+    this.requestRender();
+  }
+
+  private fitCameraToAllObjects(initial = false, scope = this.comparison.groupIds): void {
     this.initialFit = undefined;
     if (
       this.meshes.length === 0 &&
@@ -3395,18 +3408,14 @@ export class PointCloudVisualizer {
     }
 
     const box = new THREE.Box3();
-    for (const entry of this.fileEntries.ofKind('spatial')) {
-      const obj = entry.spatial!.object;
-      box.expandByObject(obj);
-    }
-    for (const group of this.poseGroups) {
-      box.expandByObject(group);
-    }
-    for (const group of this.cameraGroups) {
-      if (group.userData.excludeFromFit) {
+    for (const entry of this.fileEntries.all) {
+      if (scope && !scope.has(entry.id)) {
         continue;
       }
-      box.expandByObject(group);
+      const object = entry.spatial?.object ?? entry.pose?.object ?? entry.camera?.object;
+      if (object && !(entry.camera && object.userData.excludeFromFit)) {
+        box.expandByObject(object);
+      }
     }
 
     if (box.isEmpty()) {
@@ -3420,6 +3429,9 @@ export class PointCloudVisualizer {
     // framing - see visualization/robustBounds.ts.
     const trimmed = new THREE.Box3();
     for (const entry of this.fileEntries.ofKind('spatial')) {
+      if (scope && !scope.has(entry.id)) {
+        continue;
+      }
       const { data, object: mesh } = entry.spatial!;
       const positions = data.positionsArray;
       if (!positions || !mesh) {
@@ -3608,6 +3620,10 @@ export class PointCloudVisualizer {
     if (fileIndex < 0) {
       return;
     }
+    if (this.comparison.state.open) {
+      this.comparison.toggle(this.fileEntries.require(fileIndex).id);
+      return;
+    }
     // Determine desired visibility from checkbox state
     const checkboxEl = document.getElementById(`file-${fileIndex}`) as HTMLInputElement | null;
     const desiredVisible = checkboxEl
@@ -3617,7 +3633,10 @@ export class PointCloudVisualizer {
   }
 
   /** Used by the capture-place toggles, which move several entries at once. */
-  setFileEntryVisibility(fileIndex: number, desiredVisible: boolean): void {
+  setFileEntryVisibility(fileIndex: number, desiredVisible: boolean, temporary = false): void {
+    if (!temporary && this.comparison.state.open) {
+      this.comparison.exit();
+    }
     this.fileEntries.require(fileIndex).state.visible = desiredVisible;
 
     // If it's a mesh/pointcloud entry
@@ -4201,22 +4220,7 @@ export class PointCloudVisualizer {
   }
 
   soloPointCloud(fileIndex: number): void {
-    const totalEntries = this.fileEntries.length;
-    const selectedIsSoleVisible =
-      this.fileEntries.require(fileIndex).state.visible &&
-      Array.from({ length: totalEntries }, (_, index) => index).every(
-        index => index === fileIndex || !this.fileEntries.require(index).state.visible
-      );
-    const showAll = selectedIsSoleVisible;
-
-    for (let i = 0; i < totalEntries; i++) {
-      this.setFileEntryVisibility(i, showAll || i === fileIndex);
-    }
-
-    // Entry visibility is reactive, so rebuilding the complete file list
-    // here is unnecessary. Keeping the existing rows also preserves scroll,
-    // focus, expanded panels, and each row's identity during Shift-click solo.
-    this.requestRender();
+    this.comparison.isolate(this.fileEntries.require(fileIndex).id);
   }
 
   private switchToTrackballControls(): void {

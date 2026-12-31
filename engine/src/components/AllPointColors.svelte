@@ -8,10 +8,12 @@
   type Cloud = { index: number; data: any; options: PointCloudColorOption[] };
   type GlobalOption = PointCloudColorOption & { available: number };
 
+  const scope = $derived(host.comparison.editIds);
   const clouds = $derived.by((): Cloud[] => {
     filesState.entries;
 
     return (host.spatialFiles ?? []).flatMap((data: any, index: number) => {
+      if (scope && !scope.has(filesState.entries[index]?.id)) return [];
       if (!data || host.splatMode?.isActive(index)) {
         return [];
       }
@@ -85,13 +87,13 @@
   }
 </script>
 
-{#if cloudCount > 1}
+{#if cloudCount > 1 || (scope && cloudCount > 0)}
   <div
     class="all-point-colors"
     style="background-color: var(--vscode-list-hoverBackground); border: 1px solid var(--vscode-sideBar-border); border-radius: 4px; margin-bottom: 8px; padding: 6px 8px; font-size: 11px;"
   >
     <div class="color-control" style="margin: 0;">
-      <label for="all-point-colors-select">All Colors:</label>
+      <label for="all-point-colors-select">{scope ? `Color (${cloudCount})` : 'All Colors:'}</label>
       <select
         id="all-point-colors-select"
         class="color-selector"

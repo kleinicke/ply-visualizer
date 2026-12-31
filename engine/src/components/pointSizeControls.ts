@@ -11,9 +11,15 @@ export function hasPointSize(data: SpatialData | null): boolean {
 }
 
 /** All Sizes and Shift-drag should affect exactly the rows with a Point Size control. */
-export function pointSizeTargets(entries: readonly FileEntry[]): number[] {
+export function pointSizeTargets(
+  entries: readonly FileEntry[],
+  ids?: ReadonlySet<number>
+): number[] {
   const targets: number[] = [];
   entries.forEach((entry, index) => {
+    if (ids && !ids.has(entry.id)) {
+      return;
+    }
     if (entry.spatial && !entry.state.splatModeActive && hasPointSize(entry.spatial.data)) {
       targets.push(index);
     }

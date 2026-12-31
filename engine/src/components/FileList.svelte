@@ -6,10 +6,18 @@
   import AllPointColors from './AllPointColors.svelte';
   import AllPointSizes from './AllPointSizes.svelte';
   import FileItem from './FileItem.svelte';
+  import FileTools from './FileTools.svelte';
+  import { fileLabels } from '../comparison/files';
 
   let { host }: { host: FileListHost } = $props();
 
-  const entryRows = $derived(fileRows(host, filesState.entries));
+  const comparison = $derived(host.comparison.state);
+  const entryRows = $derived.by(() => {
+    const scope = host.comparison.groupIds;
+    const rows = fileRows(host, filesState.entries);
+    return scope ? rows.filter(row => scope.has(row.entry.id)) : rows;
+  });
+  const labels = $derived(fileLabels(entryRows.map(row => row.entry), comparison.paths, comparison.compact));
   const totalEntries = $derived(entryRows.length);
 
   const isSequenceFrame = $derived(
@@ -34,11 +42,15 @@
 
   $effect(() => {
     filesState.entries;
-    totalEntries;
+    labels;
     addTooltipsToTruncatedFilenames();
   });
 </script>
 
+{#if !isSequenceFrame && filesState.entries.length > 1}
+  <FileTools {host} rows={entryRows} {labels} />
+{/if}
+<div id="file-list">
 {#if isSequenceFrame && sequenceFrameInfo}
   <div class="file-item">
     <div class="file-item-main">
@@ -57,6 +69,7 @@
     <FileItem
       {host}
       {row}
+      label={labels.get(row.entry.id)}
     />
   {/each}
   {#if pendingLoadLabel !== null}
@@ -74,6 +87,9 @@
       {/if}
     </div>
   {/if}
+{/if}
+</div>
+{#if !isSequenceFrame && filesState.entries.length > 1}
   <AllPointSizes {host} />
   <AllPointColors {host} />
 {/if}

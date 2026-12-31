@@ -20,7 +20,8 @@
    * different ones would be lying, and stepping such a slider would silently
    * flatten sizes the user had deliberately set.
    */
-  const targets = $derived(pointSizeTargets(filesState.entries));
+  const scope = $derived(host.comparison.editIds);
+  const targets = $derived(pointSizeTargets(filesState.entries, scope));
   const sizes = $derived(targets.map(index => filesState.entries[index].state.pointSize));
   const cloudCount = $derived(targets.length);
   const inSync = $derived(
@@ -95,7 +96,7 @@
   }
 </script>
 
-{#if cloudCount > 1}
+{#if cloudCount > 1 || (scope && cloudCount > 0)}
   <!-- The file rows' own frame, without their class: several specs count
        `.file-item`, and this is a footer control rather than a file. -->
   <div
@@ -108,7 +109,7 @@
          shared one reads as the same kind of thing rather than as a stray
          widget with its own look. -->
     <div class="point-size-control" style="margin-top: 0;">
-      <label for="all-point-sizes-slider">All Sizes:</label>
+      <label for="all-point-sizes-slider">{scope ? `Size (${cloudCount})` : 'All Sizes:'}</label>
       <input
         type="range"
         id="all-point-sizes-slider"
@@ -122,13 +123,13 @@
         onpointerdown={engage}
         ondblclick={resetAll}
         title={active
-          ? 'Sets every cloud with a Point Size control. Double-click to reset each to its default'
+          ? 'Sets the size for ' + cloudCount + ' compatible clouds. Double-click to reset each to its default'
           : 'The clouds are at different sizes - click to put them all on one'}
       />
       <input
         type="text"
         id="all-point-sizes-value"
-        aria-label="Point size for all clouds"
+        aria-label={scope ? 'Point size for ' + cloudCount + ' files' : 'Point size for all clouds'}
         class="size-input"
         value={inSync ? pointSizeText(shownSize) : ''}
         placeholder="mixed"

@@ -42,9 +42,10 @@ arrays and companion files.
 
 ## Compare and inspect
 
-Add scans to a scene and toggle their visibility independently. Shift-click a
-visibility checkbox to isolate an object. Shift-click again to restore the
-others.
+Shift-click a visibility checkbox to isolate a scan. Shift-click it again to
+restore the previous visibility settings. For several versions of a scan, choose
+**Files → Compare**, pin the original and step through the others with `[` and
+`]`. Press Escape to finish.
 
 ![Comparing two point clouds](https://github.com/kleinicke/ply-visualizer/releases/download/v0.0.14/load2.gif)
 

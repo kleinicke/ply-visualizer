@@ -17,9 +17,13 @@
   measurements now use the file's units when available.
 - Open Gaussian splat PLY files upright as splats. Choose **Points** to see
   their centers. PCD files now open with Z pointing up.
-- Gaussian splats keep their colors beside shaded point clouds. The **All Sizes**
-  slider keeps a steady range as you drag. Thanks to
-  [@deivse](https://github.com/kleinicke/ply-visualizer/pull/16) for both fixes.
+- Compare several versions of a scan from the same viewpoint. Pin a reference
+  and step through the others, or select files to adjust them together.
+- Gaussian splats keep their colors beside shaded clouds. The **All Sizes**
+  slider keeps a steady range as you drag.
+- Fly through a scene or use trackpad gestures under **Controls → Legacy
+  Trackball**. Thanks to [@deivse](https://github.com/kleinicke/ply-visualizer/pull/16)
+  for the comparison and navigation tools and the splat and slider fixes.
 - Open Draco-compressed glTF models and use the photographs in E57 scans to
   color their points.
 - Convert depth images faster and open Sintel `.dpt` files. Saved camera
