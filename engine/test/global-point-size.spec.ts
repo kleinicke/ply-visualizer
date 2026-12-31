@@ -51,6 +51,63 @@ test.describe('All point sizes', () => {
     }
   });
 
+  test('keeps the range stable during a drag and still accepts a larger typed size', async ({
+    page,
+  }) => {
+    const slider = page.locator('#all-point-sizes-slider');
+    const range = () => slider.evaluate((el: HTMLInputElement) => Number(el.max));
+    const max = await range();
+    const rowMax = await page
+      .locator('#size-0, #size-1')
+      .evaluateAll(nodes => Math.max(...nodes.map(node => Number((node as HTMLInputElement).max))));
+    expect(max).toBe(rowMax);
+
+    // Every input used to raise the ceiling, so even one drag could run away.
+    await slider.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = (await slider.boundingBox())!;
+    const mid = y + height / 2;
+    await page.mouse.move(x + width * 0.4, mid);
+    await page.mouse.down();
+    try {
+      for (const fraction of [0.6, 0.72, 0.84, 0.95]) {
+        await page.mouse.move(x + width * fraction, mid);
+        await expect(slider).toHaveAttribute('max', String(max));
+      }
+    } finally {
+      await page.mouse.up();
+    }
+    const moved = await sizes(page);
+    expect(moved[0]).toBeGreaterThan(max * 0.75);
+    expect(moved[0]).toBeLessThanOrEqual(max);
+    expect(moved[1]).toBe(moved[0]);
+    const field = page.locator('#all-point-sizes-value');
+    await field.fill(String(max * 2));
+    await field.blur();
+    expect(await sizes(page)).toEqual([max * 2, max * 2]);
+  });
+
+  test('does not change a splat file’s point size until it is in Points mode', async ({ page }) => {
+    await page
+      .locator('#hiddenFileInput')
+      .setInputFiles(path.resolve('../testfiles/splats/3dgs_small_binary.ply'));
+    const button = page.locator('.splat-btn[data-file-index="2"]');
+    await expect(button).toHaveClass(/active/);
+    const third = () =>
+      page.evaluate(() => (window as any).visualizer.fileEntries.require(2).state.pointSize);
+    const before = await third();
+    const value = before === 0.0123 ? 0.013 : 0.0123;
+    const field = page.locator('#all-point-sizes-value');
+    await field.fill(String(value));
+    await field.blur();
+    expect(await sizes(page)).toEqual([value, value]);
+    expect(await third()).toBe(before);
+    await page.locator('.points-btn[data-file-index="2"]').click();
+    await expect(field).toHaveAttribute('placeholder', 'mixed');
+    await field.fill(String(value));
+    await field.blur();
+    expect(await third()).toBe(value);
+  });
+
   test('goes out of sync when one file is changed on its own', async ({ page }) => {
     const slider = page.locator('#all-point-sizes-slider');
     await slider.fill('0.02');

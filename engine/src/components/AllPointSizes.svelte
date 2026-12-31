@@ -2,11 +2,13 @@
   import { parseUserNumber } from '../utils/userNumber';
   import { pointSizeText } from '../utils/pointSizeText';
   import { filesState } from '../state/files.svelte';
+  import type { FileItemHost } from './fileListTypes';
+  import { pointSizeLimit, pointSizeTargets } from './pointSizeControls';
 
-  let { host }: { host: any } = $props();
+  let { host }: { host: FileItemHost } = $props();
 
   /**
-   * One size for every loaded cloud, at the foot of the file list.
+   * One size for every cloud with a point size control, at the foot of the file list.
    *
    * Absolute rather than a multiplier: the per-file sliders show real sizes, and
    * a hidden factor between what they read and what is drawn is worse than
@@ -18,15 +20,11 @@
    * different ones would be lying, and stepping such a slider would silently
    * flatten sizes the user had deliberately set.
    */
-  const sizes = $derived(
-    (filesState.entries,
-    (host.spatialFiles ?? []).map(
-      (_: unknown, index: number) => host.fileEntries.require(index).state.pointSize ?? 0,
-    )),
-  );
-  const cloudCount = $derived(sizes.length);
+  const targets = $derived(pointSizeTargets(filesState.entries));
+  const sizes = $derived(targets.map(index => filesState.entries[index].state.pointSize));
+  const cloudCount = $derived(targets.length);
   const inSync = $derived(
-    cloudCount > 0 && sizes.every((size: number) => Math.abs(size - sizes[0]) < 1e-9),
+    cloudCount > 0 && sizes.every(size => Math.abs(size - sizes[0]) < 1e-9),
   );
 
   // Dimmed means one thing only: the clouds are not all on the same size, so
@@ -34,20 +32,20 @@
   // already agree - the normal case on load - leave it live.
   const active = $derived(inSync);
   const shownSize = $derived(inSync && cloudCount > 0 ? sizes[0] : 0);
-  const sliderMax = $derived(Math.max(0.05, shownSize * 2));
+  const sliderMax = $derived(
+    targets.reduce(
+      (max, index) => Math.max(max, pointSizeLimit(filesState.entries[index].state.openingPointSize)),
+      0,
+    ),
+  );
 
   function applyToAll(size: number) {
     if (!(size > 0)) {
       return;
     }
-    for (let index = 0; index < (host.spatialFiles ?? []).length; index++) {
-      if (!host.spatialFiles[index]) {
-        continue;
-      }
+    for (const index of targets) {
       host.updatePointSize(index, size);
     }
-    // The per-file rows read their slider positions from this tick.
-
     host.requestRender();
   }
 
@@ -79,11 +77,7 @@
    */
   function resetAll(event: MouseEvent) {
     event.preventDefault();
-    for (let index = 0; index < (host.spatialFiles ?? []).length; index++) {
-      const data = host.spatialFiles[index];
-      if (!data) {
-        continue;
-      }
+    for (const index of targets) {
       host.updatePointSize(index, host.fileEntries.require(index).state.openingPointSize);
     }
     host.requestRender();
@@ -128,7 +122,7 @@
         onpointerdown={engage}
         ondblclick={resetAll}
         title={active
-          ? 'Sets every loaded cloud. Double-click to reset each to its default'
+          ? 'Sets every cloud with a Point Size control. Double-click to reset each to its default'
           : 'The clouds are at different sizes - click to put them all on one'}
       />
       <input

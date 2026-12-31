@@ -3,6 +3,7 @@
   import CopcStatus from './CopcStatus.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
+  import { hasPointSize, pointSizeLimit, pointSizeTargets } from './pointSizeControls';
   import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
@@ -196,12 +197,6 @@
     return canRenderSplats && !!host.splatMode?.isActive(index);
   });
 
-  // Volume voxels are solid boxes sized from the voxel spacing, so there is no
-  // point sprite whose size could be tuned.
-  const hasPointSize = $derived(
-    !data?.sceneModel && data?.metadata?.volumeRenderMode !== 'voxels',
-  );
-
   function onRenderModeClick(event: MouseEvent, mode: string) {
     if (!event.shiftKey) {
       host.toggleUniversalRenderMode(index, mode);
@@ -318,7 +313,7 @@
       : kind === 'camera'
         ? value.toFixed(1)
         : pointSizeText(value);
-  const pointSizeSliderMax = $derived(Math.max(0.1, openingPointSize * 4));
+  const pointSizeSliderMax = $derived(pointSizeLimit(openingPointSize));
 
   function defaultPointSize(): number {
     return kind === 'pose' ? 0.02 : kind === 'camera' ? 1.0 : openingPointSize;
@@ -347,15 +342,8 @@
 
   function setPointSize(value: number, applyToAll = false) {
     if (applyToAll && kind === 'pointcloud') {
-      for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
-        const fileData = host.spatialFiles[fileIndex];
-        if (
-          fileData &&
-          fileData.metadata?.volumeRenderMode !== 'voxels' &&
-          !host.splatMode?.isActive(fileIndex)
-        ) {
-          setPointSizeForIndex(fileIndex, value);
-        }
+      for (const fileIndex of pointSizeTargets(host.fileEntries.all)) {
+        setPointSizeForIndex(fileIndex, value);
       }
     } else {
       setPointSizeForIndex(index, value);
@@ -663,7 +651,7 @@
         </div>
       {/if}
 
-      {#if !splatActive && hasPointSize}
+      {#if !splatActive && hasPointSize(data)}
         <div class="point-size-control" style="margin-top: 4px;">
           <label for={`size-${index}`} style="font-size: 11px;">Point Size:</label>
           <input
