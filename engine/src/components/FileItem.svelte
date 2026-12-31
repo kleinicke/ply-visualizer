@@ -617,9 +617,22 @@
       onkeydown={aliasKey}
     />
   {/if}
+  {#if kind === 'pointcloud' && data?.sampledPointCount && data.sourcePointCount}
+    <div class="file-info ply-sample-count">
+      Sample · {data.vertexCount.toLocaleString()} of {data.sourcePointCount.toLocaleString()} points
+      {#if data.sampledPointCount > data.vertexCount}
+        {@const skipped = data.sampledPointCount - data.vertexCount}
+        · {skipped.toLocaleString()} invalid {skipped === 1 ? 'row' : 'rows'} skipped
+      {/if}
+    </div>
+  {/if}
   <div class="file-item-content" id={`file-content-${index}`} style="display: {collapsed ? 'none' : 'block'}">
     {#if kind === 'pointcloud' && data}
-      <div class="file-info">{data.vertexCount.toLocaleString()} vertices, {data.faceCount.toLocaleString()} faces{data.isGaussianSplat ? ' · 3DGS' : ''}</div>
+      {#if data.sampledPointCount}
+        <button class="secondary-button save-ply-sample" onclick={() => host.savePlyFile(index)}>Save sample as PLY…</button>
+      {:else}
+        <div class="file-info">{data.vertexCount.toLocaleString()} vertices, {data.faceCount.toLocaleString()} faces{data.isGaussianSplat ? ' · 3DGS' : ''}</div>
+      {/if}
       {#if data.copcScan}<CopcStatus entryId={row.entry.id} />{/if}
 
       {#if isDepthDerivedFile}

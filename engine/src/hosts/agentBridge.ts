@@ -125,10 +125,11 @@ export async function executeAgentCommand(
         object_index: host.spatialFiles.indexOf(file),
         name: file.fileName,
         source_points: file.sourcePointCount ?? null,
+        sample_points: file.sampledPointCount,
         filtered_points:
           file.sourcePointCount === undefined || file.copcScan
             ? null
-            : file.sourcePointCount - file.vertexCount,
+            : (file.sampledPointCount ?? file.sourcePointCount) - file.vertexCount,
         // `vertices` are then only the points loaded for the current view.
         streamed_from_points: file.copcScan?.pointCount,
         scalar_fields: Object.keys(file.scalarFields ?? {}),

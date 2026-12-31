@@ -81,6 +81,13 @@ export function activate(context: vscode.ExtensionContext) {
     );
   }
 
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'plyViewer.openPlySample',
+      (uris?: readonly vscode.Uri[], choice?: string) => provider.openPlySample(uris, choice)
+    )
+  );
+
   // Register command for opening multiple files
   context.subscriptions.push(
     vscode.commands.registerCommand(

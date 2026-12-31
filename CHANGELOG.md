@@ -5,7 +5,8 @@
 - Open large PLY, XYZ, LAZ and E57 point clouds faster and use less memory.
   Cancel a load with **Stop** or close the tab.
 - Explore COPC scans larger than memory. The viewer loads more detail as you
-  zoom in.
+  zoom in. Use **Open PLY Sample…** to view the same subset of points
+  across several large PLY files.
 - Double-click a point to see its coordinates, color and other stored values
   in **Info**. Copy its coordinates with one click.
 - Color points by class, hide individual classes and adjust the range for
@@ -23,7 +24,7 @@
   slider keeps a steady range as you drag.
 - Fly through a scene or use trackpad gestures under **Controls → Legacy
   Trackball**. Thanks to [@deivse](https://github.com/kleinicke/ply-visualizer/pull/16)
-  for the comparison and navigation tools and the splat and slider fixes.
+  for comparison, navigation and sampling, and for the splat and slider fixes.
 - Open Draco-compressed glTF models and use the photographs in E57 scans to
   color their points.
 - Convert depth images faster and open Sintel `.dpt` files. Saved camera

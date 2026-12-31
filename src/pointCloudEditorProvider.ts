@@ -47,6 +47,7 @@ import {
 import { sendScalarFields } from './providerHandlers/lasStream';
 import { LoadContext, type LoadHost } from './providerHandlers/loadContext';
 import { loadFile } from './providerHandlers/loadFile';
+import { choosePlySamples, loadPlySamples, type SampleBatch } from './providerHandlers/plySample';
 import { LoadSource } from './providerHandlers/loadSource';
 import { WebviewStartup } from './providerHandlers/webviewStartup';
 import { createWebviewReadyGate, type WebviewReadyGate } from './providerHandlers/webviewReadyGate';
@@ -167,16 +168,37 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
   }
 
   public async createAgentScene(): Promise<vscode.WebviewPanel> {
-    const panel = vscode.window.createWebviewPanel(
-      'plyViewer.agentScene',
-      '3D Visualizer — Agent scene',
-      vscode.ViewColumn.Active,
-      { retainContextWhenHidden: true }
-    );
+    return this.createScene('plyViewer.agentScene', '3D Visualizer — Agent scene');
+  }
+
+  public async openPlySample(uris?: readonly vscode.Uri[], choice?: string): Promise<void> {
+    const samples = await choosePlySamples(uris, choice);
+    if (samples) {
+      const label =
+        samples.files.length === 1
+          ? path.basename(samples.files[0].path)
+          : samples.files.length + ' PLY files';
+      await this.createScene('plyViewer.sampleScene', 'Sample — ' + label, samples);
+    }
+  }
+
+  private async createScene(
+    viewType: string,
+    title: string,
+    samples?: SampleBatch
+  ): Promise<vscode.WebviewPanel> {
+    const panel = vscode.window.createWebviewPanel(viewType, title, vscode.ViewColumn.Active, {
+      retainContextWhenHidden: true,
+    });
     const cancellation = new vscode.CancellationTokenSource();
     try {
       await this.resolveCustomEditor(
-        new SpatialDocument(vscode.Uri.parse(`viz3d-agent:/${Date.now()}-${Math.random()}`)),
+        new SpatialDocument(
+          vscode.Uri.parse(
+            `${samples ? 'viz3d-sample' : 'viz3d-agent'}:/${Date.now()}-${Math.random()}`
+          ),
+          samples
+        ),
         panel,
         cancellation.token
       );
@@ -357,6 +379,20 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
             message.options ?? {}
           );
           break;
+        case 'addPlySample':
+          try {
+            await runLoad(webviewPanel, async () => {
+              const batch = await choosePlySamples();
+              if (batch) {
+                await loadPlySamples(this.loadHost, webviewPanel, batch);
+              }
+            });
+          } catch (error) {
+            void vscode.window.showErrorMessage(
+              error instanceof Error ? error.message : String(error)
+            );
+          }
+          break;
         case 'addFile':
           await runLoad(webviewPanel, () =>
             handleAddFile(this.loadHost, webviewPanel, this.panelToPath.get(webviewPanel))
@@ -383,7 +419,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
         case 'saveCameraPath':
         case 'saveMeasurementPaths': {
           const result = await saveExport(message, {
-            source: isDownloadedModel(document.uri) ? undefined : document.uri,
+            source: document.samples || isDownloadedModel(document.uri) ? undefined : document.uri,
             home: vscode.Uri.file(homedir()),
             decodeBase64: data => Buffer.from(data, 'base64'),
           });
@@ -465,6 +501,19 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     // The page starts its viewer only once it hears that it is shown; later
     // changes come from onDidChangeViewState above.
     void sendToWebview(webviewPanel, { type: 'viewVisibility', visible: webviewPanel.visible });
+
+    const samples = document.samples;
+    if (samples) {
+      loadDocument = async () => {
+        try {
+          await runLoad(webviewPanel, () => loadPlySamples(this.loadHost, webviewPanel, samples));
+        } finally {
+          initialLoad.markReady();
+        }
+      };
+      setImmediate(() => void loadDocument!().catch(error => this.logPerf(String(error))));
+      return startupDelay;
+    }
 
     if (document.uri.scheme === 'viz3d-agent') {
       initialLoad.markReady();
@@ -986,7 +1035,10 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
 }
 
 class SpatialDocument implements vscode.CustomDocument {
-  constructor(public readonly uri: vscode.Uri) {}
+  constructor(
+    public readonly uri: vscode.Uri,
+    public readonly samples?: SampleBatch
+  ) {}
 
   dispose(): void {
     // Clean up document resources

@@ -76,7 +76,10 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     const plyContent = generatePlyFileContent(host, spatialData, fileIndex, writer);
 
     // Use VS Code save dialog instead of automatic download
-    const defaultFileName = plyFileName(spatialData.fileName || `pointcloud_${fileIndex + 1}`);
+    const fullName = plyFileName(spatialData.fileName || `pointcloud_${fileIndex + 1}`);
+    const defaultFileName = spatialData.sampledPointCount
+      ? fullName.replace(/\.ply$/i, `-sample-${spatialData.vertexCount}.ply`)
+      : fullName;
 
     host.vscode.postMessage({
       type: 'savePlyFile',
@@ -86,7 +89,12 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     });
 
     host.showStatus(`Opening save dialog for ${defaultFileName}...`);
-    if (isPartialScan(spatialData)) {
+    if (spatialData.sampledPointCount && spatialData.sourcePointCount) {
+      host.showError(
+        `Saving ${spatialData.vertexCount.toLocaleString()} of ${spatialData.sourcePointCount.toLocaleString()} source points.`,
+        'notice'
+      );
+    } else if (isPartialScan(spatialData)) {
       host.showError(
         `The saved file holds the ${spatialData.vertexCount.toLocaleString('en-US')} points loaded now, not all ${spatialData.copcScan!.pointCount.toLocaleString('en-US')} points of ${spatialData.fileName}.`,
         'notice'
@@ -176,6 +184,9 @@ export function generatePlyFileContent(
   content += `format ascii 1.0\n`;
 
   // Add comments including transformation info
+  if (spatialData.sampledPointCount && spatialData.sourcePointCount) {
+    content += `comment Sample of ${vertexCount} points from ${spatialData.sourcePointCount} source vertices\n`;
+  }
   content += `comment Generated from ${spatialData.fileName || 'point cloud'}\n`;
   content += `comment Coordinate system: OpenGL (Y-up, Z-backward)\n`;
   if (spatialData.comments.length > 0) {
@@ -505,6 +516,17 @@ function exportedScalarFields(
             ? 'short'
             : 'float';
     fields.push({ name, type, values });
+  }
+  // Keep the original zero-based row alongside the sample, including after
+  // a transform. Writing uint avoids rounding large IDs through Float32Array.
+  const source = spatialData.sourcePointIndices;
+  if (spatialData.sampledPointCount && source?.length === vertexCount) {
+    const names = new Set(fields.map(field => field.name.toLowerCase()));
+    let name = 'source_vertex_index';
+    for (let suffix = 2; names.has(name); suffix++) {
+      name = 'source_vertex_index_' + suffix;
+    }
+    fields.push({ name, type: 'uint', values: source });
   }
   return fields;
 }

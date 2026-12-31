@@ -88,19 +88,26 @@ test.describe('Global align menu', () => {
     expect(toolsBox.width).toBeGreaterThan(0);
   });
 
-  test('shows four compact options without category headings', async ({ page }) => {
+  test('shows five compact options without category headings', async ({ page }) => {
     await page.locator('#hiddenFileInput').setInputFiles([smallPly]);
     await page.locator('#global-align-toggle').click();
 
     await expect(page.locator('.tool-group-label')).toHaveCount(0);
-    await expect(page.locator('.tool-menu-actions > button')).toHaveCount(4);
+    await expect(page.locator('.tool-menu-actions > button')).toHaveCount(5);
     await expect
       .poll(() =>
         page
           .locator('.tool-menu-actions > button')
           .evaluateAll(buttons => buttons.map(button => button.id))
       )
-      .toEqual(['tools-measure', 'tools-edl', 'tools-world-origin', 'tools-align']);
+      .toEqual([
+        'tools-measure',
+        'tools-edl',
+        'tools-world-origin',
+        'tools-sample-ply',
+        'tools-align',
+      ]);
+    await expect(page.locator('#tools-sample-ply')).toBeEnabled();
     await expect(page.locator('#tools-measure')).toHaveAttribute('aria-pressed', 'false');
     await page.locator('#tools-measure').click();
     await expect(page.locator('#tools-measure')).toHaveAttribute('aria-pressed', 'true');

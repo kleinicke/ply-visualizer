@@ -314,6 +314,7 @@ dependencies = [
  "flate2",
  "las",
  "laz",
+ "memchr",
  "ryu-js",
  "serde",
  "serde_json",

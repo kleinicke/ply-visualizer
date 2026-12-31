@@ -59,7 +59,7 @@ export class PlyParser {
     return PlyParser.toSpatialData(parsed, parseStartTime, log);
   }
 
-  private static toSpatialData(
+  static toSpatialData(
     parsed: PlyParseResult,
     parseStartTime: number,
     log: (message: string) => void

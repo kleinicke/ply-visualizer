@@ -31,6 +31,7 @@ const hostSchemas = {
   stationPipelineCancel: {},
   depthFetchFailed: { fileName: optional(string) },
   addFile: {},
+  addPlySample: {},
   stopLoading: {},
   loadAgain: {},
   removeFile: { fileIndex: index, entryId: optional(index) },

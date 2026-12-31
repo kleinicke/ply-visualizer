@@ -10,6 +10,7 @@ import { PerfTimer } from './utils/perfLog';
 import { depthSpatialData } from './depth/depthResultArrays';
 import { describePngScale } from './depth/pngScale';
 import { exportWithStatus } from './hosts/exportFile';
+import type { HostMessage } from './hosts/hostProtocol';
 import { formats } from './formats/formatRegistry';
 import { registerBuiltinFormats, createStonexParser } from './formats/builtinFormats';
 
@@ -353,7 +354,7 @@ export interface BrowserMessageHandler {
   removeFile(fileIndex: number): void;
   handleCameraParams(message: any): void;
   handleCameraParamsWithScale(message: any): void;
-  savePlyFile(message: any): void;
+  savePlyFile(message: Extract<HostMessage, { type: 'savePlyFile' }>): void;
 }
 
 /**
@@ -497,9 +498,9 @@ export function createBrowserFileHandler(
       }, 100);
     },
 
-    savePlyFile: (message: any) => {
-      const blob = new Blob([message.plyContent], { type: 'application/octet-stream' });
-      exportWithStatus(message.fileName || 'pointcloud.ply', blob, status => console.log(status));
+    savePlyFile: message => {
+      const blob = new Blob([message.content], { type: 'application/octet-stream' });
+      exportWithStatus(message.defaultFileName, blob, status => console.log(status));
     },
   };
 }

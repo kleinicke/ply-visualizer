@@ -91,6 +91,24 @@ the same place, changes that to 10 or 40 million; more points show finer detail
 but need more memory and a faster graphics card. Where the limit leaves out
 detail, the points there are drawn up to 3 pixels wide to close the gaps.
 
+### Open a sample of a PLY point cloud
+
+In desktop VS Code run **3D Visualizer → Open PLY Sample…**. In the viewer
+choose **Sample PLY…** or **Tools → Add PLY sample…**. Select one or more local
+PLY clouds, then enter a maximum point count or a percentage per file. The
+estimate covers the point buffers. The viewer also needs memory to decode,
+transfer and draw them.
+
+Sampling scans the file in pieces and keeps a fixed set of rows. Files with the
+same number of vertices and the same limit use the same row numbers. This lets
+you compare results when the vertex order matches. Invalid coordinates drop out
+after selection. Opening a file normally still loads it at full resolution. Use
+a normal open for meshes and Gaussian splats.
+
+The file card shows how many points you are viewing. **Save sample as PLY…**
+saves only those points and includes their zero-based row numbers as
+`source_vertex_index` (with a suffix if that name is taken).
+
 ### Reopen LAZ and E57 scans faster
 
 In desktop VS Code, set `plyViewer.decodedCache.maxSizeGB` to allow a local disk

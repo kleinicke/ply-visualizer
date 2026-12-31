@@ -2850,6 +2850,9 @@ export class PointCloudVisualizer {
         startLoading: async message => {
           this.showImmediateLoading(message);
         },
+        sampleProgress: async message => {
+          this.setLoadingDetail(`Sampling points… ${Math.round(message.fraction * 100)}%`);
+        },
         loadingStopped: async message => handleLoadingStopped(),
         backgroundOperationComplete: async message => {
           this.completeBackgroundOperation();
@@ -4944,7 +4947,7 @@ export class PointCloudVisualizer {
     await colorImageForDepth.removeColorImageFromDepth(this, fileIndex);
   }
 
-  private savePlyFile(fileIndex: number): void {
+  savePlyFile(fileIndex: number): void {
     void plyExport.savePlyFile(this, fileIndex);
   }
 

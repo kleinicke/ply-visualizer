@@ -148,6 +148,8 @@ export interface SpatialData {
   useTypedArrays?: boolean;
   /** Full source point count (can differ from vertexCount for filtered invalid records). */
   sourcePointCount?: number;
+  /** Source rows deliberately selected before filtering non-finite points. */
+  sampledPointCount?: number;
   /** Original zero-based source record index (depth: row-major raster pixel) for each decoded point. */
   sourcePointIndices?: Uint32Array;
   /** Every source row became a point in order: the row map is the identity. */

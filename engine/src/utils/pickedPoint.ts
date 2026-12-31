@@ -48,6 +48,9 @@ export function describeCloudPoint(
     { label: 'Y', value: y },
     { label: 'Z', value: z },
   ];
+  if (data.sampledPointCount && data.sourcePointIndices && index < data.sourcePointIndices.length) {
+    rows.push({ label: 'Source index', value: String(data.sourcePointIndices[index]) });
+  }
   const colors = data.colorsArray;
   if (data.hasColors && colors && colors.length >= index * 3 + 3) {
     rows.push({

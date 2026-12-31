@@ -61,6 +61,7 @@ export function activate(context: vscode.ExtensionContext) {
     'clearDatasetCache',
     'clearDecodedCache',
     'openDicomFolder',
+    'openPlySample',
   ]) {
     command(name, () =>
       vscode.window.showInformationMessage(

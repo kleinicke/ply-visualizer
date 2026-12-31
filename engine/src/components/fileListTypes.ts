@@ -33,6 +33,7 @@ export interface FileItemHost {
   onFileColorModeChange(index: number, mode: string): void | Promise<void>;
   requestLoadMtl(index: number): void;
   requestRemoveFile(index: number): void;
+  savePlyFile(index: number): void;
   requestRender(): void;
   setCameraColorCorrection(
     group: THREE.Group,

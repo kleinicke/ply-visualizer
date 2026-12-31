@@ -487,6 +487,7 @@ export class PlyResult {
     take_intensity(): Float32Array;
     take_normals(): Float32Array;
     take_positions(): Float32Array;
+    take_sample_indices(): Uint32Array;
     take_scalar_at(index: number): Float32Array;
     readonly face_count: number;
     readonly has_colors: boolean;
@@ -501,6 +502,29 @@ export class PlyResult {
      * Scalar-field names, in the order `take_scalar_at` expects.
      */
     readonly scalar_field_names: string[];
+    readonly vertex_count: number;
+}
+
+/**
+ * A reader accepts the header once and then arbitrary consecutive body slices.
+ * It keeps one partial record, selected attributes and original vertex numbers.
+ */
+export class PlySampleReader {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    finish(): PlyResult;
+    /**
+     * Pass a maximum of zero for a header-only query.
+     */
+    static open(header: Uint8Array | number[], maximum: number): PlySampleReader;
+    push(data: Uint8Array | number[]): void;
+    /**
+     * Minimum retained attributes and vertex buffers, excluding sample IDs,
+     * decoder scratch, transfer buffers, renderer and driver overhead.
+     */
+    readonly minimum_bytes_per_point: number;
+    readonly record_bytes: number;
     readonly vertex_count: number;
 }
 
@@ -1632,6 +1656,7 @@ export interface InitOutput {
     readonly __wbg_offpart_free: (a: number, b: number) => void;
     readonly __wbg_offstream_free: (a: number, b: number) => void;
     readonly __wbg_plyresult_free: (a: number, b: number) => void;
+    readonly __wbg_plysamplereader_free: (a: number, b: number) => void;
     readonly __wbg_plyvertexstream_free: (a: number, b: number) => void;
     readonly __wbg_pointcloudresult_free: (a: number, b: number) => void;
     readonly __wbg_registrationresult_free: (a: number, b: number) => void;
@@ -1859,8 +1884,15 @@ export interface InitOutput {
     readonly plyresult_take_intensity: (a: number) => [number, number];
     readonly plyresult_take_normals: (a: number) => [number, number];
     readonly plyresult_take_positions: (a: number) => [number, number];
+    readonly plyresult_take_sample_indices: (a: number) => [number, number];
     readonly plyresult_take_scalar_at: (a: number, b: number) => [number, number];
     readonly plyresult_vertex_count: (a: number) => number;
+    readonly plysamplereader_finish: (a: number) => [number, number, number];
+    readonly plysamplereader_minimum_bytes_per_point: (a: number) => number;
+    readonly plysamplereader_open: (a: number, b: number, c: number) => [number, number, number];
+    readonly plysamplereader_push: (a: number, b: number, c: number) => [number, number];
+    readonly plysamplereader_record_bytes: (a: number) => number;
+    readonly plysamplereader_vertex_count: (a: number) => number;
     readonly plyvertexstream_alternate_colors_ptr: (a: number) => number;
     readonly plyvertexstream_bbox: (a: number) => [number, number];
     readonly plyvertexstream_chunk_records: (a: number) => number;

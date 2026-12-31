@@ -2007,6 +2007,15 @@ export class PlyResult {
         return v1;
     }
     /**
+     * @returns {Uint32Array}
+     */
+    take_sample_indices() {
+        const ret = wasm.plyresult_take_sample_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @param {number} index
      * @returns {Float32Array}
      */
@@ -2025,6 +2034,91 @@ export class PlyResult {
     }
 }
 if (Symbol.dispose) PlyResult.prototype[Symbol.dispose] = PlyResult.prototype.free;
+
+/**
+ * A reader accepts the header once and then arbitrary consecutive body slices.
+ * It keeps one partial record, selected attributes and original vertex numbers.
+ */
+export class PlySampleReader {
+    static __wrap(ptr) {
+        const obj = Object.create(PlySampleReader.prototype);
+        obj.__wbg_ptr = ptr;
+        PlySampleReaderFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PlySampleReaderFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_plysamplereader_free(ptr, 0);
+    }
+    /**
+     * @returns {PlyResult}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.plysamplereader_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return PlyResult.__wrap(ret[0]);
+    }
+    /**
+     * Minimum retained attributes and vertex buffers, excluding sample IDs,
+     * decoder scratch, transfer buffers, renderer and driver overhead.
+     * @returns {number}
+     */
+    get minimum_bytes_per_point() {
+        const ret = wasm.plysamplereader_minimum_bytes_per_point(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Pass a maximum of zero for a header-only query.
+     * @param {Uint8Array | number[]} header
+     * @param {number} maximum
+     * @returns {PlySampleReader}
+     */
+    static open(header, maximum) {
+        const val2 = +maximum;
+        const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.plysamplereader_open(ptr0, len0, val2);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return PlySampleReader.__wrap(ret[0]);
+    }
+    /**
+     * @param {Uint8Array | number[]} data
+     */
+    push(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.plysamplereader_push(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    get record_bytes() {
+        const ret = wasm.plysamplereader_record_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get vertex_count() {
+        const ret = wasm.plysamplereader_vertex_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) PlySampleReader.prototype[Symbol.dispose] = PlySampleReader.prototype.free;
 
 /**
  * A binary point cloud decoded while it is still arriving.
@@ -5801,6 +5895,9 @@ const OffStreamFinalization = (typeof FinalizationRegistry === 'undefined')
 const PlyResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_plyresult_free(ptr, 1));
+const PlySampleReaderFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_plysamplereader_free(ptr, 1));
 const PlyVertexStreamFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_plyvertexstream_free(ptr, 1));

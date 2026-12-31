@@ -101,7 +101,7 @@ interface RawResult {
 }
 
 /** `PlyResult` — richer than the point-only formats: faces and named scalars. */
-interface RawPlyResult extends RawResult {
+export interface RawPlyResult extends RawResult {
   face_count: number;
   is_gaussian_splat: boolean;
   scalar_field_names: string[];
@@ -1702,7 +1702,15 @@ export function triangulateFaces(indices: Uint32Array, sizes: Uint32Array): Uint
   return out;
 }
 
-function marshalPly(raw: RawPlyResult): PlyParseResult {
+export function marshalPly(raw: RawPlyResult): PlyParseResult {
+  try {
+    return unpackPly(raw);
+  } finally {
+    raw.free?.();
+  }
+}
+
+function unpackPly(raw: RawPlyResult): PlyParseResult {
   const header = JSON.parse(raw.metadata_json) as {
     format: PlyParseResult['format'];
     version: string;
@@ -1740,7 +1748,6 @@ function marshalPly(raw: RawPlyResult): PlyParseResult {
     version: header.version,
     comments: header.comments,
   };
-  raw.free?.();
   return result;
 }
 

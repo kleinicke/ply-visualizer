@@ -14,10 +14,13 @@
   import { setStonexColorCorrection } from '../visualization/stonexCameras';
   import { normalizeStonexColorCorrection } from '../visualization/stonexColorCorrection';
   import RegistrationPanel from './RegistrationPanel.svelte';
+  import PlySamplePicker from './PlySamplePicker.svelte';
+  import { uiState } from '../state/ui.svelte';
 
   let { host }: { host: any } = $props();
 
   let open = $state(false);
+  let samplePicker: PlySamplePicker;
   let showAlign = $state(false);
   let showOptions = $state(false);
   // The one-pair workspace, folded away by default: correcting a single pair is
@@ -73,7 +76,7 @@
   // With nothing running, Escape pressed inside the menu folds it and puts
   // focus back on the Tools button.
   function onKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
     const idle = !registrationState.busy && !stationPipelineUi.busy;
     if (idle && open) {
       const from = event.target as HTMLElement | null;
@@ -261,6 +264,8 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+<PlySamplePicker {host} bind:this={samplePicker} />
+
 {#if hasObjects}
   <button
     id="global-align-toggle"
@@ -273,6 +278,14 @@
   >
     Tools {open ? '▾' : '▸'}
   </button>
+{:else}
+  <button
+    class="primary-button global-align-toggle"
+    id="open-ply-sample"
+    title="Open a repeatable sample of a PLY point cloud"
+    disabled={uiState.fileLoading}
+    onclick={() => samplePicker.choose()}
+  >Sample PLY…</button>
 {/if}
 
 {#if hasObjects && open}
@@ -297,6 +310,9 @@
       </button>
       <button id="tools-world-origin" onclick={setRotationCenterToOrigin}>
         Rotation center: world origin <span>W</span>
+      </button>
+      <button id="tools-sample-ply" disabled={uiState.fileLoading} onclick={() => samplePicker.choose()}>
+        Add PLY sample…
       </button>
       {#if available}
         <button
