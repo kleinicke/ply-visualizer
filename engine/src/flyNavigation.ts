@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import { createNavigationState } from './state/navigation.svelte';
+import { panCamera, stopCameraMomentum } from './utils/navigationMotion';
+import { WheelGesture } from './wheelGesture';
 
-// Based on @deivse's flyNavigation in #16. Movement follows the current view
-// even when a scan is tilted. The ordinary shortcuts stay in place until the
-// user explicitly enables flight in this viewer.
+// Based on @deivse's flyNavigation in #16. Defer the four single-letter
+// shortcuts shared with flight until release. A chord or a drag is unambiguous.
+const HOLD_MS = 180;
 const movement = new Map([
   ['KeyW', [0, 0, 1]],
   ['KeyS', [0, 0, -1]],
@@ -21,19 +23,18 @@ interface Host {
   controls: {
     target: THREE.Vector3;
     enabled: boolean;
-    staticMoving?: boolean;
     rotateSpeed?: number;
   };
   controlType: string;
-  initializeControls(): void;
+  runNavigationShortcut(key: string): boolean;
   requestRender(): void;
 }
 
-function editing(target: EventTarget | null): boolean {
+export function editingNavigationTarget(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
     !!target.closest(
-      'input,select,textarea,[contenteditable="true"],[role="textbox"],[role="dialog"],[role="menu"]'
+      'input,select,textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]'
     )
   );
 }
@@ -41,6 +42,8 @@ function editing(target: EventTarget | null): boolean {
 export class FlyNavigation {
   readonly state = createNavigationState();
   private held = new Set<string>();
+  private pending?: { code: string; key: string; since: number };
+  private scrollGesture = new WheelGesture();
   private sprint = false;
   private drag?: { id: number; x: number; y: number };
   private last = 0;
@@ -53,7 +56,7 @@ export class FlyNavigation {
     lifetime.listen(window, 'blur', stop);
     lifetime.listen(document, 'visibilitychange', stop);
     lifetime.listen(document, 'focusin', event => {
-      if (editing(event.target)) {
+      if (editingNavigationTarget(event.target)) {
         this.stop();
       }
     });
@@ -61,26 +64,26 @@ export class FlyNavigation {
       document,
       'keydown',
       event => {
-        if (!this.state.fly || event.defaultPrevented || event.isComposing) {
+        if (!this.canFly || event.defaultPrevented || event.isComposing) {
           return;
         }
-        if (
-          event.metaKey ||
-          event.ctrlKey ||
-          event.altKey ||
-          editing(event.target) ||
-          document.querySelector('dialog[open],[aria-modal="true"]')
-        ) {
+        if (this.blocked(event)) {
           this.stop();
           return;
         }
         if (event.key === 'Escape') {
           const comparison = this.host.comparison.state;
+          const active = this.pending || this.held.size || this.drag || this.state.alwaysAim;
+          this.stop();
           if (comparison.open || comparison.selecting) {
-            this.stop();
             return;
           }
-          this.setMode('fly', false);
+          if (this.state.flight === 'immediate') {
+            this.state.flight = 'off';
+          } else if (!active) {
+            return;
+          }
+          this.state.alwaysAim = false;
           event.preventDefault();
           event.stopPropagation();
           return;
@@ -89,12 +92,30 @@ export class FlyNavigation {
         if (!movement.has(event.code) || !this.host.controls.enabled) {
           return;
         }
+        const key = event.key.toLowerCase();
+        // Preserve letter shortcuts on layouts where the same physical key
+        // produces a different letter. Immediate mode uses physical positions.
+        if (this.state.flight === 'hold' && event.code !== 'Key' + key.toUpperCase()) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
-        if (!this.held.size) {
-          this.last = performance.now();
+        if (event.repeat || this.held.has(event.code) || this.pending?.code === event.code) {
+          return;
         }
-        this.held.add(event.code);
+        const now = performance.now();
+        if (
+          this.state.flight === 'hold' &&
+          !this.held.size &&
+          !this.pending &&
+          !this.sprint &&
+          !this.drag
+        ) {
+          this.pending = { code: event.code, key, since: now };
+        } else {
+          this.beginFlight(now);
+          this.held.add(event.code);
+        }
         this.host.requestRender();
       },
       true
@@ -105,6 +126,22 @@ export class FlyNavigation {
       event => {
         this.held.delete(event.code);
         this.sprint = event.shiftKey;
+        if (this.pending?.code !== event.code) {
+          return;
+        }
+        const { key, since } = this.pending;
+        this.pending = undefined;
+        if (
+          performance.now() - since < HOLD_MS &&
+          this.canFly &&
+          this.host.controls.enabled &&
+          !document.hidden &&
+          !event.defaultPrevented &&
+          !event.isComposing &&
+          !this.blocked(event)
+        ) {
+          this.host.runNavigationShortcut(key);
+        }
       },
       true
     );
@@ -113,7 +150,8 @@ export class FlyNavigation {
       'pointerdown',
       event => {
         if (
-          !this.aiming ||
+          event.pointerType === 'touch' ||
+          (!this.aiming && !this.pending) ||
           this.drag ||
           !event.isPrimary ||
           event.button !== 0 ||
@@ -128,6 +166,7 @@ export class FlyNavigation {
         }
         event.stopImmediatePropagation();
         event.preventDefault();
+        this.beginFlight(performance.now());
         canvas.setPointerCapture(event.pointerId);
         this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
       },
@@ -174,47 +213,60 @@ export class FlyNavigation {
   }
 
   private stop(): void {
+    this.pending = undefined;
     this.held.clear();
+    this.scrollGesture.reset();
     this.sprint = false;
     this.release();
   }
 
-  setMode(mode: 'fly' | 'trackpad', on: boolean): void {
-    if (this.host.controlType !== 'legacy-trackball' || this.state[mode] === on) {
-      return;
-    }
-    this.stop();
-    this.state[mode] = on;
-    // Discard any prior gesture and make the next one non-inertial. Reuse
-    // the viewer's public reset so we never edit Three.js private deltas.
-    const enabled = this.host.controls.enabled;
-    this.host.initializeControls();
-    this.host.controls.enabled = enabled;
-    this.host.requestRender();
-  }
-
   controlsChanged(): void {
     this.stop();
-    if (this.host.controlType !== 'legacy-trackball') {
-      this.state.fly = false;
-      this.state.trackpad = false;
-    } else if (this.state.fly || this.state.trackpad) {
-      this.host.controls.staticMoving = true;
-    }
+  }
+
+  private blocked(event: KeyboardEvent): boolean {
+    return (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      editingNavigationTarget(event.target) ||
+      !!document.querySelector('dialog[open],[aria-modal="true"]')
+    );
+  }
+
+  private get canFly(): boolean {
+    return this.host.controlType === 'legacy-trackball' && this.state.flight !== 'off';
   }
 
   private get aiming(): boolean {
-    return this.state.fly && (this.state.alwaysAim || this.held.size > 0);
+    return this.canFly && (this.state.alwaysAim || this.held.size > 0);
+  }
+
+  private beginFlight(now: number): void {
+    if (!this.held.size) {
+      stopCameraMomentum(this.host.controls);
+      this.last = now;
+    }
+    if (this.pending) {
+      this.held.add(this.pending.code);
+      this.pending = undefined;
+    }
   }
 
   update(now: number): void {
-    if (!this.held.size) {
+    if (!this.pending && !this.held.size) {
       return;
     }
     const { camera, controls } = this.host;
     if (!controls.enabled || document.hidden) {
       this.stop();
       return;
+    }
+    if (this.pending) {
+      if (now - this.pending.since < HOLD_MS) {
+        return;
+      }
+      this.beginFlight(now);
     }
     const dt = Math.max(0, Math.min((now - this.last) / 1000, 0.08));
     this.last = now;
@@ -262,16 +314,19 @@ export class FlyNavigation {
   private wheel(event: WheelEvent): void {
     const { controls, camera, renderer } = this.host;
     if (
-      !this.state.trackpad ||
+      this.host.controlType !== 'legacy-trackball' ||
+      this.state.scroll === 'mouse' ||
       !controls.enabled ||
       event.defaultPrevented ||
       event.metaKey ||
-      event.altKey
+      event.altKey ||
+      (this.state.scroll === 'auto' && !this.scrollGesture.usesTrackpad(event))
     ) {
       return;
     }
     event.preventDefault();
     event.stopImmediatePropagation();
+    stopCameraMomentum(controls);
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
     const dx = event.deltaX * unit,
       dy = event.deltaY * unit;
@@ -285,14 +340,7 @@ export class FlyNavigation {
       );
       camera.position.copy(controls.target).add(eye.setLength(distance));
     } else if (event.shiftKey) {
-      const pixel =
-        (2 * eye.length() * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV()) / 2)) /
-        height;
-      const offset = new THREE.Vector3(dx, -dy, 0)
-        .multiplyScalar(pixel)
-        .applyQuaternion(camera.quaternion);
-      controls.target.add(offset);
-      camera.position.add(offset);
+      panCamera(camera, controls.target, height, -dx, -dy);
     } else if (this.aiming) {
       this.aim(-dx, -dy);
       return;

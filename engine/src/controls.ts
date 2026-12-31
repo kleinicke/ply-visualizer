@@ -299,6 +299,10 @@ export class VirtualBallControls {
     this.dispatchEvent('end');
   }
 
+  stopMomentum(): void {
+    this.pendingZoomLog = 0;
+  }
+
   update(): void {
     // Ease any outstanding wheel zoom toward zero (legacy-trackball feel:
     // each notch glides in over several frames instead of jumping).

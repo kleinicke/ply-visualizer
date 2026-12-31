@@ -117,6 +117,31 @@ test('buttons do not paint a focus highlight after keyboard shortcuts', async ({
   expect(focusStyle).toEqual({ outline: 'none', shadow: 'none' });
 });
 
+test('stopping a camera path restores the exact view even when wheel zoom was still easing', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => !!(window as any).visualizer?.filmManager);
+  const state = await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    const film = v.filmManager;
+    film.addKeyframeFromCamera();
+    v.camera.position.set(1, 2, 4);
+    v.camera.lookAt(v.controls.target);
+    film.addKeyframeFromCamera();
+    v.renderer.domElement.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true }));
+    v.controls.update();
+    const before = v.camera.position.clone();
+    film.play();
+    const playing = film.isPlaying();
+    film.stop();
+    v.controls.update();
+    return { playing, drift: before.distanceTo(v.camera.position) };
+  });
+  expect(state.playing).toBe(true);
+  expect(state.drift).toBeLessThan(1e-10);
+});
+
 test('manual navigation interrupts playback at the current camera pose', async ({ page }) => {
   await setup(page);
 

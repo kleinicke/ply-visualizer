@@ -2757,7 +2757,8 @@ selected mouse scheme. The implemented touch model is:
 - one-finger drag: orbit while preserving the current up direction;
 - two-finger pinch and twist: zoom and roll simultaneously; twisting chooses a
   new up direction, while translating both fingers together does not orbit;
-- no touch pan; double-tap supplies the important target-changing path;
+- two fingers moving together pan the view. Opposing movement keeps the pivot
+  fixed for pinch and twist gestures.
 - double-tap: choose the rotation target, matching desktop double-click;
 - `touch-action: none` on the rendering canvas only, so the browser does not
   steal navigation gestures while panel scrolling remains native.

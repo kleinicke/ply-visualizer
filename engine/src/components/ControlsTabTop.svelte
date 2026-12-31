@@ -464,10 +464,9 @@
     {/if}
   </div>
   <p class="setting-description">
-    Touch is independent of the selected mouse controls: drag with one finger to orbit while
-    preserving the current up direction; pinch with two fingers to zoom and twist them to roll.
-    Moving two fingers together does not orbit. Double-tap sets the rotation center unless
-    Measurement mode is enabled in Files → Tools.
+    On a touchscreen, drag one finger to orbit or two fingers together to pan.
+    Pinch to zoom and twist to roll. Double-tap to set the rotation center or, in
+    Measurement mode, to add a point.
   </p>
 </div>
 <div class="panel-section">
