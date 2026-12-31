@@ -32,6 +32,8 @@ const hostSchemas = {
   depthFetchFailed: { fileName: optional(string) },
   addFile: {},
   addPlySample: {},
+  readPlySample: { sourceId: string, requestId: string, value: string },
+  closePlySample: { sourceId: string },
   stopLoading: {},
   loadAgain: {},
   removeFile: { fileIndex: index, entryId: optional(index) },

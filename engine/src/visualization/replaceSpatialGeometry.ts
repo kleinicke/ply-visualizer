@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { SpatialData } from '../interfaces';
+import { hiddenClasses, setHiddenClasses } from '../utils/hiddenClasses';
+import { scalarRange, setScalarRange } from '../utils/scalarRange';
 import { FileEntry, type EntryPresentation } from '../state/fileEntries';
 import { buildFileObject, disposeFileResources, type FileObjectHost } from './fileObject';
 
@@ -8,6 +10,17 @@ export interface GeometryReplacementHost extends FileObjectHost {
   createNormalsVisualizer(data: SpatialData): THREE.LineSegments;
   /** Drops caches (WebGPU picking copies) still keyed by the replaced geometry. */
   releaseDroppedGeometryCaches?(): void;
+}
+
+/** Preserve display settings when re-reading the same fields at a different resolution. */
+export function retainScalarSettings(previous: SpatialData, data: SpatialData): void {
+  for (const [name, values] of Object.entries(data.scalarFields ?? {})) {
+    const before = previous.scalarFields?.[name];
+    if (before) {
+      setScalarRange(values, scalarRange(before));
+      setHiddenClasses(values, hiddenClasses(before) ?? new Set());
+    }
+  }
 }
 
 /** Build all resources before publishing data or releasing the displayed object. */

@@ -16,6 +16,11 @@ import { receiveTransportMessage } from '../../../engine/src/hosts/transportPiec
 import { handleCameraParametersRequest } from '../../providerHandlers/cameraParamsHandlers';
 import { initialDepthCamera } from '../../../engine/src/depth/savedDepthSettings';
 import { clearVolume } from '../../providerHandlers/volumeSessions';
+import {
+  choosePlySamples,
+  loadPlySamples,
+  PlySampleSources,
+} from '../../providerHandlers/plySample';
 import { DatasetManager } from '../../dataset/datasetManager';
 
 /** Opening, adding by path and dropping must hand the viewer the same data. */
@@ -61,6 +66,57 @@ suite('One loader for every way a file arrives', () => {
       message => !['startLoading', 'backgroundOperationComplete', 'timing'].includes(message.type)
     );
   }
+
+  test('changing a PLY sample can only reread the same file in its own panel', async () => {
+    const contents = [
+      'ply',
+      'format ascii 1.0',
+      'element vertex 4',
+      'property float x',
+      'property float y',
+      'property float z',
+      'end_header',
+      '1 1 1',
+      '2 2 2',
+      '3 3 3',
+      '4 4 4',
+      '',
+    ].join('\n');
+    const file = write('resample.ply', contents);
+    const batch = await choosePlySamples([vscode.Uri.file(file)], '25%');
+    assert.ok(batch);
+    const sources = new PlySampleSources();
+    const initial = await messagesFrom(panel => loadPlySamples(host, panel, batch, sources));
+    const data = initial.find(message => message.type === 'multiSpatialData')?.data;
+    assert.strictEqual(data.vertexCount, 1);
+    const { source, value } = data.plySampleSource;
+    assert.ok(source && !source.includes(file));
+    assert.strictEqual(value, '25%');
+    const read = async (target: PlySampleSources, id: string, value: string) => {
+      const result = await messagesFrom(panel =>
+        target.read(panel, {
+          type: 'readPlySample',
+          requestId: 'test',
+          sourceId: id,
+          value,
+        })
+      );
+      const reply = result.find(message => message.type === 'plySampleResult')!;
+      assert.strictEqual(reply.requestId, 'test');
+      return reply;
+    };
+    assert.match((await read(new PlySampleSources(), source, '3')).error, /no longer open/);
+    assert.match((await read(sources, file, '3')).error, /no longer open/);
+    assert.match((await read(sources, source, '101%')).error, /percentage/);
+    const full = (await read(sources, source, '100%')).data;
+    assert.strictEqual(full.vertexCount, 4);
+    assert.deepStrictEqual([...full.sourcePointIndices], [0, 1, 2, 3]);
+    // Replace the source with a different file of exactly the same length.
+    fs.renameSync(write('new.ply', contents.replace('1 1 1', '9 9 9')), file);
+    assert.match((await read(sources, source, '3')).error, /changed/);
+    sources.close(source);
+    assert.match((await read(sources, source, '3')).error, /no longer open/);
+  });
 
   /** The one data message each way of loading `file` produces. */
   async function everyWay(file: string, ...companions: string[]) {

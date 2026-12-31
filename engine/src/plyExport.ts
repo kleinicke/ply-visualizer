@@ -62,7 +62,6 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
     }
 
     const spatialData = host.spatialFiles[fileIndex];
-    host.showStatus(`Generating PLY file for ${spatialData.fileName}...`);
     await loadScalarFields(spatialData);
     const writer = await loadPlyTextWriter();
     // Files may have been removed while the attributes and the writer loaded: resolve the index again.
@@ -88,13 +87,7 @@ export async function savePlyFile(host: PlyExportHost, fileIndex: number): Promi
       fileIndex: fileIndex,
     });
 
-    host.showStatus(`Opening save dialog for ${defaultFileName}...`);
-    if (spatialData.sampledPointCount && spatialData.sourcePointCount) {
-      host.showError(
-        `Saving ${spatialData.vertexCount.toLocaleString()} of ${spatialData.sourcePointCount.toLocaleString()} source points.`,
-        'notice'
-      );
-    } else if (isPartialScan(spatialData)) {
+    if (isPartialScan(spatialData)) {
       host.showError(
         `The saved file holds the ${spatialData.vertexCount.toLocaleString('en-US')} points loaded now, not all ${spatialData.copcScan!.pointCount.toLocaleString('en-US')} points of ${spatialData.fileName}.`,
         'notice'

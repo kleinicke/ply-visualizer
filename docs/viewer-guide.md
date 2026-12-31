@@ -35,6 +35,21 @@ point size or background, click the star next to that control.
 - Choose **Reset defaults** to restore all settings in this section together.
   The button appears when you have changed a default.
 
+## Working with several files
+
+In **Files → Batch edit**, click file names to choose which scans to edit
+together. Shift-click a name to extend the selection. Change their point size,
+color or display mode while keeping other files in view. Click **Done** to
+finish. Outside this mode, Ctrl-click or Cmd-click a name to start selecting.
+
+The checkboxes control visibility. **Show** makes selected files visible and
+**Hide** hides them. **Show only** temporarily isolates the selection. Press
+Escape to restore the previous view.
+
+To compare versions of the same scan, choose **Compare**. Pin a reference to
+keep it visible and use `[` and `]` to step through the others from the same
+viewpoint. In comparison the checkboxes pin and unpin files.
+
 ## Geometry and colors
 
 Use the display buttons in a file's panel. Point clouds provide point rendering;
@@ -105,9 +120,15 @@ you compare results when the vertex order matches. Invalid coordinates drop out
 after selection. Opening a file normally still loads it at full resolution. Use
 a normal open for meshes and Gaussian splats.
 
-The file card shows how many points you are viewing. **Save sample as PLY…**
-saves only those points and includes their zero-based row numbers as
-`source_vertex_index` (with a suffix if that name is taken).
+Expand a sampled file and choose **Change sample…** to adjust the count or
+percentage. To change several samples together, select them in **Batch edit**.
+The viewer reads each original file again and keeps your camera and alignment.
+**Stop** keeps the current file's previous sample. Files already updated keep
+their new samples.
+
+**Save sample as PLY…** saves the points in the sample and includes their
+zero-based row numbers as `source_vertex_index` (with a suffix if that name is
+taken).
 
 ### Reopen LAZ and E57 scans faster
 

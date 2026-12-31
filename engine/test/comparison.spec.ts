@@ -307,6 +307,33 @@ test('ambiguous matches stay blank in both directions. Exiting while grouping ca
   await visibility(page, [true, true, true, true]);
 });
 
+test('Batch edit picks targets by name and Show only restores the old checkboxes on Escape', async ({
+  page,
+}) => {
+  await open(page, ['a.ply', 'b.ply', 'c.ply', 'd.ply']);
+  const camera = await view(page);
+  await page.locator('#file-1').click();
+  await page.getByRole('button', { name: 'Batch edit' }).click();
+  const tools = page.locator('.file-tools');
+  await expect(tools).toContainText('Checkboxes control visibility');
+  await expect(tools.getByText('Show only')).toHaveCount(0);
+  const names = page.locator('#file-list .file-name');
+  await names.nth(1).click();
+  await names.nth(3).click();
+  await visibility(page, [true, false, true, true]);
+  await tools.getByText('Show only').click();
+  await visibility(page, [false, true, false, true]);
+  await expect(tools).toContainText('Checkboxes pin references');
+  await expect(page.locator('.file-selected')).toHaveCount(2);
+  await names.nth(3).click();
+  await tools.getByText('Show only').click();
+  await visibility(page, [false, true, false, false]);
+  await page.keyboard.press('Escape');
+  await visibility(page, [true, false, true, true]);
+  await expect(page.locator('.file-selected')).toHaveCount(0);
+  expect(await view(page)).toEqual(camera);
+});
+
 test('closing a comparison while selecting handles an empty selection and manual visibility', async ({
   page,
 }) => {

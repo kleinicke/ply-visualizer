@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { FileListHost, FileRow } from './fileListTypes';
-  import { filesState } from '../state/files.svelte';
+  import { filesState, samplePicker } from '../state/files.svelte';
+  import { uiState } from '../state/ui.svelte';
   import { sourceFile } from '../comparison/files';
   import type { Grouping } from '../comparison/groups';
   import { batchModes, setMode } from '../comparison/batch';
@@ -13,7 +14,9 @@
   const collapsed = $derived(rows.every(row => row.entry.state.collapsed));
   const modes = $derived(ui.selecting ? batchModes(host, filesState.entries) : []);
   const selected = $derived(ui.selected.length);
-  const shown = $derived(rows.filter(row => ui.selected.includes(row.entry.id) && row.entry.state.visible).length);
+  const selectedIds = $derived(new Set(ui.selected));
+  const samples = $derived(rows.filter(row => row.data?.plySampleSource && selectedIds.has(row.entry.id)));
+  const shown = $derived(rows.filter(row => selectedIds.has(row.entry.id) && row.entry.state.visible).length);
   let names = $state(false);
   let custom = $state(false);
   let pattern = $state('');
@@ -71,9 +74,9 @@
     <button
       id="select-files"
       aria-pressed={ui.selecting}
-      title="Select by name. Ctrl or Cmd-click toggles a file. Shift-click selects a range."
+      title={ui.selecting ? 'Finish editing and clear the selection' : 'Edit several files together. Ctrl or Cmd-click a name to start. Shift-click for a range.'}
       onclick={() => { if (ui.selecting) comparison.clearSelection(); else ui.selecting = true; }}
-    >{ui.selecting ? 'Done' : 'Select'}</button>
+    >{ui.selecting ? 'Done' : 'Batch edit'}</button>
     <button id="file-names" aria-expanded={names} onclick={toggleNames}>Names</button>
     <button id="collapse-files" class="end" title={collapsed ? 'Expand all files' : 'Collapse all files'} onclick={toggleCollapsed}>
       {collapsed ? 'Expand' : 'Collapse'}
@@ -148,17 +151,27 @@
   {/if}
 
   {#if ui.selecting}
+    <p>Click names to edit together. {ui.open ? 'Checkboxes pin references.' : 'Checkboxes control visibility.'}</p>
     <div class="tool-row">
       <span role="status" class="counter">{selected} selected</span>
-      <button onclick={() => comparison.selectAll()}>All</button>
-      <button disabled={!selected} title="Exit comparison and show the selection" onclick={() => comparison.showSelection(true)}>Show</button>
-      <button disabled={!selected} title="Exit comparison and hide the selection" onclick={() => comparison.showSelection(false)}>Hide</button>
-      <button disabled={!selected} title="Remove selected files from this scene" onclick={() => comparison.removeSelection()}>Remove</button>
+      <button onclick={() => comparison.selectAll()}>Select all</button>
+      {#if selected}
+        <span class="hint">{shown}/{selected} visible</span>
+      {/if}
     </div>
-    {#if !selected}
-      <p>Click names to select files. Shift-click a name to extend the range.</p>
-    {:else}
+    {#if selected}
       <div class="tool-row">
+        <button title="Show selected files and leave other files unchanged" onclick={() => comparison.showSelection(true)}>Show</button>
+        <button title="Compare just these files. Press Escape to restore the previous view." onclick={() => comparison.isolateSelection()}>Show only</button>
+        <button title="Hide selected files" onclick={() => comparison.showSelection(false)}>Hide</button>
+        <button class="end" title="Remove selected files from this scene" onclick={() => comparison.removeSelection()}>Remove</button>
+      </div>
+      <div class="tool-row">
+        {#if samples.length}
+          <button class="change-ply-samples" disabled={uiState.fileLoading}
+            onclick={() => samplePicker.current?.change(samples.map(row => row.entry.id))}
+          >Change {samples.length === 1 ? 'sample' : samples.length + ' samples'}…</button>
+        {/if}
         {#each modes as choice (choice.mode)}
           <button
             data-batch-mode={choice.mode}
@@ -167,7 +180,6 @@
             onclick={() => setMode(host, choice.indices, choice.mode, choice.active !== choice.indices.length)}
           >{choice.label} {choice.active}/{choice.indices.length}</button>
         {/each}
-        <span class="hint">{shown}/{selected} visible</span>
       </div>
     {/if}
   {/if}

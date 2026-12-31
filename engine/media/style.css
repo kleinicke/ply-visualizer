@@ -226,7 +226,9 @@ body {
   background-color: var(--vscode-sideBar-background);
   border: 1px solid var(--vscode-sideBar-border);
   border-radius: 6px;
-  width: 300px;
+  width: clamp(300px, calc(150px + 15vw), 440px);
+  max-width: calc(100vw - 22px);
+  max-height: calc(100dvh - 20px);
   z-index: 100;
   font-size: 12px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
@@ -353,7 +355,8 @@ body {
 
 /* Tab Content */
 .tab-content {
-  max-height: 70vh;
+  /* Content determines the height. Keep the footer links and resize edge clear. */
+  max-height: min(86dvh, calc(100dvh - 88px));
   overflow-y: auto;
   overflow-x: hidden;
   flex: 1;
@@ -484,7 +487,48 @@ button:focus-visible {
      two buttons (see GlobalAlignMenu.svelte). */
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 6px;
+}
+
+.secondary-button {
+  background-color: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  border: 1px solid
+    var(
+      --vscode-button-secondaryBorder,
+      var(--vscode-button-border, var(--vscode-sideBar-border, transparent))
+    );
+  padding: 5px 9px;
+  font: inherit;
+  font-size: 11px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background-color: var(--vscode-button-secondaryHoverBackground);
+}
+
+.secondary-button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #3794ff);
+  outline-offset: 1px;
+}
+
+.secondary-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.sample-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.sample-actions .secondary-button {
+  padding: 3px 6px;
+  min-height: 23px;
 }
 
 .primary-button {
@@ -503,26 +547,34 @@ button:focus-visible {
   background-color: var(--vscode-button-hoverBackground);
 }
 
-/* Keep comparison and batch controls outside the scrolling rows. Small
-   windows can scroll the outer tab whenever even the controls exceed it. */
-#files-view:has(.file-tools) {
+/* The list gets the space left by the actual header, tools and batch controls.
+   Keep the outer tab scrollable when even the controls exceed the panel. */
+#files-tab.active {
   display: flex;
   flex-direction: column;
-  max-height: max(160px, calc(var(--viewer-panel-height, 70vh) - 114px));
+  box-sizing: border-box;
+  max-height: inherit;
+  padding: 10px 12px;
 }
 
+#files-tab > .panel-section,
+#files-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#files-tab > .panel-section > :not(#files-view),
 #files-view > :not(#file-list) {
   flex-shrink: 0;
 }
 
 #files-view:has(.file-tools) #file-list {
-  min-height: 92px;
-  margin-bottom: 8px;
+  min-height: clamp(120px, 21dvh, 176px);
 }
 
 #file-list {
-  margin-bottom: 16px;
-  max-height: 300px;
+  margin-bottom: 8px;
   overflow-y: auto;
 }
 
@@ -920,17 +972,6 @@ button.file-name {
 @media (max-width: 768px) {
   .main-ui-panel {
     position: fixed;
-    top: 10px;
-    bottom: auto;
-    right: 10px;
-    left: auto;
-    width: 300px;
-    max-width: calc(100vw - 20px);
-    max-height: 80vh;
-  }
-
-  .tab-content {
-    max-height: 40vh;
   }
 
   .control-buttons {
@@ -954,14 +995,6 @@ button.file-name {
   .control-button {
     flex: 1;
     min-width: 80px;
-  }
-
-  #files-view:has(.file-tools) {
-    max-height: max(160px, calc(var(--viewer-panel-height, 40vh) - 114px));
-  }
-
-  #file-list {
-    max-height: 200px;
   }
 }
 
@@ -1614,9 +1647,12 @@ button.file-name {
     margin: 0;
   }
   .main-ui-panel {
-    max-height: min(45vh, 360px);
+    --compact-panel-height: min(45vh, 360px);
+  }
+  .main-ui-panel:has(#files-tab.active .file-item[data-entry-id]) {
+    --compact-panel-height: min(54dvh, 540px);
   }
   .main-ui-panel .tab-content {
-    max-height: calc(min(45vh, 360px) - 48px);
+    max-height: calc(var(--compact-panel-height) - 33px);
   }
 }

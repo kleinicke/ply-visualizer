@@ -97,6 +97,10 @@ function pictures(page: Page, edl = false): Promise<View[]> {
       const v = (window as any).visualizer;
       const store = ((window as any).__pictures = [] as Uint8Array[]);
       v.stopRenderLoop();
+      // The panel shifts the principal point to leave room for the scene.
+      // Compare buffer order at a fixed projection so the far view always
+      // exercises the tiled draw, independent of the current menu layout.
+      v.camera.clearViewOffset();
       v.edlMode = edl ? 'all' : 'off';
       v.edlEnabled = edl;
       const out = [];

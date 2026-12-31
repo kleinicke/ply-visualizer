@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { parseUserNumber } from '../utils/userNumber';
+  import SizeInput from './SizeInput.svelte';
   import { pointSizeText } from '../utils/pointSizeText';
   import { filesState } from '../state/files.svelte';
   import type { FileItemHost } from './fileListTypes';
@@ -52,23 +52,6 @@
 
   function onSliderInput(event: Event) {
     applyToAll(parseFloat((event.target as HTMLInputElement).value));
-  }
-
-  /** Typed entry, so a size beyond the slider's range is still reachable. */
-  function onNumberCommit(event: Event) {
-    const input = event.target as HTMLInputElement;
-    const size = parseUserNumber(input.value);
-    if (size > 0) {
-      applyToAll(size);
-    } else {
-      input.value = inSync && shownSize ? pointSizeText(shownSize) : '';
-    }
-  }
-
-  function onNumberKey(event: KeyboardEvent) {
-    if (event.key === 'Enter') {
-      (event.target as HTMLInputElement).blur();
-    }
   }
 
   /**
@@ -126,18 +109,14 @@
           ? 'Sets the size for ' + cloudCount + ' compatible clouds. Double-click to reset each to its default'
           : 'The clouds are at different sizes - click to put them all on one'}
       />
-      <input
-        type="text"
+      <SizeInput
         id="all-point-sizes-value"
-        aria-label={scope ? 'Point size for ' + cloudCount + ' files' : 'Point size for all clouds'}
-        class="size-input"
+        label={scope ? 'Point size for ' + cloudCount + ' files' : 'Point size for all clouds'}
         value={inSync ? pointSizeText(shownSize) : ''}
+        width={44}
         placeholder="mixed"
-        style="font-size: 10px; width: 44px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
         title="Type a size, including one beyond the slider's range"
-        onblur={onNumberCommit}
-        onkeydown={onNumberKey}
-        onfocus={(event) => (event.target as HTMLInputElement).select()}
+        oncommit={applyToAll}
       />
     </div>
   </div>

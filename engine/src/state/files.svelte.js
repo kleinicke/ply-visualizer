@@ -6,6 +6,13 @@ export function createEntryPresentation() {
   return presentation;
 }
 
+/** One dialog shared by the toolbar, file cards and batch controls. */
+export const samplePicker = $state(
+  /** @type {{ current: { choose(): void; change(ids: readonly number[]): void } | null }} */ ({
+    current: null,
+  })
+);
+
 export const filesState = $state(
   /** @type {{ entries: readonly import('./fileEntries').FileEntry[]; statsTick: number; statsLoadingFileName: string | null }} */ ({
     entries: [],

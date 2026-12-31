@@ -1,6 +1,7 @@
 <script lang="ts">
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import CopcStatus from './CopcStatus.svelte';
+  import SizeInput from './SizeInput.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
   import { hasPointSize, pointSizeLimit, pointSizeTargets } from './pointSizeControls';
@@ -9,7 +10,8 @@
   import { longPressFileReorder } from './longPressFileReorder';
   import type { FileItemHost, FileRow } from './fileListTypes';
   import ModelAnimationPanel from './ModelAnimationPanel.svelte';
-  import { filesState } from '../state/files.svelte';
+  import { filesState, samplePicker } from '../state/files.svelte';
+  import { uiState } from '../state/ui.svelte';
   import { requestFileColors } from './fileColorChoice';
   import { runWithFileActivity } from '../fileActivity';
   import { getPointCloudColorOptions } from '../colorOptions';
@@ -301,12 +303,6 @@
         ? (row.entry.state.pointSize ?? 1.0)
         : row.entry.state.pointSize || openingPointSize,
   );
-  const sizeText = (value: number): string =>
-    kind === 'pose'
-      ? value.toFixed(3)
-      : kind === 'camera'
-        ? value.toFixed(1)
-        : pointSizeText(value);
   const pointSizeSliderMax = $derived(pointSizeLimit(openingPointSize));
 
   function defaultPointSize(): number {
@@ -325,22 +321,13 @@
 
   let sizeShiftToAll = false;
 
-  function setPointSizeForIndex(fileIndex: number, value: number) {
-    host.updatePointSize(fileIndex, value);
-
-    const slider = document.getElementById(`size-${fileIndex}`) as HTMLInputElement | null;
-    const input = document.getElementById(`size-input-${fileIndex}`) as HTMLInputElement | null;
-    if (slider) slider.value = String(value);
-    if (input) input.value = sizeText(value);
-  }
-
   function setPointSize(value: number, applyToAll = false) {
     if (applyToAll && kind === 'pointcloud') {
       for (const fileIndex of pointSizeTargets(host.fileEntries.all, host.comparison.editIds)) {
-        setPointSizeForIndex(fileIndex, value);
+        host.updatePointSize(fileIndex, value);
       }
     } else {
-      setPointSizeForIndex(index, value);
+      host.updatePointSize(index, value);
     }
     host.requestRender();
   }
@@ -361,28 +348,6 @@
   function onSizeSliderReset(e: MouseEvent) {
     e.preventDefault();
     setPointSize(defaultPointSize());
-  }
-
-  function onSizeInputCommit(e: Event) {
-    const input = e.target as HTMLInputElement;
-    const newSize = parseUserNumber(input.value);
-    if (!isNaN(newSize) && newSize > 0) {
-      setPointSize(newSize);
-    } else {
-      const currentSize = row.entry.state.pointSize || defaultPointSize();
-      input.value = sizeText(currentSize);
-    }
-  }
-
-  function onSizeInputKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter') {
-      onSizeInputCommit(e);
-      (e.target as HTMLInputElement).blur();
-    }
-  }
-
-  function onSizeInputFocus(e: Event) {
-    (e.target as HTMLInputElement).select();
   }
 
   const isObjFile = $derived(kind === 'pointcloud' && (data as any)?.isObjFile);
@@ -629,7 +594,13 @@
   <div class="file-item-content" id={`file-content-${index}`} style="display: {collapsed ? 'none' : 'block'}">
     {#if kind === 'pointcloud' && data}
       {#if data.sampledPointCount}
-        <button class="secondary-button save-ply-sample" onclick={() => host.savePlyFile(index)}>Save sample as PLY…</button>
+        <div class="sample-actions">
+          {#if data.plySampleSource}
+            <button type="button" class="secondary-button change-ply-sample" disabled={uiState.fileLoading}
+              onclick={() => samplePicker.current?.change([row.entry.id])}>Change sample…</button>
+          {/if}
+          <button type="button" class="secondary-button save-ply-sample" onclick={() => host.savePlyFile(index)}>Save sample as PLY…</button>
+        </div>
       {:else}
         <div class="file-info">{data.vertexCount.toLocaleString()} vertices, {data.faceCount.toLocaleString()} faces{data.isGaussianSplat ? ' · 3DGS' : ''}</div>
       {/if}
@@ -711,16 +682,12 @@
             ondblclick={onSizeSliderReset}
             title="Double-click to reset"
           />
-          <input
-            type="text"
+          <SizeInput
             id={`size-input-${index}`}
-            class="size-input"
-            aria-label="Point size value"
-            value={sizeText(pointSize)}
-            style="font-size: 10px; width: 42px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
-            onblur={onSizeInputCommit}
-            onkeydown={onSizeInputKeydown}
-            onfocus={onSizeInputFocus}
+            label="Point size value"
+            value={pointSizeText(pointSize)}
+            width={42}
+            oncommit={setPointSize}
           />
           {#if data?.faceCount === 0}
             <button
@@ -870,16 +837,12 @@
       <div class="point-size-control">
         <label for={`size-${index}`}>Joint Radius (m):</label>
         <input type="range" id={`size-${index}`} min="0.001" max="0.1" step="0.001" value={pointSize} class="size-slider" oninput={onSizeSliderInput} ondblclick={onSizeSliderReset} title="Double-click to reset" />
-        <input
-          type="text"
+        <SizeInput
           id={`size-input-${index}`}
-          class="size-input"
-          aria-label="Size value"
+          label="Size value"
           value={pointSize.toFixed(3)}
-          style="font-size: 10px; width: 30px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
-          onblur={onSizeInputCommit}
-          onkeydown={onSizeInputKeydown}
-          onfocus={onSizeInputFocus}
+          width={30}
+          oncommit={setPointSize}
         />
       </div>
       <div class="color-control">
@@ -1090,16 +1053,12 @@
       <div class="size-control">
         <label for={`size-${index}`}>Scale:</label>
         <input type="range" id={`size-${index}`} min="0.1" max="5.0" step="0.1" value={pointSize} oninput={onSizeSliderInput} ondblclick={onSizeSliderReset} title="Double-click to reset" />
-        <input
-          type="text"
+        <SizeInput
           id={`size-input-${index}`}
-          class="size-input"
-          aria-label="Size value"
+          label="Size value"
           value={pointSize.toFixed(1)}
-          style="font-size: 10px; width: 20px; border: none; background: transparent; color: var(--vscode-foreground); text-align: left; padding: 0; margin: 0; outline: none; cursor: text;"
-          onblur={onSizeInputCommit}
-          onkeydown={onSizeInputKeydown}
-          onfocus={onSizeInputFocus}
+          width={20}
+          oncommit={setPointSize}
         />
       </div>
       <TransformSection {host} fileIndex={index} {matrixText} matrixOnly variant="transformation" />

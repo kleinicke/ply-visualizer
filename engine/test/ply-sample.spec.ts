@@ -60,6 +60,183 @@ async function confirm(page: Page, value: string) {
   await expect(field).toBeHidden();
 }
 
+async function change(page: Page, index = 0) {
+  const button = page.locator('.change-ply-sample').nth(index);
+  await expect(button).toBeAttached();
+  if (!(await button.isVisible())) {
+    await page.locator('.file-item').nth(index).locator('[title="Expand"]').click();
+  }
+  await button.click();
+  await expect(page.locator('#sample-points')).toBeFocused();
+}
+
+test('changing a sample reads the original rows and keeps the view, alignment and settings', async ({
+  page,
+}) => {
+  await start(page);
+  await pick(page, [cloud('terrain.ply', true)]);
+  await confirm(page, '30%');
+  await expect(page.locator('.ply-sample-count')).toContainText('6 of 20');
+  await page.evaluate(async () => {
+    const v = (window as any).visualizer;
+    const entry = v.fileEntries.require(0);
+    entry.state.alias = 'After';
+    v.setTransformationMatrix(0, entry.transform.clone().makeTranslation(3, -1, 0));
+    v.updatePointSize(0, 0.035);
+    await v.onFileColorModeChange(0, 'scalar:segment:viridis');
+  });
+  const scene = () =>
+    page.evaluate(() => {
+      const v = (window as any).visualizer;
+      const entry = v.fileEntries.require(0);
+      const object = entry.spatial.object;
+      return {
+        id: entry.id,
+        alias: entry.state.alias,
+        mode: entry.state.colorMode,
+        size: object.material.size,
+        matrix: object.matrix.elements,
+        eye: v.camera.position.toArray(),
+        at: v.controls.target.toArray(),
+        origin: entry.spatial.data.sourceOrigin,
+      };
+    });
+  const before = await scene();
+  expect(before.alias).toBe('After');
+  expect(before.mode).toBe('scalar:segment:viridis');
+  expect(before.matrix.slice(12, 15)).toEqual([3, -1, 0]);
+  await change(page);
+  await expect(page.locator('#sample-points')).toHaveValue('30%');
+  const apply = page.getByRole('button', { name: 'Apply', exact: true });
+  await expect(apply).toBeDisabled();
+  await page.locator('#sample-points').fill('140%');
+  await expect(apply).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.locator('.change-ply-sample')).toBeFocused();
+  await change(page);
+  await confirm(page, '100%');
+  await expect(page.locator('.ply-sample-count')).toContainText('20 of 20');
+  expect(await scene()).toEqual(before);
+  await change(page);
+  await confirm(page, '2');
+  await expect(page.locator('.ply-sample-count')).toContainText('2 of 20');
+  await change(page);
+  await expect(page.locator('#sample-points')).toHaveValue('2');
+  await confirm(page, '6');
+  await expect(page.locator('.ply-sample-count')).toContainText('6 of 20');
+  expect(await scene()).toEqual(before);
+  const download = page.waitForEvent('download');
+  await page.locator('.save-ply-sample').click();
+  const text = await readFile(await (await download).path(), 'utf8');
+  expect(text).toContain('element vertex 6\n');
+  expect(
+    text
+      .split('end_header\n')[1]
+      .trim()
+      .split('\n')
+      .map(line => Number(line.split(' ').at(-1)))
+  ).toEqual([1, 5, 12, 13, 14, 15]);
+  await expect(page.locator('.file-item')).toHaveCount(1);
+  await expect(page.locator('#error')).toBeHidden();
+});
+
+test('batch edits resample matching rows across encodings and preserve comparison and hidden files', async ({
+  page,
+}) => {
+  await start(page);
+  await pick(page, [cloud('a.ply'), cloud('b.ply', true), cloud('c.ply')]);
+  await confirm(page, '2');
+  const counts = page.locator('.ply-sample-count');
+  await expect(counts).toHaveCount(3);
+  await page.locator('#file-2').click({ modifiers: ['Shift'] });
+  await page.locator('#select-files').click();
+  await page.locator('.file-name').nth(0).click();
+  await page.locator('.file-name').nth(1).click();
+  await page.locator('.change-ply-samples').click();
+  await page.locator('#sample-points').fill('30%');
+  await expect(page.locator('#sample-estimate')).toContainText('12 of 40');
+  await confirm(page, '30%');
+  await expect(counts).toHaveText([/6 of 20/, /6 of 20/, /2 of 20/]);
+  const states = await page.evaluate(() =>
+    (window as any).visualizer.fileEntries.all.map((entry: any) => ({
+      rows: Array.from(entry.spatial.data.sourcePointIndices),
+      visible: entry.spatial.object.visible,
+      segment: Array.from(entry.spatial.data.scalarFields.segment),
+    }))
+  );
+  expect(states[0]).toEqual(states[1]);
+  expect(states[0].rows).toEqual([1, 5, 12, 13, 14, 15]);
+  expect(states.map((s: any) => s.visible)).toEqual([false, false, true]);
+  await expect(page.locator('.file-selected')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#file-0')).toBeChecked();
+  await expect(page.locator('#file-1')).toBeChecked();
+});
+
+test('Stop, a read failure or removing the file never replaces a different sample', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await start(page);
+  await pick(page, [cloud('same.ply'), cloud('same.ply', true)]);
+  await confirm(page, '4');
+  await expect(page.locator('.ply-sample-count')).toHaveCount(2);
+  await page.evaluate(() => {
+    const w = window as any;
+    const slice = File.prototype.slice;
+    File.prototype.slice = function (...args) {
+      const part = slice.apply(this, args);
+      if (w.block && (args[0] ?? 0) > 0) {
+        w.block = false;
+        part.arrayBuffer = async function () {
+          await new Promise((resolve, reject) => {
+            w.releaseSample = (fail: boolean) =>
+              fail ? reject(new Error('Read failed')) : resolve(null);
+          });
+          return Blob.prototype.arrayBuffer.call(this);
+        };
+      }
+      return part;
+    };
+  });
+  const pause = async () => {
+    await page.evaluate(() => {
+      (window as any).block = true;
+      delete (window as any).releaseSample;
+    });
+    await change(page);
+    await confirm(page, '8');
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).releaseSample))
+      .toBe('function');
+    await expect(page.locator('#stop-pending-load')).toBeVisible();
+  };
+  const finish = async (fail = false) => {
+    await page.evaluate(fail => (window as any).releaseSample(fail), fail);
+    await expect(page.locator('#stop-pending-load')).toBeHidden();
+  };
+  await pause();
+  await page.locator('#stop-pending-load').click();
+  await finish();
+  await expect(page.locator('#error')).toBeHidden();
+  await pause();
+  await finish(true);
+  await expect(page.locator('#error-message')).toContainText('Read failed');
+  await page.locator('#error-close').click();
+  await expect(page.locator('.ply-sample-count')).toHaveText([/4 of 20/, /4 of 20/]);
+  await pause();
+  await page.locator('.remove-file').first().click();
+  await expect(page.locator('.file-item[data-entry-id]')).toHaveCount(1);
+  await finish();
+  await expect(page.locator('.ply-sample-count')).toContainText('4 of 20');
+  await change(page);
+  await confirm(page, '12');
+  await expect(page.locator('.ply-sample-count')).toContainText('12 of 20');
+  await expect(page.locator('#error')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('the same source rows, colors and labels survive both encodings and comparison', async ({
   page,
 }) => {
@@ -147,6 +324,32 @@ test('cancel is reversible and normal loading stays at full resolution', async (
   ).toEqual([20, 4]);
 });
 
+test('sample actions use the host button colors in dark and light themes', async ({ page }) => {
+  await start(page);
+  await pick(page, [cloud('survey.ply')]);
+  await confirm(page, '6');
+  const save = page.locator('.save-ply-sample');
+  await expect(save).toBeAttached();
+  if (!(await save.isVisible())) {
+    await page.locator('.file-item [title="Expand"]').first().click();
+  }
+  for (const [bg, fg] of [
+    ['rgb(42, 43, 44)', 'rgb(236, 237, 238)'],
+    ['rgb(231, 234, 237)', 'rgb(35, 36, 37)'],
+  ]) {
+    await page.locator('.file-item').evaluate(
+      (element, [bg, fg]) => {
+        element.style.setProperty('--vscode-button-secondaryBackground', bg);
+        element.style.setProperty('--vscode-button-secondaryForeground', fg);
+      },
+      [bg, fg]
+    );
+    await page.mouse.move(1, 1);
+    await expect(save).toHaveCSS('background-color', bg, { timeout: 1500 });
+    await expect(save).toHaveCSS('color', fg);
+  }
+});
+
 test('the saved sample says which subset it contains and round trips', async ({ page }) => {
   await start(page);
   await pick(page, [cloud('survey.ply')]);
@@ -160,6 +363,7 @@ test('the saved sample says which subset it contains and round trips', async ({ 
   await save.click();
   const file = await download;
   expect(file.suggestedFilename()).toBe('survey-sample-6.ply');
+  await expect(page.locator('#error')).toBeHidden();
   const bytes = await readFile(await file.path());
   const text = bytes.toString();
   expect(text).toContain('comment Sample of 6 points from 20 source vertices\n');
@@ -172,7 +376,8 @@ test('the saved sample says which subset it contains and round trips', async ({ 
     mimeType: 'application/octet-stream',
     buffer: bytes,
   });
-  await expect(page.locator('.file-item')).toHaveCount(2);
+  // The pending row appears before the downloaded PLY has been decoded.
+  await expect(page.locator('.file-item[data-entry-id]')).toHaveCount(2);
   const values = await page.evaluate(() =>
     (window as any).visualizer.spatialFiles.map((f: any) => [...f.scalarFields.segment])
   );

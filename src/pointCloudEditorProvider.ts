@@ -47,7 +47,12 @@ import {
 import { sendScalarFields } from './providerHandlers/lasStream';
 import { LoadContext, type LoadHost } from './providerHandlers/loadContext';
 import { loadFile } from './providerHandlers/loadFile';
-import { choosePlySamples, loadPlySamples, type SampleBatch } from './providerHandlers/plySample';
+import {
+  choosePlySamples,
+  loadPlySamples,
+  PlySampleSources,
+  type SampleBatch,
+} from './providerHandlers/plySample';
 import { LoadSource } from './providerHandlers/loadSource';
 import { WebviewStartup } from './providerHandlers/webviewStartup';
 import { createWebviewReadyGate, type WebviewReadyGate } from './providerHandlers/webviewReadyGate';
@@ -220,6 +225,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     const startupDelay = this.webviewStartup.track(webviewPanel, document.uri);
     const readyGate = createWebviewReadyGate();
     const initialLoad = createWebviewReadyGate();
+    const sampleSources = new PlySampleSources();
     let loadStartedAt = Date.now();
     let htmlAssignedAt = loadStartedAt;
     // Attributes of a cloud on screen: its Stop button is for files loading.
@@ -379,12 +385,18 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
             message.options ?? {}
           );
           break;
+        case 'readPlySample':
+          await runLoad(webviewPanel, () => sampleSources.read(webviewPanel, message));
+          break;
+        case 'closePlySample':
+          sampleSources.close(message.sourceId);
+          break;
         case 'addPlySample':
           try {
             await runLoad(webviewPanel, async () => {
               const batch = await choosePlySamples();
               if (batch) {
-                await loadPlySamples(this.loadHost, webviewPanel, batch);
+                await loadPlySamples(this.loadHost, webviewPanel, batch, sampleSources);
               }
             });
           } catch (error) {
@@ -506,7 +518,9 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
     if (samples) {
       loadDocument = async () => {
         try {
-          await runLoad(webviewPanel, () => loadPlySamples(this.loadHost, webviewPanel, samples));
+          await runLoad(webviewPanel, () =>
+            loadPlySamples(this.loadHost, webviewPanel, samples, sampleSources)
+          );
         } finally {
           initialLoad.markReady();
         }

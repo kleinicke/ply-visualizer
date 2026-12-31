@@ -6,7 +6,7 @@
   Cancel a load with **Stop** or close the tab.
 - Explore COPC scans larger than memory. The viewer loads more detail as you
   zoom in. Use **Open PLY Sample…** to view the same subset of points
-  across several large PLY files.
+  across several large PLY files and change the sample size later.
 - Double-click a point to see its coordinates, color and other stored values
   in **Info**. Copy its coordinates with one click.
 - Color points by class, hide individual classes and adjust the range for
@@ -19,7 +19,7 @@
 - Open Gaussian splat PLY files upright as splats. Choose **Points** to see
   their centers. PCD files now open with Z pointing up.
 - Compare several versions of a scan from the same viewpoint. Pin a reference
-  and step through the others, or select files to adjust them together.
+  and step through the others, or use **Batch edit** to adjust files together.
 - Gaussian splats keep their colors beside shaded clouds. The **All Sizes**
   slider keeps a steady range as you drag.
 - Fly through a scene or use trackpad gestures under **Controls → Legacy

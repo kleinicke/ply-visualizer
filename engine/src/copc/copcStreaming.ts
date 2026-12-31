@@ -14,12 +14,11 @@ import type { SpatialData } from '../interfaces';
 import type { LasRangePart } from '../parsers/lasAssembly';
 import { copcDecodeSlots } from '../parsers/textRangePool';
 import { copcState } from '../state/copc.svelte';
-import { hiddenClasses, setHiddenClasses } from '../utils/hiddenClasses';
-import { scalarRange, setScalarRange } from '../utils/scalarRange';
 import { loadsStopping } from '../utils/loadStop';
 import type { ViewerLifetime } from '../utils/viewerLifetime';
 import {
   replaceSpatialGeometry,
+  retainScalarSettings,
   type GeometryReplacementHost,
 } from '../visualization/replaceSpatialGeometry';
 import type { PositionBandSink } from '../visualization/positionBands';
@@ -347,14 +346,7 @@ export class CopcStreaming {
       stream.chosenFor = '';
       return;
     }
-    // What the user set for a field belongs to the field, not to its array.
-    for (const [name, values] of Object.entries(data.scalarFields ?? {})) {
-      const before = previous.scalarFields?.[name];
-      if (before) {
-        setScalarRange(values, scalarRange(before));
-        setHiddenClasses(values, hiddenClasses(before) ?? new Set());
-      }
-    }
+    retainScalarSettings(previous, data);
     const shownAt = performance.now();
     replaceSpatialGeometry(this.host, entry, data, this.host.fileEntries.indexOf(entry.id));
     scan.commit();

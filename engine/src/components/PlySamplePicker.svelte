@@ -1,32 +1,27 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { BrowserFileDragDropHost } from '../browserFileDragDrop';
-  import { loadSignal, loadsSettled, trackLoad } from '../utils/loadStop';
+  import { loadsSettled, trackLoad } from '../utils/loadStop';
   import { errorText } from '../utils/errorText';
+  import { fileSource, showPlySamples, type SampleTarget, type SampleHost } from '../plySampleChange';
   import {
     parsePointLimit,
     inspectPlySample,
-    readPlySample,
     sampleInstructions,
     sampleSummary,
-    type SampleInfo,
-    type PointLimit,
-    type SampleSource,
+    sampleSize,
   } from '../parsers/plySample';
 
-  interface Host extends BrowserFileDragDropHost {
-    runningInVSCode: boolean;
-    setLoadingDetail(text: string): void;
-  }
-
-  let { host }: { host: Host } = $props();
+  let { host }: { host: SampleHost } = $props();
   let dialog: HTMLDialogElement;
   let input: HTMLInputElement;
   let field: HTMLInputElement;
-  let files = $state.raw<File[]>([]);
-  let info = $state.raw<SampleInfo[]>([]);
+  let files = $state.raw<SampleTarget[]>([]);
   let value = $state('');
   const limit = $derived(parsePointLimit(value));
+  const changing = $derived(files[0]?.entryId !== undefined);
+  const unchanged = $derived(changing && files.every(file =>
+    limit && sampleSize(file.count, limit) === host.fileEntries.get(file.entryId!)?.spatial?.data.sampledPointCount
+  ));
   let busy = $state(false);
 
   export function choose() {
@@ -38,11 +33,27 @@
     }
   }
 
-  function source(file: File): SampleSource {
-    return {
-      byteLength: file.size,
-      slice: (start, end) => file.slice(start, end).arrayBuffer(),
-    };
+  async function prompt(targets: SampleTarget[], initial: string) {
+    files = targets;
+    value = initial;
+    await tick();
+    if (host.lifetime.disposed) return;
+    dialog.showModal();
+    field.select();
+  }
+
+  export function change(ids: readonly number[]) {
+    if (busy || dialog.open || host.lifetime.disposed) return;
+    const targets: SampleTarget[] = [];
+    const choices = new Set<string>();
+    for (const entryId of ids) {
+      const data = host.fileEntries.get(entryId)?.spatial?.data;
+      if (!data?.plySampleSource || !data.sourcePointCount) continue;
+      const { source, bytesPerPoint, value } = data.plySampleSource;
+      targets.push({ name: data.fileName ?? 'PLY', source, entryId, count: data.sourcePointCount, bytesPerPoint });
+      choices.add(value);
+    }
+    if (targets.length) void prompt(targets, choices.size === 1 ? [...choices][0] : '');
   }
 
   async function inspect() {
@@ -51,21 +62,16 @@
     if (!picked.length || busy) return;
     busy = true;
     host.clearError();
-    const data: SampleInfo[] = [];
+    const targets: SampleTarget[] = [];
     try {
       for (const file of picked) {
-        data.push(await inspectPlySample(source(file), host.lifetime.signal));
+        const info = await inspectPlySample(fileSource(file), host.lifetime.signal);
+        targets.push({ name: file.name, source: file, ...info });
       }
-      files = picked;
-      info = data;
-      value = data.some(f => f.count > 1000000) ? '1000000' : '10%';
-      await tick();
-      if (host.lifetime.disposed) return;
-      dialog.showModal();
-      field.select();
+      await prompt(targets, targets.some(f => f.count > 1000000) ? '1000000' : '10%');
     } catch (error) {
       if (!host.lifetime.disposed) {
-        const name = picked[data.length]?.name;
+        const name = picked[targets.length]?.name;
         host.showError((name ? name + ' — ' : '') + errorText(error));
       }
     } finally {
@@ -75,43 +81,20 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (!limit || busy) return;
+    if (!limit || unchanged || busy) return;
     const picked = files;
-    const choice = limit;
+    const choice = value.trim();
     busy = true;
     dialog.close();
     try {
       await loadsSettled();
       if (host.lifetime.disposed) return;
       host.clearError();
-      await trackLoad(readFiles(picked, choice));
+      await trackLoad(showPlySamples(host, picked, choice));
     } catch (error) {
       if (!host.lifetime.disposed) host.showError(errorText(error));
     } finally {
       busy = false;
-    }
-  }
-
-  async function readFiles(picked: File[], choice: PointLimit) {
-    const signal = AbortSignal.any([host.lifetime.signal, loadSignal()]);
-    for (const file of picked) {
-      if (signal.aborted) return;
-      host.showImmediateLoading({ fileName: file.name });
-      try {
-        const data = await readPlySample(source(file), choice, signal, fraction => {
-          host.setLoadingDetail('Sampling points… ' + Math.round(fraction * 100) + '%');
-        });
-        if (signal.aborted) return;
-        data.fileName = file.name;
-        data.shortPath = file.webkitRelativePath || file.name;
-        data.fileSizeInBytes = file.size;
-        await host.displayFiles([data]);
-      } catch (error) {
-        if (signal.aborted) return;
-        host.showError(file.name + ' — ' + errorText(error));
-      } finally {
-        if (!host.lifetime.disposed) host.endImmediateLoading();
-      }
     }
   }
 </script>
@@ -120,23 +103,27 @@
   hidden type="file" aria-label="Select PLY files to sample" accept=".ply" multiple
   bind:this={input} onchange={inspect}
 />
-<dialog bind:this={dialog} aria-labelledby="sample-title" onclose={() => { files = []; info = []; }}>
+<dialog bind:this={dialog} aria-labelledby="sample-title" onclose={() => { files = []; }}>
   <form onsubmit={submit}>
-    <h3 id="sample-title">Open a PLY sample</h3>
+    <h3 id="sample-title">{changing ? 'Change sample size' : 'Open a PLY sample'}</h3>
     <p>{files.length === 1 ? files[0].name : files.length + ' PLY files'}</p>
-    <p>{sampleSummary(info)}</p>
+    <p>{sampleSummary(files)}</p>
     <label for="sample-points">{sampleInstructions}</label>
     <input
       id="sample-points" type="text" bind:this={field} bind:value
       aria-invalid={!limit} aria-describedby="sample-estimate"
     />
     <p id="sample-estimate" aria-live="polite">
-      {limit ? sampleSummary(info, limit) : 'Choose a positive count or a percentage up to 100%.'}
+      {limit ? sampleSummary(files, limit) : 'Choose a positive count or a percentage up to 100%.'}
     </p>
-    <p>Files with the same point count use the same rows. Opening files normally still shows the full scan.</p>
+    {#if changing}
+      <p>{unchanged ? 'This is the current sample size.' : 'The viewer will reread each original file and keep your view and file settings.'}</p>
+    {:else}
+      <p>Files with the same point count use the same rows. Opening files normally still shows the full scan.</p>
+    {/if}
     <div>
       <button type="button" class="secondary-button" onclick={() => dialog.close()}>Cancel</button>
-      <button type="submit" class="primary-button" disabled={!limit || busy}>Open sample</button>
+      <button type="submit" class="primary-button" disabled={!limit || unchanged || busy}>{changing ? 'Apply' : 'Open sample'}</button>
     </div>
   </form>
 </dialog>

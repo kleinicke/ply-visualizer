@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { randomUUID } from 'node:crypto';
+import type { HostMessage } from '../../engine/src/hosts/hostProtocol';
 import { stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { basename } from 'node:path';
@@ -24,8 +26,9 @@ interface SelectedFile {
 }
 
 export interface SampleBatch {
-  files: SelectedFile[];
+  files: (SelectedFile & SampleInfo)[];
   limit: PointLimit;
+  value: string;
 }
 
 async function withFile<T>(
@@ -58,8 +61,7 @@ export async function choosePlySamples(
   if (!picked?.length) {
     return;
   }
-  const files: SelectedFile[] = [];
-  const info: SampleInfo[] = [];
+  const files: SampleBatch['files'] = [];
   for (const uri of picked) {
     throwIfLoadStopped();
     if (uri.scheme !== 'file' || !/\.ply$/i.test(uri.fsPath)) {
@@ -70,26 +72,26 @@ export async function choosePlySamples(
       throw new Error('Select a regular PLY file.');
     }
     try {
-      info.push(await withFile(selected, source => inspectPlySample(source, loadSignal())));
+      const info = await withFile(selected, source => inspectPlySample(source, loadSignal()));
+      files.push({ ...selected, ...info });
     } catch (error) {
       throw new Error(
         basename(selected.path) + ' — ' + (error instanceof Error ? error.message : String(error))
       );
     }
-    files.push(selected);
   }
   throwIfLoadStopped();
   const input =
     choice ??
     (await vscode.window.showInputBox({
-      title: 'Open a PLY sample · ' + sampleSummary(info),
+      title: 'Open a PLY sample · ' + sampleSummary(files),
       prompt: sampleInstructions + ' Full-resolution opens are unchanged.',
-      value: info.some(f => f.count > 1000000) ? '1000000' : '10%',
+      value: files.some(f => f.count > 1000000) ? '1000000' : '10%',
       validateInput(value) {
         const limit = parsePointLimit(value);
         return limit
           ? {
-              message: sampleSummary(info, limit),
+              message: sampleSummary(files, limit),
               severity: vscode.InputBoxValidationSeverity.Info,
             }
           : sampleInstructions;
@@ -102,32 +104,86 @@ export async function choosePlySamples(
   if (!limit) {
     throw new Error(sampleInstructions);
   }
-  return { files, limit };
+  return { files, limit, value: input.trim() };
+}
+
+async function decodeSample(panel: vscode.WebviewPanel, selected: SelectedFile, limit: PointLimit) {
+  let last = 0;
+  const data = await withFile(selected, source =>
+    readPlySample(source, limit, loadSignal(), fraction => {
+      if (Date.now() - last >= 120) {
+        last = Date.now();
+        void sendToWebview(panel, { type: 'sampleProgress', fraction }).catch(() => undefined);
+      }
+    })
+  );
+  throwIfLoadStopped();
+  compactPointNormals(data);
+  return data;
+}
+
+/** One per panel. Only the picker grants access. Keep the original file identity
+ * for openFilePieces to verify on every read, without keeping any descriptors open. */
+export class PlySampleSources {
+  private readonly sources = new Map<string, SelectedFile>();
+
+  add(file: SelectedFile): string {
+    const id = randomUUID();
+    this.sources.set(id, file);
+    return id;
+  }
+
+  close(id: string): void {
+    this.sources.delete(id);
+  }
+
+  async read(panel: vscode.WebviewPanel, message: Extract<HostMessage, { type: 'readPlySample' }>) {
+    const { sourceId, requestId, value } = message;
+    try {
+      const file = this.sources.get(sourceId);
+      if (!file) {
+        throw new Error('This sample is no longer open.');
+      }
+      const limit = parsePointLimit(value);
+      if (!limit) {
+        throw new Error(sampleInstructions);
+      }
+      const data = await decodeSample(panel, file, limit);
+      const sent = await sendToWebview(
+        panel,
+        { type: 'plySampleResult', requestId, data },
+        { owned: true }
+      );
+      if (!sent) {
+        throw new Error('Could not send the new sample to the viewer.');
+      }
+    } catch (error) {
+      throwIfLoadStopped();
+      await sendToWebview(panel, {
+        type: 'plySampleResult',
+        requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 }
 
 /** One scan at a time. Never overlap full decoder outputs for a batch. */
 export async function loadPlySamples(
   host: LoadHost,
   panel: vscode.WebviewPanel,
-  batch: SampleBatch
+  batch: SampleBatch,
+  sources: PlySampleSources
 ): Promise<void> {
   for (const selected of batch.files) {
     throwIfLoadStopped();
     const fileName = basename(selected.path);
     const loadStartedAt = Date.now();
     postLoadStatus(panel, { type: 'startLoading', fileName });
+    const source = sources.add(selected);
     try {
-      let last = 0;
-      const data = await withFile(selected, source =>
-        readPlySample(source, batch.limit, loadSignal(), fraction => {
-          if (Date.now() - last >= 120) {
-            last = Date.now();
-            void sendToWebview(panel, { type: 'sampleProgress', fraction }).catch(() => undefined);
-          }
-        })
-      );
-      throwIfLoadStopped();
-      compactPointNormals(data);
+      const data = await decodeSample(panel, selected, batch.limit);
+      data.plySampleSource = { source, bytesPerPoint: selected.bytesPerPoint, value: batch.value };
       data.fileName = fileName;
       data.shortPath = host.getShortPath(selected.path);
       data.fileSizeInBytes = selected.stats.size;
@@ -147,6 +203,7 @@ export async function loadPlySamples(
         throw new Error('The 3D viewer closed before the sample was delivered.');
       }
     } catch (error) {
+      sources.close(source);
       throwIfLoadStopped();
       const detail = error instanceof Error ? error.message : String(error);
       host.logPerf('PLY sample failed for ' + fileName + ' — ' + detail);

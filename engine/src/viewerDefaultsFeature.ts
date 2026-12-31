@@ -107,7 +107,8 @@ function cloudExtent(entry: FileEntry): number {
 
 /** World size at which one point covers `pixels` with the whole cloud in view. */
 function sizeForPixels(host: ViewerDefaultsHost, entry: FileEntry, pixels: number): number {
-  host.screenAnchor?.refreshAutomatic();
+  // Use the area the camera already fitted. Measuring a pending file row
+  // here can move the projection when a file is added to an existing scene.
   const safeFraction = host.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
   // An editor opened in the background has no height yet.
   const height = host.renderer.domElement.clientHeight || 800;
@@ -175,13 +176,24 @@ export function applyOpeningPointSize(host: ViewerDefaultsHost, entry: FileEntry
   }
 }
 
+/** The first fit can choose a different screen area once the file panel is
+ * populated. Keep a pixel default in sync until the user moves the camera. */
+export function syncFittedPointSizes(host: ViewerDefaultsHost): void {
+  if (viewerDefaultsState.pointSizeMode === 'pixels') {
+    refreshOpeningPointSizes(host, true);
+  }
+}
+
 /** Recompute what each file would open with, optionally resizing untouched clouds. */
 function refreshOpeningPointSizes(host: ViewerDefaultsHost, resizeUntouched: boolean): void {
-  host.fileEntries.ofKind('spatial').forEach(entry => {
+  host.fileEntries.all.forEach((entry, index) => {
+    if (!entry.spatial) {
+      return;
+    }
     const untouched = entry.state.pointSize === entry.state.openingPointSize;
     entry.state.openingPointSize = openingPointSize(host, entry);
     if (resizeUntouched && untouched && entry.state.pointSize !== entry.state.openingPointSize) {
-      host.updatePointSize(host.fileEntries.indexOf(entry.id), entry.state.openingPointSize);
+      host.updatePointSize(index, entry.state.openingPointSize);
     }
   });
 }

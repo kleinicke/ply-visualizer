@@ -111,6 +111,17 @@ export class FileComparison {
     this.anchor = this.state.selected[0] ?? null;
   }
 
+  /** Reuse comparison's visibility snapshot so Escape restores even a mixed view. */
+  isolateSelection(): void {
+    const ids = new Set(this.state.selected);
+    const [first, ...others] = this.order().filter(id => ids.has(id));
+    if (first === undefined || this.host.sequenceMode || this.disposed) {
+      return;
+    }
+    this.state.pinned = others;
+    this.focus(first);
+  }
+
   showSelection(visible: boolean): void {
     const selected = new Set(this.state.selected);
     if (!selected.size) {

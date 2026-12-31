@@ -108,6 +108,7 @@ const schemas = {
   timing: { phase: string, kind: string, ms: optional(number) },
   startLoading: { fileName: optional(string) },
   sampleProgress: { fraction: number },
+  plySampleResult: { requestId: string, data: optional(object), error: optional(string) },
   loadingStopped: {},
   backgroundOperationComplete: {},
   timingUpdate: { message: string },

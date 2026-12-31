@@ -150,6 +150,8 @@ export interface SpatialData {
   sourcePointCount?: number;
   /** Source rows deliberately selected before filtering non-finite points. */
   sampledPointCount?: number;
+  /** Original browser File or an opaque reference scoped to the VS Code panel. */
+  plySampleSource?: { source: File | string; bytesPerPoint: number; value: string };
   /** Original zero-based source record index (depth: row-major raster pixel) for each decoded point. */
   sourcePointIndices?: Uint32Array;
   /** Every source row became a point in order: the row map is the identity. */

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { filesState } from '../state/files.svelte';
+  import { filesState, samplePicker } from '../state/files.svelte';
   import { measurementState } from '../state/measurement.svelte';
   import { registrationState, stationPipelineUi } from '../state/registration.svelte';
   import { viewerState } from '../state/viewer.svelte';
@@ -20,7 +20,6 @@
   let { host }: { host: any } = $props();
 
   let open = $state(false);
-  let samplePicker: PlySamplePicker;
   let showAlign = $state(false);
   let showOptions = $state(false);
   // The one-pair workspace, folded away by default: correcting a single pair is
@@ -264,7 +263,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<PlySamplePicker {host} bind:this={samplePicker} />
+<PlySamplePicker {host} bind:this={samplePicker.current} />
 
 {#if hasObjects}
   <button
@@ -284,7 +283,7 @@
     id="open-ply-sample"
     title="Open a repeatable sample of a PLY point cloud"
     disabled={uiState.fileLoading}
-    onclick={() => samplePicker.choose()}
+    onclick={() => samplePicker.current?.choose()}
   >Sample PLY…</button>
 {/if}
 
@@ -311,7 +310,7 @@
       <button id="tools-world-origin" onclick={setRotationCenterToOrigin}>
         Rotation center: world origin <span>W</span>
       </button>
-      <button id="tools-sample-ply" disabled={uiState.fileLoading} onclick={() => samplePicker.choose()}>
+      <button id="tools-sample-ply" disabled={uiState.fileLoading} onclick={() => samplePicker.current?.choose()}>
         Add PLY sample…
       </button>
       {#if available}
