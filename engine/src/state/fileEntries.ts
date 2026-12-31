@@ -12,6 +12,8 @@ export interface EntryPresentation {
   depthIsDefault: boolean;
   depthForm: import('../depth/panelState').DepthForm | null;
   visible: boolean;
+  beforeComparison: boolean | null;
+  alias: string;
   pointSize: number;
   /** The size it opened with, which a slider reset returns to. */
   openingPointSize: number;
@@ -32,6 +34,8 @@ export function defaultEntryPresentation(): EntryPresentation {
     depthIsDefault: false,
     depthForm: null,
     visible: true,
+    beforeComparison: null,
+    alias: '',
     pointSize: 1,
     openingPointSize: 1,
     colorMode: 'assigned',

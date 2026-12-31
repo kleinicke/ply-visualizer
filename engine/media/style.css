@@ -235,6 +235,53 @@ body {
   flex-direction: column;
 }
 
+.panel-resize {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  bottom: 0;
+  touch-action: none;
+  user-select: none;
+}
+
+.panel-resize:focus-visible,
+.panel-resize:hover {
+  background: var(--vscode-focusBorder, #3794ff);
+}
+
+.panel-resize-left {
+  top: 0;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.panel-resize-bottom {
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.panel-resize-corner {
+  width: 12px;
+  height: 12px;
+  cursor: nesw-resize;
+}
+
+.panel-resize-corner::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  width: 5px;
+  height: 5px;
+  border-left: 1px solid var(--vscode-descriptionForeground);
+  border-bottom: 1px solid var(--vscode-descriptionForeground);
+}
+
+.main-ui-panel:has(.tab-content.collapsed) .panel-resize {
+  display: none;
+}
+
 #measurement-quick-actions .quick-tooltip {
   position: relative;
 }
@@ -456,7 +503,23 @@ button:focus-visible {
   background-color: var(--vscode-button-hoverBackground);
 }
 
-/* File List */
+/* Keep comparison and batch controls outside the scrolling rows. Small
+   windows can scroll the outer tab whenever even the controls exceed it. */
+#files-view:has(.file-tools) {
+  display: flex;
+  flex-direction: column;
+  max-height: max(160px, calc(var(--viewer-panel-height, 70vh) - 114px));
+}
+
+#files-view > :not(#file-list) {
+  flex-shrink: 0;
+}
+
+#files-view:has(.file-tools) #file-list {
+  min-height: 92px;
+  margin-bottom: 8px;
+}
+
 #file-list {
   margin-bottom: 16px;
   max-height: 300px;
@@ -529,6 +592,60 @@ button:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+}
+
+button.file-name {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  border: 0;
+  padding: 2px 0;
+}
+
+.file-item .file-alias {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-sideBar-border));
+  border-radius: 2px;
+  padding: 4px;
+  margin-bottom: 5px;
+  font-size: inherit;
+}
+
+.file-item.file-selected {
+  background-color: var(
+    --vscode-list-inactiveSelectionBackground,
+    var(--vscode-button-secondaryBackground)
+  );
+  border-color: var(--vscode-focusBorder, #3794ff);
+}
+
+.file-item.comparison-current {
+  box-shadow: inset 3px 0 var(--vscode-focusBorder, #3794ff);
+}
+
+.file-item .reference-button {
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  border: 1px solid var(--vscode-sideBar-border);
+  border-radius: 3px;
+  padding: 1px 5px;
+  cursor: pointer;
+}
+
+.file-item.comparison-reference .reference-button {
+  background-color: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.file-item button.file-name:focus-visible,
+.file-item .reference-button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #3794ff);
 }
 
 .file-info {
@@ -837,6 +954,10 @@ button:focus-visible {
   .control-button {
     flex: 1;
     min-width: 80px;
+  }
+
+  #files-view:has(.file-tools) {
+    max-height: max(160px, calc(var(--viewer-panel-height, 40vh) - 114px));
   }
 
   #file-list {

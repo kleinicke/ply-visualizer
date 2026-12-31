@@ -3,6 +3,7 @@
   import CopcStatus from './CopcStatus.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
+  import { hasPointSize, pointSizeLimit, pointSizeTargets } from './pointSizeControls';
   import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
@@ -14,7 +15,8 @@
   import { getPointCloudColorOptions } from '../colorOptions';
   import { assignedColorIndex } from '../colorMode';
   import { ensureKeyboardModifierTracking, isShiftPressed } from '../keyboardModifiers';
-  import { getRenderModeOptions, hasRenderMode } from '../renderModeOptions';
+  import { getRenderModeOptions } from '../renderModeOptions';
+  import { batchModes, editIndices, modeActive, setMode } from '../comparison/batch';
   import CameraFrameList from './CameraFrameList.svelte';
   import E57CorrectionPanel from './E57CorrectionPanel.svelte';
   import DepthSettingsPanel from './DepthSettingsPanel.svelte';
@@ -31,7 +33,33 @@
     type StonexColorCorrection,
   } from '../visualization/stonexColorCorrection';
 
-  let { host, row }: { host: FileItemHost; row: FileRow } = $props();
+  let { host, row, label }: { host: FileItemHost; row: FileRow; label?: string } = $props();
+  const comparison = $derived(host.comparison.state);
+  const selected = $derived(comparison.selected.includes(row.entry.id));
+  const solo = $derived(comparison.open && comparison.solo === row.entry.id);
+  const pinned = $derived(comparison.pinned.includes(row.entry.id));
+
+  function onName(event: MouseEvent) {
+    const toggle = event.metaKey || event.ctrlKey;
+    if (filesState.entries.length > 1 && (toggle || event.shiftKey || comparison.selecting)) {
+      host.comparison.select(row.entry.id, toggle || !event.shiftKey, event.shiftKey);
+    } else if (comparison.open) {
+      host.comparison.focus(row.entry.id);
+    } else {
+      document.getElementById(`file-${index}`)?.click();
+    }
+  }
+
+  function aliasKey(event: KeyboardEvent) {
+    const input = event.currentTarget as HTMLInputElement;
+    if (event.key === 'Escape') {
+      input.value = row.entry.state.alias;
+      event.stopPropagation();
+      input.blur();
+    } else if (event.key === 'Enter') {
+      input.blur();
+    }
+  }
   ensureKeyboardModifierTracking();
   const index = $derived(row.index);
   const kind = $derived(row.kind);
@@ -130,10 +158,11 @@
   }
 
   function onVisibilityClick(e: MouseEvent) {
-    if (e.shiftKey) {
+    if (e.shiftKey || comparison.open) {
       const checkbox = e.currentTarget as HTMLInputElement;
       e.preventDefault();
-      host.soloPointCloud(index);
+      if (e.shiftKey) host.soloPointCloud(index);
+      else host.toggleFileVisibility(index);
       // A checkbox's native checked toggle is finalized after its click
       // handler. The soloed entry remains logically true, so that same-value
       // state write does not necessarily make Svelte touch this DOM property.
@@ -166,8 +195,9 @@
       return;
     }
     const indices: number[] = [];
-    for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
-      const fileData = host.spatialFiles[fileIndex];
+    const files = host.spatialFiles;
+    for (const fileIndex of editIndices(host, host.fileEntries.all)) {
+      const fileData = files[fileIndex];
       if (
         fileData &&
         !host.splatMode?.isActive(fileIndex) &&
@@ -196,59 +226,18 @@
     return canRenderSplats && !!host.splatMode?.isActive(index);
   });
 
-  // Volume voxels are solid boxes sized from the voxel spacing, so there is no
-  // point sprite whose size could be tuned.
-  const hasPointSize = $derived(
-    !data?.sceneModel && data?.metadata?.volumeRenderMode !== 'voxels',
-  );
-
   function onRenderModeClick(event: MouseEvent, mode: string) {
     if (!event.shiftKey) {
       host.toggleUniversalRenderMode(index, mode);
       return;
     }
 
-    const targetActive = !isRenderModeActiveFor(index, mode);
-    for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
-      const fileData = host.spatialFiles[fileIndex];
-      if (
-        fileData &&
-        hasRenderMode(host, fileData, mode) &&
-        isRenderModeActiveFor(fileIndex, mode) !== targetActive
-      ) {
-        host.toggleUniversalRenderMode(fileIndex, mode);
-      }
-    }
+    const choice = batchModes(host, host.fileEntries.all).find(choice => choice.mode === mode);
+    if (choice) setMode(host, choice.indices, mode, !modeActive(host, index, mode));
   }
 
   function isRenderModeActive(mode: string): boolean {
-    // Re-evaluate parallel-array state without remounting the complete file
-    // list (which would discard its scroll position and local row state).
-
-    return isRenderModeActiveFor(index, mode);
-  }
-
-  function isRenderModeActiveFor(fileIndex: number, mode: string): boolean {
-    const fileData = host.spatialFiles[fileIndex];
-    const supportsSplats = !!fileData && !!host.splatMode?.canEnable(fileData);
-    const fileSplatActive = supportsSplats && !!host.splatMode?.isActive(fileIndex);
-    switch (mode) {
-      case 'points':
-        return supportsSplats
-          ? !fileSplatActive
-          : (host.fileEntries.require(fileIndex).state.pointsVisible ?? true);
-      case 'splat':
-        return fileSplatActive;
-      case 'mesh':
-      case 'solid':
-        return host.fileEntries.require(fileIndex).state.solidVisible ?? true;
-      case 'wireframe':
-        return host.fileEntries.require(fileIndex).state.wireframeVisible ?? false;
-      case 'normals':
-        return host.fileEntries.require(fileIndex).state.normalsVisible ?? false;
-      default:
-        return false;
-    }
+    return modeActive(host, index, mode);
   }
 
   function formatSplatSize(value: number): string {
@@ -318,7 +307,7 @@
       : kind === 'camera'
         ? value.toFixed(1)
         : pointSizeText(value);
-  const pointSizeSliderMax = $derived(Math.max(0.1, openingPointSize * 4));
+  const pointSizeSliderMax = $derived(pointSizeLimit(openingPointSize));
 
   function defaultPointSize(): number {
     return kind === 'pose' ? 0.02 : kind === 'camera' ? 1.0 : openingPointSize;
@@ -347,15 +336,8 @@
 
   function setPointSize(value: number, applyToAll = false) {
     if (applyToAll && kind === 'pointcloud') {
-      for (let fileIndex = 0; fileIndex < host.spatialFiles.length; fileIndex++) {
-        const fileData = host.spatialFiles[fileIndex];
-        if (
-          fileData &&
-          fileData.metadata?.volumeRenderMode !== 'voxels' &&
-          !host.splatMode?.isActive(fileIndex)
-        ) {
-          setPointSizeForIndex(fileIndex, value);
-        }
+      for (const fileIndex of pointSizeTargets(host.fileEntries.all, host.comparison.editIds)) {
+        setPointSizeForIndex(fileIndex, value);
       }
     } else {
       setPointSizeForIndex(index, value);
@@ -569,6 +551,9 @@
 
 <div
   class="file-item"
+  class:comparison-current={solo}
+  class:comparison-reference={pinned}
+  class:file-selected={selected}
   data-entry-id={row.entry.id}
   use:longPressFileReorder={{ host, entryId: row.entry.id }}
   style:touch-action={collapsed ? 'none' : undefined}
@@ -576,7 +561,7 @@
   <div
     class="file-item-main"
     style="touch-action: none; user-select: none;"
-    title="Hold to reorder"
+    title="Drag the name or hold the header to reorder. Ctrl or Cmd-click a name to select."
   >
     <button
       class="collapse-toggle"
@@ -592,15 +577,46 @@
     <input
       type="checkbox"
       id={`file-${index}`}
+      aria-label={'Show ' + name}
+      title={comparison.open ? 'Toggle reference. Shift-click to isolate or restore' : 'Shift-click to isolate or restore'}
       checked={visible}
       onclick={onVisibilityClick}
     />
     <span class="color-indicator" style={colorIndicatorStyle()}></span>
-    <label for={`file-${index}`} class="file-name" data-short-path={shortPath}>{name}</label>
+    <button
+      type="button"
+      class="file-name"
+      data-short-path={shortPath}
+      data-source-name={name}
+      aria-pressed={comparison.selecting ? selected : undefined}
+      onclick={onName}
+    >{label || name}</button>
+    {#if comparison.open}
+      <button
+        class="reference-button"
+        aria-pressed={pinned}
+        title={pinned ? 'Unpin this reference' : 'Keep this file visible while stepping'}
+        onclick={() => host.comparison.pin(row.entry.id)}
+      >{pinned ? 'Unpin' : 'Pin'}</button>
+    {/if}
     <button class="remove-file" data-file-index={index} title={removeTitle} onclick={onRemove}
       >✕</button
     >
   </div>
+  {#if comparison.editingNames && filesState.entries.length > 1}
+    <input
+      class="file-alias"
+      aria-label={'Display name for ' + name}
+      placeholder={name}
+      maxlength="160"
+      value={row.entry.state.alias}
+      onblur={(event) => {
+        row.entry.state.alias = event.currentTarget.value.trim();
+        event.currentTarget.value = row.entry.state.alias;
+      }}
+      onkeydown={aliasKey}
+    />
+  {/if}
   <div class="file-item-content" id={`file-content-${index}`} style="display: {collapsed ? 'none' : 'block'}">
     {#if kind === 'pointcloud' && data}
       <div class="file-info">{data.vertexCount.toLocaleString()} vertices, {data.faceCount.toLocaleString()} faces{data.isGaussianSplat ? ' · 3DGS' : ''}</div>
@@ -663,7 +679,7 @@
         </div>
       {/if}
 
-      {#if !splatActive && hasPointSize}
+      {#if !splatActive && hasPointSize(data)}
         <div class="point-size-control" style="margin-top: 4px;">
           <label for={`size-${index}`} style="font-size: 11px;">Point Size:</label>
           <input

@@ -85,8 +85,40 @@
       <!-- TabNav Svelte component mounts its own .tab-navigation root here -->
       <div id="tab-nav-mount"></div>
 
+      <div
+        class="panel-resize panel-resize-left"
+        role="separator"
+        tabindex="0"
+        aria-label="Panel width"
+        aria-orientation="vertical"
+        aria-controls="panel-content"
+        aria-valuenow="300"
+        title="Drag or use arrow keys to resize. Double-click to reset."
+      ></div>
+      <div
+        class="panel-resize panel-resize-bottom"
+        role="separator"
+        tabindex="0"
+        aria-label="Panel height"
+        aria-orientation="horizontal"
+        aria-controls="panel-content"
+        aria-valuenow="300"
+        title="Drag or use arrow keys to resize. Double-click to reset."
+      ></div>
+      <div
+        class="panel-resize panel-resize-corner"
+        aria-hidden="true"
+        title="Drag to resize. Double-click to reset."
+      ></div>
+
       <!-- Tab Content -->
-      <div class="tab-content" tabindex="0" role="group" aria-label="Panel content">
+      <div
+        id="panel-content"
+        class="tab-content"
+        tabindex="0"
+        role="group"
+        aria-label="Panel content"
+      >
         <!-- Files Tab -->
         <div id="files-tab" class="tab-panel active">
           <div class="panel-section">
@@ -119,7 +151,7 @@
                    the panel wraps onto its own full-width row below. -->
               <div id="global-align-mount" style="display: contents"></div>
             </div>
-            <div id="file-list"></div>
+            <div id="files-view"></div>
           </div>
         </div>
 

@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import type { FileComparison } from '../comparison/comparison';
 import type { SpatialData } from '../interfaces';
 import type { FileEntry, FileEntryRegistry } from '../state/fileEntries';
 import type { PoseMeta } from '../pose';
@@ -6,6 +7,7 @@ import type { SplatModeManager } from '../visualization/splatMode';
 
 /** The file list's data/actions contract, independent of the viewer class. */
 export interface FileItemHost {
+  readonly comparison: FileComparison;
   fileEntries: FileEntryRegistry;
   spatialFiles: readonly SpatialData[];
   poseMeta: readonly PoseMeta[];

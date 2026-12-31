@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NavigationOptions from './NavigationOptions.svelte';
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
   import { measurementState } from '../state/measurement.svelte';
@@ -607,6 +608,9 @@
       Arcball <span class="button-shortcut">K</span>
     </button>
   </div>
+  {#if viewerState.controlScheme === 'legacy-trackball'}
+    <NavigationOptions navigation={host.navigation} />
+  {/if}
 </div>
 <div class="panel-section">
   <h4>Rotation Center Behavior</h4>

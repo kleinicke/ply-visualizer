@@ -154,6 +154,9 @@ void main() {
     }
   }
 
+  #ifdef COPY_SCENE_DEPTH
+    gl_FragDepth = reversedDepth ? 1.0 - rawDepth : rawDepth;
+  #endif
   gl_FragColor = vec4(color.rgb * shade, color.a);
   // The scene render target is linear and deliberately bypasses the renderer's
   // output transform. Apply the same tone mapping and display colour conversion
@@ -200,6 +203,9 @@ export class EDLPass extends Pass implements SceneDraw {
   private camera: THREE.Camera;
   private edlMaterial: THREE.ShaderMaterial;
   private fsQuad: FullScreenQuad;
+  /** Keep depth for transparent objects blended on the canvas after EDL. */
+  preserveSceneDepth = false;
+  private depthComposite?: THREE.ShaderMaterial;
   private renderTarget: THREE.WebGLRenderTarget;
   private edlDepthTarget: THREE.WebGLRenderTarget;
   private selective = false;
@@ -318,7 +324,32 @@ export class EDLPass extends Pass implements SceneDraw {
     _readBuffer: THREE.WebGLRenderTarget
     /*, deltaTime?: number, maskActive?: boolean */
   ): void {
-    this.asScene(renderer, () => this.renderEDL(renderer, writeBuffer));
+    const copyDepth = this.renderToScreen && this.preserveSceneDepth;
+    this.asScene(renderer, () => {
+      this.renderEDL(renderer, writeBuffer);
+      if (!copyDepth) {
+        this.fsQuad.render(renderer);
+      }
+    });
+    if (!copyDepth) {
+      return;
+    }
+
+    // Only mixed scenes pay for a depth-writing shader. The canvas uses
+    // normal depth, so draw after asScene restores the camera and GL state.
+    this.depthComposite ??= new THREE.ShaderMaterial({
+      vertexShader: EDLVertexShader,
+      fragmentShader: EDLFragmentShader,
+      uniforms: this.edlMaterial.uniforms,
+      defines: { COPY_SCENE_DEPTH: 1 },
+      depthFunc: THREE.AlwaysDepth,
+    });
+    this.fsQuad.material = this.depthComposite;
+    try {
+      this.fsQuad.render(renderer);
+    } finally {
+      this.fsQuad.material = this.edlMaterial;
+    }
   }
 
   /**
@@ -404,7 +435,6 @@ export class EDLPass extends Pass implements SceneDraw {
     } else {
       renderer.setRenderTarget(writeBuffer);
     }
-    this.fsQuad.render(renderer);
   }
 
   /**
@@ -424,6 +454,7 @@ export class EDLPass extends Pass implements SceneDraw {
     this.renderTarget.dispose();
     this.edlDepthTarget.dispose();
     this.edlMaterial.dispose();
+    this.depthComposite?.dispose();
     this.fsQuad.dispose();
   }
 }

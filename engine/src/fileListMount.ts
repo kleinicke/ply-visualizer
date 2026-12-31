@@ -4,7 +4,7 @@ import FileList from './components/FileList.svelte';
 import type { FileListHost } from './components/fileListTypes';
 
 export function mountFileList(lifetime: ViewerLifetime, host: FileListHost): void {
-  const target = document.getElementById('file-list');
+  const target = document.getElementById('files-view');
   if (!target) {
     return;
   }
