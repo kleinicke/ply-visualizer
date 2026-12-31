@@ -2613,6 +2613,9 @@ fn read_face_record(
     true
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use sample::PlySampleReader;
+
 #[cfg(test)]
 mod tests {
     use super::*;

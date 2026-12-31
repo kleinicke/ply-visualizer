@@ -69,8 +69,15 @@
               checked={object.visible}
               onclick={e => void action(e.shiftKey ? 'isolate' : 'visibility', Number(object.id))}
             />
-            <button class="name" onclick={() => (selected = object.id)}
-              >{object.name}<small>{object.count?.toLocaleString()} points</small></button
+            <button
+              class="name"
+              title={doc.sources[object.source]?.path || object.name}
+              onclick={() => (selected = object.id)}
+              >{object.name}<small
+                >{object.count?.toLocaleString()}{object.sourceCount
+                  ? ' of ' + object.sourceCount.toLocaleString()
+                  : ''} points</small
+              ></button
             >
             <button
               class="quiet"

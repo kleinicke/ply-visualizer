@@ -1,4 +1,6 @@
 import { companionSegments } from '../../../engine/src/models/companionPath';
+import type { Source } from './adapters/native-sample';
+import type { SampleInfo } from '../../../engine/src/parsers/plySample';
 interface TauriApi {
   core: {
     invoke<T>(
@@ -44,36 +46,88 @@ export interface FolderEntry {
 export interface Workspace {
   id: string;
   name: string;
+  session_key?: string;
 }
 export async function openWorkspace() {
   return native?.core.invoke<Workspace | null>('open_workspace');
 }
-export async function listDirectory(workspace: string, relative = '') {
-  return native!.core.invoke<FolderEntry[]>('list_directory', { workspace, relative });
+export async function listDirectory(workspace: Workspace, relative = '') {
+  const entries = await native!.core.invoke<FolderEntry[]>('list_directory', {
+    workspace: workspace.id,
+    relative,
+  });
+  for (const entry of entries) {
+    if (entry.document) {
+      entry.document.path = entry.path;
+      entry.document.workspaceKey = workspace.session_key;
+    }
+  }
+  return entries;
 }
 const fileCache = new Map<string, File>();
 const MAX_CACHE = 128 * 1024 * 1024;
+export function clearFileCache() {
+  fileCache.clear();
+}
+export function sampleSource(ref: import('./documents').FileRef): Source {
+  const { id, revision, size, file } = ref;
+  if (file) {
+    return { byteLength: file.size, slice: (start, end) => file.slice(start, end).arrayBuffer() };
+  }
+  if (!revision) {
+    throw new Error('Refresh the folder to check the file before sampling.');
+  }
+  const document = { id, stamp: revision };
+  return {
+    byteLength: size,
+    inspect: () => native!.core.invoke<SampleInfo>('inspect_ply', document),
+    async read(limit, signal, progress) {
+      const token = crypto.randomUUID();
+      const stop = () =>
+        void native!.core.invoke('cancel_sample', { token }).catch(() => undefined);
+      const unlisten = await native!.event.listen<[string, number]>(
+        'ply-progress',
+        ({ payload }) => {
+          if (payload[0] === token && !signal.aborted) {
+            progress(payload[1]);
+          }
+        }
+      );
+      try {
+        signal.throwIfAborted();
+        signal.addEventListener('abort', stop, { once: true });
+        return await native!.core.invoke<ArrayBuffer>('sample_ply', { ...document, token, limit });
+      } finally {
+        signal.removeEventListener('abort', stop);
+        unlisten();
+      }
+    },
+  };
+}
 export async function resolveFile(ref: import('./documents').FileRef): Promise<File> {
   if (ref.file) {
     return ref.file;
   }
-  const cached = fileCache.get(ref.id);
-  if (cached) {
-    fileCache.delete(ref.id);
-    fileCache.set(ref.id, cached);
+  const key = ref.id + ':' + ref.revision;
+  const cached = fileCache.get(key);
+  if (cached && ref.size === cached.size) {
+    fileCache.delete(key);
+    fileCache.set(key, cached);
     return cached;
   }
   const bytes = await native!.core.invoke<ArrayBuffer>('read_document', { id: ref.id });
   const file = new File([bytes], ref.name);
+  if (file.size > MAX_CACHE) {
+    return file;
+  }
+  fileCache.delete(key);
   let size = Array.from(fileCache.values()).reduce((sum, file) => sum + file.size, 0);
   while (fileCache.size && size + file.size > MAX_CACHE) {
     const key = fileCache.keys().next().value!;
     size -= fileCache.get(key)!.size;
     fileCache.delete(key);
   }
-  if (file.size <= MAX_CACHE) {
-    fileCache.set(ref.id, file);
-  }
+  fileCache.set(key, file);
   return file;
 }
 /**

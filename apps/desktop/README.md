@@ -17,8 +17,9 @@ choose **Keep open** to pin the document. Select file checkboxes to use
 - Contents contains scene objects or image layers. Appearance exposes point size
   and colour, or image range, gamma/exposure, colormap, channels and a sampled
   histogram. Image compositions support visibility, opacity and blend modes.
-- Supported depth sources open as images. **Tools → Create 3D view…** hands the
-  original samples to the PLY engine's camera/interpretation dialog.
+- For depth sources shown as images, **Tools → Create 3D view…** hands the
+  original samples to the 3D camera dialog. Sintel `.dpt` files open directly in
+  that dialog.
 - Compare shows up to four independent image/3D panes. Select a pane's heading
   to direct the inspector to it. Collections navigate separate sources; Combine
   explicitly puts sources in one scene or image composition.
@@ -31,6 +32,26 @@ choose **Keep open** to pin the document. Select file checkboxes to use
 - Files open through native picking, drag/drop, macOS open events or executable
   arguments. A dropped folder opens as the workspace, like Open folder…. Export
   uses a native save dialog for rendered PNGs.
+
+### Compare large scans
+
+Tick the checkboxes beside one or more PLY point clouds and choose **Open PLY
+sample…**. Enter a count per file or a percentage. Check the estimated minimum
+buffer size and choose **Open sample**. Files with the same vertex count and
+order use the same source rows, so you can compare corresponding points. Meshes
+and Gaussian splats require a full open. Opening a file normally always loads it
+at full resolution.
+
+With a folder open, choose **Sessions… → Save current session**. Reopen that
+folder and choose **Sessions… → Reopen** to restore its tabs, sample limits, 3D
+views and basic display settings. The app keeps the last five saves for each
+folder on this device. It stores relative file names and view settings. You
+grant access again when opening the folder. A missing file skips the affected
+tab and leaves the other tabs available. **Forget** removes the saved layout and
+leaves your files alone.
+
+Thanks to [Ivan (@deivse)](https://github.com/kleinicke/ply-visualizer/pull/16)
+for the comparison workflow and repeatable sampling method.
 
 ## Build and validate
 
@@ -95,30 +116,32 @@ workspace package; do not copy image decoding into the Tauri host.
 `src/host.ts` and `src-tauri/` handle native integration. The frontend reads
 opaque handles for user-selected files, and folder enumeration stays inside
 granted roots. Directory loading is lazy. Native source bytes use a 128 MiB LRU
-cache; replaced geometry is removed instead of accumulating in the embedding
-cache.
+cache. PLY sampling bypasses this cache. The same Rust reader runs natively on
+granted files and through WebAssembly on browser files. Only selected points
+cross the native bridge.
 
 ## Current scope and remaining work
 
 This is the first unified UI review build, not full parity with every tool in
 the feature-rich image extension. See [DESIGN.md](DESIGN.md) for the target.
 
-| Area              | Review build                                                                                                        | Follow-up                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Scientific images | Original engine decoding/rendering; range, colour, channels, histogram; TIFF page/axis and supported plane controls | Broader format matrix and specialized interpretation controls                                  |
-| Layers            | Combine sources, visibility, opacity, blend, undo/redo; expose decoded layered-file pixels                          | Reorder, masks, filters, registration and complete layered-file editing                        |
-| Datasets          | Single-file decoder and plane/frame navigation                                                                      | Multi-file DICOM/OME discovery and grouping                                                    |
-| Collections       | Natural source order, wildcard selection, filmstrip navigation, comparison                                          | Thumbnails, linked views, recursive search and richer collection layout                        |
-| Time              | Image/PLY file sequences, GIF, system video                                                                         | Embedded 3D animation/FBX decoder, timestamps and realtime playback policy                     |
-| State             | Session document tabs, saved image display settings, basic pinned object/layer appearance and scene camera          | Disk session restore; complete measurements, transforms, image zoom and edit-history retention |
-| Image tools       | Original-value pixel reporting and sampled histogram                                                                | ROI/annotation editing, profiles, calibration, debayer and remaining advanced tools            |
+| Area              | Review build                                                                                                        | Follow-up                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Scientific images | Original engine decoding/rendering; range, colour, channels, histogram; TIFF page/axis and supported plane controls | Broader format matrix and specialized interpretation controls                       |
+| Layers            | Combine sources, visibility, opacity, blend, undo/redo; expose decoded layered-file pixels                          | Reorder, masks, filters, registration and complete layered-file editing             |
+| Datasets          | Single-file decoder and plane/frame navigation                                                                      | Multi-file DICOM/OME discovery and grouping                                         |
+| Collections       | Natural source order, wildcard selection, filmstrip navigation, comparison                                          | Thumbnails, linked views, recursive search and richer collection layout             |
+| Time              | Image/PLY file sequences, GIF, system video                                                                         | Embedded 3D animation/FBX decoder, timestamps and realtime playback policy          |
+| State             | Saved folder sessions, sample limits, image display settings, basic object and layer appearance, scene cameras      | Measurements, transforms, image zoom and edit history                               |
+| Image tools       | Original-value pixel reporting and sampled histogram                                                                | ROI/annotation editing, profiles, calibration, debayer and remaining advanced tools |
 
-Folder filtering applies to the loaded tree, not a background recursive disk
-index. Source caching is bounded but full decoder/GPU allocations are not yet a
-strict application-wide memory budget. Name-based restoration of object/layer
-appearance is provisional when a document contains duplicate names. No desktop
-updater is provided. A model's glTF buffers, textures and OBJ materials are read
-from its own folder (`read_companion`, suffix-limited, no `..` or links out).
+Folder filtering applies to the loaded tree. The memory estimate excludes
+decoder scratch space, transfers and graphics memory. There is no strict
+application-wide budget. Sessions distinguish equally named sources by their
+relative paths. Within one model, changing the order of its objects can
+invalidate saved appearance settings. A model's glTF buffers, textures and OBJ
+materials are read from its own folder (`read_companion`, suffix-limited, no
+`..` or links out).
 
 macOS WKWebView still schedules animation around 60 FPS on this machine; the
 engine follows requestAnimationFrame. This build does not use private WebKit

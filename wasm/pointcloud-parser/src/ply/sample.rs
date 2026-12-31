@@ -326,5 +326,13 @@ impl PlySampleReader {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl PlySampleReader {
+    /// Begin feeding records here when the native reader inspected a file prefix.
+    pub fn data_start(&self) -> usize {
+        self.header.data_start
+    }
+}
+
 #[cfg(test)]
 mod tests;

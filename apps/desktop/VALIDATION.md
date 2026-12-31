@@ -41,10 +41,36 @@ predate this unified UI; they are not counted as a fresh extension test run.
 This is a local review build, not a published/notarized release. Full format
 parity, multi-file DICOM/OME grouping, external companion assets in the native
 shell (covered by the mocked `native-companions` spec and a Rust unit test),
-very large file stress tests, native drag/drop/overwrite combinations and
+general large file stress tests, native drag/drop/overwrite combinations and
 Windows/Linux runtime behavior are not established by these checks. See
 [README.md](README.md) for the feature ledger. The macOS webview still runs near
 60 FPS on this machine.
 
 Artifact: `src-tauri/target/debug/bundle/macos/Visualizer.app`. Browser
 screenshots: `test-results/unified-image.png` and `unified-scene.png`.
+
+## Folder sessions and large PLY files · December 31, 2026
+
+On macOS ARM64, the desktop suite passed three times in Chromium (24 tests per
+run). It covers reopening same-named sources, refreshing a file replaced with
+one of the same size, missing tabs, switching folders, sampled scenes,
+cancellation and retry. The native file bridge is mocked in these browser tests.
+Six Node and six native Rust tests also passed.
+
+A separate Tauri debug build used the compiled viewer in private WKWebView
+windows. A test folder replaced the picker. It reopened two same-named scans
+with distinct sizes and visibility, restored the camera, forgot the session and
+opened text and NPY files. Stopping a native sample interrupted the read.
+Retrying recovered the selected rows.
+
+In six alternating pairs, opening two PLY files together (one binary, one ASCII,
+each with 23,854,006 vertices) at 50,000 points per file took a median 4.14 s. A
+prototype that sent file chunks to the WebAssembly reader took 17.86 s. The
+native reader sent 1.90 MB of sample data across the bridge. All twelve results
+matched an independent check of the selected source indices, XYZ and RGB. This
+measures a sampled scene, with varying file-cache warmth. Both test builds
+disabled background throttling for this timing run in hidden windows. The
+application uses the system defaults.
+
+These checks cover the tested PLY layouts. Other large files, native picker
+behavior and Windows and Linux remain separate validation work.
