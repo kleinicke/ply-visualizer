@@ -1835,8 +1835,8 @@ export class PointCloudVisualizer {
     // It draws one-pixel points only, and an enlarged screenshot asks for more.
     spread.active = this.rendererBackend === 'webgl' && minPointPixels.value === 0;
     try {
-      if (useEDL && this.effectComposer) {
-        this.effectComposer.render();
+      if (useEDL && this.effectComposer && this.edlPass) {
+        this.splatMode.renderWithEDL(this.camera, this.effectComposer, this.edlPass);
       } else if (this.sceneDepthPass && !this.splatMode.anyActive()) {
         this.sceneDepthPass.render();
       } else {

@@ -2,6 +2,12 @@ import type { FileEntryRegistry } from '../state/fileEntries';
 import * as THREE from 'three';
 import { SpatialData } from '../interfaces';
 import { perfLog } from '../utils/perfLog';
+import type { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import type { EDLPass } from '../postprocessing/EDLPass';
+
+// Spark uses the whole scene to find its splats. A dedicated layer lets us
+// draw only Spark without walking the scene and hiding every other object.
+const SPLAT_LAYER = 31;
 
 type SparkModule = typeof import('@sparkjsdev/spark');
 type SplatMesh = import('@sparkjsdev/spark').SplatMesh;
@@ -113,6 +119,41 @@ export class SplatModeManager {
 
   anyActive(): boolean {
     return this.host.fileEntries.all.some(entry => entry.state.splatModeActive);
+  }
+
+  /** Blend splats in the same display colour space used when EDL is off. */
+  renderWithEDL(camera: THREE.Camera, composer: EffectComposer, pass: EDLPass): void {
+    const spark = this.sparkRenderer;
+    const { webglRenderer: renderer, scene } = this.host;
+    if (!renderer || !spark?.visible || !composer.renderToScreen || renderer.getRenderTarget()) {
+      composer.render();
+      return;
+    }
+
+    // EDL shades opaque geometry first. Spark depth-tests against the result
+    // using the standard camera projection on the canvas.
+    spark.visible = false;
+    pass.preserveSceneDepth = true;
+    try {
+      composer.render();
+    } finally {
+      pass.preserveSceneDepth = false;
+      spark.visible = true;
+    }
+
+    const { background } = scene;
+    const { autoClear } = renderer;
+    const { mask } = camera.layers;
+    try {
+      camera.layers.set(SPLAT_LAYER);
+      scene.background = null;
+      renderer.autoClear = false;
+      renderer.render(scene, camera);
+    } finally {
+      renderer.autoClear = autoClear;
+      scene.background = background;
+      camera.layers.mask = mask;
+    }
   }
 
   /** True when the file is a 3DGS splat whose source is still reachable. */
@@ -437,10 +478,12 @@ export class SplatModeManager {
           renderer: this.host.webglRenderer!,
           onDirty: () => this.host.requestRender(),
         });
+        this.sparkRenderer.layers.enable(SPLAT_LAYER);
         this.host.scene.add(this.sparkRenderer);
       }
 
       this.splatMeshes[currentIndex] = mesh;
+      mesh.layers.enable(SPLAT_LAYER);
       this.host.scene.add(mesh);
       this.applyMatrix(currentIndex, this.host.fileEntries.require(currentIndex).transform);
 
@@ -518,6 +561,15 @@ export class SplatModeManager {
       mesh.visible =
         this.isActive(fileIndex) &&
         (this.host.fileEntries.require(fileIndex).state.visible ?? true);
+      this.syncRendererVisibility();
+    }
+  }
+
+  private syncRendererVisibility(): void {
+    // Spark keeps its last sorted frame until its asynchronous update. A
+    // hidden or removed final splat must disappear on the very next draw.
+    if (this.sparkRenderer) {
+      this.sparkRenderer.visible = this.splatMeshes.some(mesh => mesh?.visible);
     }
   }
 
@@ -556,6 +608,7 @@ export class SplatModeManager {
       this.host.scene.remove(mesh);
       mesh.dispose();
       this.splatMeshes[fileIndex] = null;
+      this.syncRendererVisibility();
     }
   }
 }

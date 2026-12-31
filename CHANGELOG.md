@@ -17,6 +17,8 @@
   measurements now use the file's units when available.
 - Open Gaussian splat PLY files upright as splats. Choose **Points** to see
   their centers. PCD files now open with Z pointing up.
+- Keep Gaussian splat colors consistent beside shaded point clouds. Thanks to
+  [@deivse](https://github.com/kleinicke/ply-visualizer/pull/16) for the fix.
 - Open Draco-compressed glTF models and use the photographs in E57 scans to
   color their points.
 - Convert depth images faster and open Sintel `.dpt` files. Saved camera
