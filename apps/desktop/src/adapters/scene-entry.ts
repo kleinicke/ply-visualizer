@@ -1,17 +1,71 @@
-import type { FileEntry } from '../../../../engine/src/state/fileEntries';
 import '../../../../engine/src/hosts/embeddedViewer';
+import { captureView, restoreView } from '../../../../engine/src/comparison/view';
+import {
+  inspectPlySample,
+  parsePointLimit,
+  readPlySample,
+  sampleInstructions,
+  sampleSummary,
+  type SampleInfo,
+} from '../../../../engine/src/parsers/plySample';
+import { nativeSample, type Source } from './native-sample';
 import { handleBrowserFiles } from '../../../../engine/src/browserFileDragDrop';
 import { uiState } from '../../../../engine/src/state/ui.svelte';
-import { Box3, Vector3 } from 'three';
+import { Box3, Quaternion, Vector3 } from 'three';
 const host = () => (window as any).visualizer;
 const viewer = () => (window as any).embeddedViewer;
 let queue = Promise.resolve();
 let generation = 0;
-let isolated: { id: number; visibility: Map<number, boolean> } | null = null;
+// Source order belongs to the document and survives a restart. File names
+// can repeat and the native document handles change each time the app opens.
+const slots = new WeakMap<object, string>();
+let removed = new Set<string>();
+interface Sample {
+  name: string;
+  source: Source;
+  limit: string;
+  signal: AbortSignal;
+  progress(fraction: number): void;
+}
+
+async function showSample(file: Sample) {
+  const limit = parsePointLimit(file.limit);
+  if (!limit) {
+    throw new Error(sampleInstructions);
+  }
+  const data =
+    'inspect' in file.source
+      ? await nativeSample(file.source, limit, file.signal, file.progress)
+      : await readPlySample(file.source, limit, file.signal, file.progress);
+  file.signal.throwIfAborted();
+  data.fileName = file.name;
+  data.shortPath = file.name;
+  data.fileSizeInBytes = file.source.byteLength;
+  await host().displayFiles([data]);
+}
+
 const scene = {
+  async samplePlan(sources: Source[], signal: AbortSignal) {
+    await viewer().ready();
+    const info: SampleInfo[] = [];
+    for (const source of sources) {
+      signal.throwIfAborted();
+      info.push(
+        'inspect' in source ? await source.inspect() : await inspectPlySample(source, signal)
+      );
+    }
+    return {
+      instructions: sampleInstructions,
+      full: sampleSummary(info),
+      estimate(text: string) {
+        const choice = parsePointLimit(text);
+        return choice ? sampleSummary(info, choice) : '';
+      },
+    };
+  },
   async open(
-    file: File,
-    id: string,
+    file: File | Sample,
+    source: number,
     append = false,
     preserveCamera = false,
     readCompanion?: (relative: string) => Promise<ArrayBuffer>
@@ -22,51 +76,46 @@ const scene = {
         return false;
       }
       await viewer().ready();
-      const saved =
-        preserveCamera && host().spatialFiles.length
-          ? {
-              position: host().camera.position.clone(),
-              up: host().camera.up.clone(),
-              target: host().controls.target.clone(),
-            }
-          : null;
+      const saved = preserveCamera && host().spatialFiles.length ? captureView(host()) : null;
       if (!append) {
-        isolated = null;
+        host().comparison.exit();
+        removed = new Set();
         while (host().spatialFiles.length) {
           host().removeFileByIndex(host().spatialFiles.length - 1);
         }
       }
-      // Open through the engine pipeline without the embedding helper's retained
-      // document map: workspace previews must release replaced geometry.
-      // Files arrive from the workspace window. Rewrap them in this frame so the
-      // buffers they produce pass this realm's `instanceof ArrayBuffer` checks
-      // (three's GLTFLoader treats a foreign buffer as parsed JSON).
-      file = new File([file], file.name, { type: file.type, lastModified: file.lastModified });
       const before = new Set(host().spatialFiles);
-      const input = document.getElementById('hiddenFileInput') as HTMLInputElement;
-      const transfer = new DataTransfer();
-      transfer.items.add(file);
-      input.files = transfer.files;
-      // The reader lives in the workspace window; copy its bytes into this frame.
-      await handleBrowserFiles(
-        host(),
-        [file],
-        readCompanion
-          ? async relative => ({ bytes: new Uint8Array(await readCompanion(relative)) })
-          : undefined
-      );
-      const result = host().spatialFiles.some((data: any) => !before.has(data));
+      if ('source' in file) {
+        await showSample(file);
+      } else {
+        // Open through the engine pipeline without the embedding helper's retained
+        // document map: workspace previews must release replaced geometry.
+        // Files arrive from the workspace window. Rewrap them in this frame so the
+        // buffers they produce pass this realm's `instanceof ArrayBuffer` checks
+        // (three's GLTFLoader treats a foreign buffer as parsed JSON).
+        file = new File([file], file.name, { type: file.type, lastModified: file.lastModified });
+        const input = document.getElementById('hiddenFileInput') as HTMLInputElement;
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        // The reader lives in the workspace window; copy its bytes into this frame.
+        await handleBrowserFiles(
+          host(),
+          [file],
+          readCompanion
+            ? async relative => ({ bytes: new Uint8Array(await readCompanion(relative)) })
+            : undefined
+        );
+      }
+      const added = host().spatialFiles.filter((data: object) => !before.has(data));
+      added.forEach((data: object, index: number) => slots.set(data, `${source}/${index}`));
       if (saved) {
-        host().camera.position.copy(saved.position);
-        host().camera.up.copy(saved.up);
-        host().controls.target.copy(saved.target);
-        host().camera.lookAt(saved.target);
-        host().controls.update();
+        restoreView(host(), saved);
         host().requestRender();
-      } else if (result && !append) {
+      } else if (added.length && !append) {
         scene.fit();
       }
-      return request === generation && result;
+      return request === generation && added.length > 0;
     });
     queue = job.then(
       () => {},
@@ -81,7 +130,9 @@ const scene = {
         h?.spatialFiles.map((data: any, index: number) => ({
           id: String(index),
           name: data.fileName || `Object ${index + 1}`,
+          source: Number(slots.get(data)?.split('/')[0]),
           count: data.vertexCount,
+          sourceCount: data.sourcePointCount,
           faces: data.faceCount,
           visible: h.fileEntries.require(index).state.visible !== false,
           size: h.fileEntries.require(index).state.pointSize || 0.001,
@@ -93,70 +144,84 @@ const scene = {
   },
   capture() {
     const h = host();
+    const camera = captureView(h);
     return {
-      objects: scene.snapshot().objects,
-      camera: h?.camera
-        ? {
-            position: h.camera.position.toArray(),
-            up: h.camera.up.toArray(),
-            target: h.controls.target.toArray(),
-          }
-        : null,
+      objects: h.spatialFiles.map((data: object, index: number) => {
+        const { state } = h.fileEntries.require(index);
+        return {
+          slot: slots.get(data),
+          visible: state.beforeComparison ?? state.visible,
+          size: state.pointSize,
+          colorMode: state.colorMode,
+        };
+      }),
+      removed: [...removed],
+      camera: {
+        position: camera.position.toArray(),
+        quaternion: camera.quaternion.toArray(),
+        up: camera.up.toArray(),
+        target: camera.target.toArray(),
+        zoom: camera.zoom,
+        fov: camera.fov,
+      },
     };
   },
   restore(saved: any) {
     const h = host();
+    const objects = new Map<string, any>(saved.objects?.map((o: any) => [o.slot, o]));
+    removed = new Set(saved.removed);
     for (let index = h.spatialFiles.length - 1; index >= 0; index--) {
-      const name = h.spatialFiles[index].fileName;
-      const object = saved.objects?.find((o: any) => o.name === name);
-      if (!object) {
+      const slot = slots.get(h.spatialFiles[index]);
+      if (!slot) {
+        continue;
+      }
+      if (removed.has(slot)) {
         h.removeFileByIndex(index);
+        continue;
+      }
+      const object = objects.get(slot);
+      if (!object) {
         continue;
       }
       if ((h.fileEntries.require(index).state.visible !== false) !== object.visible) {
         scene.visibility(index);
       }
-      scene.size(index, object.size);
-      scene.color(index, object.colorMode);
+      if (object.size > 0) {
+        scene.size(index, object.size);
+      }
+      if (object.colorMode && object.colorMode !== h.fileEntries.require(index).state.colorMode) {
+        scene.color(index, object.colorMode);
+      }
     }
     if (saved.camera) {
-      h.camera.position.fromArray(saved.camera.position);
-      h.camera.up.fromArray(saved.camera.up);
-      h.controls.target.fromArray(saved.camera.target);
-      h.camera.lookAt(h.controls.target);
-      h.controls.update();
+      const { position, quaternion, up, target, zoom, fov } = saved.camera;
+      restoreView(h, {
+        position: new Vector3().fromArray(position),
+        quaternion: new Quaternion().fromArray(quaternion),
+        up: new Vector3().fromArray(up),
+        target: new Vector3().fromArray(target),
+        zoom,
+        fov,
+      });
       h.requestRender();
     }
   },
   isolate(index: number) {
-    const h = host();
-    const id = h.fileEntries.require(index).id;
-    if (isolated && isolated.id === id) {
-      for (const [entryId, visible] of isolated.visibility) {
-        const currentIndex = h.fileEntries.indexOf(entryId);
-        if (currentIndex >= 0) {
-          h.setFileEntryVisibility(currentIndex, visible);
-        }
-      }
-      isolated = null;
-    } else {
-      isolated = {
-        id,
-        visibility: new Map(
-          h.fileEntries.all.map((entry: FileEntry) => [entry.id, entry.state.visible])
-        ),
-      };
-      h.fileEntries.all.forEach((entry: FileEntry, i: number) =>
-        h.setFileEntryVisibility(i, entry.id === id)
-      );
-    }
+    host().soloPointCloud(index);
   },
   visibility(index: number) {
     const h = host();
-    isolated = null;
-    h.setFileEntryVisibility(index, h.fileEntries.require(index).state.visible === false);
+    if (h.comparison.state.open) {
+      h.comparison.toggle(h.fileEntries.require(index).id);
+    } else {
+      h.setFileEntryVisibility(index, h.fileEntries.require(index).state.visible === false);
+    }
   },
   remove(index: number) {
+    const slot = slots.get(host().spatialFiles[index]);
+    if (slot) {
+      removed.add(slot);
+    }
     host().removeFileByIndex(index);
   },
   size(index: number, value: number) {

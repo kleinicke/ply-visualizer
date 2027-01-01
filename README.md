@@ -50,7 +50,8 @@ restore the previous visibility settings. For several versions of a scan, choose
 ![Comparing two point clouds](https://github.com/kleinicke/ply-visualizer/releases/download/v0.0.14/load2.gif)
 
 - **Large scans.** Explore COPC files larger than memory by loading detail as
-  you zoom. Use **Stop** to cancel a load.
+  you zoom. For a large point cloud, run **Open Point Cloud Sample…** and choose
+  how many points to keep. Use **Stop** to cancel a load.
 - **Meshes.** Switch between surfaces, wireframes, points and normals. **Check
   mesh** in the Info tab reports surface area, volume and whether the mesh is
   closed.

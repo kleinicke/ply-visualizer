@@ -13,6 +13,7 @@
 //! parse a column layout, then reuse `parse_rows`.
 
 mod camera;
+mod sample;
 pub use camera::camera_project_points_indexed;
 
 mod inspection;
@@ -2309,6 +2310,9 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     }
     haystack.windows(needle.len()).position(|w| w == needle)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use ply::PlySampleReader;
 
 #[cfg(test)]
 mod tests {

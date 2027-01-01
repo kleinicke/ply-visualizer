@@ -290,6 +290,7 @@ import {
   setParallelLidarDecoder,
   setStreamedLidarOpener,
 } from './parsers/lidarParser';
+import { receivePlySample } from './plySampleChange';
 import { openCopc, openLargeCopc, openCopcFromHost, receiveCopcBytes } from './copc/openCopc';
 import { blobSource } from './copc/copcScan';
 import { CopcStreaming } from './copc/copcStreaming';
@@ -1463,7 +1464,9 @@ export class PointCloudVisualizer {
 
     if (this.initialFit) {
       const area = this.screenAnchor?.getFitFractions() ?? { width: 1, height: 1 };
-      if (!this.initialFit.resize(this.camera, this.controls.target, area)) {
+      if (this.initialFit.resize(this.camera, this.controls.target, area)) {
+        viewerDefaults.syncFittedPointSizes(this);
+      } else {
         this.initialFit = undefined;
       }
     }
@@ -2850,6 +2853,10 @@ export class PointCloudVisualizer {
         startLoading: async message => {
           this.showImmediateLoading(message);
         },
+        plySampleResult: async message => receivePlySample(message),
+        sampleProgress: async message => {
+          this.setLoadingDetail(`Sampling points… ${Math.round(message.fraction * 100)}%`);
+        },
         loadingStopped: async message => handleLoadingStopped(),
         backgroundOperationComplete: async message => {
           this.completeBackgroundOperation();
@@ -3473,6 +3480,7 @@ export class PointCloudVisualizer {
     this.controls.update();
     if (initial) {
       this.initialFit = new InitialCameraFit(this.camera, center, direction, maxDim);
+      viewerDefaults.syncFittedPointSizes(this);
     }
   }
 
@@ -4069,6 +4077,10 @@ export class PointCloudVisualizer {
     for (const { entry, index } of removed) {
       if (entry.spatial) {
         const { data, object } = entry.spatial;
+        const sourceId = data.plySampleSource?.source;
+        if (typeof sourceId === 'string') {
+          this.vscode.postMessage({ type: 'closePlySample', sourceId });
+        }
         this.splatMode.onFileRemoved(index, data);
         this.sectionPlanes.onFileRemoved(index);
         const sessionId = data.metadata?.volumeSessionId;
@@ -4944,7 +4956,7 @@ export class PointCloudVisualizer {
     await colorImageForDepth.removeColorImageFromDepth(this, fileIndex);
   }
 
-  private savePlyFile(fileIndex: number): void {
+  savePlyFile(fileIndex: number): void {
     void plyExport.savePlyFile(this, fileIndex);
   }
 

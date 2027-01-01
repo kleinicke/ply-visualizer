@@ -1,14 +1,12 @@
 import { test, expect } from '@playwright/test';
 import path from 'path';
 
-test('Phase 5: transform dialogs open, apply, and close', async ({ page }) => {
+test('transform dialogs open, apply, and close', async ({ page }) => {
   await page.goto('/');
-  await page.waitForSelector('#three-canvas');
-  await page.waitForTimeout(1000);
+  await expect(page.locator('html')).toHaveAttribute('data-visualizer-ready', 'true');
 
   const plyPath = path.resolve('../testfiles/open3d/sample_mesh.ply');
   await page.locator('#hiddenFileInput').setInputFiles(plyPath);
-  await page.waitForTimeout(2000);
 
   // Open the Transform section for file 0
   await page.locator('.transform-toggle[data-file-index="0"]').click();
@@ -26,16 +24,15 @@ test('Phase 5: transform dialogs open, apply, and close', async ({ page }) => {
   await page.locator('.add-quaternion[data-file-index="0"]').click();
   const quatInput = page.locator('#quaternion-input');
   await expect(quatInput).toBeVisible();
-  await page.locator('button:has-text("Cancel")').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(quatInput).toBeHidden();
 
   // Camera Modify Position dialog (Camera tab)
   await page.click('[data-tab="camera"]');
-  await page.waitForTimeout(300);
   await page.locator('#modify-camera-position').click();
   const posInput = page.locator('#camera-position-input');
   await expect(posInput).toBeVisible();
-  await page.locator('button:has-text("Set All to 0")').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Set All to 0', exact: true }).click();
   await expect(posInput).toHaveValue('0 0 0');
   await page.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(posInput).toBeHidden();

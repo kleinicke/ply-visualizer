@@ -42,7 +42,14 @@ export function installPanelResize(lifetime: ViewerLifetime): void {
     content.style.maxHeight = size.height === undefined ? '' : size.height + 'px';
     content.style.height = content.style.maxHeight;
     content.style.flex = size.height === undefined ? '' : '0 1 auto';
-    content.style.setProperty('--viewer-panel-height', content.style.maxHeight);
+    updateHandleValues();
+  }
+
+  function updateHandleValues() {
+    if (!panel || !content) {
+      return;
+    }
+    const { minW, minH, maxW, maxH } = limits();
     for (const [edge, handle] of handles) {
       if (edge === 'corner') {
         continue;
@@ -175,6 +182,10 @@ export function installPanelResize(lifetime: ViewerLifetime): void {
     });
   }
   apply(size);
+  // Automatic sizing follows the contents when tools open or files arrive.
+  const observer = new ResizeObserver(updateHandleValues);
+  observer.observe(panel);
+  lifetime.add(() => observer.disconnect());
   lifetime.listen(window, 'resize', () => {
     abortDrag?.();
     apply(size);

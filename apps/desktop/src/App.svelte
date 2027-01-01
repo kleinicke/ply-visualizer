@@ -3,8 +3,11 @@
   import FolderTree from './components/FolderTree.svelte';
   import ViewerPane from './components/ViewerPane.svelte';
   import Inspector from './components/Inspector.svelte';
+  import Sessions from './components/Sessions.svelte';
+  import { saveTabs, restoreTabs, type Session } from './sessions';
   import {
     routeDocument,
+    comparisonPanes,
     orderedSources,
     matchesFilter,
     type SourceDocument,
@@ -14,6 +17,7 @@
     native,
     openWorkspace,
     listDirectory,
+    clearFileCache,
     openReferences,
     pendingReferences,
     type FolderEntry,
@@ -39,26 +43,15 @@
   let comparePanes: ViewerPane[] = [];
   const active = $derived(documents.find(d => d.id === activeId));
   const current = $derived(active?.sources[active.index] || active?.sources[0]);
-  const compareDocuments = $derived(
-    active?.mode === 'compare'
-      ? active.sources.map(
-          ref =>
-            ({
-              id: `${active.id}:${ref.id}`,
-              name: ref.name,
-              sources: [ref],
-              kind: routeDocument(ref.name)[0],
-              mode: 'single',
-              pinned: true,
-              index: 0,
-            }) as SourceDocument
-        )
-      : []
-  );
+  const compareDocuments = $derived(active?.panes || []);
   function allFiles(nodes = entries): FileRef[] {
     return nodes.flatMap(e => (e.document ? [e.document] : e.children ? allFiles(e.children) : []));
   }
-  const availableFiles = $derived([...new Map([...allFiles(), ...loose].map(f => [f.id, f])).values()]);
+  const availableFiles = $derived([
+    // A native handle can be in both lists. Prefer the folder's relative
+    // path and revision so selecting it can be saved in a session.
+    ...new Map([...loose, ...allFiles()].map(f => [f.id, f])).values(),
+  ]);
   const chosen = $derived(availableFiles.filter(f => selected.has(f.id)));
   function setSelected(ref: FileRef, checked: boolean) {
     const next = new Set(selected);
@@ -66,16 +59,25 @@
     selected = next;
   }
   function show(ref: FileRef, pin = false) {
+    const existing = documents.find(d => d.mode === 'single' && d.sources[0]?.id === ref.id);
+    if (existing) {
+      if (pin) existing.pinned = true;
+      const previous = existing.sources[0];
+      // The native id is stable across folder refreshes, even if a file
+      // has been replaced. Keep its folder association on a loose reopen.
+      existing.sources = [{ ...previous, ...ref }];
+      if (previous.revision === ref.revision && previous.size === ref.size) {
+        activate(existing);
+        return;
+      }
+    }
     playing = false;
     error = '';
     snapshot = {};
     paneIndex = 0;
     loading = true;
-    const existing = documents.find(d => d.mode === 'single' && d.sources[0]?.id === ref.id);
     if (existing) {
-      if (pin) existing.pinned = true;
       activeId = existing.id;
-      loading = false;
       return;
     }
     const doc: SourceDocument = {
@@ -96,7 +98,7 @@
     error = '';
     snapshot = {};
     activeId = doc.id;
-    paneIndex = 0;
+    paneIndex = doc.mode === 'compare' ? doc.index : 0;
     loading = true;
   }
   function close(id: string) {
@@ -104,6 +106,8 @@
     documents = documents.filter(d => d.id !== id);
     if (activeId === id) {
       activeId = documents.at(-1)?.id || '';
+      paneIndex = active?.mode === 'compare' ? active.index : 0;
+      loading = !!active;
       snapshot = {};
     }
   }
@@ -132,16 +136,50 @@
       error = String(e);
     }
   }
+  let opening = 0;
   async function showWorkspace(result: Workspace) {
+    const request = ++opening;
+    const contents = await listDirectory(result);
+    if (request !== opening) return;
     workspace = result;
-    entries = await listDirectory(result.id);
+    clearFileCache();
+    entries = contents;
+    query = '';
     selected = new Set();
+  }
+  function captureSession() {
+    if (active?.mode === 'compare') compareDocuments.forEach((_, i) => comparePanes[i]?.remember());
+    else pane?.remember();
+    return saveTabs(workspace!.session_key!, documents, activeId);
+  }
+  async function reopenSession(session: Session) {
+    const root = workspace!;
+    const request = ++opening;
+    const result = await restoreTabs(
+      session,
+      relative => listDirectory(root, relative),
+      comparisonPanes
+    );
+    if (request !== opening) throw new Error('The active folder changed.');
+    const missing = result.missing.length
+      ? 'Skipped tabs with missing files. ' +
+        result.missing.slice(0, 3).join(', ') +
+        (result.missing.length > 3 ? ` and ${result.missing.length - 3} more` : '')
+      : '';
+    if (!result.active) throw new Error(missing || 'No saved tabs were found.');
+    clearFileCache();
+    entries = result.entries;
+    query = '';
+    selected = new Set();
+    documents = [...documents, ...result.documents];
+    activate(result.active);
+    error = missing;
   }
   async function toggle(entry: FolderEntry) {
     try {
       entry.expanded = !entry.expanded;
       if (entry.expanded && !entry.children && workspace)
-        entry.children = await listDirectory(workspace.id, entry.path);
+        entry.children = await listDirectory(workspace, entry.path);
       entries = [...entries];
     } catch (e) {
       entry.expanded = false;
@@ -190,9 +228,9 @@
       if (refs[0]) show(refs[0], true);
     }
   }
-  function group(mode: SourceDocument['mode']) {
+  function group(mode: SourceDocument['mode'], sampling = false) {
     let files = orderedSources(chosen);
-    if (files.length < 2) {
+    if (files.length < (sampling ? 1 : 2)) {
       error = 'Select at least two files in the workspace.';
       return;
     }
@@ -213,11 +251,14 @@
       id: crypto.randomUUID(),
       name: `${mode === 'composition' ? (kinds[0] === 'image' ? 'Layers' : 'Scene') : mode === 'sequence' ? 'Sequence' : mode === 'compare' ? 'Compare' : 'Collection'} · ${files.length}`,
       sources: files,
+      sample: sampling ? '' : undefined,
+      panes: mode === 'compare' ? comparisonPanes(files) : undefined,
       kind: kinds[0],
       mode,
       pinned: true,
       index: 0,
     };
+    if (sampling) doc.name = 'PLY sample · ' + files.length;
     documents = [...documents.filter(d => d.pinned), doc];
     activeId = doc.id;
     snapshot = {};
@@ -228,7 +269,7 @@
   }
   function addToActive() {
     if (!active) return;
-    active.presentation = undefined;
+    if (loading) return;
     const files = chosen.filter(f => !active.sources.some(s => s.id === f.id));
     if (!files.length) {
       error = 'Select files in the browser to add.';
@@ -238,7 +279,20 @@
       error = 'Choose sources that match this view.';
       return;
     }
+    if (active.sample !== undefined && files.some(f => !/\.ply$/i.test(f.name))) {
+      error = 'Add PLY point clouds to a sampled scene.';
+      return;
+    }
+    if (active.mode === 'compare') {
+      error = 'Use Combine to create a scene from selected files.';
+      return;
+    }
+    if (active.kind === 'scene' && ['single', 'composition'].includes(active.mode)) {
+      pane?.remember();
+      if (active.presentation) active.presentation.camera = undefined;
+    } else active.presentation = undefined;
     active.sources = [...active.sources, ...files];
+    if (active.sample !== undefined) active.name = 'PLY sample · ' + active.sources.length;
     active.mode = 'composition';
     active.pinned = true;
     active.index = 0;
@@ -339,6 +393,7 @@
 
 <svelte:window
   onkeydown={e => {
+    if (e.target instanceof Element && e.target.closest('dialog')) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       void (e.shiftKey ? openFolder() : openFiles());
@@ -371,6 +426,16 @@
       <button onclick={() => void openFolder()}>Open folder…</button><button
         onclick={() => void openFiles()}>Open files…</button
       >
+      {#if workspace?.session_key}
+        {#key workspace.id}
+          <Sessions
+            folderKey={workspace.session_key}
+            name={workspace.name}
+            capture={captureSession}
+            restore={reopenSession}
+          />
+        {/key}
+      {/if}
     </div>
     <span class="header-spacer"></span><button
       class="icon-button"
@@ -392,8 +457,7 @@
             onclick={async () => {
               try {
                 if (workspace && native) {
-                  entries = await listDirectory(workspace.id);
-                  selected = new Set();
+                  await showWorkspace(workspace);
                 }
               } catch (e) {
                 fail(String(e));
@@ -450,6 +514,9 @@
             ><button disabled={selected.size < 2} onclick={() => group('sequence')}>Sequence</button
             >
           </div>
+          {#if chosen.length && chosen.every(file => /\.ply$/i.test(file.name))}
+            <div><button onclick={() => group('composition', true)}>Open PLY sample…</button></div>
+          {/if}
         </div>
       </aside>{/if}
     <main>
@@ -494,12 +561,14 @@
                   class="pane-title"
                   onclick={() => {
                     paneIndex = i;
+                    if (active) active.index = i;
                     snapshot = {};
                   }}>{doc.name}</button
                 ><ViewerPane
                   bind:this={comparePanes[i]}
                   document={doc}
                   onstate={s => {
+                    if (doc.kind === 'image' && s.settings) doc.settings = s.settings;
                     if (paneIndex === i) snapshot = s;
                   }}
                   onerror={fail}
@@ -508,6 +577,12 @@
               </section>{/each}{:else}<ViewerPane
               bind:this={pane}
               document={active}
+              oncancel={() => close(activeId)}
+              onretry={() => {
+                error = '';
+                loading = true;
+                snapshot = {};
+              }}
               onstate={updateState}
               onerror={fail}
               onready={ready}

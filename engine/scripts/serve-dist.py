@@ -6,10 +6,10 @@ once, the backlog overflows, and the OS resets connections - a test then
 fails because bundle.js never loaded, which looked like a flaky spec.
 """
 
+import argparse
 import functools
 import http.server
 import socket
-import sys
 from pathlib import Path
 
 
@@ -32,13 +32,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def main() -> None:
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8001
-    root = Path(__file__).resolve().parent.parent / "dist"
-    handler = functools.partial(Handler, directory=str(root))
-    try:
-        server = DualStackServer(("::", port), handler)
-    except OSError:  # no IPv6 on this host (some CI containers)
-        server = Server(("", port), handler)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", type=int, nargs="?", default=8001)
+    parser.add_argument("--directory", type=Path, default=Path(__file__).resolve().parent.parent / "dist")
+    parser.add_argument("--bind", help="IPv4 address to listen on")
+    args = parser.parse_args()
+    handler = functools.partial(Handler, directory=str(args.directory))
+    if args.bind:
+        server = Server((args.bind, args.port), handler)
+    else:
+        try:
+            server = DualStackServer(("::", args.port), handler)
+        except OSError:  # no IPv6 on this host (some CI containers)
+            server = Server(("", args.port), handler)
     with server:
         server.serve_forever()
 

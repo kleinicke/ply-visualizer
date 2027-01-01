@@ -1,10 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
-use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 mod companions;
+mod samples;
 mod workspace;
 
 #[derive(Clone, Serialize)]
@@ -12,11 +17,18 @@ struct Document {
     id: String,
     name: String,
     size: u64,
+    revision: Option<String>,
+}
+
+#[derive(Default)]
+struct Registry {
+    paths: HashMap<String, Arc<Path>>,
+    ids: HashMap<Arc<Path>, String>,
 }
 
 #[derive(Default)]
 struct Documents {
-    paths: Mutex<HashMap<String, PathBuf>>,
+    registry: Mutex<Registry>,
     pending: Mutex<Vec<Document>>,
 }
 
@@ -27,20 +39,59 @@ impl Documents {
         if !meta.is_file() {
             return Err("Please select a file, not a folder".into());
         }
-        let mut paths = self.paths.lock().map_err(|e| e.to_string())?;
-        let id = paths
-            .iter()
-            .find(|(_, p)| **p == path)
-            .map(|(id, _)| id.clone())
-            .unwrap_or_else(|| format!("document-{}", paths.len() + 1));
-        let doc = Document {
-            id: id.clone(),
-            name: path.file_name().unwrap().to_string_lossy().into_owned(),
-            size: meta.len(),
-        };
-        paths.insert(id, path);
-        Ok(doc)
+        self.register(path, &meta)
     }
+
+    // Both callers have already canonicalized and checked the file. Index both
+    // ways so listing a folder does not scan all earlier documents for each row.
+    fn register(&self, path: PathBuf, meta: &std::fs::Metadata) -> Result<Document, String> {
+        let name = path
+            .file_name()
+            .ok_or("Missing file name")?
+            .to_string_lossy()
+            .into_owned();
+        let mut registry = self.registry.lock().map_err(|e| e.to_string())?;
+        let id = if let Some(id) = registry.ids.get(path.as_path()) {
+            id.clone()
+        } else {
+            let id = format!("document-{}", registry.paths.len() + 1);
+            let path: Arc<Path> = path.into();
+            registry.paths.insert(id.clone(), path.clone());
+            registry.ids.insert(path, id.clone());
+            id
+        };
+        Ok(Document {
+            id,
+            name,
+            size: meta.len(),
+            revision: revision(meta),
+        })
+    }
+
+    fn path(&self, id: &str) -> Result<Arc<Path>, String> {
+        self.registry
+            .lock()
+            .map_err(|e| e.to_string())?
+            .paths
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "This document has not been opened".into())
+    }
+}
+
+// Compare native metadata within a single run without losing timestamp precision
+// in JavaScript. Only the handle grants access. Revisions never go into sessions.
+fn revision(meta: &std::fs::Metadata) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut stamp = DefaultHasher::new();
+    meta.len().hash(&mut stamp);
+    meta.modified().ok()?.hash(&mut stamp);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino()).hash(&mut stamp);
+    }
+    Some(stamp.finish().to_string())
 }
 
 // A granted file must not turn into a link to a different source after listing.
@@ -80,14 +131,7 @@ fn pending_files(state: tauri::State<Documents>) -> Vec<Document> {
 
 #[tauri::command]
 async fn read_document(id: String, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
-    let path = app
-        .state::<Documents>()
-        .paths
-        .lock()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or("This document has not been opened")?;
+    let path = app.state::<Documents>().path(&id)?;
     tauri::async_runtime::spawn_blocking(move || {
         std::fs::read(validated_path(&path)?)
             .map(tauri::ipc::Response::new)
@@ -104,14 +148,7 @@ async fn read_companion(
     relative: String,
     app: tauri::AppHandle,
 ) -> Result<tauri::ipc::Response, String> {
-    let model = app
-        .state::<Documents>()
-        .paths
-        .lock()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or("This document has not been opened")?;
+    let model = app.state::<Documents>().path(&id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = companions::resolve(&validated_path(&model)?, &relative)?;
         std::fs::read(path)
@@ -172,11 +209,15 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Documents::default())
+        .manage(samples::Active::default())
         .manage(workspace::Workspaces::default())
         .invoke_handler(tauri::generate_handler![
             open_files,
             pending_files,
             read_document,
+            samples::inspect_ply,
+            samples::sample_ply,
+            samples::cancel_sample,
             read_companion,
             save_export,
             diagnostic,
@@ -251,7 +292,15 @@ mod tests {
         assert_eq!(first.id, state.add(path.clone()).unwrap().id);
         assert_eq!(first.size, 3);
         assert!(state.add(std::env::temp_dir()).is_err());
-        assert!(state.paths.lock().unwrap().get("unopened").is_none());
+        assert!(state.path("unopened").is_err());
+        assert_eq!(
+            &*state.path(&first.id).unwrap(),
+            path.canonicalize().unwrap()
+        );
+        std::fs::write(&path, b"ply\n").unwrap();
+        let changed = state.add(path.clone()).unwrap();
+        assert_eq!(changed.id, first.id);
+        assert_eq!(changed.size, 4);
         std::fs::remove_file(path).unwrap();
     }
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { filesState } from '../state/files.svelte';
+  import { filesState, samplePicker } from '../state/files.svelte';
   import { measurementState } from '../state/measurement.svelte';
   import { registrationState, stationPipelineUi } from '../state/registration.svelte';
   import { viewerState } from '../state/viewer.svelte';
@@ -14,6 +14,8 @@
   import { setStonexColorCorrection } from '../visualization/stonexCameras';
   import { normalizeStonexColorCorrection } from '../visualization/stonexColorCorrection';
   import RegistrationPanel from './RegistrationPanel.svelte';
+  import PlySamplePicker from './PlySamplePicker.svelte';
+  import { uiState } from '../state/ui.svelte';
 
   let { host }: { host: any } = $props();
 
@@ -73,7 +75,7 @@
   // With nothing running, Escape pressed inside the menu folds it and puts
   // focus back on the Tools button.
   function onKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
     const idle = !registrationState.busy && !stationPipelineUi.busy;
     if (idle && open) {
       const from = event.target as HTMLElement | null;
@@ -261,6 +263,8 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+<PlySamplePicker {host} bind:this={samplePicker.current} />
+
 {#if hasObjects}
   <button
     id="global-align-toggle"
@@ -273,6 +277,14 @@
   >
     Tools {open ? '▾' : '▸'}
   </button>
+{:else}
+  <button
+    class="primary-button global-align-toggle"
+    id="open-ply-sample"
+    title="Open a repeatable sample of a point cloud"
+    disabled={uiState.fileLoading}
+    onclick={() => samplePicker.current?.choose()}
+  >Sample points…</button>
 {/if}
 
 {#if hasObjects && open}
@@ -297,6 +309,9 @@
       </button>
       <button id="tools-world-origin" onclick={setRotationCenterToOrigin}>
         Rotation center: world origin <span>W</span>
+      </button>
+      <button id="tools-sample-ply" disabled={uiState.fileLoading} onclick={() => samplePicker.current?.choose()}>
+        Add point cloud sample…
       </button>
       {#if available}
         <button

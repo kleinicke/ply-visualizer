@@ -8,6 +8,8 @@ use wasm_bindgen::prelude::*;
 
 #[path = "copc.rs"]
 mod copc;
+#[path = "sample_lidar.rs"]
+mod sample_lidar;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1125,7 +1127,6 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     let count = validate_decoded_size(header.number_of_points(), las_bytes_per_point(&header))
         .map_err(|error| JsValue::from_str(&error))?;
     let origin = las_origin(&header);
-    let mut metadata = las_header_metadata(&header, origin);
     // Reserve for the points the body can hold, not the header's claim, so a
     // corrupt count does not leave a huge reservation behind in wasm memory.
     let reserve = usize::try_from(body_limit).map_or(count, |limit| count.min(limit));
@@ -1140,12 +1141,31 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
         points.push_records(&block.into())
     })
     .map_err(|e| JsValue::from_str(&e))?;
+    let count = points.positions.len() / 3;
+    let result = finish_las(&header, points, file_name, count as u64);
+    Ok(LidarCollectionResult {
+        scans: vec![Some(result)],
+        images: Vec::new(),
+        errors: Vec::new(),
+    })
+}
+
+fn finish_las(
+    header: &las::Header,
+    mut points: LasPoints,
+    file_name: &str,
+    color_count: u64,
+) -> LidarScanResult {
+    let origin = points.origin;
+    let mut metadata = las_header_metadata(header, origin);
     finish_bounds(&mut points.min, &mut points.max);
     let has_colors = points.has_colors;
     let (color_is_16_bit, encoding) = las_color_encoding(
         points.max_color,
         points.color_channels_above_byte,
-        points.colors_high.len(),
+        usize::try_from(color_count)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(3),
     );
     metadata.gps_time_offset = points.gps_offset();
     metadata.color_encoding = has_colors.then_some(encoding);
@@ -1156,7 +1176,7 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
     };
     points.colors_high = Vec::new();
     points.colors_low = Vec::new();
-    let result = LidarScanResult {
+    LidarScanResult {
         name: file_name.to_owned(),
         source_count: header.number_of_points(),
         positions: points.positions,
@@ -1182,12 +1202,7 @@ pub fn parse_las(data: Vec<u8>, file_name: &str) -> Result<LidarCollectionResult
             .map(|field| field.name.clone())
             .collect(),
         extra_values: points.extra_values,
-    };
-    Ok(LidarCollectionResult {
-        scans: vec![Some(result)],
-        images: Vec::new(),
-        errors: Vec::new(),
-    })
+    }
 }
 
 /// A scan or image pose as `[tx, ty, tz, qw, qx, qy, qz]`; identity if absent.
@@ -2446,7 +2461,7 @@ const RANGE_WINDOW_BYTES: u64 = 64 * 1024;
 
 /// `Read + Seek` over a file of which only the ranges asked for are read, so
 /// the file itself is never in wasm memory, which could not shrink again.
-struct RangeReader<F> {
+pub(super) struct RangeReader<F> {
     read: F,
     len: u64,
     pos: u64,
@@ -2455,7 +2470,7 @@ struct RangeReader<F> {
 }
 
 impl<F: Fn(u64, u64) -> Option<Vec<u8>>> RangeReader<F> {
-    fn new(read: F, len: u64) -> Self {
+    pub(super) fn new(read: F, len: u64) -> Self {
         Self {
             read,
             len,
@@ -4213,7 +4228,10 @@ pub fn e57_scan_plan_from(
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn file_ranges(file: &FileRanges, len: f64) -> (impl Fn(u64, u64) -> Option<Vec<u8>> + '_, u64) {
+pub(super) fn file_ranges(
+    file: &FileRanges,
+    len: f64,
+) -> (impl Fn(u64, u64) -> Option<Vec<u8>> + '_, u64) {
     (
         |start, end| file.read(start as f64, end as f64).ok(),
         len as u64,

@@ -15,6 +15,8 @@
 use super::{parse_line, Col, ColorMode, RowHeader, MAX_ROW_COLUMNS};
 use wasm_bindgen::prelude::*;
 
+mod sample;
+
 /// Degree-0 spherical-harmonics basis constant. A 3DGS colour channel is
 /// `0.5 + SH_C0 * f_dc_i` (the INRIA reference implementation).
 const SH_C0: f64 = 0.282_094_791_773_878_14;
@@ -647,10 +649,16 @@ pub struct PlyResult {
     min: [f32; 3],
     max: [f32; 3],
     metadata: String,
+    /// Original zero-based vertex numbers for an explicitly sampled cloud.
+    sample_indices: Vec<u32>,
 }
 
 #[wasm_bindgen]
 impl PlyResult {
+    pub fn take_sample_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.sample_indices)
+    }
+
     #[wasm_bindgen(getter)]
     pub fn vertex_count(&self) -> u32 {
         self.vertex_count
@@ -911,6 +919,16 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         )?,
     }
 
+    finish_ply(&header, vertex_count, sink, faces, Vec::new())
+}
+
+fn finish_ply(
+    header: &PlyHeader,
+    vertex_count: usize,
+    mut sink: VertexSink,
+    mut faces: Faces,
+    mut sample_indices: Vec<u32>,
+) -> Result<PlyResult, String> {
     // Integer colour channels wider than a byte that never exceed 255 hold
     // 8-bit colour in a wide type; anything larger is full-range colour.
     // Float channels are 0..1 unless they clearly exceed it.
@@ -949,6 +967,10 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
     // PCD does; a mesh renumbers its faces and loses the ones that touched a
     // dropped vertex, since there is no position to draw them at.
     if let Some(remap) = drop_non_finite_vertices(&mut sink) {
+        if !sample_indices.is_empty() {
+            let mut rows = remap.iter();
+            sample_indices.retain(|_| rows.next() != Some(&DROPPED));
+        }
         if !face_sizes.is_empty() {
             remap_faces(&mut face_indices, &mut face_sizes, &remap);
         }
@@ -960,7 +982,7 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         }
     }
 
-    let metadata = metadata_json(&header);
+    let metadata = metadata_json(header);
 
     let actual = (sink.positions.len() / 3) as u32;
     let (min, max) = if actual == 0 {
@@ -986,6 +1008,7 @@ pub(crate) fn parse_ply_inner(data: &[u8]) -> Result<PlyResult, String> {
         min,
         max,
         metadata,
+        sample_indices,
     })
 }
 
@@ -2589,6 +2612,9 @@ fn read_face_record(
     }
     true
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use sample::PlySampleReader;
 
 #[cfg(test)]
 mod tests {

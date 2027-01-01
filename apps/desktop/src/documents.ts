@@ -5,6 +5,8 @@ export interface FileRef {
   size: number;
   file?: File;
   path?: string;
+  workspaceKey?: string;
+  revision?: string;
 }
 export interface SourceDocument {
   id: string;
@@ -16,6 +18,21 @@ export interface SourceDocument {
   index: number;
   settings?: any;
   presentation?: any;
+  panes?: SourceDocument[];
+  /** Empty while the sample size is being chosen. Absent for normal opens. */
+  sample?: string;
+}
+
+export function comparisonPanes(sources: FileRef[]): SourceDocument[] {
+  return sources.map(ref => ({
+    id: crypto.randomUUID(),
+    name: ref.name,
+    sources: [ref],
+    kind: routeDocument(ref.name)[0],
+    mode: 'single',
+    pinned: true,
+    index: 0,
+  }));
 }
 export interface ViewerProvider {
   id: string;
@@ -36,7 +53,7 @@ export const providers: ViewerProvider[] = [
   {
     id: 'scene',
     views: name =>
-      /\.(ply|xyz|xyzn|xyzrgb|pcd|pts|obj|stl|off|gltf|glb|3mf|amf|wrl|step|stp|iges|igs|brep|las|laz|e57|x3a|x3r|spz|splat|ksplat|sog|nrrd)$/i.test(
+      /\.(ply|xyz|xyzn|xyzrgb|pcd|pts|obj|stl|off|gltf|glb|3mf|amf|wrl|step|stp|iges|igs|brep|las|laz|e57|x3a|x3r|spz|splat|ksplat|sog|nrrd|dpt)$/i.test(
         name
       )
         ? ['scene']

@@ -90,7 +90,7 @@ export async function openFilePieces(path: string, size: number, expected?: Stat
         }
       },
     };
-    return { file, close: () => handle.close() };
+    return { file, fd: handle.fd, close: () => handle.close() };
   } catch (error) {
     await handle.close();
     throw error;

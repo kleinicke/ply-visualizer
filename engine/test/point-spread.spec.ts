@@ -37,9 +37,9 @@ function denseCube(strays = false): Buffer {
   return Buffer.concat([header, body]);
 }
 
-// The canvas size decides whether the dense part fits one binade box (940x760)
-// or crosses a power of two, so that only a rectangle cut out of it is spread
-// (1280x720, measured for this cloud and these poses).
+// A centered projection keeps the dense part in one binade at 940x760.
+// At 1280x720, put the center at x=480 so the footprint crosses x=512.
+// This exercises cutting the rectangle regardless of the file panel's width.
 for (const { strays, cut } of [
   { strays: false, cut: false },
   { strays: true, cut: false },
@@ -65,9 +65,11 @@ for (const { strays, cut } of [
 
     const frame = (angle: number, distance: number, spread: boolean, edl: 'off' | 'all') =>
       page.evaluate(
-        ({ angle, distance, spread, edl }) => {
+        ({ angle, distance, spread, edl, cut }) => {
           const v = (window as any).visualizer;
           v.stopRenderLoop();
+          const { clientWidth: w, clientHeight: h } = v.renderer.domElement;
+          v.camera.setViewOffset(w, h, cut ? w / 8 : 0, 0, w, h);
           v.edlMode = edl;
           v.edlEnabled = edl !== 'off';
           v.adaptivePointRenderer.spread.enabled = spread;
@@ -109,13 +111,12 @@ for (const { strays, cut } of [
             cut: v.adaptivePointRenderer.spread.lastCut,
           };
         },
-        { angle, distance, spread, edl }
+        { angle, distance, spread, edl, cut }
       );
 
     // A first spread frame starts working out the cloud's dense part; give that
     // background work time to finish before comparing.
-    await frame(0, 12, true, 'off');
-    await page.waitForTimeout(500);
+    await expect.poll(async () => (await frame(0, 12, true, 'off')).chunks).toBeGreaterThan(1);
 
     let spreadFrames = 0;
     let splitFrames = 0;

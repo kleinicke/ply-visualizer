@@ -369,6 +369,12 @@
         "category": "3D Visualizer"
       },
       {
+        "command": "plyViewer.openPlySample",
+        "enablement": "!plyViewer.webHost",
+        "title": "Open Point Cloud Sample…",
+        "category": "3D Visualizer"
+      },
+      {
         "command": "plyViewer.openMultipleFiles",
         "title": "Open Multiple Point Cloud Files",
         "category": "3D Visualizer"

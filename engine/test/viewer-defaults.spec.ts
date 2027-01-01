@@ -35,7 +35,7 @@ async function reload(page: Page) {
 }
 
 async function open(page: Page, ...files: ReturnType<typeof cloud>[]) {
-  const rows = page.locator('#file-list .file-item');
+  const rows = page.locator('#file-list .file-item[data-entry-id]');
   const before = await rows.count();
   await page.locator('#hiddenFileInput').setInputFiles(files);
   await expect(rows).toHaveCount(before + files.length);
@@ -93,6 +93,64 @@ test('a size in pixels looks the same on clouds of any scale', async ({ page }) 
   expect(await pixels(1)).toBeCloseTo(4, 1);
   expect(await pixels(1000)).toBeCloseTo(4, 1);
   expect(await pixels(0.01)).toBeCloseTo(4, 1);
+});
+
+test('an untouched pixel size follows the first fit across editor resizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await start(page);
+  await info(page);
+  await page.locator('#default-point-size').fill('4');
+  await page.locator('#default-point-size').press('Enter');
+  await reload(page);
+  await open(page, cloud('resize.ply', 1));
+  const pixels = () =>
+    page.evaluate(() => {
+      const v = (window as any).visualizer;
+      return (
+        (v.fileEntries.all[0].spatial.object.material.size * v.renderer.domElement.clientHeight) /
+        (2 * v.camera.position.distanceTo(v.controls.target))
+      );
+    });
+  await expect.poll(pixels).toBeCloseTo(4, 1);
+  const input = page.locator('#size-input-0');
+  const untouched = await sizes(page);
+  await input.focus();
+  await input.blur();
+  expect(await sizes(page)).toEqual(untouched);
+
+  await input.fill('0.03512345');
+  await page.setViewportSize({ width: 870, height: 640 });
+  await page.waitForFunction(() => (window as any).visualizer.camera.aspect === 870 / 640);
+  await expect.poll(pixels).toBeCloseTo(4, 1);
+  await expect(input).toHaveValue('0.03512345');
+  await input.press('Enter');
+  await page.setViewportSize({ width: 1490, height: 940 });
+  await page.waitForFunction(() => (window as any).visualizer.camera.aspect === 1490 / 940);
+  expect(await sizes(page)).toEqual([{ state: 0.03512345, drawn: 0.03512345 }]);
+  await page.locator('#size-0').dblclick();
+  await expect.poll(pixels).toBeCloseTo(4, 1);
+});
+
+test('the shared size field keeps its draft across a refit and commits once on blur', async ({
+  page,
+}) => {
+  await start(page);
+  await info(page);
+  await page.locator('#default-point-size').fill('4');
+  await page.locator('#default-point-size').press('Enter');
+  await reload(page);
+  await open(page, cloud('first.ply', 1), cloud('second.ply', 1));
+  const input = page.locator('#all-point-sizes-value');
+  const before = await sizes(page);
+  await input.focus();
+  await input.blur();
+  expect(await sizes(page)).toEqual(before);
+  await input.fill('0,03512345');
+  await page.setViewportSize({ width: 870, height: 640 });
+  await page.waitForFunction(() => (window as any).visualizer.camera.aspect === 870 / 640);
+  await expect(input).toHaveValue('0,03512345');
+  await input.blur();
+  expect(await sizes(page)).toEqual(Array(2).fill({ state: 0.03512345, drawn: 0.03512345 }));
 });
 
 test('changing the default resizes only clouds nobody has sized', async ({ page }) => {

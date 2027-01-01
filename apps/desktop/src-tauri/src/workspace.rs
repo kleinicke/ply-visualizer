@@ -1,5 +1,6 @@
 use super::{Document, Documents};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -10,6 +11,9 @@ pub struct Workspaces(pub Mutex<HashMap<String, PathBuf>>);
 pub struct Workspace {
     pub id: String,
     pub name: String,
+    // Used only to find explicitly saved layouts after this folder is opened
+    // again. Access to files always requires a fresh native grant.
+    pub session_key: String,
 }
 #[derive(Serialize)]
 pub struct Entry {
@@ -32,20 +36,40 @@ impl Workspaces {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        use std::fmt::Write;
+        let mut session_key = String::with_capacity(64);
+        for byte in Sha256::digest(path.as_os_str().as_encoded_bytes()) {
+            write!(session_key, "{byte:02x}").unwrap();
+        }
         roots.insert(id.clone(), path);
-        Ok(Workspace { id, name })
+        Ok(Workspace {
+            id,
+            name,
+            session_key,
+        })
     }
     fn resolve(&self, id: &str, relative: &str) -> Result<(PathBuf, PathBuf), String> {
-        let roots = self.0.lock().unwrap();
-        let root = roots.get(id).ok_or("Workspace has not been opened")?;
+        let root = self
+            .0
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(id)
+            .cloned()
+            .ok_or("Workspace has not been opened")?;
+        if std::path::Path::new(relative)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err("Invalid workspace path".into());
+        }
         let path = root
             .join(relative)
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        if !path.starts_with(root) {
-            return Err("Path is outside the workspace".into());
+        if path != root.join(relative) {
+            return Err("The workspace path changed or points to a different folder".into());
         }
-        Ok((root.clone(), path))
+        Ok((root, path))
     }
 }
 
@@ -73,63 +97,66 @@ pub async fn list_directory(
     relative: String,
 ) -> Result<Vec<Entry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (root, directory) = app.state::<Workspaces>().resolve(&workspace, &relative)?;
-        let mut entries = Vec::new();
-        for result in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
-            let entry = result.map_err(|e| e.to_string())?;
-            let Ok(canonical) = entry.path().canonicalize() else {
-                continue;
-            };
-            // Do not traverse links outside the grant or cycles through directory symlinks.
-            if !canonical.starts_with(&root)
-                || (canonical.is_dir()
-                    && entry.file_type().map_err(|e| e.to_string())?.is_symlink())
-            {
-                continue;
-            }
-            if !canonical.is_file() && !canonical.is_dir() {
-                continue;
-            }
-            let path = entry
-                .path()
-                .strip_prefix(&root)
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .into_owned();
-            let directory = canonical.is_dir();
-            entries.push(Entry {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                path,
-                directory,
-                document: if directory {
-                    None
-                } else {
-                    Some(app.state::<Documents>().add(canonical)?)
-                },
-            });
-        }
-        entries.sort_by(|a, b| {
-            b.directory
-                .cmp(&a.directory)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        Ok(entries)
+        entries(
+            &app.state::<Workspaces>(),
+            &app.state::<Documents>(),
+            &workspace,
+            &relative,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+fn entries(
+    workspaces: &Workspaces,
+    documents: &Documents,
+    workspace: &str,
+    relative: &str,
+) -> Result<Vec<Entry>, String> {
+    let (root, directory) = workspaces.resolve(workspace, relative)?;
+    let mut entries = Vec::new();
+    for result in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let entry = result.map_err(|e| e.to_string())?;
+        let Ok(canonical) = entry.path().canonicalize() else {
+            continue;
+        };
+        // Do not traverse links outside the grant or cycles through directory symlinks.
+        if !canonical.starts_with(&root) {
+            continue;
+        }
+        let Ok(metadata) = canonical.metadata() else {
+            continue;
+        };
+        let directory = metadata.is_dir();
+        if !metadata.is_file() && (!directory || canonical != entry.path()) {
+            continue;
+        }
+        let path = entry
+            .path()
+            .strip_prefix(&root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned();
+        entries.push(Entry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path,
+            directory,
+            document: if directory {
+                None
+            } else {
+                Some(documents.register(canonical, &metadata)?)
+            },
+        });
+    }
+    entries.sort_by_cached_key(|e| (!e.directory, e.name.to_lowercase()));
+    Ok(entries)
+}
+
 #[tauri::command]
 pub async fn read_text(id: String, app: tauri::AppHandle) -> Result<String, String> {
     use std::io::Read;
-    let path = app
-        .state::<Documents>()
-        .paths
-        .lock()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or("Document has not been opened")?;
+    let path = app.state::<Documents>().path(&id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut bytes = Vec::new();
         std::fs::File::open(super::validated_path(&path)?)
@@ -161,6 +188,16 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let state = Workspaces::default();
         let grant = state.grant(root.clone()).unwrap();
+        let same = state.grant(root.clone()).unwrap();
+        assert_eq!(grant.session_key, same.session_key);
+        assert_ne!(grant.id, same.id);
+        assert!(state.resolve(&grant.session_key, "").is_err());
+        assert!(state.resolve(&grant.id, &root.to_string_lossy()).is_err());
+        std::fs::create_dir(root.join("scans")).unwrap();
+        let nested = state.grant(root.join("scans")).unwrap();
+        assert_ne!(grant.session_key, nested.session_key);
+        std::fs::write(root.join("scan.ply"), b"ply").unwrap();
+        std::fs::write(root.join("scans/scan.ply"), b"cloud").unwrap();
         assert!(state.resolve(&grant.id, "").is_ok());
         assert!(state.resolve(&grant.id, "..").is_err());
         assert!(state.resolve("unknown", "").is_err());
@@ -168,7 +205,21 @@ mod tests {
         {
             std::os::unix::fs::symlink(std::path::Path::new("/"), root.join("escape")).unwrap();
             assert!(state.resolve(&grant.id, "escape").is_err());
+            std::os::unix::fs::symlink(root.join("scans"), root.join("alias")).unwrap();
+            assert!(state.resolve(&grant.id, "alias").is_err());
         }
+        let docs = Documents::default();
+        let files = entries(&state, &docs, &grant.id, "").unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].directory);
+        let first = files[1].document.as_ref().unwrap();
+        assert_eq!(first.size, 3);
+        assert_eq!(docs.add(root.join("scan.ply")).unwrap().id, first.id);
+        let more = entries(&state, &docs, &grant.id, "scans").unwrap();
+        let second = more[0].document.as_ref().unwrap();
+        assert_eq!(second.name, first.name);
+        assert_eq!(second.size, 5);
+        assert_ne!(first.id, second.id);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
