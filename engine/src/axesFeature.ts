@@ -6,12 +6,12 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 export interface AxesFeatureHost {
   lifetime: ViewerLifetime;
+  navigation: import('./flyNavigation').FlyNavigation;
   controls: { target: THREE.Vector3; update(): void } & Partial<{
     addEventListener(event: string, handler: any): void;
   }>;
   camera: THREE.PerspectiveCamera;
   scene: THREE.Scene;
-  controlType: 'trackball' | 'orbit' | 'legacy-trackball' | 'arcball';
   axesPermanentlyVisible: boolean;
   axesGroup?: THREE.Group;
   requestRender(): void;
@@ -59,6 +59,8 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
 
   const controls = host.controls as OrbitControls;
   const changed = () => host.requestRender();
+  host.navigation.addEventListener('start', showAxes);
+  host.navigation.addEventListener('end', hideAxesAfterDelay);
   controls.addEventListener('start', showAxes);
   controls.addEventListener('end', hideAxesAfterDelay);
   controls.addEventListener('change', changed);
@@ -76,6 +78,8 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
     if (axesGroup && !host.axesPermanentlyVisible) {
       axesGroup.visible = false;
     }
+    host.navigation.removeEventListener('start', showAxes);
+    host.navigation.removeEventListener('end', hideAxesAfterDelay);
     controls.removeEventListener('start', showAxes);
     controls.removeEventListener('end', hideAxesAfterDelay);
     controls.removeEventListener('change', changed);
@@ -259,7 +263,7 @@ export function toggleAxesVisibility(host: AxesFeatureHost): void {
   // When permanently visible, keep axes shown regardless of idle timeout in setupAxesVisibility
   // When turned off, allow setupAxesVisibility handlers to hide them after interactions
 
-  // The A key and agents switch the axes too; the button names what it does next.
+  // The axes shortcut and agents switch the axes too; the button names what it does next.
   host.updateAxesButtonState();
   host.requestRender();
 }
@@ -272,10 +276,10 @@ export function updateAxesButtonState(host: AxesFeatureHost): void {
   // Active (blue) when axes are permanently visible
   if (host.axesPermanentlyVisible) {
     toggleBtn.classList.add('active');
-    toggleBtn.innerHTML = 'Hide Axes <span class="button-shortcut">A</span>';
+    toggleBtn.innerHTML = 'Hide Axes <span class="button-shortcut">Shift+X</span>';
   } else {
     toggleBtn.classList.remove('active');
-    toggleBtn.innerHTML = 'Show Axes <span class="button-shortcut">A</span>';
+    toggleBtn.innerHTML = 'Show Axes <span class="button-shortcut">Shift+X</span>';
   }
 }
 

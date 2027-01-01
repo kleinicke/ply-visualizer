@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { CONTROL_SCHEMES } from '../controlSchemeSwitcher';
   import { BUILT_IN_DEFAULTS, VIEWER_DEFAULT_KEYS } from '../hosts/viewerDefaults';
   import type { ViewerDefaults } from '../hosts/viewerDefaults';
   import { viewerDefaultsState } from '../state/viewerDefaults.svelte';
   import { filesState } from '../state/files.svelte';
   import { LENGTH_UNIT_CHOICES } from '../utils/lengthUnit';
+  import { POINT_SIZE_STEP, pointSizeLimit } from './pointSizeControls';
   import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import {
@@ -31,46 +33,39 @@
       changeViewerDefaults(host, { [key]: (event.target as HTMLSelectElement).value });
   }
 
-  // Sizes in the file's units span clouds from millimetres to kilometres, so
-  // that slider is logarithmic: its position is the power of ten.
-  const SCENE_MIN = -4;
-  const SCENE_MAX = 1;
   const mode = $derived(viewerDefaultsState.pointSizeMode);
   const automatic = $derived(mode === 'automatic');
   const inScene = $derived(mode === 'scene');
-  const position = $derived(
-    automatic
-      ? 1
-      : inScene
-        ? Math.log10(viewerDefaultsState.pointSize)
-        : viewerDefaultsState.pointSize,
+  const position = $derived(automatic ? 1 : viewerDefaultsState.pointSize);
+  // A slider edit also changes the opening size. Keep its range fixed as the
+  // thumb moves, but let a value typed or starred elsewhere set a new range.
+  let lastSlide = $state<{ mode: string; size: number; max: number } | null>(null);
+  const sliderMax = $derived(
+    lastSlide?.mode === mode && lastSlide.size === position
+      ? lastSlide.max
+      : inScene ? pointSizeLimit(position) : Math.max(20, position),
   );
   const sizeText = $derived(
-    automatic
-      ? 'Auto'
-      : inScene
-        ? pointSizeText(viewerDefaultsState.pointSize)
-        : String(Number(viewerDefaultsState.pointSize.toFixed(1))),
+    automatic ? 'Auto' : inScene || position < POINT_SIZE_STEP
+      ? pointSizeText(position)
+      : String(Number(position.toFixed(4))),
   );
   const ownSizes = $derived((filesState.entries, cloudsWithOwnSize(host).length));
 
   /** Moving the slider away from automatic starts in pixels, which suit clouds of any scale. */
   function movePointSize(event: Event, save: boolean) {
-    const value = parseFloat((event.target as HTMLInputElement).value);
-    changeViewerDefaults(
-      host,
-      inScene
-        ? { pointSize: Number((10 ** value).toPrecision(2)) }
-        : { pointSizeMode: 'pixels', pointSize: value },
-      true,
-      save,
-    );
+    const input = event.target as HTMLInputElement;
+    const pointSize = input.valueAsNumber;
+    const pointSizeMode = inScene ? 'scene' : 'pixels';
+    lastSlide = { mode: pointSizeMode, size: pointSize, max: Number(input.max) };
+    changeViewerDefaults(host, { pointSizeMode, pointSize }, true, save);
   }
 
   function typePointSize(event: Event) {
     const input = event.target as HTMLInputElement;
     const pointSize = parseUserNumber(input.value);
     if (pointSize > 0) {
+      lastSlide = null;
       changeViewerDefaults(host, { pointSizeMode: inScene ? 'scene' : 'pixels', pointSize });
     } else {
       input.value = sizeText;
@@ -78,19 +73,21 @@
   }
 
   function changeUnit(event: Event) {
-    const unit = (event.target as HTMLSelectElement).value as 'pixels' | 'scene';
-    const same = defaultSizeIn(host, unit);
-    changeViewerDefaults(host, {
-      pointSizeMode: unit,
-      pointSize:
-        unit === 'scene'
-          ? Number((same ?? 0.01).toPrecision(3))
-          : Math.min(20, Math.max(1, Math.round((same ?? BUILT_IN_DEFAULTS.pointSize) * 2) / 2)),
-    });
+    const unit = (event.target as HTMLSelectElement).value as ViewerDefaults['pointSizeMode'];
+    if (unit === 'automatic') {
+      backToAutomatic();
+      return;
+    }
+    lastSlide = null;
+    // Keep the full conversion precision so switching units and back doesn't
+    // change the size. Only the displayed number is rounded.
+    const pointSize = defaultSizeIn(host, unit) ?? (unit === 'scene' ? 0.01 : BUILT_IN_DEFAULTS.pointSize);
+    changeViewerDefaults(host, { pointSizeMode: unit, pointSize });
   }
 
-  function backToAutomatic(event: MouseEvent) {
-    event.preventDefault();
+  function backToAutomatic(event?: MouseEvent) {
+    event?.preventDefault();
+    lastSlide = null;
     changeViewerDefaults(host, {
       pointSizeMode: 'automatic',
       pointSize: BUILT_IN_DEFAULTS.pointSize,
@@ -132,9 +129,9 @@
       id="default-point-size-slider"
       type="range"
       aria-label="Default point size"
-      min={inScene ? SCENE_MIN : 1}
-      max={inScene ? SCENE_MAX : 20}
-      step={inScene ? 0.02 : 0.5}
+      min={POINT_SIZE_STEP}
+      max={sliderMax}
+      step={POINT_SIZE_STEP}
       value={position}
       aria-valuetext={automatic ? 'Automatic' : `${sizeText} ${inScene ? 'file units' : 'pixels'}`}
       title="Double-click for the automatic size"
@@ -143,23 +140,24 @@
       ondblclick={backToAutomatic}
     />
   </div>
+  <div class="default-row">
+    <label for="default-point-size-unit">Measured in</label>
+    <select
+      id="default-point-size-unit"
+      class="control-input"
+      value={mode}
+      onchange={changeUnit}
+    >
+      <option value="automatic">Automatic</option>
+      <option value="pixels">Pixels on screen</option>
+      <option value="scene">Units of the file</option>
+    </select>
+  </div>
   {#if automatic}
     <p class="setting-description size-note">
-      Automatic draws the smallest visible points. Move the slider to choose a size.
+      Move the slider to choose a size in pixels, or select file units to match the Files tab.
     </p>
   {:else}
-    <div class="default-row">
-      <label for="default-point-size-unit">Measured in</label>
-      <select
-        id="default-point-size-unit"
-        class="control-input"
-        value={mode}
-        onchange={changeUnit}
-      >
-        <option value="pixels">Pixels on screen</option>
-        <option value="scene">Units of the file</option>
-      </select>
-    </div>
     <p class="setting-description size-note">
       {inScene
         ? 'The same number as Point Size in the Files tab, for example 0.01 for 1 cm in a file in metres.'
@@ -200,10 +198,9 @@
       value={viewerDefaultsState.controls}
       onchange={choose('controls')}
     >
-      <option value="legacy-trackball">Legacy Trackball</option>
-      <option value="trackball">Trackball</option>
-      <option value="orbit">Orbit</option>
-      <option value="arcball">Arcball</option>
+      {#each CONTROL_SCHEMES as scheme}
+        <option value={scheme.type}>{scheme.label}</option>
+      {/each}
     </select>
   </div>
   <div class="default-row">
@@ -323,7 +320,7 @@
     margin: 0;
   }
   .default-row input.size-field[type='text'] {
-    flex: 0 0 56px;
+    flex: 0 0 76px;
     padding: 4px 6px;
     text-align: right;
   }

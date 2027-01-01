@@ -10,7 +10,7 @@ test.describe('Automatic Eye Dome Lighting', () => {
     await page.waitForSelector('#three-canvas');
   });
 
-  test('runs only for visible uniformly coloured point clouds and E cycles all modes', async ({
+  test('runs only for visible uniformly coloured point clouds and Shift+L cycles all modes', async ({
     page,
   }) => {
     await expect.poll(() => page.evaluate(() => (window as any).visualizer.edlMode)).toBe('auto');
@@ -56,16 +56,16 @@ test.describe('Automatic Eye Dome Lighting', () => {
       .toBe(1);
 
     await page.locator('#three-canvas').click({ position: { x: 10, y: 10 } });
-    await page.keyboard.press('e');
+    await page.keyboard.press('Shift+l');
     await expect.poll(() => page.evaluate(() => (window as any).visualizer.edlMode)).toBe('all');
     await expect
       .poll(() => page.evaluate(() => (window as any).visualizer.edlPass.isSelective))
       .toBe(false);
 
-    await page.keyboard.press('e');
+    await page.keyboard.press('Shift+l');
     await expect.poll(() => page.evaluate(() => (window as any).visualizer.edlMode)).toBe('off');
 
-    await page.keyboard.press('e');
+    await page.keyboard.press('Shift+l');
     await expect.poll(() => page.evaluate(() => (window as any).visualizer.edlMode)).toBe('auto');
   });
 

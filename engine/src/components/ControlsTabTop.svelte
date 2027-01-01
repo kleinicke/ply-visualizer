@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { CONTROL_SCHEMES, switchControlScheme } from '../controlSchemeSwitcher';
+  import NavigationSlider from './NavigationSlider.svelte';
   import NavigationOptions from './NavigationOptions.svelte';
   import { sceneGuidesState } from '../state/sceneGuides.svelte';
   import { viewerState } from '../state/viewer.svelte';
@@ -217,19 +219,6 @@
     }
   }
 
-  function onTrackball() {
-    host.switchToTrackballControls();
-  }
-  function onOrbit() {
-    host.switchToOrbitControls();
-  }
-  function onLegacyTrackball() {
-    host.switchToLegacyTrackballControls();
-  }
-  function onArcball() {
-    host.switchToArcballControls();
-  }
-
   function setRotationCenterMode(mode: 'move-camera' | 'keep-camera' | 'keep-distance') {
     host.rotationCenterManager.setMode(mode);
     host.updateRotationCenterModeButtons();
@@ -349,10 +338,10 @@
         id="toggle-edl"
         class="control-button"
         class:active={viewerState.edlMode !== 'off'}
-        aria-keyshortcuts="E"
+        aria-keyshortcuts="Shift+L"
         onclick={onToggleEdl}
       >
-        Eye Dome Lighting: {viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} <span class="button-shortcut">E</span>
+        Eye Dome Lighting: {viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} <span class="button-shortcut">Shift+L</span>
       </button>
     </div>
     <p class="setting-description">
@@ -436,8 +425,8 @@
     <button id="reset-camera" class="control-button" onclick={onResetCamera}>
       Reset Camera <span class="button-shortcut">R</span>
     </button>
-    <button id="toggle-axes" class="control-button" class:active={axesVisible} onclick={onToggleAxes}>
-      {axesVisible ? 'Hide' : 'Show'} Axes <span class="button-shortcut">A</span>
+    <button id="toggle-axes" aria-keyshortcuts="Shift+X" class="control-button" class:active={axesVisible} onclick={onToggleAxes}>
+      {axesVisible ? 'Hide' : 'Show'} Axes <span class="button-shortcut">Shift+X</span>
     </button>
     <button
       id="toggle-cameras"
@@ -445,8 +434,8 @@
       class:active={camerasVisible}
       onclick={onToggleCameras}>{camerasVisible ? 'Hide' : 'Show'} Cameras</button
     >
-    <button id="set-rotation-origin" class="control-button" onclick={onSetRotationOrigin}>
-      Set Rotation Center to Origin <span class="button-shortcut">W</span>
+    <button id="set-rotation-origin" aria-keyshortcuts="Shift+O" class="control-button" onclick={onSetRotationOrigin}>
+      Set Rotation Center to Origin <span class="button-shortcut">Shift+O</span>
     </button>
   </div>
   <div class="control-group" style="margin-top: 8px;">
@@ -596,46 +585,29 @@
       {/each}
     </div>
   {/if}
-  <div class="control-buttons">
-    <button
-      id="trackball-controls"
-      class="control-button"
-      class:active={viewerState.controlScheme === 'trackball'}
-      onclick={onTrackball}
-      title="Virtual ball: center drags orbit; drags near the edge and circular gestures roll the scene under the cursor"
-    >
-      Trackball <span class="button-shortcut">T</span>
-    </button>
-    <button
-      id="orbit-controls"
-      class="control-button"
-      class:active={viewerState.controlScheme === 'orbit'}
-      onclick={onOrbit}
-    >
-      Orbit <span class="button-shortcut">O</span>
-    </button>
-    <button
-      id="legacy-trackball-controls"
-      class="control-button"
-      class:active={viewerState.controlScheme === 'legacy-trackball'}
-      onclick={onLegacyTrackball}
-      title="Default: delta-based three.js TrackballControls with momentum"
-    >
-      Legacy Trackball <span class="button-shortcut">I</span>
-    </button>
-    <button
-      id="arcball-controls"
-      class="control-button"
-      class:active={viewerState.controlScheme === 'arcball'}
-      onclick={onArcball}
-    >
-      Arcball <span class="button-shortcut">K</span>
-    </button>
+  <p class="setting-description">Arrow keys {viewerState.controlScheme === 'aim' ? 'look around in place.' : 'orbit the rotation center.'}</p>
+  <div class="control-buttons schemes">
+    {#each CONTROL_SCHEMES as scheme}
+      {@const active = viewerState.controlScheme === scheme.type}
+      <button
+        type="button"
+        id={scheme.type + '-controls'}
+        class="control-button"
+        class:active
+        aria-pressed={active}
+        aria-keyshortcuts={scheme.shortcut}
+        title={scheme.description}
+        onclick={() => switchControlScheme(host, scheme)}
+      >
+        {scheme.label} <span class="button-shortcut">{scheme.shortcut}</span>
+      </button>
+    {/each}
   </div>
-  {#if viewerState.controlScheme === 'legacy-trackball'}
-    <NavigationOptions navigation={host.navigation} />
+  {#if viewerState.controlScheme === 'aim'}
+    <NavigationSlider navigation={host.navigation} setting="sensitivity" />
   {/if}
 </div>
+<NavigationOptions navigation={host.navigation} />
 <div class="panel-section">
   <h4>Rotation Center Behavior</h4>
   <p class="setting-description">When double-clicking to set rotation center:</p>
@@ -714,6 +686,7 @@
 </div>
 
 <style>
+  .schemes { flex-direction: column; }
   .scroll-action {
     display: grid;
     grid-template-columns: auto repeat(2, minmax(0, 1fr));

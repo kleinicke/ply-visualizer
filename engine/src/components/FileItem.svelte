@@ -4,7 +4,7 @@
   import SizeInput from './SizeInput.svelte';
   import ClassList from './ClassList.svelte';
   import ColorRange from './ColorRange.svelte';
-  import { hasPointSize, pointSizeLimit, pointSizeTargets } from './pointSizeControls';
+  import { hasPointSize, POINT_SIZE_STEP, pointSizeLimit, pointSizeTargets } from './pointSizeControls';
   import { pointSizeText } from '../utils/pointSizeText';
   import { parseUserNumber } from '../utils/userNumber';
   import { longPressFileReorder } from './longPressFileReorder';
@@ -669,9 +669,9 @@
           <input
             type="range"
             id={`size-${index}`}
-            min="0.0001"
+            min={POINT_SIZE_STEP}
             max={pointSizeSliderMax}
-            step="0.0001"
+            step={POINT_SIZE_STEP}
             value={pointSize}
             class="size-slider"
             style="width: 100%;"

@@ -141,7 +141,15 @@
             "legacy-trackball",
             "trackball",
             "orbit",
-            "arcball"
+            "arcball",
+            "aim"
+          ],
+          "enumItemLabels": [
+            "Classic Trackball",
+            "Virtual Trackball",
+            "Orbit",
+            "Arcball",
+            "Aim"
           ],
           "default": "legacy-trackball",
           "description": "Mouse controls for newly opened files."

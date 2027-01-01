@@ -12,9 +12,9 @@ test('Phase 4: controls tab, camera tab, and stats render and respond', async ({
 
   const edlBtn = page.locator('#toggle-edl');
   await expect(edlBtn).toBeVisible();
-  // Screen readers read the same words as the button shows, and the E shortcut.
+  // Screen readers read the same words as the button shows, and the Shift+L shortcut.
   await expect(edlBtn).not.toHaveAttribute('aria-label');
-  await expect(edlBtn).toHaveAttribute('aria-keyshortcuts', 'E');
+  await expect(edlBtn).toHaveAttribute('aria-keyshortcuts', 'Shift+L');
   await expect(edlBtn).toHaveClass(/active/);
   await expect(edlBtn).toContainText('Eye Dome Lighting: Auto');
   await edlBtn.click();
@@ -85,7 +85,7 @@ test('axes and camera buttons name what they do next', async ({ page }) => {
   await axes.click();
   await expect(axes).toContainText('Hide Axes');
   // The key changes the same button.
-  await page.keyboard.press('a');
+  await page.keyboard.press('Shift+x');
   await expect(axes).toContainText('Show Axes');
   await axes.click();
   await expect(axes).toContainText('Hide Axes');

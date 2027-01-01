@@ -57,8 +57,8 @@ restore the previous visibility settings. For several versions of a scan, choose
   closed.
 - **Gaussian splats.** Switch between the rendered splats and their centers.
   Pick points and measure distances in either mode.
-- **Eye-Dome Lighting.** Press `E` to change the shading and bring out the shape
-  of scans without colors.
+- **Eye-Dome Lighting.** Press `Shift+L` to change the shading and bring out the
+  shape of scans without colors.
 
 ![Eye-Dome Lighting on an uncolored scan](https://github.com/kleinicke/ply-visualizer/releases/download/v1.0.0/EyeDome.gif)
 

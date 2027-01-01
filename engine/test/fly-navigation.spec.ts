@@ -15,14 +15,15 @@ async function camera(page: Page) {
   });
 }
 
-// TrackballControls reconstructs the eye vector on every update. Even at
+// Trackball and Orbit reconstruct the eye or pivot on update. Even at
 // rest a component can round by one floating point step.
 async function expectStopped(page: Page, before: Awaited<ReturnType<typeof camera>>) {
-  const { position, distance, ...state } = await camera(page);
-  const { position: prior, distance: radius, ...rest } = before;
+  const { position, target, distance, ...state } = await camera(page);
+  const { position: prior, target: pivot, distance: radius, ...rest } = before;
   expect(state).toEqual(rest);
   expect(distance).toBeCloseTo(radius, 12);
   position.forEach((value, i) => expect(value).toBeCloseTo(prior[i], 12));
+  target.forEach((value, i) => expect(value).toBeCloseTo(pivot[i], 12));
 }
 
 test.beforeEach(async ({ page }) => {
@@ -40,13 +41,9 @@ test.beforeEach(async ({ page }) => {
   await page.locator('[data-tab="controls"]').click();
 });
 
-test('flight moves camera and target together. Escape gives the usual commands back', async ({
-  page,
-}) => {
-  await page.locator('.navigation summary').click();
+test('WASD moves camera and target together without firing letter shortcuts', async ({ page }) => {
   const fly = page.locator('#enable-fly');
-  await expect(fly).toHaveValue('hold');
-  await fly.selectOption('immediate');
+  await expect(fly).toBeChecked();
   const before = await camera(page);
   await page.keyboard.down('w');
   await expect.poll(async () => (await camera(page)).position).not.toEqual(before.position);
@@ -63,16 +60,14 @@ test('flight moves camera and target together. Escape gives the usual commands b
   expect(after.lighting).toBe(before.lighting);
   expect(after.scaling).toBe(before.scaling);
   await page.keyboard.press('Escape');
-  await expect(fly).toHaveValue('off');
-  await page.keyboard.press('e');
+  await expect(fly).toBeChecked();
+  await page.keyboard.press('Shift+l');
   expect((await camera(page)).lighting).not.toBe(before.lighting);
 });
 
 test('motion stops on blur. Text fields, command shortcuts and other control schemes remain independent', async ({
   page,
 }) => {
-  await page.locator('.navigation summary').click();
-  await page.locator('#enable-fly').selectOption('immediate');
   await page.keyboard.down('e');
   await page.waitForTimeout(100);
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
@@ -104,15 +99,13 @@ test('motion stops on blur. Text fields, command shortcuts and other control sch
   await expectStopped(page, stopped);
   await page.keyboard.press('o');
   await page.keyboard.press('i');
-  await expect(page.locator('#enable-fly')).toHaveValue('immediate');
+  await expect(page.locator('#enable-fly')).toBeChecked();
 });
 
 test('aim respects up and pivot distance. Reset works for the speed and aim sliders', async ({
   page,
 }) => {
-  await page.locator('.navigation summary').click();
-  await page.locator('#enable-fly').selectOption('immediate');
-  await page.locator('#always-aim').check();
+  await page.locator('#aim-controls').click();
   for (const id of ['speed', 'sensitivity']) {
     const slider = page.locator('#fly-' + id);
     await slider.press('ArrowRight');
@@ -144,7 +137,7 @@ test('aim respects up and pivot distance. Reset works for the speed and aim slid
   expect(polar(aimed) - polar(before)).toBeCloseTo(80 * 0.003, 6);
 });
 
-test('default flight covers 1.2 pivot distances per second and Shift quadruples it', async ({
+test('default flight covers 0.6 pivot distances per second and Shift quadruples it', async ({
   page,
 }) => {
   const steps = await page.evaluate(() => {
@@ -152,9 +145,9 @@ test('default flight covers 1.2 pivot distances per second and Shift quadruples 
     return [false, true].map(shiftKey => {
       const key = { code: 'KeyW', key: 'w', shiftKey, bubbles: true };
       document.dispatchEvent(new KeyboardEvent('keydown', key));
-      // Start after the hold threshold, then measure one fixed 50 ms step
+      // Measure one fixed 50 ms step right after pressing the key
       // synchronously so the browser's frame rate cannot change the result.
-      const start = performance.now() + 250;
+      const start = performance.now() + 10;
       navigation.update(start);
       const before = camera.position.clone();
       const distance = before.distanceTo(controls.target);
@@ -163,7 +156,7 @@ test('default flight covers 1.2 pivot distances per second and Shift quadruples 
       return before.distanceTo(camera.position) / distance;
     });
   });
-  expect(steps[0]).toBeCloseTo(1.2 * 0.05, 8);
+  expect(steps[0]).toBeCloseTo(0.6 * 0.05, 8);
   expect(steps[1]).toBeCloseTo(4 * steps[0], 8);
 });
 
@@ -182,11 +175,11 @@ test('opt-in scroll rotation shows the pivot temporarily', async ({ page }) => {
   await page.keyboard.press('o');
   expect(await axesVisible()).toBe(false);
   await page.keyboard.press('i');
-  await page.keyboard.press('a');
+  await page.keyboard.press('Shift+x');
   await canvas.dispatchEvent('wheel', { deltaX: -4 });
   await page.waitForTimeout(600);
   expect(await axesVisible()).toBe(true);
-  await page.keyboard.press('a');
+  await page.keyboard.press('Shift+x');
   expect(await axesVisible()).toBe(false);
 });
 
@@ -212,80 +205,130 @@ test('trackpad rotation, pan and pinch keep distinct effects', async ({ page }) 
 test('Escape closes comparison first while flying and leaves file visibility intact', async ({
   page,
 }) => {
-  await page.locator('.navigation summary').click();
-  await page.locator('#enable-fly').selectOption('immediate');
   await page.locator('[data-tab="files"]').click();
   await page.locator('#compare-files').click();
   await expect(page.locator('#file-1')).not.toBeChecked();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#file-1')).toBeChecked();
-  await expect(page.locator('#enable-fly')).toHaveValue('immediate');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#enable-fly')).toHaveValue('off');
-});
-
-test('default flight distinguishes quick letter shortcuts from held movement', async ({ page }) => {
-  const before = await camera(page);
-  await page.keyboard.press('a');
-  expect((await camera(page)).axes).not.toBe(before.axes);
-  await page.keyboard.press('s');
-  expect((await camera(page)).scaling).not.toBe(before.scaling);
-  await page.keyboard.press('e');
-  expect((await camera(page)).lighting).not.toBe(before.lighting);
-  const ready = await camera(page);
   await page.keyboard.down('w');
-  await expect.poll(async () => (await camera(page)).position).not.toEqual(ready.position);
+  await page.keyboard.press('Escape');
   await page.keyboard.up('w');
-  const moved = await camera(page);
-  expect(moved.target).not.toEqual(ready.target);
-  expect(moved.distance).toBeCloseTo(ready.distance, 8);
-  expect(moved.axes).toBe(ready.axes);
-  expect(moved.lighting).toBe(ready.lighting);
-  expect(moved.scaling).toBe(ready.scaling);
-  await page.keyboard.press('w');
-  expect((await camera(page)).target).toEqual([0, 0, 0]);
+  await expect(page.locator('#file-1')).toBeChecked();
+  await expect(page.locator('#enable-fly')).toBeChecked();
 });
 
-test('a flight chord starts moving at once, Escape and focus loss cancel pending shortcuts', async ({
+test('shifted shortcuts leave the control mode, up vector and Arcball direction intact', async ({
   page,
 }) => {
+  const before = await camera(page);
+  const direction = () => page.evaluate(() => (window as any).visualizer.arcballInvertRotation);
+  const inverted = await direction();
+  for (const key of ['Shift+x', 'p', 'Shift+l', 'Shift+o']) {
+    await page.keyboard.press(key);
+  }
+  const changed = await camera(page);
+  expect(changed.axes).not.toBe(before.axes);
+  expect(changed.scaling).not.toBe(before.scaling);
+  expect(changed.lighting).not.toBe(before.lighting);
+  expect(changed.up).toEqual(before.up);
+  expect(changed.target).toEqual([0, 0, 0]);
+  expect(await direction()).toBe(inverted);
+  await expect(page.locator('#legacy-trackball-controls')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('o');
+  await expect(page.locator('#orbit-controls')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('l');
+  expect(await direction()).toBe(!inverted);
+  await page.keyboard.press('x');
+  expect((await camera(page)).up).toEqual([1, 0, 0]);
+});
+
+test('all six flight keys move immediately along their intended axes', async ({ page }) => {
+  const projections = await page.evaluate(() => {
+    const { camera, controls, navigation } = (window as any).visualizer;
+    const forward = controls.target.clone().sub(camera.position).normalize();
+    const up = camera.up.clone().normalize();
+    const right = forward.clone().cross(up).normalize();
+    return ['w', 's', 'a', 'd', 'e', 'q'].map((key, i) => {
+      const code = 'Key' + key.toUpperCase();
+      const before = camera.position.clone();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, code, bubbles: true }));
+      navigation.update(performance.now() + 10);
+      document.dispatchEvent(new KeyboardEvent('keyup', { key, code, bubbles: true }));
+      const moved = camera.position.clone().sub(before).normalize();
+      return moved.dot([forward, right, up][Math.floor(i / 2)]);
+    });
+  });
+  [1, -1, -1, 1, 1, -1].forEach((value, i) => expect(projections[i]).toBeCloseTo(value, 8));
+});
+
+test('a quarter turn goes right for the camera in orbit and for the gaze in Aim', async ({
+  page,
+}) => {
+  for (const mode of ['legacy-trackball', 'aim']) {
+    await page.locator('#' + mode + '-controls').click();
+    const result = await page.evaluate(() => {
+      const { camera, controls, navigation, controlType } = (window as any).visualizer;
+      const aim = controlType === 'aim';
+      const fixed = aim ? camera.position : controls.target;
+      const moving = aim ? controls.target : camera.position;
+      const dir = controls.target.clone().sub(camera.position);
+      const right = dir.clone().cross(camera.up).normalize();
+      const event = { key: 'ArrowRight', code: 'ArrowRight', bubbles: true };
+      document.dispatchEvent(new KeyboardEvent('keydown', event));
+      const start = performance.now() + 10;
+      navigation.update(start);
+      const before = moving.clone().sub(fixed);
+      for (let frame = 1; frame <= 20; frame++) {
+        navigation.update(start + frame * 50);
+      }
+      document.dispatchEvent(new KeyboardEvent('keyup', event));
+      const after = moving.clone().sub(fixed);
+      const up = camera.up.clone().normalize();
+      return {
+        angle: before.projectOnPlane(up).angleTo(after.clone().projectOnPlane(up)),
+        right: after.dot(right),
+      };
+    });
+    expect(result.angle).toBeCloseTo(Math.PI / 2, 7);
+    expect(result.right).toBeGreaterThan(0);
+  }
+});
+
+test('Escape stops a flight chord until the keys are pressed again', async ({ page }) => {
+  await page.locator('#three-canvas').click({ position: { x: 50, y: 50 } });
   const start = await camera(page);
-  await page.keyboard.down('a');
+  await page.keyboard.down('ArrowLeft');
   await page.keyboard.down('w');
   await expect.poll(async () => (await camera(page)).position).not.toEqual(start.position);
   await page.keyboard.press('Escape');
-  await page.keyboard.up('a');
-  await page.keyboard.up('w');
   const stop = await camera(page);
-  expect(stop.axes).toBe(start.axes);
-  expect(stop.distance).toBeCloseTo(start.distance, 8);
-  await page.keyboard.down('s');
-  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
-  await page.keyboard.up('s');
-  await page.keyboard.down('a');
-  await page.keyboard.press('Escape');
-  await page.keyboard.up('a');
-  await page.waitForTimeout(235);
+  await page.keyboard.down('w'); // auto-repeat
+  await page.waitForTimeout(100);
   await expectStopped(page, stop);
-  await expect(page.locator('#enable-fly')).toHaveValue('hold');
+  await page.keyboard.up('ArrowLeft');
+  await page.keyboard.up('w');
+  await expect(page.locator('#enable-fly')).toBeChecked();
 });
 
-test('turning off flight and switching control schemes restores immediate shortcuts', async ({
+test('focused tabs, sliders and panel resize handles keep the arrows, and Off disables movement', async ({
   page,
 }) => {
-  await page.locator('.navigation summary').click();
-  await page.locator('#enable-fly').selectOption('off');
   const start = await camera(page);
-  await page.keyboard.down('a');
-  expect((await camera(page)).axes).not.toBe(start.axes);
-  await page.keyboard.up('a');
-  await page.locator('#enable-fly').selectOption('hold');
-  await page.keyboard.press('o');
-  await page.keyboard.down('s');
-  expect((await camera(page)).scaling).not.toBe(start.scaling);
-  await page.keyboard.up('s');
-  await page.keyboard.press('i');
-  await expect(page.locator('#enable-fly')).toHaveValue('hold');
+  await page.locator('[data-tab="controls"]').press('ArrowRight');
+  await expect(page.locator('[data-tab="info"]')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  const speed = page.locator('#fly-speed');
+  await speed.press('ArrowRight');
+  await expect(speed).toHaveValue('0.5');
+  const handle = page.locator('.panel-resize-left');
+  const panel = page.locator('.main-ui-panel');
+  const width = await panel.evaluate(e => e.clientWidth);
+  await handle.press('ArrowLeft');
+  await expect.poll(() => panel.evaluate(e => e.clientWidth)).toBeGreaterThan(width);
+  await page.locator('#enable-fly').uncheck();
+  await expect(page.locator('#enable-fly')).not.toBeFocused();
+  await page.keyboard.down('w');
+  await page.waitForTimeout(100);
+  await page.keyboard.up('w');
+  await expectStopped(page, start);
 });
 
 test('the default mouse keeps native wheel zoom and orbit damping, even with flight available', async ({
@@ -414,7 +457,8 @@ test('switching back to Zoom takes effect on the very next wheel step', async ({
   const canvas = page.locator('#three-canvas');
   const zoom = action.getByRole('button', { name: 'Zoom' });
   const rotate = action.getByRole('button', { name: 'Rotate' });
-  await expect(page.locator('#enable-fly')).toBeHidden();
+  await expect(section.locator('#enable-fly')).toHaveCount(0);
+  await expect(section.locator('.schemes button').first()).toContainText('Classic Trackball');
   await expect(rotate).toBeVisible();
   await expect(zoom).toBeVisible();
   const before = await camera(page);
@@ -472,4 +516,104 @@ test('one-pixel drags keep moving smoothly at both edges of the virtual ball', a
     }
     await page.mouse.up();
   }
+});
+
+for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim']) {
+  test(`arrows turn around the correct pivot in ${scheme}, even with flight off`, async ({
+    page,
+  }) => {
+    await page.locator('#enable-fly').uncheck();
+    await page.locator('#' + scheme + '-controls').click();
+    const fixed = scheme === 'aim' ? 'position' : 'target';
+    const moving = scheme === 'aim' ? 'target' : 'position';
+    for (const key of ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown']) {
+      const before = await camera(page);
+      await page.keyboard.down(key);
+      await expect
+        .poll(async () =>
+          Math.hypot(...(await camera(page))[moving].map((x, i) => x - before[moving][i]))
+        )
+        .toBeGreaterThan(1e-4);
+      await page.keyboard.up(key);
+      const after = await camera(page);
+      after[fixed].forEach((x, i) => expect(x).toBeCloseTo(before[fixed][i], 8));
+      expect(after.distance).toBeCloseTo(before.distance, 8);
+      expect(after.up).toEqual(before.up);
+      const axes = await page.evaluate(() => (window as any).visualizer.axesGroup.visible);
+      expect(axes).toBe(scheme !== 'aim');
+    }
+    await expect
+      .poll(() => page.evaluate(() => (window as any).visualizer.axesGroup.visible))
+      .toBe(false);
+  });
+
+  test(`flight and drag-to-aim work in ${scheme} and switching controls stops movement`, async ({
+    page,
+  }) => {
+    await page.locator('#' + scheme + '-controls').click();
+    const flight = page
+      .locator('.panel-section')
+      .filter({ has: page.getByRole('heading', { name: 'Flight' }) });
+    await expect(flight.locator('#enable-fly')).toBeChecked();
+    const before = await camera(page);
+    await page.keyboard.down('w');
+    await expect
+      .poll(async () =>
+        Math.hypot(...(await camera(page)).position.map((x, i) => x - before.position[i]))
+      )
+      .toBeGreaterThan(1e-5);
+    const moving = await camera(page);
+    const direction = (view: typeof before) => view.target.map((x, i) => x - view.position[i]);
+    direction(moving).forEach((value, i) => expect(value).toBeCloseTo(direction(before)[i], 7));
+    await page.mouse.move(160, 180);
+    await page.mouse.down();
+    await page.mouse.move(230, 205, { steps: 4 });
+    await page.mouse.up();
+    const aimed = await camera(page);
+    expect(aimed.distance).toBeCloseTo(before.distance, 7);
+    expect(
+      Math.hypot(...direction(aimed).map((value, i) => value - direction(before)[i]))
+    ).toBeGreaterThan(0.01 * before.distance);
+    await page.keyboard.press(scheme === 'orbit' ? 't' : 'o');
+    const stopped = await camera(page);
+    await page.keyboard.up('w');
+    await page.waitForTimeout(100);
+    await expectStopped(page, stopped);
+  });
+}
+
+test('Aim stays in place with flight off and does not inherit scroll rotation', async ({
+  page,
+}) => {
+  await page.getByRole('button', { name: 'Rotate', exact: true }).click();
+  await page.locator('#enable-fly').uncheck();
+  await expect(page.locator('#enable-fly')).not.toBeFocused();
+  await page.keyboard.press('j');
+  await expect(page.locator('#aim-controls')).toHaveAttribute('aria-pressed', 'true');
+  const sensitivity = page.locator('#fly-sensitivity');
+  await expect(sensitivity).toBeVisible();
+  await expect(page.locator('.navigation #fly-sensitivity')).toHaveCount(0);
+  await expect(page.locator('#fly-speed')).toBeHidden();
+  await sensitivity.press('ArrowRight');
+  await sensitivity.blur();
+  const before = await camera(page);
+  await page.mouse.move(170, 170);
+  await page.mouse.down();
+  await page.mouse.move(270, 210, { steps: 6 });
+  await page.mouse.up();
+  const aimed = await camera(page);
+  aimed.position.forEach((value, i) => expect(value).toBeCloseTo(before.position[i], 8));
+  expect(aimed.target).not.toEqual(before.target);
+  await page.locator('#three-canvas').dispatchEvent('wheel', { deltaY: 5 });
+  await expect.poll(async () => (await camera(page)).distance).toBeGreaterThan(aimed.distance);
+  expect((await camera(page)).target).toEqual(aimed.target);
+  await page.keyboard.press('i');
+  await expect(sensitivity).toHaveCount(0);
+  await page.keyboard.press('j');
+  await expect(sensitivity).toHaveValue('0.5');
+  await page.keyboard.press('i');
+  await expect(page.getByRole('button', { name: 'Rotate', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
 });

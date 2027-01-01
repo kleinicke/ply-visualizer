@@ -15,7 +15,7 @@ export interface ViewerDefaults {
   pointSize: number;
   /** `last-used`: whichever of the V / B conventions was chosen last. */
   orientation: 'last-used' | 'y-up' | 'y-down' | 'z-up';
-  controls: 'legacy-trackball' | 'trackball' | 'orbit' | 'arcball';
+  controls: 'legacy-trackball' | 'trackball' | 'orbit' | 'arcball' | 'aim';
   eyeDomeLighting: 'auto' | 'all' | 'off';
   background: number;
   gammaCorrection: boolean;
@@ -45,7 +45,7 @@ export const VIEWER_DEFAULT_KEYS = Object.keys(BUILT_IN_DEFAULTS) as (keyof View
 const CHOICES = {
   pointSizeMode: ['automatic', 'pixels', 'scene'],
   orientation: ['last-used', 'y-up', 'y-down', 'z-up'],
-  controls: ['legacy-trackball', 'trackball', 'orbit', 'arcball'],
+  controls: ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim'],
   eyeDomeLighting: ['auto', 'all', 'off'],
   lengthUnit: ['automatic', 'm', 'cm', 'mm', 'ft', 'us-ft', 'in', 'none'],
   copcMillionPoints: [10, 20, 40],

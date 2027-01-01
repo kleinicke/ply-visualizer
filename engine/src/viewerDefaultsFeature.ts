@@ -144,6 +144,9 @@ export function defaultSizeIn(host: ViewerDefaultsHost, unit: 'pixels' | 'scene'
   }
   const onePixel = sizeForPixels(host, entry, 1);
   const { pointSizeMode, pointSize } = viewerDefaultsState;
+  if (pointSizeMode === 'automatic') {
+    return unit === 'scene' ? entry.state.openingPointSize : 1;
+  }
   const sceneSize = pointSizeMode === 'pixels' ? pointSize * onePixel : pointSize;
   return unit === 'scene' ? sceneSize : sceneSize / onePixel;
 }

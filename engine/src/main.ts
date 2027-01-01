@@ -429,7 +429,7 @@ export class PointCloudVisualizer {
     | VirtualBallControls;
 
   // Camera control state
-  controlType: 'trackball' | 'orbit' | 'legacy-trackball' | 'arcball' = 'legacy-trackball';
+  controlType: controlSchemeSwitcher.ControlType = 'legacy-trackball';
   screenSpaceScaling: boolean = false;
   allowTransparency: boolean = false;
 
@@ -1005,6 +1005,13 @@ export class PointCloudVisualizer {
       camera: this.camera,
       element: this.renderer.domElement,
       getControls: () => this.controls,
+      onAim: (dx, dy) => {
+        if (this.controlType !== 'aim') {
+          return false;
+        }
+        this.navigation.aim(dx, dy);
+        return true;
+      },
       onChange: trackpadRoll => {
         // Refresh the pivot timer just like a two-finger scroll orbit.
         if (trackpadRoll && this.controls instanceof TrackballControls) {
@@ -1112,13 +1119,15 @@ export class PointCloudVisualizer {
       ball.rollSpeed = 3.0;
       ball.zoomSpeed = 2.5;
       ball.panSpeed = 1.5;
-    } else if (this.controlType === 'legacy-trackball') {
-      // Default: three.js delta-based TrackballControls.
+    } else if (this.controlType === 'legacy-trackball' || this.controlType === 'aim') {
+      // Aim shares wheel zoom and pan with the default trackball. The
+      // navigation handler owns its primary drag, even when flight is off.
       this.controls = new TrackballControls(this.camera, this.renderer.domElement);
       const trackballControls = this.controls as TrackballControls;
       trackballControls.rotateSpeed = 5.0;
       trackballControls.zoomSpeed = 2.5;
       trackballControls.panSpeed = 1.5;
+      trackballControls.noRotate = this.controlType === 'aim';
       trackballControls.noZoom = false;
       trackballControls.noPan = false;
       trackballControls.staticMoving = false;
@@ -1165,7 +1174,7 @@ export class PointCloudVisualizer {
     this.lastRotationCenter.copy(this.controls.target);
 
     // Update control status to highlight active button
-    this.updateControlStatus();
+    viewerState.controlScheme = this.controlType;
   }
 
   private applyControlScreenRegion(safeRect: SafeViewRect): void {
@@ -1488,8 +1497,8 @@ export class PointCloudVisualizer {
     // Update controls based on type (TrackballControls-based schemes need
     // their screen rectangle refreshed on resize; VirtualBallControls reads
     // the live canvas rect on every event and needs nothing here)
-    if (this.controlType === 'legacy-trackball') {
-      const trackballControls = this.controls as TrackballControls;
+    if (this.controls instanceof TrackballControls) {
+      const trackballControls = this.controls;
       trackballControls.screen.width = container.clientWidth;
       trackballControls.screen.height = container.clientHeight;
       trackballControls.handleResize();
@@ -2408,28 +2417,6 @@ export class PointCloudVisualizer {
     return geometry;
   }
 
-  /** Used both by normal keydown and by short taps in hold-to-fly mode. */
-  runNavigationShortcut(key: string): boolean {
-    switch (key) {
-      case 'a':
-        this.toggleAxesVisibility();
-        break;
-      case 'w':
-        this.setRotationCenterToOrigin();
-        this.updateRotationOriginButtonState();
-        break;
-      case 's':
-        this.toggleScreenSpaceScaling();
-        break;
-      case 'e':
-        this.toggleEDL();
-        break;
-      default:
-        return false;
-    }
-    return true;
-  }
-
   private setupEventListeners(): void {
     // Add file button - different behavior for VSCode vs browser
     const addFileBtn = document.getElementById('add-file');
@@ -2501,20 +2488,49 @@ export class PointCloudVisualizer {
         return;
       }
 
-      // Every shortcut here is a bare letter, so anything with a modifier
-      // belongs to the editor or the OS, not to us. Without this the handler
+      // Cmd/Ctrl/Alt belong to the editor or OS. Without this the handler
       // swallowed Cmd/Ctrl+C, +A, +S and +F - each one calling preventDefault
       // on a keystroke the user meant for copy, select-all, save or find.
       if (e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
 
-      if (this.runNavigationShortcut(e.key.toLowerCase())) {
+      // Leave both the movement keys and Compare's number row free.
+      const key = e.key.toLowerCase();
+      if (e.shiftKey && ['x', 'o', 'l'].includes(key)) {
+        e.preventDefault();
+        if (e.repeat) {
+          return;
+        }
+        if (key === 'x') {
+          this.toggleAxesVisibility();
+        }
+        if (key === 'o') {
+          this.setRotationCenterToOrigin();
+          this.updateRotationOriginButtonState();
+        }
+        if (key === 'l') {
+          this.toggleEDL();
+        }
+        return;
+      }
+
+      const scheme = controlSchemeSwitcher.CONTROL_SCHEMES.find(
+        option => option.shortcut === e.key.toUpperCase()
+      );
+      if (scheme) {
+        controlSchemeSwitcher.switchControlScheme(this, scheme);
         e.preventDefault();
         return;
       }
 
-      switch (e.key.toLowerCase()) {
+      switch (key) {
+        case 'p':
+          if (!e.repeat) {
+            this.toggleScreenSpaceScaling();
+          }
+          e.preventDefault();
+          break;
         case 'h':
         case '?': // the image viewer's key for the same list
           this.showKeyboardShortcuts();
@@ -2546,22 +2562,6 @@ export class PointCloudVisualizer {
           if (this.vscode) {
             this.vscode.postMessage({ type: 'saveCameraConvention', convention: 'opengl' });
           }
-          e.preventDefault();
-          break;
-        case 't':
-          this.switchToTrackballControls();
-          e.preventDefault();
-          break;
-        case 'o':
-          this.switchToOrbitControls();
-          e.preventDefault();
-          break;
-        case 'i':
-          this.switchToLegacyTrackballControls();
-          e.preventDefault();
-          break;
-        case 'k':
-          this.switchToArcballControls();
           e.preventDefault();
           break;
         // Arcball settings bindings
@@ -4264,26 +4264,6 @@ export class PointCloudVisualizer {
 
   soloPointCloud(fileIndex: number): void {
     this.comparison.isolate(this.fileEntries.require(fileIndex).id);
-  }
-
-  private switchToTrackballControls(): void {
-    controlSchemeSwitcher.switchToTrackballControls(this);
-  }
-
-  private switchToOrbitControls(): void {
-    controlSchemeSwitcher.switchToOrbitControls(this);
-  }
-
-  private switchToLegacyTrackballControls(): void {
-    controlSchemeSwitcher.switchToLegacyTrackballControls(this);
-  }
-
-  private switchToArcballControls(): void {
-    controlSchemeSwitcher.switchToArcballControls(this);
-  }
-
-  updateControlStatus(): void {
-    controlSchemeSwitcher.updateControlStatus(this);
   }
 
   setOpenCVCameraConvention(): void {

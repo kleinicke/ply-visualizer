@@ -301,14 +301,14 @@
       <button
         id="tools-edl"
         class:active={viewerState.edlMode !== 'off'}
-        aria-keyshortcuts="E"
+        aria-keyshortcuts="Shift+L"
         onclick={() => host.toggleEDL()}
         disabled={!host.effectComposer}
       >
-        Eye Dome Lighting <span>{viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} · E</span>
+        Eye Dome Lighting <span>{viewerState.edlMode[0].toUpperCase() + viewerState.edlMode.slice(1)} · Shift+L</span>
       </button>
       <button id="tools-world-origin" onclick={setRotationCenterToOrigin}>
-        Rotation center: world origin <span>W</span>
+        Rotation center: world origin <span>Shift+O</span>
       </button>
       <button id="tools-sample-ply" disabled={uiState.fileLoading} onclick={() => samplePicker.current?.choose()}>
         Add point cloud sample…
