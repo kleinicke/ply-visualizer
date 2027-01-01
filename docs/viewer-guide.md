@@ -174,9 +174,12 @@ climb. Drag to aim while moving and hold **Shift** to speed up. Tap a key
 briefly for its usual shortcut. Under **Controls → Fly and trackpad controls**
 you can turn flight off, start moving immediately or aim while standing still.
 
-The mouse wheel zooms. On a trackpad, scroll to rotate, Shift-scroll to pan and
-pinch to zoom. If the automatic setting mistakes one device for the other,
-choose **Mouse** or **Trackpad** under **Scroll input**.
+Mouse wheels and two-finger scrolling both zoom by default. To orbit by
+scrolling, choose **Scroll action → Rotate** under **Fly and trackpad
+controls**. This also affects a connected mouse wheel. In this mode,
+Shift-scroll pans and pinch still zooms. In Safari and the JetBrains viewer on
+macOS, twist two fingers on the trackpad to roll the view with either scroll
+setting.
 
 On a touchscreen, drag one finger to orbit or two together to pan. Pinch to
 zoom, twist to roll and double-tap to place the rotation center.

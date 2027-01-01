@@ -52,17 +52,16 @@
     {/each}
   {/if}
   <label>
-    Scroll input
+    Scroll action
     <select id="enable-trackpad" class="control-input" bind:value={ui.scroll} onchange={change}>
-      <option value="auto">Automatic</option>
-      <option value="mouse">Mouse</option>
-      <option value="trackpad">Trackpad</option>
+      <option value="zoom">Zoom</option>
+      <option value="rotate">Rotate</option>
     </select>
   </label>
-  {#if ui.scroll !== 'mouse'}
+  {#if ui.scroll === 'rotate'}
     <p>
-      {#if ui.scroll === 'auto'}Use the wheel to zoom. If it rotates instead, choose Mouse.{/if}
-      On a trackpad, scroll to rotate, Shift-scroll to pan and pinch to zoom.
+      Scroll to rotate, Shift-scroll to pan and pinch to zoom.
+      This also changes how a connected mouse wheel behaves.
     </p>
   {/if}
 </details>

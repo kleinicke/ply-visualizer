@@ -316,13 +316,17 @@ export class FlyNavigation {
     const { controls, camera, renderer } = this.host;
     if (
       !(controls instanceof TrackballControls) ||
-      this.state.scroll === 'mouse' ||
       !controls.enabled ||
       event.defaultPrevented ||
       event.metaKey ||
-      event.altKey ||
-      (this.state.scroll === 'auto' && !this.scrollGesture.usesTrackpad(event))
+      event.altKey
     ) {
+      return;
+    }
+    // A precise mouse wheel and a two-finger scroll can emit identical events.
+    // Only the explicit Rotate setting may turn scrolling into camera motion.
+    const pinch = this.scrollGesture.isPinch(event);
+    if (this.state.scroll !== 'rotate' && !pinch) {
       return;
     }
     event.preventDefault();

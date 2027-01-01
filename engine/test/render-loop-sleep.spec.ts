@@ -60,12 +60,13 @@ test('the last frame expiring updates the FPS display even between refreshes', a
   expect(fps).toBe(0);
 });
 
-test('one trackpad event moves the first frame from sleep without timing the idle gap', async ({
+test('one opt-in trackpad orbit event moves the first frame from sleep without timing the idle gap', async ({
   page,
 }) => {
   await expect.poll(() => looping(page), { timeout: 5000 }).toBe(false);
   const first = await page.evaluate(async () => {
     const v = (window as any).visualizer;
+    v.navigation.state.scroll = 'rotate';
     const before = v.camera.quaternion.clone();
     const draw = v.performRender;
     let rotated = false;
