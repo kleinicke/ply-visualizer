@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewerState } from '../state/viewer.svelte';
   import NavigationSlider from './NavigationSlider.svelte';
   import type { FlyNavigation } from '../flyNavigation';
 
@@ -20,6 +21,10 @@
     />
     Fly with W A S D and Q E
   </label>
+  <p>
+    <strong>Arrow keys</strong>
+    {viewerState.controlScheme === 'aim' ? 'look around in place.' : 'orbit the rotation center.'}
+  </p>
   {#if ui.flight}
     <p>Q moves down, E moves up. Drag to aim while moving. Hold Shift to speed up. Esc stops flight.</p>
     <NavigationSlider {navigation} setting="speed" />

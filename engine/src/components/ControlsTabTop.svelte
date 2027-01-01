@@ -585,7 +585,6 @@
       {/each}
     </div>
   {/if}
-  <p class="setting-description">Arrow keys {viewerState.controlScheme === 'aim' ? 'look around in place.' : 'orbit the rotation center.'}</p>
   <div class="control-buttons schemes">
     {#each CONTROL_SCHEMES as scheme}
       {@const active = viewerState.controlScheme === scheme.type}

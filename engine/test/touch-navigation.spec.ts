@@ -632,3 +632,20 @@ test('Aim turns one-finger drags into a fixed-position look around', async ({ pa
   expect(after.target).not.toEqual(before.target);
   expect(after.distance).toBeCloseTo(before.distance, 8);
 });
+
+test('Aim carries a vertical finger drag through the top without flipping sideways', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  await page.keyboard.press('j');
+  for (let i = 0; i < 2; i++) {
+    await dispatchTouches(page, 'touchstart', [{ id: 1, x: 80, y: 500 }]);
+    await dispatchTouches(page, 'touchmove', [{ id: 1, x: 80, y: 100 }]);
+    await dispatchTouches(page, 'touchend', []);
+  }
+  const after = await cameraState(page);
+  expect(after.position).toEqual([3, 0, 0]);
+  expect(after.target[0]).toBeCloseTo(3 - 3 * Math.cos(2.4), 7);
+  expect(after.target[1]).toBeCloseTo(3 * Math.sin(2.4), 7);
+  expect(after.up[1]).toBeCloseTo(Math.cos(2.4), 7);
+});

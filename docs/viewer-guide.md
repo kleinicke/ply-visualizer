@@ -177,7 +177,9 @@ Choose **Aim** (**J**) to look around from a fixed position, even with flight
 off. Its **Sensitivity** slider also adjusts how fast you turn while flying.
 
 Use the arrow keys to orbit the rotation center. In **Aim**, they turn the
-camera in place. You can turn while flying or with flight switched off.
+camera in place. Left and Right follow the current view, even when looking
+steeply up or down. In Aim you can keep turning past vertical. You can turn
+while flying or with flight switched off.
 
 Fly with **W A S D** in any control mode. **Q** moves down and **E** moves up.
 Drag to aim while moving and hold **Shift** to speed up. **Esc** stops motion.

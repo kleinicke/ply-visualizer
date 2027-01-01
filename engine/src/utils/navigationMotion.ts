@@ -1,4 +1,30 @@
 import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+
+/** The scene's up vector can point almost straight through the screen.
+ * Turning about it then rolls the image. Take the visible vertical once
+ * at the start of a horizontal turn so a half-turn looks straight back.
+ * Keep that axis for a diagonal chord instead of accumulating roll. */
+export function alignTurnAxisToView(
+  camera: THREE.PerspectiveCamera,
+  controls: { enabled: boolean }
+): void {
+  const y = new THREE.Vector3(0, 1, 0);
+  camera.up.copy(y).applyQuaternion(camera.quaternion).normalize();
+
+  // OrbitControls caches the up axis in its constructor. Keep the next
+  // mouse drag and its polar limits aligned with the keyboard orbit.
+  if (controls instanceof OrbitControls) {
+    const orbit = controls as OrbitControls & {
+      _quat?: THREE.Quaternion;
+      _quatInverse?: THREE.Quaternion;
+    };
+    if (orbit._quat && orbit._quatInverse) {
+      orbit._quat.setFromUnitVectors(camera.up, y);
+      orbit._quatInverse.copy(orbit._quat).invert();
+    }
+  }
+}
 
 /** Move the scene by a canvas drag in CSS pixels at the depth of the pivot. */
 export function panCamera(

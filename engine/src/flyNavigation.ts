@@ -3,7 +3,7 @@ import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls
 import type { ControlType } from './controlSchemeSwitcher';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import { createNavigationState } from './state/navigation.svelte';
-import { panCamera, stopCameraMomentum } from './utils/navigationMotion';
+import { alignTurnAxisToView, panCamera, stopCameraMomentum } from './utils/navigationMotion';
 import { WheelGesture } from './wheelGesture';
 
 // Based on @deivse's flyNavigation in #16. At 1×, travel this many
@@ -102,6 +102,9 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
           return;
         }
         this.beginMotion(performance.now());
+        if (this.host.controlType !== 'aim' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+          alignTurnAxisToView(this.host.camera, this.host.controls);
+        }
         if (turning && !keys.size && this.host.controlType !== 'aim') {
           this.dispatchEvent({ type: 'start' });
         }
@@ -260,9 +263,11 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
       const dx = Number(this.turns.has('ArrowRight')) - Number(this.turns.has('ArrowLeft'));
       const dy = Number(this.turns.has('ArrowDown')) - Number(this.turns.has('ArrowUp'));
       const step = (TURN_RATE * dt) / Math.max(1, Math.hypot(dx, dy));
-      const aim = this.host.controlType === 'aim';
-      const scale = aim ? this.state.sensitivity : -1;
-      this.turn(dx * step * scale, dy * step * scale, aim);
+      if (this.host.controlType === 'aim') {
+        this.lookAround(dx * step * this.state.sensitivity, dy * step * this.state.sensitivity);
+      } else {
+        this.orbit(-dx * step, -dy * step);
+      }
     }
     if (!this.travel.size) {
       return;
@@ -287,10 +292,29 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
 
   aim(dx: number, dy: number): void {
     const scale = 0.003 * this.state.sensitivity;
-    this.turn(dx * scale, dy * scale, true);
+    this.lookAround(dx * scale, dy * scale);
   }
 
-  private turn(yaw: number, pitch: number, aim: boolean): void {
+  private lookAround(yaw: number, pitch: number): void {
+    if (!yaw && !pitch) {
+      return;
+    }
+    const { camera, controls } = this.host;
+    const distance = camera.position.distanceTo(controls.target);
+    if (!distance) {
+      return;
+    }
+    // Rotate the whole view in camera space. Carrying the screen vertical
+    // through the poles avoids both a pitch stop and a sudden 180° flip.
+    const axis = new THREE.Vector3(-pitch, -yaw, 0);
+    const angle = axis.length();
+    camera.rotateOnAxis(axis.normalize(), angle);
+    alignTurnAxisToView(camera, controls);
+    controls.target.set(0, 0, -distance).applyQuaternion(camera.quaternion).add(camera.position);
+    this.host.requestRender();
+  }
+
+  private orbit(yaw: number, pitch: number): void {
     if (!yaw && !pitch) {
       return;
     }
@@ -306,11 +330,7 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
       const next = THREE.MathUtils.clamp(polar + pitch, 0.01, Math.PI - 0.01);
       dir.applyAxisAngle(side.normalize(), polar - next);
     }
-    if (aim) {
-      controls.target.copy(camera.position).add(dir);
-    } else {
-      camera.position.copy(controls.target).sub(dir);
-    }
+    camera.position.copy(controls.target).sub(dir);
     camera.lookAt(controls.target);
     this.host.requestRender();
   }

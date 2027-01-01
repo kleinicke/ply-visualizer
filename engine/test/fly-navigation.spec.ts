@@ -102,7 +102,7 @@ test('motion stops on blur. Text fields, command shortcuts and other control sch
   await expect(page.locator('#enable-fly')).toBeChecked();
 });
 
-test('aim respects up and pivot distance. Reset works for the speed and aim sliders', async ({
+test('Aim keeps its position, distance and drag sensitivity through vertical after reset', async ({
   page,
 }) => {
   await page.locator('#aim-controls').click();
@@ -123,18 +123,58 @@ test('aim respects up and pivot distance. Reset works for the speed and aim slid
   const before = await camera(page);
   await page.mouse.move(200, 150);
   await page.mouse.down();
-  // Keep the entire drag away from the pole where pitch is clamped.
-  await page.mouse.move(354, 230, { steps: 8 });
+  await page.mouse.move(200, 400, { steps: 8 });
   await page.mouse.up();
   const aimed = await camera(page);
-  expect(aimed.up).toEqual(before.up);
+  expect(aimed.up).not.toEqual(before.up);
   expect(aimed.distance).toBeCloseTo(before.distance, 7);
   expect(aimed.target).not.toEqual(before.target);
   aimed.position.forEach((value, i) => expect(value).toBeCloseTo(before.position[i], 8));
-  // With Z up, the 80 px vertical drag changes the polar angle by 0.003 rad/px.
-  const polar = (view: typeof before) =>
-    Math.acos((view.target[2] - view.position[2]) / view.distance);
-  expect(polar(aimed) - polar(before)).toBeCloseTo(80 * 0.003, 6);
+  // The starting view looks steeply down. A 250 px drag passes straight down.
+  const forward = (view: typeof before) =>
+    view.target.map((x, i) => (x - view.position[i]) / view.distance);
+  const old = forward(before);
+  const dot = forward(aimed).reduce((sum, x, i) => sum + x * old[i], 0);
+  expect(Math.acos(dot)).toBeCloseTo(250 * 0.003, 6);
+});
+
+test('Aim can loop vertically in both directions without a stop or roll at the poles', async ({
+  page,
+}) => {
+  await page.locator('#aim-controls').click();
+  const results = await page.evaluate(() => {
+    const { camera, controls, navigation } = (window as any).visualizer;
+    camera.position.set(1, 2, 3);
+    controls.target.set(1, 2, -2);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(controls.target);
+    return ['ArrowUp', 'ArrowDown'].map(key => {
+      const event = { key, code: key, bubbles: true };
+      document.dispatchEvent(new KeyboardEvent('keydown', event));
+      const start = navigation.last;
+      let error = 0;
+      for (let i = 1; i <= 160; i++) {
+        navigation.update(start + i * 50);
+        controls.update();
+        const angle = ((key === 'ArrowUp' ? 1 : -1) * i * Math.PI) / 40;
+        const expected = camera.position
+          .clone()
+          .set(1, 2 + 5 * Math.sin(angle), 3 - 5 * Math.cos(angle));
+        const up = camera.up.clone().set(0, Math.cos(angle), Math.sin(angle));
+        error = Math.max(
+          error,
+          controls.target.distanceTo(expected),
+          camera.up.distanceTo(up),
+          camera.position.distanceTo(expected.set(1, 2, 3))
+        );
+      }
+      document.dispatchEvent(new KeyboardEvent('keyup', event));
+      return error;
+    });
+  });
+  for (const error of results) {
+    expect(error).toBeLessThan(1e-7);
+  }
 });
 
 test('default flight covers 0.6 pivot distances per second and Shift quadruples it', async ({
@@ -257,39 +297,6 @@ test('all six flight keys move immediately along their intended axes', async ({ 
     });
   });
   [1, -1, -1, 1, 1, -1].forEach((value, i) => expect(projections[i]).toBeCloseTo(value, 8));
-});
-
-test('a quarter turn goes right for the camera in orbit and for the gaze in Aim', async ({
-  page,
-}) => {
-  for (const mode of ['legacy-trackball', 'aim']) {
-    await page.locator('#' + mode + '-controls').click();
-    const result = await page.evaluate(() => {
-      const { camera, controls, navigation, controlType } = (window as any).visualizer;
-      const aim = controlType === 'aim';
-      const fixed = aim ? camera.position : controls.target;
-      const moving = aim ? controls.target : camera.position;
-      const dir = controls.target.clone().sub(camera.position);
-      const right = dir.clone().cross(camera.up).normalize();
-      const event = { key: 'ArrowRight', code: 'ArrowRight', bubbles: true };
-      document.dispatchEvent(new KeyboardEvent('keydown', event));
-      const start = performance.now() + 10;
-      navigation.update(start);
-      const before = moving.clone().sub(fixed);
-      for (let frame = 1; frame <= 20; frame++) {
-        navigation.update(start + frame * 50);
-      }
-      document.dispatchEvent(new KeyboardEvent('keyup', event));
-      const after = moving.clone().sub(fixed);
-      const up = camera.up.clone().normalize();
-      return {
-        angle: before.projectOnPlane(up).angleTo(after.clone().projectOnPlane(up)),
-        right: after.dot(right),
-      };
-    });
-    expect(result.angle).toBeCloseTo(Math.PI / 2, 7);
-    expect(result.right).toBeGreaterThan(0);
-  }
 });
 
 test('Escape stops a flight chord until the keys are pressed again', async ({ page }) => {
@@ -519,6 +526,64 @@ test('one-pixel drags keep moving smoothly at both edges of the virtual ball', a
 });
 
 for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim']) {
+  test(`horizontal arrows turn a tilted ${scheme} view sideways and then back without roll`, async ({
+    page,
+  }) => {
+    await page.locator('#' + scheme + '-controls').click();
+    const results = await page.evaluate(() => {
+      const { camera, controls, navigation, controlType } = (window as any).visualizer;
+      const aim = controlType === 'aim';
+      const fixed = aim ? camera.position : controls.target;
+      const moving = aim ? controls.target : camera.position;
+      const vertical = () => camera.up.clone().set(0, 1, 0).applyQuaternion(camera.quaternion);
+      return ['ArrowLeft', 'ArrowRight'].map((key, i) => {
+        const pitch = ((i ? 80 : -80) * Math.PI) / 180;
+        controls.target.set(1, 2, 3);
+        camera.position
+          .set(0, Math.sin(pitch), Math.cos(pitch))
+          .multiplyScalar(5)
+          .add(controls.target);
+        camera.up.set(0, 1, 0);
+        camera.lookAt(controls.target);
+        controls.update();
+        const pivot = fixed.clone();
+        const right = camera.up.clone().set(1, 0, 0).applyQuaternion(camera.quaternion);
+        const screenUp = vertical();
+        const event = { key, code: key, bubbles: true };
+        document.dispatchEvent(new KeyboardEvent('keydown', event));
+        const start = navigation.last;
+        const before = moving.clone().sub(pivot).normalize();
+        let quarter = 0,
+          drift = 0;
+        for (let frame = 1; frame <= 40; frame++) {
+          controls.update();
+          navigation.update(start + frame * 50);
+          drift = Math.max(drift, vertical().distanceTo(screenUp));
+          if (frame === 20) {
+            quarter = moving.clone().sub(pivot).normalize().dot(right);
+          }
+        }
+        document.dispatchEvent(new KeyboardEvent('keyup', event));
+        controls.update();
+        const after = moving.clone().sub(pivot);
+        return {
+          quarter,
+          drift,
+          back: after.clone().normalize().dot(before),
+          radius: after.length(),
+          error: fixed.distanceTo(pivot),
+        };
+      });
+    });
+    results.forEach(({ quarter, drift, back, radius, error }, i) => {
+      expect(quarter).toBeCloseTo(i ? 1 : -1, 7);
+      expect(drift).toBeLessThan(1e-7);
+      expect(back).toBeCloseTo(-1, 7);
+      expect(radius).toBeCloseTo(5, 7);
+      expect(error).toBeLessThan(1e-7);
+    });
+  });
+
   test(`arrows turn around the correct pivot in ${scheme}, even with flight off`, async ({
     page,
   }) => {
@@ -538,7 +603,9 @@ for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim'
       const after = await camera(page);
       after[fixed].forEach((x, i) => expect(x).toBeCloseTo(before[fixed][i], 8));
       expect(after.distance).toBeCloseTo(before.distance, 8);
-      expect(after.up).toEqual(before.up);
+      if (scheme !== 'aim' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        expect(after.up).toEqual(before.up);
+      }
       const axes = await page.evaluate(() => (window as any).visualizer.axesGroup.visible);
       expect(axes).toBe(scheme !== 'aim');
     }
@@ -555,6 +622,11 @@ for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim'
       .locator('.panel-section')
       .filter({ has: page.getByRole('heading', { name: 'Flight' }) });
     await expect(flight.locator('#enable-fly')).toBeChecked();
+    await expect(flight).toContainText(
+      scheme === 'aim'
+        ? 'Arrow keys look around in place.'
+        : 'Arrow keys orbit the rotation center.'
+    );
     const before = await camera(page);
     await page.keyboard.down('w');
     await expect
