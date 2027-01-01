@@ -39,24 +39,54 @@ for (const edl of ['auto', 'off'] as const) {
       v.edlEnabled = mode !== 'off';
       v.requestRender();
     }, edl);
-    // Let the idle-time precompile and a settled frame happen.
-    await page.waitForTimeout(2500);
-    const programs = () =>
-      page.evaluate(() => (window as any).visualizer.renderer.info.programs.length as number);
-    const before = await programs();
-
+    const settled = () =>
+      page.waitForFunction(() => {
+        const v = (window as any).visualizer;
+        return !v.contextLost && v.pivotWarmup === 'ready' && v.animationId === null;
+      });
+    await settled();
     const box = (await page.locator('#three-canvas').boundingBox())!;
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    for (let step = 1; step <= 20; step++) {
-      await page.mouse.move(x + step * 8, y + step * 3);
-    }
-    await page.waitForTimeout(200);
-    const during = await programs();
-    await page.mouse.up();
+    const checkDrag = async () => {
+      const before = await page.evaluate(() => {
+        const v = (window as any).visualizer;
+        // Auto EDL may allocate its mask when the axes appear. Count only
+        // uploads of the pivot labels rather than all renderer textures.
+        v.labelUploads = 0;
+        for (const axis of ['x', 'y', 'z']) {
+          v.axisLabels[axis].material.map.onUpdate = () => v.labelUploads++;
+        }
+        return v.renderer.info.programs.length;
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (let step = 1; step <= 20; step++) {
+        await page.mouse.move(x + step * 8, y + step * 3);
+      }
+      await page.waitForTimeout(200);
+      const during = await page.evaluate(() => {
+        const v = (window as any).visualizer;
+        return {
+          visible: v.axesGroup.visible,
+          programs: v.renderer.info.programs.length,
+          uploads: v.labelUploads,
+        };
+      });
+      expect(during).toEqual({ visible: true, programs: before, uploads: 0 });
+      await page.mouse.up();
+    };
+    await checkDrag();
 
-    expect(during).toBe(before);
+    // The pivot is hidden when the tab restores. The first drag back should
+    // neither compile programs nor upload the label textures.
+    await page.waitForFunction(() => !(window as any).visualizer.axesGroup.visible);
+    await page.clock.install();
+    await page.evaluate(() => (window as any).visualizer.gpuResidency.setHidden(true));
+    await page.clock.runFor(11_000);
+    await page.waitForFunction(() => (window as any).visualizer.contextLost);
+    await page.evaluate(() => (window as any).visualizer.gpuResidency.setHidden(false));
+    await settled();
+    await checkDrag();
   });
 }

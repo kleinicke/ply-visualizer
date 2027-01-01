@@ -415,6 +415,7 @@ export class PointCloudVisualizer {
   // crashes the webview. This is the safety net for the multi-window
   // out-of-VRAM case (each window is a separate context sharing one GPU).
   private contextLost = false;
+  private pivotWarmup: 'waiting' | 'queued' | 'ready' = 'waiting';
   private viewHidden = false;
   /** Read by the pick benchmark, which waits for it like a person would. */
   pointPickingPreparationPending = false;
@@ -661,6 +662,7 @@ export class PointCloudVisualizer {
   currentCameraParams: CameraParams | null = null;
   private depthDimensions: { width: number; height: number } | null = null;
   useLinearColorSpace: boolean = true; // Default: toggle is inactive; renderer still outputs sRGB
+  axesGroup?: THREE.Group;
   axesPermanentlyVisible: boolean = false; // Persistent axes visibility toggle
   // Color space handling: always output sRGB, optionally convert source sRGB colors to linear before shading
 
@@ -896,7 +898,6 @@ export class PointCloudVisualizer {
       viewerReady();
       releaseStartupListeners();
       window.dispatchEvent(new Event('visualizer-ready'));
-      this.precompileWhenIdle();
       for (const files of pendingFiles.splice(0)) {
         if (this.lifetime.disposed) {
           break;
@@ -1571,7 +1572,7 @@ export class PointCloudVisualizer {
     // Handle rotation center changes separately
     if (rotationCenterChanged) {
       // Update coordinate system position to follow the rotation center
-      const axesGroup = (this as any).axesGroup;
+      const axesGroup = this.axesGroup;
       if (axesGroup) {
         axesGroup.position.copy(this.controls.target);
       }
@@ -1609,6 +1610,10 @@ export class PointCloudVisualizer {
 
       // Track render event
       this.trackRender();
+    } else {
+      // Only consecutive rendered frames measure animation speed. For
+      // example, hiding the axes 500 ms after a drag isn't a 500 ms frame.
+      this.lastFrameTime = 0;
     }
     this.sleepIfIdle(rendered || positionChanged || rotationChanged || rotationCenterChanged);
   }
@@ -1625,27 +1630,24 @@ export class PointCloudVisualizer {
     return [this.sceneDepthPass, this.edlPass].filter(draw => draw !== null);
   }
 
-  /**
-   * Compile the drag-only axes shaders once the viewer is up: a few
-   * milliseconds that do not belong on the startup path, done long before
-   * anyone can start a drag.
-   */
+  /** Queue once per context, only after the first scene draw has been submitted. */
   private precompileWhenIdle(): void {
+    this.pivotWarmup = 'queued';
     const precompile = () => {
-      if (!this.lifetime.disposed && this.webglRenderer && !this.contextLost) {
-        axesFeature.precompileAxes(this.webglRenderer, this, this.sceneDraws());
-        rotationCenterFeature.precompileRotationCenterFeedback(
-          this.webglRenderer,
-          this,
-          this.sceneDraws()
-        );
+      if (this.lifetime.disposed || !this.webglRenderer || this.contextLost) {
+        this.pivotWarmup = 'waiting';
+        return;
       }
+      this.pivotWarmup = 'ready';
+      const draws = this.sceneDraws();
+      axesFeature.precompileAxes(this.webglRenderer, this, draws);
+      rotationCenterFeature.precompileRotationCenterFeedback(this.webglRenderer, this, draws);
     };
+    // The callback checks disposal. Don't keep a cleanup for every restored tab.
     if (typeof requestIdleCallback === 'function') {
-      const id = requestIdleCallback(precompile, { timeout: 2000 });
-      this.lifetime.add(() => cancelIdleCallback(id));
+      requestIdleCallback(precompile, { timeout: 2000 });
     } else {
-      this.lifetime.defer(precompile);
+      setTimeout(precompile, 0);
     }
   }
 
@@ -1755,6 +1757,13 @@ export class PointCloudVisualizer {
         this.sceneDepthPass?.dispose();
         this.edlPass?.dispose();
         this.adaptivePointRenderer.releaseContextBindings();
+        axesFeature.releaseAxesBindings(this.axesGroup);
+        rotationCenterFeature.disposeRotationCenterFeedback(this);
+        // A callback still queued can warm the new context. Otherwise the
+        // first restored frame must schedule it again for the hidden pivot.
+        if (this.pivotWarmup === 'ready') {
+          this.pivotWarmup = 'waiting';
+        }
         for (const mesh of this.meshes) {
           mesh.geometry.dispose();
         }
@@ -1859,6 +1868,9 @@ export class PointCloudVisualizer {
     } finally {
       spread.active = false;
     }
+    if (this.pivotWarmup === 'waiting' && this.webglRenderer && this.fileEntries.length > 0) {
+      this.precompileWhenIdle();
+    }
   }
 
   private getVisibilityRenderContext(): VisibilityRenderContext {
@@ -1942,6 +1954,7 @@ export class PointCloudVisualizer {
     if (this.loopSleep.tick(active, !filmState.recording) && this.animationId !== null) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
+      this.frameRenderTimes.length = 0;
       if (
         !uiState.fileLoading &&
         this.webglRenderer &&

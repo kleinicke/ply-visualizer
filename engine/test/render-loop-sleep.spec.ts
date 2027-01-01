@@ -47,6 +47,29 @@ test('an idle render loop sleeps and every kind of change wakes it', async ({ pa
     .not.toEqual(before);
 });
 
+test('one trackpad event moves the first frame from sleep without timing the idle gap', async ({
+  page,
+}) => {
+  await expect.poll(() => looping(page), { timeout: 5000 }).toBe(false);
+  const first = await page.evaluate(async () => {
+    const v = (window as any).visualizer;
+    const before = v.camera.quaternion.clone();
+    const draw = v.performRender;
+    let rotated = false;
+    v.performRender = function () {
+      rotated = !before.equals(v.camera.quaternion);
+      v.performRender = draw;
+      draw.call(v);
+    };
+    v.renderer.domElement.dispatchEvent(
+      new WheelEvent('wheel', { deltaX: 6, deltaY: -3, bubbles: true, cancelable: true })
+    );
+    await new Promise(requestAnimationFrame);
+    return { rotated, axes: v.axesGroup.visible, intervals: v.frameRenderTimes.length };
+  });
+  expect(first).toEqual({ rotated: true, axes: true, intervals: 0 });
+});
+
 test('an explicitly stopped loop stays stopped', async ({ page }) => {
   await page.evaluate(() => {
     const v = (window as any).visualizer;
