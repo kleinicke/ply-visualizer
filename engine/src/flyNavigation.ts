@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import type { ViewerLifetime } from './utils/viewerLifetime';
 import { createNavigationState } from './state/navigation.svelte';
 import { panCamera, stopCameraMomentum } from './utils/navigationMotion';
@@ -314,7 +315,7 @@ export class FlyNavigation {
   private wheel(event: WheelEvent): void {
     const { controls, camera, renderer } = this.host;
     if (
-      this.host.controlType !== 'legacy-trackball' ||
+      !(controls instanceof TrackballControls) ||
       this.state.scroll === 'mouse' ||
       !controls.enabled ||
       event.defaultPrevented ||
@@ -356,8 +357,12 @@ export class FlyNavigation {
         (2 * move.length() * (controls.rotateSpeed ?? 5)) / width
       );
       const q = new THREE.Quaternion().setFromAxisAngle(axis.normalize(), angle);
+      // We intercept the wheel before TrackballControls. Mirror its start/end
+      // pair so each orbit step refreshes the same pivot timer as a drag.
+      controls.dispatchEvent({ type: 'start' });
       camera.up.applyQuaternion(q);
       camera.position.copy(controls.target).add(eye.applyQuaternion(q));
+      controls.dispatchEvent({ type: 'end' });
     }
     camera.lookAt(controls.target);
     this.host.requestRender();

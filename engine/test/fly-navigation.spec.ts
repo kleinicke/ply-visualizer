@@ -137,6 +137,29 @@ test('aim respects up and pivot distance. Reset works for the speed and aim slid
   aimed.position.forEach((value, i) => expect(value).toBeCloseTo(before.position[i], 8));
 });
 
+test('trackpad orbit shows the pivot temporarily in Auto and Trackpad modes', async ({ page }) => {
+  const canvas = page.locator('#three-canvas');
+  const axesVisible = () => page.evaluate(() => (window as any).visualizer.axesGroup.visible);
+  expect(await axesVisible()).toBe(false);
+  await canvas.dispatchEvent('wheel', { deltaX: 6, deltaY: -3 });
+  expect(await axesVisible()).toBe(true);
+  await expect.poll(axesVisible).toBe(false);
+
+  await page.locator('#enable-trackpad').selectOption('trackpad');
+  await canvas.dispatchEvent('wheel', { deltaY: 30 });
+  expect(await axesVisible()).toBe(true);
+  // Switching controls cancels the old timer and must not strand the axes.
+  await page.keyboard.press('o');
+  expect(await axesVisible()).toBe(false);
+  await page.keyboard.press('i');
+  await page.keyboard.press('a');
+  await canvas.dispatchEvent('wheel', { deltaX: -4 });
+  await page.waitForTimeout(600);
+  expect(await axesVisible()).toBe(true);
+  await page.keyboard.press('a');
+  expect(await axesVisible()).toBe(false);
+});
+
 test('trackpad rotation, pan and pinch keep distinct effects', async ({ page }) => {
   await page.locator('#enable-trackpad').selectOption('trackpad');
   const canvas = page.locator('#three-canvas');
