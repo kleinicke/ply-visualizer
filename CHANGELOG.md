@@ -5,8 +5,8 @@
 - Open large PLY, XYZ, LAZ and E57 point clouds faster and use less memory.
   Cancel a load with **Stop** or close the tab.
 - Explore COPC scans larger than memory. The viewer loads more detail as you
-  zoom in. Use **Open PLY Sample…** to view the same subset of points
-  across several large PLY files and change the sample size later.
+  zoom in. Use **Open Point Cloud Sample…** to compare the same rows
+  across large point clouds in different formats and change the sample size later.
 - Double-click a point to see its coordinates, color and other stored values
   in **Info**. Copy its coordinates with one click.
 - Color points by class, hide individual classes and adjust the range for

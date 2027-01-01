@@ -371,7 +371,7 @@
       {
         "command": "plyViewer.openPlySample",
         "enablement": "!plyViewer.webHost",
-        "title": "Open PLY Sample…",
+        "title": "Open Point Cloud Sample…",
         "category": "3D Visualizer"
       },
       {

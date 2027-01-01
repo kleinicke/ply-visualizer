@@ -312,3 +312,116 @@ mod tests {
         assert!(read_layout(&dimensions).is_err(), "zero columns");
     }
 }
+
+/// Sampling skips the archive's photographs. Read and project one XCOL at a
+/// time, numbering real returns in the same order as the full scan decoder.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn sample_stonex(
+    file: &crate::lidar::FileRanges,
+    len: f64,
+    ids: &[u32],
+) -> Result<crate::PointCloudResult, wasm_bindgen::JsValue> {
+    let (read, size) = crate::lidar::file_ranges(file, len);
+    sampled_scan(crate::lidar::RangeReader::new(read, size), size, ids)
+        .map_err(|e| wasm_bindgen::JsValue::from_str(&e))
+}
+
+fn sampled_scan(
+    mut file: impl std::io::Read + std::io::Seek,
+    len: u64,
+    ids: &[u32],
+) -> Result<crate::PointCloudResult, String> {
+    use std::io::SeekFrom;
+    let io = |e: std::io::Error| e.to_string();
+    let mut prefix = [0; 88];
+    file.read_exact(&mut prefix).map_err(io)?;
+    let mut members = Vec::new();
+    if &prefix[..4] == b"CRAX" {
+        let n = read_u32(&prefix, 80).unwrap();
+        if !(1..=100_000).contains(&n) {
+            return Err("Invalid X3A directory".into());
+        }
+        let mut entry = [0; 512];
+        for _ in 0..n {
+            file.read_exact(&mut entry).map_err(io)?;
+            let name = entry[16..].split(|&b| b == 0).next().unwrap();
+            if !name.to_ascii_lowercase().ends_with(b".x3r") {
+                continue;
+            }
+            let offset = u64::from_le_bytes(entry[..8].try_into().unwrap());
+            let size = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+            if offset < 88 + u64::from(n) * 512 || offset > len || size > len - offset {
+                return Err("Invalid X3A scan bounds".into());
+            }
+            members.push((offset, size));
+        }
+    } else {
+        members.push((0, len));
+    }
+    let mut count = 0u32;
+    let mut builder = crate::Builder::new(
+        vec![
+            crate::Col::X,
+            crate::Col::Y,
+            crate::Col::Z,
+            crate::Col::Intensity,
+        ],
+        ids.len(),
+        crate::ColorMode::Byte,
+    );
+    let mut next = ids.iter().copied().peekable();
+    let mut scan_ids = Vec::new();
+    for (number, &(offset, size)) in members.iter().enumerate() {
+        file.seek(SeekFrom::Start(offset)).map_err(io)?;
+        let mut header = vec![0; size.min(1048576) as usize];
+        file.read_exact(&mut header).map_err(io)?;
+        if header.len() < 64 || &header[..4] != RECORD_MAGIC || &header[8..12] != b"DESC" {
+            return Err("Invalid X3R header".into());
+        }
+        let cols = read_u32(&header, 32).unwrap();
+        let rows = read_u32(&header, 44).unwrap() as usize;
+        if !(1..=100000).contains(&cols) || !(1..=100000).contains(&rows) {
+            return Err("Invalid X3R dimensions".into());
+        }
+        let start = find_column_offset(&header).ok_or("Missing XCOL")? as u64;
+        let stride = COLUMN_HEADER_BYTES + rows * 8;
+        if start + u64::from(cols) * stride as u64 > size {
+            return Err("Truncated X3R".into());
+        }
+        file.seek(SeekFrom::Start(offset + start)).map_err(io)?;
+        let mut column = vec![0; stride];
+        let (sin, cos) = vertical_tables(rows);
+        for _ in 0..cols {
+            file.read_exact(&mut column).map_err(io)?;
+            if &column[..4] != COLUMN_MAGIC {
+                return Err("Invalid XCOL".into());
+            }
+            let (sa, ca) = azimuth_sin_cos(f64::from(read_i32(&column, 20).unwrap()) * 1e-6);
+            for row in 0..rows {
+                let at = COLUMN_HEADER_BYTES + row * 8;
+                let raw = read_i32(&column, at).unwrap();
+                if raw <= 0 || raw >= INVALID_RANGE_MAX {
+                    continue;
+                }
+                if next.peek() == Some(&count) {
+                    next.next();
+                    let range = f64::from(raw) * RANGE_SCALE_METRES;
+                    let horiz = range * cos[row];
+                    let intensity =
+                        (f64::from(read_u32(&column, at + 4).unwrap()) / PULSE_WIDTH_MAX).min(1.);
+                    builder.push_row(&[horiz * ca, horiz * sa, range * sin[row], intensity], 4);
+                    if members.len() > 1 {
+                        scan_ids.push(number as f32);
+                    }
+                }
+                count = count.checked_add(1).ok_or("Too many X3R returns")?;
+            }
+        }
+    }
+    let mut result = builder.finish();
+    result.source_count = count;
+    if !scan_ids.is_empty() {
+        result.scalars.push(("scanIndex".into(), scan_ids));
+    }
+    Ok(result)
+}

@@ -5529,6 +5529,249 @@ export function row_stream(layout, color, rows_hint, skip_non_finite) {
 }
 
 /**
+ * @param {any} file
+ * @param {number} len
+ * @param {number} fields
+ * @param {Uint32Array | number[]} ids
+ * @returns {PointCloudResult}
+ */
+export function sample_bin(file, len, fields, ids) {
+    const val2 = +len;
+    const val3 = +fields;
+    const ptr0 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_bin(file, val2, val3, ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint32Array} ids
+ * @returns {LidarScanResult}
+ */
+export function sample_e57(file, len, ids) {
+    const val2 = +len;
+    var ptr0 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_e57(file, val2, ptr0, len0, ids);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LidarScanResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @returns {Uint32Array}
+ */
+export function sample_e57_info(file, len) {
+    const ret = wasm.sample_e57_info(file, len);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v1;
+}
+
+/**
+ * Use the same ordered row numbers for matching clouds in any file format.
+ * @param {number} total
+ * @param {number} wanted
+ * @returns {Uint32Array}
+ */
+export function sample_indices(total, wanted) {
+    const ret = wasm.sample_indices(total, wanted);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v1;
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint32Array | number[]} ids
+ * @returns {LidarScanResult}
+ */
+export function sample_las(file, len, ids) {
+    const val2 = +len;
+    const ptr0 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_las(file, val2, ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return LidarScanResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint8Array | number[]} head
+ * @param {Uint32Array | number[]} ids
+ * @returns {NpyPointColumns}
+ */
+export function sample_npy(file, len, head, ids) {
+    const val3 = +len;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.sample_npy(file, val3, ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return NpyPointColumns.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} head
+ * @param {number} len
+ * @returns {Uint32Array}
+ */
+export function sample_npy_info(head, len) {
+    const val2 = +len;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_npy_info(ptr0, len0, val2);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v3;
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint8Array | number[]} head
+ * @param {Uint32Array | number[]} ids
+ * @returns {PointCloudResult}
+ */
+export function sample_pcd(file, len, head, ids) {
+    const val3 = +len;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.sample_pcd(file, val3, ptr0, len0, ptr1, len1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array | number[]} head
+ * @returns {Uint32Array}
+ */
+export function sample_pcd_info(head) {
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_pcd_info(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v2;
+}
+
+/**
+ * Sampling skips the archive's photographs. Read and project one XCOL at a
+ * time, numbering real returns in the same order as the full scan decoder.
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint32Array | number[]} ids
+ * @returns {PointCloudResult}
+ */
+export function sample_stonex(file, len, ids) {
+    const val2 = +len;
+    const ptr0 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_stonex(file, val2, ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint8Array | number[]} head
+ * @param {string} kind
+ * @param {string} color
+ * @param {Uint32Array | number[]} ids
+ * @returns {PointCloudResult}
+ */
+export function sample_text(file, len, head, kind, color, ids) {
+    const val5 = +len;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(color, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 4, 4); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.sample_text(file, val5, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return PointCloudResult.__wrap(ret[0]);
+}
+
+/**
+ * @param {any} file
+ * @param {number} len
+ * @param {Uint8Array | number[]} head
+ * @returns {number}
+ */
+export function sample_text_count(file, len, head) {
+    const val2 = +len;
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sample_text_count(file, val2, ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] >>> 0;
+}
+
+/**
  * The values below which `low` and `high` (0 to 1) of the finite values lie;
  * empty when there are none. A few outliers move these far less than the
  * minimum and maximum.

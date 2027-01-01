@@ -469,7 +469,7 @@ impl Record {
 
     /// XYZ (interleaved), RGB bytes (empty without colour) and intensity
     /// (empty without it) of `count` records.
-    fn read(&self, body: &[u8], count: usize) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
+    fn read(&self, body: &[u8], count: usize, wider_range: bool) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
         let records = body.chunks_exact(self.itemsize).take(count);
         let mut xyz = Vec::with_capacity(count * 3);
         let mut intensity = Vec::new();
@@ -509,12 +509,14 @@ impl Record {
                 // byte, and floats in 0..=1 are unit colour.
                 let integer = columns.iter().all(|c| c.dtype.kind != b'f');
                 let wide = columns.iter().map(|c| c.dtype.size).max().unwrap_or(1);
-                let wide = if channels.iter().all(|&v| v <= 255.0) {
+                let wide = if !wider_range && channels.iter().all(|&v| v <= 255.0) {
                     1
                 } else {
                     wide
                 };
-                let unit = !integer && channels.iter().all(|v| v.is_nan() || v.abs() <= 1.0);
+                let unit = !wider_range
+                    && !integer
+                    && channels.iter().all(|v| v.is_nan() || v.abs() <= 1.0);
                 channels
                     .iter()
                     .map(|&v| {
@@ -619,7 +621,7 @@ fn read_npy(data: &[u8]) -> Result<NpyArray, String> {
     let (header, count) = checked_layout(data, data.len())?;
     if let Some(record) = &header.record {
         let (mut values, mut colors, mut intensity) =
-            record.read(&data[header.data_start..], count);
+            record.read(&data[header.data_start..], count, false);
         if header.fortran_order && header.shape.len() > 1 {
             // Reorder whole points, not single coordinates.
             let order: Vec<f32> = (0..count).map(|i| i as f32).collect();
@@ -1051,6 +1053,14 @@ pub fn npy_point_columns(values: &[f32], columns: u32) -> Result<NpyPointColumns
 }
 
 fn npy_point_columns_inner(values: &[f32], columns: usize) -> Result<NpyPointColumns, String> {
+    split_point_columns(values, columns, false)
+}
+
+fn split_point_columns(
+    values: &[f32],
+    columns: usize,
+    wider_range: bool,
+) -> Result<NpyPointColumns, String> {
     if !matches!(columns, 4 | 6) || values.len() % columns != 0 {
         return Err(format!(
             "NPY point rows must have 4 or 6 columns, not {columns} ({} values)",
@@ -1069,10 +1079,11 @@ fn npy_point_columns_inner(values: &[f32], columns: usize) -> Result<NpyPointCol
             intensity: rows.map(|row| row[3]).collect(),
         });
     }
-    let unit = rows
-        .clone()
-        .flat_map(|row| row[3..].iter())
-        .all(|v| !(*v > 1.0));
+    let unit = !wider_range
+        && rows
+            .clone()
+            .flat_map(|row| row[3..].iter())
+            .all(|v| !(*v > 1.0));
     let colors = rows
         .flat_map(|row| row[3..].iter())
         .map(|v| {
@@ -1587,5 +1598,203 @@ mod tests {
         assert!(npy_color_rgba_inner(&data, "").is_err());
         let data = npy("|u1", &[4], &[0; 4]);
         assert!(npy_color_rgba_inner(&data, "").is_err());
+    }
+}
+
+/// Point layout from just the header. Keep byte lengths in u64 even on wasm32.
+fn sample_layout(head: &[u8], len: u64) -> Result<(NpyHeader, u32, usize), String> {
+    let h = parse_header(head)?;
+    let shape = h.reported_shape();
+    let (&columns, dims) = shape.split_last().ok_or("NPY has no point rows")?;
+    if columns != 3 && !(dims.len() == 1 && matches!(columns, 4 | 6) && dims[0] > columns) {
+        return Err("Choose an NPY point cloud, not a depth image".into());
+    }
+    let count = dims
+        .iter()
+        .try_fold(1u32, |n, &d| n.checked_mul(d as u32))
+        .ok_or("Too many NPY rows")?;
+    let fields = if h.record.is_some() { 1 } else { columns };
+    let size = u64::from(count)
+        .checked_mul(h.dtype.size as u64)
+        .and_then(|v| v.checked_mul(fields as u64))
+        .ok_or("NPY size overflow")?;
+    if size > len.saturating_sub(h.data_start as u64) {
+        return Err("Truncated NPY point array".into());
+    }
+    Ok((h, count, fields))
+}
+
+#[wasm_bindgen]
+pub fn sample_npy_info(head: &[u8], len: f64) -> Result<Vec<u32>, JsValue> {
+    let (h, count, cols) = sample_layout(head, len as u64).map_err(|e| JsValue::from_str(&e))?;
+    let color = cols == 6 || h.record.as_ref().is_some_and(|r| r.color.is_some());
+    let intensity = cols == 4 || h.record.as_ref().is_some_and(|r| r.intensity.is_some());
+    Ok(vec![
+        count,
+        12 + 3 * u32::from(color) + 4 * u32::from(intensity),
+    ])
+}
+
+#[wasm_bindgen]
+pub fn sample_npy(
+    file: &crate::lidar::FileRanges,
+    len: f64,
+    head: &[u8],
+    ids: &[u32],
+) -> Result<NpyPointColumns, JsValue> {
+    let (read, size) = crate::lidar::file_ranges(file, len);
+    selected_points(
+        &mut crate::lidar::RangeReader::new(read, size),
+        size,
+        head,
+        ids,
+    )
+    .map_err(|e| JsValue::from_str(&e))
+}
+
+// Keep the full reader's RGB scale even if all selected colors are dark.
+// Only ambiguous samples need a scan, which stops at the first deciding row.
+fn any_color(
+    input: &mut (impl Read + std::io::Seek),
+    start: u64,
+    count: u64,
+    stride: usize,
+    check: impl Fn(&[u8]) -> bool,
+) -> Result<bool, String> {
+    input
+        .seek(std::io::SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
+    let mut buffer = vec![0; stride * (1048576 / stride).max(1)];
+    let mut remaining = count;
+    while remaining > 0 {
+        let n = remaining.min((buffer.len() / stride) as u64) as usize;
+        let part = &mut buffer[..n * stride];
+        input.read_exact(part).map_err(|e| e.to_string())?;
+        if part.chunks_exact(stride).any(&check) {
+            return Ok(true);
+        }
+        remaining -= n as u64;
+    }
+    Ok(false)
+}
+
+fn selected_points(
+    input: &mut (impl std::io::Read + std::io::Seek),
+    len: u64,
+    head: &[u8],
+    ids: &[u32],
+) -> Result<NpyPointColumns, String> {
+    let (h, count, cols) = sample_layout(head, len)?;
+    let width = h.dtype.size;
+    if width == 0 || width > 1048576 || count == 0 || ids.iter().any(|&i| i >= count) {
+        return Err("Invalid NPY sample layout".into());
+    }
+    let stride = width * cols;
+    let start = h.data_start as u64;
+    let body = if h.fortran_order && h.shape.len() > 1 {
+        // Map logical row-major indices to physical offsets. Sort the reads,
+        // then put values back in selection order, including for H x W x 3.
+        let dims = if h.record.is_some() {
+            &h.shape[..]
+        } else {
+            &h.shape[..h.shape.len() - 1]
+        };
+        let mut order: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(slot, &id)| {
+                let mut row = id as usize;
+                let mut offset = 0;
+                for &dim in dims.iter().rev() {
+                    offset = offset * dim + row % dim;
+                    row /= dim;
+                }
+                (offset as u32, slot)
+            })
+            .collect();
+        order.sort_unstable();
+        let physical: Vec<_> = order.iter().map(|&(i, _)| i).collect();
+        let mut body = vec![
+            0;
+            stride
+                .checked_mul(ids.len())
+                .filter(|&size| size <= 512 * 1024 * 1024)
+                .ok_or("Choose a smaller sample")?
+        ];
+        for col in 0..cols {
+            let lane = crate::sample::gather(
+                input,
+                start + col as u64 * u64::from(count) * width as u64,
+                width,
+                &physical,
+            )?;
+            for ((_, slot), value) in order.iter().zip(lane.chunks_exact(width)) {
+                let at = slot * stride + col * width;
+                body[at..at + width].copy_from_slice(value);
+            }
+        }
+        body
+    } else {
+        crate::sample::gather(input, start, stride, ids)?
+    };
+    if let Some(record) = h.record {
+        let mut wider = false;
+        if let Some(RecordColor::Channels(ref channels)) = record.color {
+            let integer = channels.iter().all(|c| c.dtype.kind != b'f');
+            let differs = |row: &[u8]| {
+                channels.iter().any(|c| {
+                    if integer {
+                        c.read(row) > 255.
+                    } else {
+                        c.read(row).abs() > 1.
+                    }
+                })
+            };
+            if ids.len() < count as usize
+                && (!integer || channels.iter().any(|c| c.dtype.size > 1))
+                && !body.chunks_exact(stride).any(differs)
+            {
+                wider = any_color(input, start, u64::from(count), stride, differs)?;
+            }
+        }
+        let (positions, colors, intensity) = record.read(&body, ids.len(), wider);
+        return Ok(NpyPointColumns {
+            positions,
+            colors,
+            intensity,
+        });
+    }
+    let mut values = vec![0.; cols * ids.len()];
+    convert_into(h.dtype, &body, &mut values);
+    if cols == 3 {
+        Ok(NpyPointColumns {
+            positions: values,
+            colors: Vec::new(),
+            intensity: Vec::new(),
+        })
+    } else {
+        let mut wider = false;
+        if cols == 6
+            && ids.len() < count as usize
+            && !values
+                .chunks_exact(6)
+                .any(|r| r[3..].iter().any(|v| *v > 1.))
+        {
+            let rows = u64::from(count);
+            wider = if h.fortran_order {
+                any_color(
+                    input,
+                    start + 3 * rows * width as u64,
+                    3 * rows,
+                    width,
+                    |v| h.dtype.read(v, 0) > 1.,
+                )?
+            } else {
+                any_color(input, start, rows, stride, |r| {
+                    (3..6).any(|i| h.dtype.read(r, i * width) > 1.)
+                })?
+            };
+        }
+        split_point_columns(&values, cols, wider)
     }
 }

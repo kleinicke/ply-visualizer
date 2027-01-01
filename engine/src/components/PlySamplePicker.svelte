@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { loadsSettled, trackLoad } from '../utils/loadStop';
+  import { sampleBrowserFile } from '../parsers/browserSample';
+  import { loadsSettled, loadSignal, trackLoad } from '../utils/loadStop';
   import { errorText } from '../utils/errorText';
   import { fileSource, showPlySamples, type SampleTarget, type SampleHost } from '../plySampleChange';
   import {
@@ -9,6 +10,7 @@
     sampleInstructions,
     sampleSummary,
     sampleSize,
+    sampleExtensions,
   } from '../parsers/plySample';
 
   let { host }: { host: SampleHost } = $props();
@@ -50,7 +52,7 @@
       const data = host.fileEntries.get(entryId)?.spatial?.data;
       if (!data?.plySampleSource || !data.sourcePointCount) continue;
       const { source, bytesPerPoint, value } = data.plySampleSource;
-      targets.push({ name: data.fileName ?? 'PLY', source, entryId, count: data.sourcePointCount, bytesPerPoint });
+      targets.push({ name: data.fileName ?? 'Point cloud', source, entryId, count: data.sourcePointCount, bytesPerPoint });
       choices.add(value);
     }
     if (targets.length) void prompt(targets, choices.size === 1 ? [...choices][0] : '');
@@ -63,14 +65,26 @@
     busy = true;
     host.clearError();
     const targets: SampleTarget[] = [];
+    const signal = AbortSignal.any([host.lifetime.signal, loadSignal()]);
     try {
       for (const file of picked) {
-        const info = await inspectPlySample(fileSource(file), host.lifetime.signal);
-        targets.push({ name: file.name, source: file, ...info });
+        const ply = /\.ply$/i.test(file.name);
+        if (!ply) host.showImmediateLoading({ fileName: file.name });
+        try {
+          const info = ply
+            ? await inspectPlySample(fileSource(file), signal)
+            : await trackLoad(sampleBrowserFile(file, signal, fraction => {
+                host.setLoadingDetail('Inspecting points… ' + Math.round(fraction * 100) + '%');
+              }));
+          signal.throwIfAborted();
+          targets.push({ name: file.name, source: file, ...info });
+        } finally {
+          if (!ply && !host.lifetime.disposed) host.endImmediateLoading();
+        }
       }
       await prompt(targets, targets.some(f => f.count > 1000000) ? '1000000' : '10%');
     } catch (error) {
-      if (!host.lifetime.disposed) {
+      if (!signal.aborted) {
         const name = picked[targets.length]?.name;
         host.showError((name ? name + ' — ' : '') + errorText(error));
       }
@@ -100,13 +114,13 @@
 </script>
 
 <input
-  hidden type="file" aria-label="Select PLY files to sample" accept=".ply" multiple
+  hidden type="file" aria-label="Select point clouds to sample" accept={sampleExtensions.map(ext => '.' + ext).join(',')} multiple
   bind:this={input} onchange={inspect}
 />
 <dialog bind:this={dialog} aria-labelledby="sample-title" onclose={() => { files = []; }}>
   <form onsubmit={submit}>
-    <h3 id="sample-title">{changing ? 'Change sample size' : 'Open a PLY sample'}</h3>
-    <p>{files.length === 1 ? files[0].name : files.length + ' PLY files'}</p>
+    <h3 id="sample-title">{changing ? 'Change sample size' : 'Open a point cloud sample'}</h3>
+    <p>{files.length === 1 ? files[0].name : files.length + ' point clouds'}</p>
     <p>{sampleSummary(files)}</p>
     <label for="sample-points">{sampleInstructions}</label>
     <input

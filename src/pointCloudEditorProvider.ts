@@ -182,7 +182,7 @@ export class PointCloudEditorProvider implements vscode.CustomReadonlyEditorProv
       const label =
         samples.files.length === 1
           ? path.basename(samples.files[0].path)
-          : samples.files.length + ' PLY files';
+          : samples.files.length + ' point clouds';
       await this.createScene('plyViewer.sampleScene', 'Sample — ' + label, samples);
     }
   }

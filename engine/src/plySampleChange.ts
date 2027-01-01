@@ -1,3 +1,4 @@
+import { sampleBrowserFile } from './parsers/browserSample';
 import type { BrowserFileDragDropHost } from './browserFileDragDrop';
 import type { MessageOf } from './hosts/viewerProtocol';
 import type { SpatialData } from './interfaces';
@@ -122,12 +123,14 @@ export async function showPlySamples(host: SampleHost, targets: SampleTarget[], 
 
     host.showImmediateLoading({ fileName: name });
     try {
+      const report = (fraction: number) =>
+        host.setLoadingDetail('Sampling points… ' + Math.round(fraction * 100) + '%');
       const data =
         typeof source === 'string'
           ? await readFromHost(host, source, value, signal)
-          : await readPlySample(fileSource(source), limit, signal, fraction => {
-              host.setLoadingDetail('Sampling points… ' + Math.round(fraction * 100) + '%');
-            });
+          : /\.ply$/i.test(name)
+            ? await readPlySample(fileSource(source), limit, signal, report)
+            : await sampleBrowserFile(source, signal, report, { count, bytesPerPoint, target });
       if (signal.aborted) {
         return;
       }

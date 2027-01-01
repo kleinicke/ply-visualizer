@@ -18,6 +18,16 @@ struct Selection {
 }
 
 impl Selection {
+    fn new(total: u32, wanted: u32) -> Self {
+        Self {
+            state: 1,
+            total,
+            wanted,
+            seen: 0,
+            chosen: Vec::new(),
+        }
+    }
+
     #[inline]
     fn next(&mut self) -> Result<bool, String> {
         if self.seen >= self.total {
@@ -41,6 +51,19 @@ impl Selection {
             Ok(false)
         }
     }
+}
+
+/// Use the same ordered row numbers for matching clouds in any file format.
+#[wasm_bindgen]
+pub fn sample_indices(total: u32, wanted: u32) -> Result<Vec<u32>, JsValue> {
+    if wanted == 0 || wanted > total || wanted > MAX_OUTPUT_BYTES as u32 / 16 {
+        return Err(JsValue::from_str("Choose a smaller positive sample"));
+    }
+    let mut selection = Selection::new(total, wanted);
+    while selection.chosen.len() < wanted as usize {
+        selection.next().map_err(|e| JsValue::from_str(&e))?;
+    }
+    Ok(selection.chosen)
 }
 
 /// A reader accepts the header once and then arbitrary consecutive body slices.
@@ -110,13 +133,7 @@ impl PlySampleReader {
         Ok(Self {
             header,
             sink: VertexSink::new(plan, 0),
-            selection: Selection {
-                state: 1,
-                total,
-                wanted,
-                seen: 0,
-                chosen: Vec::new(),
-            },
+            selection: Selection::new(total, wanted),
             pending: vec![],
             values: vec![],
             stride,

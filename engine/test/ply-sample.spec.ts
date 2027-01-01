@@ -472,3 +472,71 @@ test('a short sample never turns into a full load and the next open works', asyn
   await confirm(page, '6');
   await expect(page.locator('.ply-sample-count')).toContainText('6 of 20 points');
 });
+
+test('mixed PLY and XYZ samples share source rows and can be enlarged', async ({ page }) => {
+  await start(page);
+  const xyz = {
+    name: 'observations.xyz',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(
+      Array.from({ length: 20 }, (_, i) => [i, i % 3, 2, i + 1].join(' ')).join('\n')
+    ),
+  };
+  await pick(page, [cloud('original.ply', true), xyz]);
+  await confirm(page, '30%');
+  await expect(page.locator('.ply-sample-count')).toHaveCount(2);
+  const sample = () =>
+    page.evaluate(() =>
+      [0, 1].map(i => {
+        const d = (window as any).visualizer.fileEntries.require(i).spatial.data;
+        return {
+          rows: Array.from(d.sourcePointIndices) as number[],
+          xyz: Array.from(d.positionsArray),
+          intensity: Array.from(d.intensityArray ?? []),
+        };
+      })
+    );
+  const [ply, other] = await sample();
+  expect(other.rows).toEqual(ply.rows);
+  expect(other.xyz).toEqual(ply.xyz);
+  expect(other.intensity).toEqual(other.rows.map(i => i + 1));
+  await change(page, 1);
+  await confirm(page, '15');
+  await expect(page.locator('.ply-sample-count').nth(1)).toContainText('15 of 20');
+  const [unchanged, larger] = await sample();
+  expect(unchanged).toEqual(ply);
+  expect(larger.intensity).toEqual(larger.rows.map(i => i + 1));
+  const download = page.waitForEvent('download');
+  await page.locator('.save-ply-sample').nth(1).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('observations-sample-15.ply');
+  const content = (await readFile(await file.path())).toString();
+  expect(
+    content
+      .split('end_header\n')[1]
+      .trim()
+      .split('\n')
+      .map(line => Number(line.split(' ').at(-1)))
+  ).toEqual(larger.rows);
+});
+
+test('sample picker accepts survey clouds and refuses depth arrays', async ({ page }) => {
+  await start(page);
+  const open = async (paths: string[]) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('#open-ply-sample').click();
+    await (await chooser).setFiles(paths.map(path => 'test/fixtures/' + path));
+  };
+  await open(['npy/big_endian_depth.npy']);
+  await expect(page.getByText(/Choose an NPY point cloud/).first()).toBeVisible();
+  await open([
+    'lidar/attributes.laz',
+    'lidar/multi-scan.e57',
+    'ascii/compressed.pcd',
+    'npy/grid_points.npy',
+    'kitti/mini.bin',
+  ]);
+  await confirm(page, '1');
+  await expect(page.locator('.ply-sample-count')).toHaveCount(5);
+  await expect(page.locator('.change-ply-sample')).toHaveCount(5);
+});

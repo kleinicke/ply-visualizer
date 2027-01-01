@@ -13,6 +13,7 @@
 //! parse a column layout, then reuse `parse_rows`.
 
 mod camera;
+mod sample;
 pub use camera::camera_project_points_indexed;
 
 mod inspection;

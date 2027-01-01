@@ -281,10 +281,10 @@
   <button
     class="primary-button global-align-toggle"
     id="open-ply-sample"
-    title="Open a repeatable sample of a PLY point cloud"
+    title="Open a repeatable sample of a point cloud"
     disabled={uiState.fileLoading}
     onclick={() => samplePicker.current?.choose()}
-  >Sample PLY…</button>
+  >Sample points…</button>
 {/if}
 
 {#if hasObjects && open}
@@ -311,7 +311,7 @@
         Rotation center: world origin <span>W</span>
       </button>
       <button id="tools-sample-ply" disabled={uiState.fileLoading} onclick={() => samplePicker.current?.choose()}>
-        Add PLY sample…
+        Add point cloud sample…
       </button>
       {#if available}
         <button

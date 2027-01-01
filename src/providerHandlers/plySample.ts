@@ -3,13 +3,18 @@ import { randomUUID } from 'node:crypto';
 import type { HostMessage } from '../../engine/src/hosts/hostProtocol';
 import { stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
-import { basename } from 'node:path';
+import { launchWorker } from '../workerLifecycle';
+import type { SampleReply, SampleRequest } from '../../engine/src/parsers/pointSample';
+import type { SpatialData } from '../../engine/src/interfaces';
+import { basename, extname, join } from 'node:path';
 import {
   inspectPlySample,
   parsePointLimit,
   readPlySample,
   sampleInstructions,
   sampleSummary,
+  sampleSize,
+  sampleExtensions,
   type PointLimit,
   type SampleSource,
   type SampleInfo,
@@ -33,17 +38,101 @@ export interface SampleBatch {
 
 async function withFile<T>(
   selected: SelectedFile,
-  use: (source: SampleSource) => Promise<T>
+  use: (source: SampleSource, fd: number) => Promise<T>
 ): Promise<T> {
   const source = await openFilePieces(selected.path, selected.stats.size, selected.stats);
   if (!source) {
     throw new Error('Cannot open ' + basename(selected.path) + ' for sampling.');
   }
   try {
-    return await use(source.file);
+    const result = await use(source.file, source.fd);
+    await source.file.verify?.();
+    return result;
   } finally {
     await source.close();
   }
+}
+
+// Only pass the checked descriptor, never a path supplied by a webview.
+// Wait for the worker to stop before the OS can reuse that descriptor.
+async function sampleInWorker<T extends SampleInfo | SpatialData>(
+  fd: number,
+  selected: SelectedFile,
+  signal: AbortSignal | undefined,
+  request?: SampleRequest,
+  report?: (fraction: number) => void
+): Promise<T> {
+  signal?.throwIfAborted();
+  const handle = launchWorker(join(__dirname, 'sampleWorker.js'), {
+    fd,
+    name: basename(selected.path),
+    size: selected.stats.size,
+    request,
+  });
+  let abort: () => void;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      abort = () => reject(signal!.reason);
+      signal?.addEventListener('abort', abort, { once: true });
+      handle.worker.once('error', reject);
+      handle.worker.once('exit', () =>
+        reject(new Error('The sample worker stopped unexpectedly.'))
+      );
+      handle.worker.on('message', (reply: SampleReply) => {
+        if ('fraction' in reply) {
+          report?.(reply.fraction);
+        } else if ('error' in reply) {
+          reject(new Error(reply.error));
+        } else {
+          resolve(('data' in reply ? reply.data : reply.info) as T);
+        }
+      });
+    });
+  } finally {
+    signal?.removeEventListener('abort', abort!);
+    await handle.stop();
+  }
+}
+
+async function inspectFile(selected: SelectedFile) {
+  return withFile(selected, async (source, fd) => {
+    if (/\.ply$/i.test(selected.path)) {
+      return inspectPlySample(source, loadSignal());
+    }
+    if (
+      selected.stats.size < 8 * 1024 * 1024 ||
+      !/\.(?:xyz|xyzn|xyzrgb|pts|x3a|x3r)$/i.test(selected.path)
+    ) {
+      return sampleInWorker<SampleInfo>(fd, selected, loadSignal());
+    }
+    return vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Inspecting ' + basename(selected.path),
+        cancellable: true,
+      },
+      async (progress, token) => {
+        const controller = new AbortController();
+        const cancel = token.onCancellationRequested(() => controller.abort());
+        const ambient = loadSignal();
+        const signal = ambient ? AbortSignal.any([ambient, controller.signal]) : controller.signal;
+        let prior = 0;
+        try {
+          return await sampleInWorker<SampleInfo>(fd, selected, signal, undefined, fraction => {
+            progress.report({ increment: 100 * (fraction - prior) });
+            prior = fraction;
+          });
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            throw error;
+          }
+          return undefined;
+        } finally {
+          cancel.dispose();
+        }
+      }
+    );
+  });
 }
 
 /** Only an explicit picker or command selects files. A viewer message supplies no paths. */
@@ -54,8 +143,8 @@ export async function choosePlySamples(
   const picked =
     uris ??
     (await vscode.window.showOpenDialog({
-      title: 'Choose PLY point clouds to sample',
-      filters: { 'PLY point clouds': ['ply'] },
+      title: 'Choose point clouds to sample',
+      filters: { 'Point clouds': sampleExtensions },
       canSelectMany: true,
     }));
   if (!picked?.length) {
@@ -64,15 +153,21 @@ export async function choosePlySamples(
   const files: SampleBatch['files'] = [];
   for (const uri of picked) {
     throwIfLoadStopped();
-    if (uri.scheme !== 'file' || !/\.ply$/i.test(uri.fsPath)) {
-      throw new Error('Choose local .ply point clouds to read in pieces.');
+    if (
+      uri.scheme !== 'file' ||
+      !sampleExtensions.includes(extname(uri.fsPath).slice(1).toLowerCase())
+    ) {
+      throw new Error('Choose local point cloud files to sample.');
     }
     const selected = { path: uri.fsPath, stats: await stat(uri.fsPath) };
     if (!selected.stats.isFile()) {
-      throw new Error('Select a regular PLY file.');
+      throw new Error('Select a regular point cloud file.');
     }
     try {
-      const info = await withFile(selected, source => inspectPlySample(source, loadSignal()));
+      const info = await inspectFile(selected);
+      if (!info) {
+        return;
+      }
       files.push({ ...selected, ...info });
     } catch (error) {
       throw new Error(
@@ -84,7 +179,7 @@ export async function choosePlySamples(
   const input =
     choice ??
     (await vscode.window.showInputBox({
-      title: 'Open a PLY sample · ' + sampleSummary(files),
+      title: 'Open a point cloud sample · ' + sampleSummary(files),
       prompt: sampleInstructions + ' Full-resolution opens are unchanged.',
       value: files.some(f => f.count > 1000000) ? '1000000' : '10%',
       validateInput(value) {
@@ -107,16 +202,30 @@ export async function choosePlySamples(
   return { files, limit, value: input.trim() };
 }
 
-async function decodeSample(panel: vscode.WebviewPanel, selected: SelectedFile, limit: PointLimit) {
+async function decodeSample(
+  panel: vscode.WebviewPanel,
+  selected: SelectedFile & SampleInfo,
+  limit: PointLimit
+) {
   let last = 0;
-  const data = await withFile(selected, source =>
-    readPlySample(source, limit, loadSignal(), fraction => {
+  const data = await withFile(selected, (source, fd) => {
+    const report = (fraction: number) => {
       if (Date.now() - last >= 120) {
         last = Date.now();
         void sendToWebview(panel, { type: 'sampleProgress', fraction }).catch(() => undefined);
       }
-    })
-  );
+    };
+    const { count, bytesPerPoint } = selected;
+    return /\.ply$/i.test(selected.path)
+      ? readPlySample(source, limit, loadSignal(), report)
+      : sampleInWorker<SpatialData>(
+          fd,
+          selected,
+          loadSignal(),
+          { count, bytesPerPoint, target: sampleSize(count, limit) },
+          report
+        );
+  });
   throwIfLoadStopped();
   compactPointNormals(data);
   return data;
@@ -125,9 +234,9 @@ async function decodeSample(panel: vscode.WebviewPanel, selected: SelectedFile, 
 /** One per panel. Only the picker grants access. Keep the original file identity
  * for openFilePieces to verify on every read, without keeping any descriptors open. */
 export class PlySampleSources {
-  private readonly sources = new Map<string, SelectedFile>();
+  private readonly sources = new Map<string, SelectedFile & SampleInfo>();
 
-  add(file: SelectedFile): string {
+  add(file: SelectedFile & SampleInfo): string {
     const id = randomUUID();
     this.sources.set(id, file);
     return id;
@@ -206,8 +315,13 @@ export async function loadPlySamples(
       sources.close(source);
       throwIfLoadStopped();
       const detail = error instanceof Error ? error.message : String(error);
-      host.logPerf('PLY sample failed for ' + fileName + ' — ' + detail);
-      postLoadStatus(panel, { type: 'loadingError', fileName, fileType: 'PLY', error: detail });
+      host.logPerf('Point sample failed for ' + fileName + ' — ' + detail);
+      postLoadStatus(panel, {
+        type: 'loadingError',
+        fileName,
+        fileType: extname(fileName).slice(1).toUpperCase(),
+        error: detail,
+      });
     } finally {
       await sendToWebview(panel, { type: 'backgroundOperationComplete' });
     }

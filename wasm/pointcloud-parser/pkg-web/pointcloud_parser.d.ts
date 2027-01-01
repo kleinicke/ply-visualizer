@@ -1525,6 +1525,37 @@ export function register_pair(source: Float32Array | number[], target: Float32Ar
  */
 export function row_stream(layout: Uint8Array | number[], color: number, rows_hint: number, skip_non_finite?: boolean | null): StreamParser;
 
+export function sample_bin(file: any, len: number, fields: number, ids: Uint32Array | number[]): PointCloudResult;
+
+export function sample_e57(file: any, len: number, ids: Uint32Array): LidarScanResult;
+
+export function sample_e57_info(file: any, len: number): Uint32Array;
+
+/**
+ * Use the same ordered row numbers for matching clouds in any file format.
+ */
+export function sample_indices(total: number, wanted: number): Uint32Array;
+
+export function sample_las(file: any, len: number, ids: Uint32Array | number[]): LidarScanResult;
+
+export function sample_npy(file: any, len: number, head: Uint8Array | number[], ids: Uint32Array | number[]): NpyPointColumns;
+
+export function sample_npy_info(head: Uint8Array | number[], len: number): Uint32Array;
+
+export function sample_pcd(file: any, len: number, head: Uint8Array | number[], ids: Uint32Array | number[]): PointCloudResult;
+
+export function sample_pcd_info(head: Uint8Array | number[]): Uint32Array;
+
+/**
+ * Sampling skips the archive's photographs. Read and project one XCOL at a
+ * time, numbering real returns in the same order as the full scan decoder.
+ */
+export function sample_stonex(file: any, len: number, ids: Uint32Array | number[]): PointCloudResult;
+
+export function sample_text(file: any, len: number, head: Uint8Array | number[], kind: string, color: string, ids: Uint32Array | number[]): PointCloudResult;
+
+export function sample_text_count(file: any, len: number, head: Uint8Array | number[]): number;
+
 /**
  * The values below which `low` and `high` (0 to 1) of the finite values lie;
  * empty when there are none. A few outliers move these far less than the
@@ -1939,6 +1970,18 @@ export interface InitOutput {
     readonly registrationresult_matrix: (a: number) => [number, number];
     readonly registrationresult_stats: (a: number) => [number, number];
     readonly row_stream: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly sample_bin: (a: any, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly sample_e57: (a: any, b: number, c: number, d: number, e: any) => [number, number, number];
+    readonly sample_e57_info: (a: any, b: number) => [number, number, number, number];
+    readonly sample_indices: (a: number, b: number) => [number, number, number, number];
+    readonly sample_las: (a: any, b: number, c: number, d: number) => [number, number, number];
+    readonly sample_npy: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly sample_npy_info: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly sample_pcd: (a: any, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly sample_pcd_info: (a: number, b: number) => [number, number, number, number];
+    readonly sample_stonex: (a: any, b: number, c: number, d: number) => [number, number, number];
+    readonly sample_text: (a: any, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+    readonly sample_text_count: (a: any, b: number, c: number, d: number) => [number, number, number];
     readonly scalar_percentiles: (a: number, b: number, c: number, d: number) => [number, number];
     readonly scalar_summary: (a: number, b: number) => [number, number];
     readonly select_point_indices: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];

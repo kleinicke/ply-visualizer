@@ -96,7 +96,7 @@ fn first_row_width(head: &[u8]) -> Option<usize> {
 }
 
 /// The layout `parse_xyz` / `StreamParser` choose for each variant.
-fn xyz_layout(variant: &str, head: &[u8]) -> Option<Vec<Col>> {
+pub(super) fn xyz_layout(variant: &str, head: &[u8]) -> Option<Vec<Col>> {
     Some(match variant {
         "xyzn" => vec![Col::X, Col::Y, Col::Z, Col::Nx, Col::Ny, Col::Nz],
         "xyzrgb" => vec![Col::X, Col::Y, Col::Z, Col::R, Col::G, Col::B],
@@ -109,7 +109,7 @@ fn xyz_layout(variant: &str, head: &[u8]) -> Option<Vec<Col>> {
 }
 
 /// The layout `parse_pts` chooses.
-fn pts_layout(head: &[u8]) -> Option<Vec<Col>> {
+pub(super) fn pts_layout(head: &[u8]) -> Option<Vec<Col>> {
     Some(match first_row_width(head)? {
         c if c >= 9 => vec![
             Col::X,

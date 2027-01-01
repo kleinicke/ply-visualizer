@@ -106,19 +106,24 @@ the same place, changes that to 10 or 40 million; more points show finer detail
 but need more memory and a faster graphics card. Where the limit leaves out
 detail, the points there are drawn up to 3 pixels wide to close the gaps.
 
-### Open a sample of a PLY point cloud
+### Open a point cloud sample
 
-In desktop VS Code run **3D Visualizer → Open PLY Sample…**. In the viewer
-choose **Sample PLY…** or **Tools → Add PLY sample…**. Select one or more local
-PLY clouds, then enter a maximum point count or a percentage per file. The
-estimate covers the point buffers. The viewer also needs memory to decode,
-transfer and draw them.
+In desktop VS Code run **3D Visualizer → Open Point Cloud Sample…**. In the
+viewer choose **Sample points…** or **Tools → Add point cloud sample…**. Choose
+one or more local files and enter a maximum point count or a percentage per
+file. You can mix PLY, XYZ, XYZN, XYZRGB, PTS, PCD, LAS, LAZ (including COPC),
+E57, KITTI or nuScenes BIN, NumPy point arrays and Stonex X3A/X3R scans.
 
-Sampling scans the file in pieces and keeps a fixed set of rows. Files with the
-same number of vertices and the same limit use the same row numbers. This lets
-you compare results when the vertex order matches. Invalid coordinates drop out
-after selection. Opening a file normally still loads it at full resolution. Use
-a normal open for meshes and Gaussian splats.
+Files with the same point count and limit use the same row numbers. This lets
+you compare results when the point order matches. Invalid coordinates can reduce
+the number of visible points. The memory estimate covers the point buffers.
+Decoding, transfer and rendering need additional memory.
+
+Text clouds can take time to count. Compressed files may need a full pass
+through the data, even for a small sample. An E57 or Stonex sample combines the
+scans in the file into a single entry. Open the file normally for separate scans
+and photographs, or for adaptive detail in COPC. Use normal opening for meshes,
+Gaussian splats and depth images.
 
 Expand a sampled file and choose **Change sample…** to adjust the count or
 percentage. To change several samples together, select them in **Batch edit**.

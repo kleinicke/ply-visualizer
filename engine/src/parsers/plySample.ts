@@ -33,6 +33,24 @@ export interface SampleSource {
   verify?(): Promise<void>;
 }
 
+// Shared picker allowlist. Preserve the existing PLY command and message
+// identifiers so keybindings and older host adapters keep working.
+export const sampleExtensions = [
+  'ply',
+  'xyz',
+  'xyzn',
+  'xyzrgb',
+  'pts',
+  'pcd',
+  'las',
+  'laz',
+  'e57',
+  'bin',
+  'npy',
+  'x3a',
+  'x3r',
+];
+
 export interface SampleInfo {
   count: number;
   bytesPerPoint: number;

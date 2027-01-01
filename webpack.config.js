@@ -41,6 +41,7 @@ module.exports = [
       extension: './src/extension.ts',
       registrationWorker: './src/providerHandlers/registrationWorker.ts',
       parseWorker: './src/providerHandlers/parseWorker.ts',
+      sampleWorker: './src/providerHandlers/sampleWorker.ts',
       extractWorker: './src/dataset/extractWorker.ts',
     },
     output: {
