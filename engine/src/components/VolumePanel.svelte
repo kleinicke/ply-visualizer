@@ -225,7 +225,7 @@
     {#each sliceIndices as slice, axis}
       <label style="display:grid;grid-template-columns:10px 1fr 32px;gap:4px;align-items:center;margin-top:2px;font-size:10px;">
         <span>{'ijk'[axis]}</span>
-        <input aria-label={`${'ijk'[axis]} slice`} type="range" min="0" max={sizes[axis] - 1} step="1" value={slice} oninput={(event) => onSliceChange(axis, event)} style="min-width:0;width:100%;" />
+        <input aria-label={`${'ijk'[axis]} slice`} type="range" min="0" max={sizes[axis] - 1} step="1" data-default-value={Math.floor((sizes[axis] - 1) / 2)} title="Double-click or double-tap to reset" value={slice} oninput={(event) => onSliceChange(axis, event)} style="min-width:0;width:100%;" />
         <span style="text-align:right;">{slice}</span>
       </label>
     {/each}
@@ -237,7 +237,7 @@
       <svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.5;">
         <polyline points={histogramPoints} fill="none" stroke="currentColor" stroke-width="0.8" />
       </svg>
-      <input id={`volume-threshold-${fileIndex}`} aria-label="Volume voxel threshold" type="range" min={range.min} max={range.max} step={(range.max - range.min) / 1000 || 1} value={threshold} oninput={(event) => setThreshold(Number((event.target as HTMLInputElement).value))} style="position:absolute;inset:0;width:100%;margin:0;background:transparent;" />
+      <input id={`volume-threshold-${fileIndex}`} aria-label="Volume voxel threshold" type="range" min={range.min} max={range.max} step={(range.max - range.min) / 1000 || 1} data-default-value={range.min} title="Double-click or double-tap to reset" value={threshold} oninput={(event) => setThreshold(Number((event.target as HTMLInputElement).value))} style="position:absolute;inset:0;width:100%;margin:0;background:transparent;" />
     </div>
 
     <label style="display:grid;grid-template-columns:auto 1fr;gap:4px;align-items:center;margin-top:4px;font-size:10px;">
@@ -287,11 +287,11 @@
       <div style="display:grid;grid-template-columns:10px 1fr 1fr;gap:4px;align-items:center;margin-top:2px;">
         <span>{'ijk'[axis]}</span>
         <label style="display:flex;align-items:center;gap:3px;">
-          <input aria-label={`Minimum ${'ijk'[axis]} slice`} type="range" min="0" max={sizes[axis] - 1} step="1" value={clip[0]} oninput={(event) => setClip(axis, 0, Number((event.target as HTMLInputElement).value))} style="min-width:0;width:100%;" />
+          <input aria-label={`Minimum ${'ijk'[axis]} slice`} type="range" min="0" max={sizes[axis] - 1} step="1" data-default-value="0" title="Double-click or double-tap to reset" value={clip[0]} oninput={(event) => setClip(axis, 0, Number((event.target as HTMLInputElement).value))} style="min-width:0;width:100%;" />
           <span style="min-width:24px;text-align:right;">{clip[0]}</span>
         </label>
         <label style="display:flex;align-items:center;gap:3px;">
-          <input aria-label={`Maximum ${'ijk'[axis]} slice`} type="range" min="0" max={sizes[axis] - 1} step="1" value={clip[1]} oninput={(event) => setClip(axis, 1, Number((event.target as HTMLInputElement).value))} style="min-width:0;width:100%;" />
+          <input aria-label={`Maximum ${'ijk'[axis]} slice`} type="range" min="0" max={sizes[axis] - 1} step="1" data-default-value={sizes[axis] - 1} title="Double-click or double-tap to reset" value={clip[1]} oninput={(event) => setClip(axis, 1, Number((event.target as HTMLInputElement).value))} style="min-width:0;width:100%;" />
           <span style="min-width:24px;text-align:right;">{clip[1]}</span>
         </label>
       </div>

@@ -4,6 +4,7 @@ import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
+import { installSliderTaps } from './utils/sliderTaps';
 import { ViewerLifetime } from './utils/viewerLifetime';
 import { listenForViewerMessages } from './hosts/viewerRouter';
 import { whenShown } from './hosts/viewerInbox';
@@ -2450,6 +2451,7 @@ export class PointCloudVisualizer {
     mountMeasurementQuickActions(this.lifetime, this);
     mountSmallViewAffordance(this.lifetime, this);
 
+    installSliderTaps(document, this.lifetime.signal);
     this.lifetime.listen(document, 'dblclick', e => {
       const slider = e.target;
       // A slider with a computed default resets itself and prevents this.
@@ -2457,8 +2459,8 @@ export class PointCloudVisualizer {
         return;
       }
 
-      const resetValue = slider.defaultValue || slider.getAttribute('value');
-      if (resetValue === null || resetValue === '') {
+      const resetValue = slider.dataset.defaultValue ?? slider.defaultValue;
+      if (resetValue === '') {
         return;
       }
 

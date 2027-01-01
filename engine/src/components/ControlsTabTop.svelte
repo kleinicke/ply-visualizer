@@ -331,7 +331,7 @@
       </div>
     </div>
     <p class="setting-description" style="margin-top: 0;">
-      Brightness adjusts the rendered geometry. Background adjusts only the neutral backdrop. Double-click a slider to reset it.
+      Brightness adjusts the rendered geometry. Background adjusts only the neutral backdrop. Double-click or double-tap a slider to reset it.
     </p>
   </div>
   <div

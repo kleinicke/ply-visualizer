@@ -1,8 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test('volume controls request filtered points and replace them with a thresholded mesh', async ({
-  page,
-}) => {
+async function openVolume(page: Page) {
   await page.goto('/');
   await page.waitForFunction(() => (window as any).visualizer !== undefined);
   await page.waitForTimeout(500);
@@ -50,7 +48,12 @@ test('volume controls request filtered points and replace them with a thresholde
       },
     });
   });
+}
 
+test('volume controls request filtered points and replace them with a thresholded mesh', async ({
+  page,
+}) => {
+  await openVolume(page);
   const threshold = page.getByLabel('Volume threshold value');
   await expect(threshold).toBeVisible();
   await expect(page.getByText('Visible slices:', { exact: true })).toBeVisible();
@@ -100,4 +103,34 @@ test('volume controls request filtered points and replace them with a thresholde
       })
     )
     .toEqual({ isMesh: true, hasFaces: true });
+});
+
+test.describe('Volume slider defaults', () => {
+  test.use({ hasTouch: true });
+
+  test('restore the threshold, clipping bounds and central slices', async ({ page }) => {
+    await openVolume(page);
+    const threshold = page.getByLabel('Volume voxel threshold');
+    await threshold.tap();
+    await expect(threshold).not.toHaveValue('0');
+    await threshold.tap();
+    await expect(page.getByLabel('Volume threshold value')).toHaveValue('0');
+    for (const axis of 'ijk') {
+      const min = page.getByLabel('Minimum ' + axis + ' slice');
+      const max = page.getByLabel('Maximum ' + axis + ' slice');
+      await min.fill('1');
+      await min.dblclick();
+      await expect(min).toHaveValue('0');
+      await max.fill('0');
+      await max.dblclick();
+      await expect(max).toHaveValue('1');
+    }
+    await page.getByLabel('Volume render mode').selectOption('slices');
+    for (const axis of 'ijk') {
+      const slice = page.getByLabel(axis + ' slice', { exact: true });
+      await slice.fill('1');
+      await slice.dblclick();
+      await expect(slice).toHaveValue('0');
+    }
+  });
 });

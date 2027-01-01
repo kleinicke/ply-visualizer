@@ -83,11 +83,11 @@ out a few outliers, or **Full** for the smallest to largest value in the file.
 **Controls → Legend** shows the color ramp with its smallest and largest value,
 or the classes present in the file.
 
-Adjust point size to fill gaps or expose individual samples. Slider controls
-reset on double-click; their tooltips describe the reset value. Eye-Dome
-Lighting defaults to Auto; **E** cycles Auto, All, and Off. Brightness and gamma
-controls affect presentation, so check these before interpreting unusually dark
-or bright source colors.
+Adjust point size to fill gaps or expose individual samples. Double-click or
+double-tap a slider to restore its default. Eye-Dome Lighting defaults to Auto;
+**E** cycles Auto, All, and Off. Brightness and gamma controls affect
+presentation, so check these before interpreting unusually dark or bright source
+colors.
 
 ## Scans larger than memory
 

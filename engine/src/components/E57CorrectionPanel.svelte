@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     DEFAULT_E57_IMAGE_CORRECTION,
     e57ImageCorrectionEquals,
@@ -14,6 +15,8 @@
     normalizeE57ImageCorrection(initial().imageCorrection)
   );
   let applying = $state(false);
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
 
   const representations: string[] = initial().imageRepresentations ?? [];
   const hasPanorama = representations.some(r => r !== 'pinhole');
@@ -24,9 +27,16 @@
   // on release rather than while dragging.
   async function apply(patch: Partial<E57ImageCorrection>) {
     correction = { ...correction, ...patch };
+    // Keep the azimuth slider live for the second tap. If a rebuild is
+    // running, apply only the latest change once those images are ready.
+    if (applying) return;
     applying = true;
     try {
-      await setE57ImageCorrection(host, cameraGroup, correction);
+      let requested: E57ImageCorrection;
+      do {
+        requested = correction;
+        await setE57ImageCorrection(host, cameraGroup, requested);
+      } while (!disposed && !e57ImageCorrectionEquals(requested, correction));
     } finally {
       applying = false;
       host.requestRender();
@@ -66,7 +76,6 @@
           max="180"
           step="15"
           value={correction.azimuthDegrees}
-          disabled={applying}
           onchange={e => apply({ azimuthDegrees: Number((e.currentTarget as HTMLInputElement).value) })}
           ondblclick={e => {
             e.preventDefault();
