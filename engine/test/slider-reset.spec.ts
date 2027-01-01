@@ -77,3 +77,87 @@ test('every mounted range slider resets on double-click', async ({ page }) => {
     expect(result.after, `${result.id} returns to ${result.initial}`).toBe(result.initial);
   }
 });
+
+test.describe('Touch resets', () => {
+  test.use({ hasTouch: true });
+
+  test('two close taps restore file and shared defaults without changing mouse behavior', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.waitForSelector('#three-canvas');
+    await page
+      .locator('#hiddenFileInput')
+      .setInputFiles([
+        path.join(repo, 'testfiles/open3d/sample_pointcloud.ply'),
+        path.join(repo, 'testfiles/open3d/sample_pointcloud.xyz'),
+      ]);
+    const sizes = () =>
+      page.evaluate(() =>
+        (window as any).visualizer.fileEntries.all.map((entry: any) => entry.state.pointSize)
+      );
+    const all = page.locator('#all-point-sizes-slider');
+    await expect(all).toBeVisible();
+    const original = await sizes();
+    for (const slider of [page.locator('#size-0'), all]) {
+      await slider.tap();
+      expect(await sizes()).not.toEqual(original);
+      await slider.tap();
+      await expect.poll(sizes).toEqual(original);
+    }
+
+    await page.locator('[data-tab="controls"]').click();
+    for (const id of ['brightness-slider', 'background-brightness-slider', 'edl-radius-slider']) {
+      const slider = page.locator('#' + id);
+      const initial = await slider.inputValue();
+      await slider.tap({ position: { x: 12, y: 6 } });
+      expect(await slider.inputValue()).not.toBe(initial);
+      await slider.tap({ position: { x: 18, y: 6 } });
+      await expect(slider).toHaveValue(initial);
+      await slider.dblclick({ position: { x: 12, y: 6 } });
+      await expect(slider).toHaveValue(initial);
+    }
+  });
+
+  test('dragging back to the start, cancellation and another finger break the tap pair', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('[data-tab="controls"]').click();
+    const slider = page.locator('#brightness-slider');
+    const resets = await slider.evaluate(async element => {
+      let count = 0;
+      element.addEventListener('dblclick', () => count++);
+      const send = (type: string, x = 10, id = 1) =>
+        element.dispatchEvent(
+          new PointerEvent('pointer' + type, {
+            pointerType: 'touch',
+            pointerId: id,
+            isPrimary: id === 1,
+            clientX: x,
+            bubbles: true,
+          })
+        );
+      for (const interrupt of ['move', 'cancel', 'another', 'far']) {
+        send('down');
+        send('up');
+        send('down', interrupt === 'far' ? 80 : 10);
+        if (interrupt === 'move') {
+          send('move', 70);
+        }
+        if (interrupt === 'cancel') {
+          send('cancel');
+        }
+        if (interrupt === 'another') {
+          send('down', 10, 2);
+          send('up', 10, 2);
+        }
+        send('up', interrupt === 'far' ? 80 : 10);
+        send('cancel');
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return count;
+    });
+    expect(resets).toBe(0);
+  });
+});

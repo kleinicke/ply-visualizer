@@ -56,6 +56,64 @@ async function dispatchTouches(
   );
 }
 
+test('a finger resting on the screen stops any unfinished mouse zoom, pan or orbit', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  for (const [key, scheme] of [
+    ['i', 'legacy-trackball'],
+    ['t', 'trackball'],
+    ['o', 'orbit'],
+  ]) {
+    await page.keyboard.press(key);
+    const result = await page.evaluate(() => {
+      const v = (window as any).visualizer;
+      const canvas = v.renderer.domElement;
+      const pose = () =>
+        [...v.camera.position.toArray(), ...v.controls.target.toArray()] as number[];
+      const start = pose();
+      if (v.controlType === 'orbit') {
+        v.controls.rotateLeft(0.5);
+        v.controls.pan(45, 28);
+      } else {
+        canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true }));
+        v.controls.update();
+      }
+      const before = pose();
+      const finger = (type: string) =>
+        canvas.dispatchEvent(
+          new PointerEvent(type, {
+            pointerType: 'touch',
+            pointerId: 7,
+            clientX: 80,
+            clientY: 100,
+            cancelable: true,
+            bubbles: true,
+          })
+        );
+      finger('pointerdown');
+      v.controls.update();
+      const during = pose();
+      finger('pointerup');
+      v.controls.update();
+      return {
+        scheme: v.controlType,
+        start,
+        before,
+        during,
+        after: pose(),
+        enabled: v.controls.enabled,
+      };
+    });
+    expect(result.scheme).toBe(scheme);
+    expect(result.enabled).toBe(true);
+    expect(result.before).not.toEqual(result.start);
+    for (const pose of [result.during, result.after]) {
+      pose.forEach((value, i) => expect(value, scheme).toBeCloseTo(result.before[i], 10));
+    }
+  }
+});
+
 test('one finger orbits with fixed up independently of Legacy Trackball', async ({ page }) => {
   await prepareCamera(page);
   const canvas = (await page.locator('#three-canvas').boundingBox())!;
@@ -127,7 +185,9 @@ test('two-finger twist rolls and changes the up direction', async ({ page }) => 
   expect(after.target).toEqual(before.target);
 });
 
-test('translating two fingers together does not perform one-finger orbit', async ({ page }) => {
+test('dragging two fingers moves the scene by the drag distance without orbiting', async ({
+  page,
+}) => {
   await prepareCamera(page);
   const canvas = (await page.locator('#three-canvas').boundingBox())!;
   const cx = canvas.x + canvas.width * 0.35;
@@ -144,7 +204,102 @@ test('translating two fingers together does not perform one-finger orbit', async
   ]);
   await dispatchTouches(page, 'touchend', []);
 
-  expect(await cameraState(page)).toEqual(before);
+  const after = await cameraState(page);
+  expect(after.up).toEqual(before.up);
+  expect(after.distance).toBeCloseTo(before.distance, 8);
+  expect(after.target).not.toEqual(before.target);
+  for (let i = 0; i < 3; i++) {
+    expect(after.position[i] - after.target[i]).toBeCloseTo(
+      before.position[i] - before.target[i],
+      8
+    );
+  }
+  // With the camera looking from +X, screen right is -Z and screen up is Y.
+  const scale = await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    return (
+      (2 *
+        v.camera.position.distanceTo(v.controls.target) *
+        Math.tan((v.camera.getEffectiveFOV() * Math.PI) / 360)) /
+      v.renderer.domElement.clientHeight
+    );
+  });
+  expect(after.target[1]).toBeCloseTo(-80 * scale, 6);
+  expect(after.target[2]).toBeCloseTo(100 * scale, 6);
+  expect(await page.evaluate(() => (window as any).visualizer.controls.enabled)).toBe(true);
+});
+
+test('two-finger pan keeps a fixed up direction across separate pointer events, a third finger and a reversal', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  const canvas = page.locator('#three-canvas');
+  const pointer = (kind: string, pointerId: number, x: number, y: number) =>
+    canvas.dispatchEvent('pointer' + kind, {
+      pointerId,
+      pointerType: 'touch',
+      isPrimary: pointerId === 5,
+      clientX: x,
+      clientY: y,
+      bubbles: true,
+      cancelable: true,
+    });
+  const before = await cameraState(page);
+  await pointer('down', 5, 200, 170);
+  await pointer('down', 1, 270, 170);
+  await pointer('move', 5, 224, 202);
+  // Force the other finger to report in a later frame.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  expect((await cameraState(page)).target).toEqual(before.target);
+  await pointer('move', 1, 294, 202);
+  const panned = await cameraState(page);
+  expect(panned.target).not.toEqual(before.target);
+  expect(panned.distance).toBeCloseTo(before.distance, 8);
+  panned.up.forEach((v, i) => expect(v).toBeCloseTo(before.up[i], 8));
+  await pointer('down', 8, 400, 200);
+  await pointer('move', 8, 490, 250);
+  await pointer('up', 8, 490, 250);
+  expect(await cameraState(page)).toEqual(panned);
+  await pointer('move', 1, 270, 170);
+  await pointer('move', 5, 200, 170);
+  await pointer('cancel', 1, 270, 170);
+  await pointer('up', 5, 200, 170);
+  const after = await cameraState(page);
+  for (const key of ['target', 'position', 'up'] as const) {
+    after[key].forEach((value, i) => expect(value).toBeCloseTo(before[key][i], 7));
+  }
+  expect(await page.evaluate(() => (window as any).visualizer.controls.enabled)).toBe(true);
+});
+
+test('touch IDs, not event order, determine the two fingers and a pinch stays centered', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  const points = [
+    { id: 2, x: 150, y: 180 },
+    { id: 1, x: 250, y: 180 },
+  ];
+  await dispatchTouches(page, 'touchstart', points);
+  expect(await page.evaluate(() => (window as any).visualizer.controls.enabled)).toBe(false);
+  await dispatchTouches(page, 'touchmove', [
+    { id: 1, x: 285, y: 200 },
+    { id: 2, x: 185, y: 200 },
+  ]);
+  const panned = await cameraState(page);
+  expect(panned.up).toEqual([0, 1, 0]);
+  expect(panned.target).not.toEqual([0, 0, 0]);
+  await dispatchTouches(page, 'touchmove', [
+    { id: 2, x: 160, y: 200 },
+    { id: 1, x: 310, y: 200 },
+  ]);
+  const pinched = await cameraState(page);
+  expect(pinched.target).toEqual(panned.target);
+  expect(pinched.up).toEqual(panned.up);
+  expect(pinched.distance).toBeCloseTo((panned.distance * 2) / 3, 7);
+  await dispatchTouches(page, 'touchend', [{ id: 2, x: 160, y: 200 }]);
+  await dispatchTouches(page, 'touchmove', [{ id: 2, x: 180, y: 200 }]);
+  expect((await cameraState(page)).target).toEqual(panned.target);
+  await dispatchTouches(page, 'touchend', []);
 });
 
 test('one finger preserves the up direction chosen by a preceding twist', async ({ page }) => {
@@ -307,4 +462,70 @@ test('rotation-center feedback always contains only the latest red marker', asyn
   });
 
   expect(feedback).toEqual({ count: 1, position: [4, 5, 6] });
+});
+
+test('two fingers arriving together stay separate from mouse aim and anchored pinch noise', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    v.navigation.state.alwaysAim = true;
+  });
+  const canvas = page.locator('#three-canvas');
+  const before = await cameraState(page);
+  const mid = await page.evaluate(() => {
+    const canvas = document.getElementById('three-canvas')!;
+    const event = (type: string, pointerId: number, x: number, y: number) =>
+      canvas.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerType: 'touch',
+          pointerId,
+          isPrimary: pointerId === 5,
+          clientX: x,
+          clientY: y,
+        })
+      );
+    event('pointerdown', 5, 140, 175);
+    event('pointerdown', 6, 280, 175);
+    event('pointermove', 5, 186, 202);
+    const v = (window as any).visualizer;
+    const pending = { up: v.camera.up.toArray(), pos: v.camera.position.toArray() };
+    event('pointermove', 6, 326, 202);
+    return pending;
+  });
+  expect(mid.up).toEqual(before.up);
+  expect(mid.pos).toEqual(before.position);
+  const panned = await cameraState(page);
+  expect(panned.target).not.toEqual(before.target);
+  expect(panned.distance).toBeCloseTo(before.distance, 8);
+  expect(panned.up).toEqual(before.up);
+  // One finger is nearly stationary. A slight wobble must not pan by half
+  // the distance the moving finger has already covered.
+  await canvas.dispatchEvent('pointermove', {
+    pointerType: 'touch',
+    pointerId: 6,
+    clientX: 440,
+    clientY: 202,
+  });
+  await canvas.dispatchEvent('pointermove', {
+    pointerType: 'touch',
+    pointerId: 5,
+    clientX: 187,
+    clientY: 202,
+  });
+  const pinched = await cameraState(page);
+  expect(pinched.target).toEqual(panned.target);
+  expect(pinched.distance).toBeLessThan(panned.distance);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  expect(await page.evaluate(() => (window as any).visualizer.controls.enabled)).toBe(true);
+  await canvas.dispatchEvent('pointermove', {
+    pointerType: 'touch',
+    pointerId: 5,
+    clientX: 209,
+    clientY: 244,
+  });
+  expect(await cameraState(page)).toEqual(pinched);
 });

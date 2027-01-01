@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { panCamera, stopCameraMomentum } from './utils/navigationMotion';
 
 export interface TouchNavigationControls {
   enabled: boolean;
@@ -17,6 +18,8 @@ interface Options {
 }
 
 interface Pair {
+  first: THREE.Vector2;
+  second: THREE.Vector2;
   distance: number;
   angle: number;
 }
@@ -59,6 +62,8 @@ export class TouchNavigationController {
   private worldUp = new THREE.Vector3(0, 1, 0);
   private lastOne: THREE.Vector2 | null = null;
   private lastPair: Pair | null = null;
+  private panStart: Pair | null = null;
+  private pendingPair: { frame: number | null; pointerId: number } | null = null;
   private hadMultiple = false;
   private tap: Tap | null = null;
   private previousTap: { position: THREE.Vector2; completedAt: number } | null = null;
@@ -69,6 +74,8 @@ export class TouchNavigationController {
     this.getControls = options.getControls;
     this.onChange = options.onChange;
     this.onDoubleTap = options.onDoubleTap;
+    window.addEventListener('blur', this.cancelSession);
+    document.addEventListener('visibilitychange', this.cancelSession);
     this.element.addEventListener('pointerdown', this.onPointerDown, { capture: true });
     window.addEventListener('pointermove', this.onPointerMove, { capture: true, passive: false });
     window.addEventListener('pointerup', this.onPointerUp, { capture: true });
@@ -80,6 +87,8 @@ export class TouchNavigationController {
   }
 
   dispose(): void {
+    window.removeEventListener('blur', this.cancelSession);
+    document.removeEventListener('visibilitychange', this.cancelSession);
     this.element.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
     window.removeEventListener('pointermove', this.onPointerMove, { capture: true });
     window.removeEventListener('pointerup', this.onPointerUp, { capture: true });
@@ -88,8 +97,25 @@ export class TouchNavigationController {
     this.element.removeEventListener('touchmove', this.onTouchMove);
     this.element.removeEventListener('touchend', this.onTouchEnd);
     this.element.removeEventListener('touchcancel', this.onTouchEnd);
+    this.cancelSession();
+  }
+
+  private readonly cancelSession = (): void => {
+    this.clearPendingPair();
     this.endSession();
     this.pointers.clear();
+    this.previousTap = null;
+    this.inputMode = null;
+  };
+
+  private clearPendingPair(): void {
+    if (!this.pendingPair) {
+      return;
+    }
+    if (this.pendingPair.frame !== null) {
+      cancelAnimationFrame(this.pendingPair.frame);
+    }
+    this.pendingPair = null;
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -115,6 +141,28 @@ export class TouchNavigationController {
     this.claim(event);
     this.pointers.set(event.pointerId, new THREE.Vector2(event.clientX, event.clientY));
     this.updateTap(event.pointerId, event.clientX, event.clientY);
+    // A shared drag arrives as two pointer events. Applying the first alone
+    // would briefly roll and zoom. Give its partner until the next frame,
+    // then update even if one finger stayed still for a pinch.
+    if (this.pointers.size === 2) {
+      if (!this.pendingPair || event.pointerId === this.pendingPair.pointerId) {
+        if (this.pendingPair?.frame == null) {
+          this.pendingPair = {
+            pointerId: event.pointerId,
+            frame: requestAnimationFrame(() => {
+              // Remember which finger moved. If its partner arrives in a
+              // later frame we can finish the shared drag immediately.
+              if (this.pendingPair) {
+                this.pendingPair.frame = null;
+                this.applyGesture();
+              }
+            }),
+          };
+        }
+        return;
+      }
+      this.clearPendingPair();
+    }
     this.applyGesture();
   };
 
@@ -123,6 +171,13 @@ export class TouchNavigationController {
       return;
     }
     this.claim(event);
+    if (this.pendingPair) {
+      const queued = this.pendingPair.frame !== null;
+      this.clearPendingPair();
+      if (queued && event.type !== 'pointercancel') {
+        this.applyGesture();
+      }
+    }
     if (!this.hadMultiple && event.type !== 'pointercancel') {
       this.finishTap(event.pointerId, event.clientX, event.clientY);
     }
@@ -181,7 +236,7 @@ export class TouchNavigationController {
     this.sessionControls = controls;
     this.controlsWereEnabled = controls.enabled;
     controls.enabled = false;
-    this.stopMomentum(controls);
+    stopCameraMomentum(controls);
     this.worldUp.copy(this.camera.up);
     if (this.worldUp.lengthSq() === 0) {
       this.worldUp.set(0, 1, 0);
@@ -195,26 +250,32 @@ export class TouchNavigationController {
     if (!this.sessionControls) {
       return;
     }
-    this.stopMomentum(this.sessionControls);
+    stopCameraMomentum(this.sessionControls);
     this.sessionControls.enabled = this.controlsWereEnabled;
     this.sessionControls = null;
     this.lastOne = null;
-    this.lastPair = null;
+    this.lastPair = this.panStart = null;
     this.hadMultiple = false;
     this.tap = null;
   }
 
   private startPair(): void {
+    // A touchstart can include both fingers at once.
+    this.clearPendingPair();
+    this.beginSession();
     this.hadMultiple = true;
     this.tap = null;
     this.previousTap = null;
     this.lastOne = null;
-    this.lastPair = this.pair();
+    this.lastPair = this.panStart = this.pointers.size === 2 ? this.pair() : null;
   }
 
   private afterFingerLift(): void {
-    if (this.pointers.size === 1) {
-      this.lastPair = null;
+    if (this.pointers.size === 2) {
+      // A third finger lifted. The remaining pair can have different IDs.
+      this.startPair();
+    } else if (this.pointers.size === 1) {
+      this.lastPair = this.panStart = null;
       this.lastOne = [...this.pointers.values()][0].clone();
     } else if (this.pointers.size === 0) {
       this.endSession();
@@ -231,7 +292,7 @@ export class TouchNavigationController {
       this.lastOne = point.clone();
       return;
     }
-    if (this.pointers.size < 2) {
+    if (this.pointers.size !== 2) {
       return;
     }
     const next = this.pair();
@@ -241,9 +302,7 @@ export class TouchNavigationController {
       return;
     }
 
-    // Two-finger translation deliberately does nothing: yaw/pitch orbit belongs
-    // exclusively to one-finger dragging. Pinching zooms and twisting rolls the
-    // view, allowing the user to choose a new up direction.
+    // Zoom and roll independently of any translation.
     this.roll(wrappedAngleDelta(next.angle, previous.angle));
     const controls = this.getControls();
     const eye = this.camera.position.clone().sub(controls.target);
@@ -256,7 +315,31 @@ export class TouchNavigationController {
     );
     this.camera.position.copy(controls.target).add(eye);
     this.camera.lookAt(controls.target);
+    this.pan(next);
     this.onChange();
+  }
+
+  private pan(pair: Pair): void {
+    const start = this.panStart;
+    if (!start) {
+      return;
+    }
+    const a = pair.first.clone().sub(start.first);
+    const b = pair.second.clone().sub(start.second);
+    // Pointer events arrive one finger at a time. Wait for both, then only
+    // follow a shared drag. An asymmetric pinch or twist keeps its pivot.
+    if (!a.lengthSq() || !b.lengthSq()) {
+      return;
+    }
+    this.panStart = pair;
+    // Ignore noise at a nearly stationary fingertip during an anchored
+    // pinch. Otherwise 1 px of jitter can release a long accumulated drag.
+    const short = Math.min(a.lengthSq(), b.lengthSq());
+    if (a.dot(b) <= 0 || Math.max(a.lengthSq(), b.lengthSq()) > 9 * short) {
+      return;
+    }
+    const delta = a.add(b).multiplyScalar(0.5);
+    panCamera(this.camera, this.getControls().target, this.element.clientHeight, delta.x, delta.y);
   }
 
   private orbit(dx: number, dy: number, notify = true): void {
@@ -303,8 +386,12 @@ export class TouchNavigationController {
   }
 
   private pair(): Pair {
-    const [first, second] = [...this.pointers.values()];
+    // TouchList order can change even when both fingers are still down.
+    const [[a, p], [b, q]] = [...this.pointers];
+    const [first, second] = a < b ? [p, q] : [q, p];
     return {
+      first: first.clone(),
+      second: second.clone(),
       distance: Math.max(1, first.distanceTo(second)),
       angle: Math.atan2(second.y - first.y, second.x - first.x),
     };
@@ -360,25 +447,6 @@ export class TouchNavigationController {
       this.onDoubleTap(x, y);
     } else {
       this.previousTap = { position, completedAt: now };
-    }
-  }
-
-  private stopMomentum(controls: TouchNavigationControls): void {
-    const native = controls as TouchNavigationControls & {
-      _panStart?: THREE.Vector2;
-      _panEnd?: THREE.Vector2;
-      _zoomStart?: THREE.Vector2;
-      _zoomEnd?: THREE.Vector2;
-      _lastAngle?: number;
-    };
-    if (native._panStart && native._panEnd) {
-      native._panStart.copy(native._panEnd);
-    }
-    if (native._zoomStart && native._zoomEnd) {
-      native._zoomStart.copy(native._zoomEnd);
-    }
-    if (native._lastAngle !== undefined) {
-      native._lastAngle = 0;
     }
   }
 }

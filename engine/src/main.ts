@@ -4,6 +4,7 @@ import { fitExtent } from './utils/fitExtent';
 import { isJetBrainsHost, isWebExtension } from './hosts/ideEnvironment';
 import type { FileEntry, PoseEntryData } from './state/fileEntries';
 import type { FileObject } from './visualization/fileObject';
+import { installSliderTaps } from './utils/sliderTaps';
 import { ViewerLifetime } from './utils/viewerLifetime';
 import { listenForViewerMessages } from './hosts/viewerRouter';
 import { whenShown } from './hosts/viewerInbox';
@@ -188,7 +189,7 @@ import { mountPerformanceStats } from './performanceStatsMount';
 import { mountSequenceControls } from './sequenceControlsMount';
 import { mountFileList } from './fileListMount';
 import { FileComparison } from './comparison/comparison';
-import { FlyNavigation } from './flyNavigation';
+import { FlyNavigation, editingNavigationTarget } from './flyNavigation';
 import { installPanelResize } from './panelResize';
 import { resetMotion } from './comparison/view';
 import { mountGlobalAlignMenu } from './globalAlignMenuMount';
@@ -2387,6 +2388,28 @@ export class PointCloudVisualizer {
     return geometry;
   }
 
+  /** Used both by normal keydown and by short taps in hold-to-fly mode. */
+  runNavigationShortcut(key: string): boolean {
+    switch (key) {
+      case 'a':
+        this.toggleAxesVisibility();
+        break;
+      case 'w':
+        this.setRotationCenterToOrigin();
+        this.updateRotationOriginButtonState();
+        break;
+      case 's':
+        this.toggleScreenSpaceScaling();
+        break;
+      case 'e':
+        this.toggleEDL();
+        break;
+      default:
+        return false;
+    }
+    return true;
+  }
+
   private setupEventListeners(): void {
     // Add file button - different behavior for VSCode vs browser
     const addFileBtn = document.getElementById('add-file');
@@ -2428,6 +2451,7 @@ export class PointCloudVisualizer {
     mountMeasurementQuickActions(this.lifetime, this);
     mountSmallViewAffordance(this.lifetime, this);
 
+    installSliderTaps(document, this.lifetime.signal);
     this.lifetime.listen(document, 'dblclick', e => {
       const slider = e.target;
       // A slider with a computed default resets itself and prevents this.
@@ -2435,8 +2459,8 @@ export class PointCloudVisualizer {
         return;
       }
 
-      const resetValue = slider.defaultValue || slider.getAttribute('value');
-      if (resetValue === null || resetValue === '') {
+      const resetValue = slider.dataset.defaultValue ?? slider.defaultValue;
+      if (resetValue === '') {
         return;
       }
 
@@ -2448,11 +2472,11 @@ export class PointCloudVisualizer {
     // Tab navigation
     // Keyboard shortcuts
     this.lifetime.listen(document, 'keydown', e => {
-      // Only handle shortcuts when not typing in input fields
       if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        e.defaultPrevented ||
+        e.isComposing ||
+        editingNavigationTarget(e.target) ||
+        document.querySelector('dialog[open],[aria-modal="true"]')
       ) {
         return;
       }
@@ -2462,6 +2486,11 @@ export class PointCloudVisualizer {
       // swallowed Cmd/Ctrl+C, +A, +S and +F - each one calling preventDefault
       // on a keystroke the user meant for copy, select-all, save or find.
       if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+
+      if (this.runNavigationShortcut(e.key.toLowerCase())) {
+        e.preventDefault();
         return;
       }
 
@@ -2481,10 +2510,6 @@ export class PointCloudVisualizer {
           if (!this.sequenceMode) {
             this.resetCameraToDefault();
           }
-          e.preventDefault();
-          break;
-        case 'a':
-          this.toggleAxesVisibility();
           e.preventDefault();
           break;
         // Deliberately not 'c': that key belongs to copying, and a viewer
@@ -2532,22 +2557,8 @@ export class PointCloudVisualizer {
           this.setUpVector(new THREE.Vector3(0, 0, 1));
           e.preventDefault();
           break;
-        case 'w':
-          // debug
-          this.setRotationCenterToOrigin();
-          this.updateRotationOriginButtonState();
-          e.preventDefault();
-          break;
         case 'g':
           this.toggleGammaCorrection();
-          e.preventDefault();
-          break;
-        case 's':
-          this.toggleScreenSpaceScaling();
-          e.preventDefault();
-          break;
-        case 'e':
-          this.toggleEDL();
           e.preventDefault();
           break;
         case 'u':

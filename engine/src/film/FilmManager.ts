@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { exportWithStatus } from '../hosts/exportFile';
+import { stopCameraMomentum } from '../utils/navigationMotion';
 import {
   CameraKeyframe,
   parseKeyframeProject,
@@ -185,8 +186,7 @@ export class FilmManager {
     };
 
     this.host.controls.enabled = false;
-    // Kill any leftover trackball fling momentum so it can't fight playback.
-    (this.host.controls as any)._lastAngle = 0;
+    stopCameraMomentum(this.host.controls);
 
     this.playing = true;
     this.playStart = performance.now();

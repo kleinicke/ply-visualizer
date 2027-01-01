@@ -83,11 +83,11 @@ out a few outliers, or **Full** for the smallest to largest value in the file.
 **Controls → Legend** shows the color ramp with its smallest and largest value,
 or the classes present in the file.
 
-Adjust point size to fill gaps or expose individual samples. Slider controls
-reset on double-click; their tooltips describe the reset value. Eye-Dome
-Lighting defaults to Auto; **E** cycles Auto, All, and Off. Brightness and gamma
-controls affect presentation, so check these before interpreting unusually dark
-or bright source colors.
+Adjust point size to fill gaps or expose individual samples. Double-click or
+double-tap a slider to restore its default. Eye-Dome Lighting defaults to Auto;
+**E** cycles Auto, All, and Off. Brightness and gamma controls affect
+presentation, so check these before interpreting unusually dark or bright source
+colors.
 
 ## Scans larger than memory
 
@@ -169,7 +169,19 @@ the point's coordinates in the file, its color, intensity and other fields, with
 a button to copy the coordinates. Use the camera controls for explicit camera
 position and rotation-center coordinates.
 
-Shift-double-click visible points to build measurement paths; the first point
+With **Legacy Trackball**, hold **W A S D** to fly, **Q** to descend or **E** to
+climb. Drag to aim while moving and hold **Shift** to speed up. Tap a key
+briefly for its usual shortcut. Under **Controls → Fly and trackpad controls**
+you can turn flight off, start moving immediately or aim while standing still.
+
+The mouse wheel zooms. On a trackpad, scroll to rotate, Shift-scroll to pan and
+pinch to zoom. If the automatic setting mistakes one device for the other,
+choose **Mouse** or **Trackpad** under **Scroll input**.
+
+On a touchscreen, drag one finger to orbit or two together to pan. Pinch to
+zoom, twist to roll and double-tap to place the rotation center.
+
+Shift-double-click visible points to build measurement paths. The first point
 measures from the rotation center. **Tools → Measure points** turns picking on
 so that a plain double-click adds points instead. Use the measurement controls
 to undo points, close a path, or clear measurements. Each segment also shows its

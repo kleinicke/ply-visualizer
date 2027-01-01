@@ -3,10 +3,9 @@
 
   let { navigation }: { navigation: FlyNavigation } = $props();
   const ui = $derived(navigation.state);
-  function toggle(event: Event, mode:'fly'|'trackpad') {
-    const input=event.currentTarget as HTMLInputElement;
-    navigation.setMode(mode,input.checked);
-    input.blur();
+  function change(event: Event) {
+    navigation.controlsChanged();
+    (event.currentTarget as HTMLSelectElement).blur();
   }
 
   function adjust(event: Event, key: 'speed'|'sensitivity') {
@@ -15,11 +14,22 @@
   }
 </script>
 
-<details class="navigation" open={ui.fly || ui.trackpad}>
+<details class="navigation">
   <summary>Fly and trackpad controls</summary>
-  <label><input id="enable-fly" type="checkbox" checked={ui.fly} onchange={event=>toggle(event,'fly')} /> Fly through the scene</label>
-  {#if ui.fly}
-    <p>Use W A S D to move and Q / E to go down or up. Drag while moving to aim. Hold Shift to speed up. Escape exits flight.</p>
+  <label>
+    Fly through the scene
+    <select id="enable-fly" class="control-input" bind:value={ui.flight} onchange={change}>
+      <option value="hold">Hold keys</option>
+      <option value="immediate">Fly immediately</option>
+      <option value="off">Off</option>
+    </select>
+  </label>
+  {#if ui.flight !== 'off'}
+    <p>
+      {ui.flight === 'hold' ? 'Tap for shortcuts. Hold to fly.' : 'Flight replaces the letter shortcuts.'}
+      Move with W A S D, down with Q and up with E. Drag to aim while moving.
+      Shift speeds up. Esc stops flight.
+    </p>
     <label><input id="always-aim" type="checkbox" bind:checked={ui.alwaysAim} onchange={event=>event.currentTarget.blur()} /> Aim while standing still</label>
     {#each ['speed','sensitivity'] as key}
       {@const prop = key === 'speed' ? 'speed' : 'sensitivity'}
@@ -41,9 +51,19 @@
       </label>
     {/each}
   {/if}
-  <label><input id="enable-trackpad" type="checkbox" checked={ui.trackpad} onchange={event=>toggle(event,'trackpad')} /> Trackpad gestures</label>
-  {#if ui.trackpad}
-    <p>Scroll to rotate, Shift-scroll to pan and pinch to zoom. This also changes how a mouse wheel works.</p>
+  <label>
+    Scroll input
+    <select id="enable-trackpad" class="control-input" bind:value={ui.scroll} onchange={change}>
+      <option value="auto">Automatic</option>
+      <option value="mouse">Mouse</option>
+      <option value="trackpad">Trackpad</option>
+    </select>
+  </label>
+  {#if ui.scroll !== 'mouse'}
+    <p>
+      {#if ui.scroll === 'auto'}Use the wheel to zoom. If it rotates instead, choose Mouse.{/if}
+      On a trackpad, scroll to rotate, Shift-scroll to pan and pinch to zoom.
+    </p>
   {/if}
 </details>
 <style>
@@ -51,6 +71,7 @@
   summary { cursor: pointer; }
   label { display: flex; align-items: center; gap: 5px; margin-top: 8px; }
   p { color: var(--vscode-descriptionForeground); margin: 4px 0; line-height: 1.4; }
+  select { margin-left: auto; width: auto; min-width: 0; max-width: 54%; }
   input[type='range'] { flex: 1; min-width: 40px; }
   span { font-variant-numeric: tabular-nums; min-width: 34px; }
 </style>

@@ -70,6 +70,11 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
     if (axesHideTimeout !== null) {
       clearTimeout(axesHideTimeout);
     }
+    // The next control scheme reuses this group but has its own hide timer.
+    const axesGroup = (host as any).axesGroup;
+    if (axesGroup && !host.axesPermanentlyVisible) {
+      axesGroup.visible = false;
+    }
     controls.removeEventListener('start', showAxes);
     controls.removeEventListener('end', hideAxesAfterDelay);
     controls.removeEventListener('change', changed);
