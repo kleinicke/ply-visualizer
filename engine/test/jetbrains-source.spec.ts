@@ -72,6 +72,40 @@ async function open(page: import('@playwright/test').Page, name: string, bytes: 
   return logs;
 }
 
+test('JetBrains forwards relative twists only over the scene', async ({ page }) => {
+  await open(page, 'cloud.ply', binaryCloud(200));
+  const result = await page.evaluate(() => {
+    const { visualizer: v, jetbrainsRotate: rotate } = window as any;
+    const pivot = v.controls.target.clone();
+    v.camera.position.copy(pivot);
+    v.camera.position.x += 3;
+    v.camera.up.set(0, 1, 0);
+    v.camera.lookAt(pivot);
+    const position = v.camera.position.clone();
+    const panel = document.getElementById('size-0')!.getBoundingClientRect();
+    rotate(
+      (panel.left + panel.width / 2) / innerWidth,
+      (panel.top + panel.height / 2) / innerHeight,
+      45
+    );
+    const panelUp = v.camera.up.toArray();
+    rotate(0.5, 0.5, 60);
+    rotate(0.5, 0.5, 30);
+    const rolled = v.camera.up.z;
+    rotate(0.5, 0.5, -90);
+    return {
+      panelUp,
+      rolled,
+      restored: v.camera.up.y,
+      moved: !v.camera.position.equals(position) || !v.controls.target.equals(pivot),
+    };
+  });
+  expect(result.panelUp).toEqual([0, 1, 0]);
+  expect(result.rolled).toBeCloseTo(1, 8);
+  expect(result.restored).toBeCloseTo(1, 8);
+  expect(result.moved).toBe(false);
+});
+
 test('a binary PLY decodes while it downloads, equal to the file-input route', async ({ page }) => {
   const bytes = binaryCloud(5000);
   const logs = await open(page, 'cloud.ply', bytes);

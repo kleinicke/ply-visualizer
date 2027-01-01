@@ -11,6 +11,7 @@ import java.util.List;
 final class MacViewerScroll implements AutoCloseable {
     private final List<Component> targets = new ArrayList<>();
     private final MouseWheelListener listener;
+    private Runnable removeRotation = () -> {};
     MacViewerScroll(JBCefBrowser browser, String url) {
         listener = event -> {
             if (event.isConsumed() || event.isAltDown() || event.isControlDown() || event.isMetaDown()
@@ -26,7 +27,18 @@ final class MacViewerScroll implements AutoCloseable {
             browser.getCefBrowser().executeJavaScript("window.jetbrainsScroll?.(" + x + "," + y + "," +
                 (event.isShiftDown() ? delta : 0) + "," + (event.isShiftDown() ? 0 : delta) + ")", url, 0);
         };
-        if (SystemInfoRt.isMac) install(browser.getComponent());
+        if (SystemInfoRt.isMac) {
+            var component = browser.getComponent();
+            install(component);
+            removeRotation = MacViewerRotation.install(component, degrees -> {
+                Point point = component.getMousePosition(true);
+                if (point == null || component.getWidth() <= 0 || component.getHeight() <= 0) return;
+                double x = (double) point.x / component.getWidth();
+                double y = (double) point.y / component.getHeight();
+                browser.getCefBrowser().executeJavaScript(
+                    "window.jetbrainsRotate?.(" + x + "," + y + "," + degrees + ")", url, 0);
+            });
+        }
     }
     private void install(Component component) {
         // This implementation class is package-private; avoid linking against it.
@@ -36,5 +48,9 @@ final class MacViewerScroll implements AutoCloseable {
         }
         if (component instanceof Container parent) for (Component child : parent.getComponents()) install(child);
     }
-    @Override public void close() { for (Component component : targets) component.removeMouseWheelListener(listener); targets.clear(); }
+    @Override public void close() {
+        removeRotation.run();
+        for (Component component : targets) component.removeMouseWheelListener(listener);
+        targets.clear();
+    }
 }

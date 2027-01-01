@@ -1005,7 +1005,14 @@ export class PointCloudVisualizer {
       camera: this.camera,
       element: this.renderer.domElement,
       getControls: () => this.controls,
-      onChange: () => this.requestRender(),
+      onChange: trackpadRoll => {
+        // Refresh the pivot timer just like a two-finger scroll orbit.
+        if (trackpadRoll && this.controls instanceof TrackballControls) {
+          this.controls.dispatchEvent({ type: 'start' });
+          this.controls.dispatchEvent({ type: 'end' });
+        }
+        this.requestRender();
+      },
       onDoubleTap: (clientX, clientY) => {
         void this.onDoubleClick(new MouseEvent('dblclick', { bubbles: true, clientX, clientY }));
       },

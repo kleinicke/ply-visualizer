@@ -56,6 +56,99 @@ async function dispatchTouches(
   );
 }
 
+// Safari reports cumulative rotation and scale, unlike the incremental deltas
+// that a native desktop host sends. Playwright cannot twist a physical trackpad.
+async function gesture(page: Page, type: string, rotation = 0, scale = 1) {
+  return page.evaluate(
+    ({ type, rotation, scale }) => {
+      const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        rotation,
+        scale,
+      });
+      return !document.getElementById('three-canvas')!.dispatchEvent(event);
+    },
+    { type, rotation, scale }
+  );
+}
+
+test('WebKit trackpad twist follows both directions and combines with pinch around a fixed pivot', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  await page.waitForFunction(() => (window as any).visualizer.animationId === null);
+  expect(await gesture(page, 'gesturestart')).toBe(true);
+  await gesture(page, 'gesturechange', 30);
+  await gesture(page, 'gesturechange', 90);
+  await gesture(page, 'gesturechange', 90);
+  const rolled = await cameraState(page);
+  expect(rolled.position).toEqual([3, 0, 0]);
+  expect(rolled.up[2]).toBeCloseTo(1, 8);
+  expect(await page.evaluate(() => (window as any).visualizer.axesGroup.visible)).toBe(true);
+  await gesture(page, 'gesturechange', 45, 1.5);
+  await gesture(page, 'gesturechange', 0, 2);
+  await gesture(page, 'gestureend');
+  const after = await cameraState(page);
+  expect(after.distance).toBeCloseTo(1.5, 8);
+  expect(after.up[1]).toBeCloseTo(1, 8);
+  expect(after.target).toEqual([0, 0, 0]);
+  await gesture(page, 'gesturechange', 90);
+  expect(await cameraState(page)).toEqual(after);
+});
+
+test('WebKit trackpad gestures cancel on blur, ignore disabled controls and leave panels alone', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  const before = await cameraState(page);
+  await gesture(page, 'gesturestart');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await gesture(page, 'gesturechange', 90, 2);
+  await page.evaluate(() => ((window as any).visualizer.controls.enabled = false));
+  expect(await gesture(page, 'gesturestart')).toBe(false);
+  await gesture(page, 'gesturechange', 90, 2);
+  await page.evaluate(() => ((window as any).visualizer.controls.enabled = true));
+  expect(
+    await page.evaluate(() =>
+      document.body.dispatchEvent(new Event('gesturestart', { bubbles: true, cancelable: true }))
+    )
+  ).toBe(true);
+  expect(await cameraState(page)).toEqual(before);
+});
+
+test('WebKit simultaneous touch and gesture events apply a pinch and twist only once', async ({
+  page,
+}) => {
+  await prepareCamera(page);
+  await page.evaluate(() => {
+    const canvas = document.getElementById('three-canvas')!;
+    const finger = (type: string, pointerId: number, clientX: number, clientY: number) =>
+      canvas.dispatchEvent(
+        new PointerEvent(type, {
+          pointerType: 'touch',
+          pointerId,
+          clientX,
+          clientY,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    finger('pointerdown', 1, 100, 150);
+    finger('pointerdown', 2, 200, 150);
+    canvas.dispatchEvent(new Event('gesturestart', { cancelable: true }));
+    finger('pointermove', 1, 150, 50);
+    finger('pointermove', 2, 150, 250);
+    canvas.dispatchEvent(
+      Object.assign(new Event('gesturechange', { cancelable: true }), { rotation: 90, scale: 2 })
+    );
+    finger('pointerup', 1, 150, 50);
+    finger('pointerup', 2, 150, 250);
+  });
+  const after = await cameraState(page);
+  expect(after.distance).toBeCloseTo(1.5, 8);
+  expect(after.up[2]).toBeCloseTo(1, 8);
+  expect(after.target).toEqual([0, 0, 0]);
+});
+
 test('a finger resting on the screen stops any unfinished mouse zoom, pan or orbit', async ({
   page,
 }) => {
