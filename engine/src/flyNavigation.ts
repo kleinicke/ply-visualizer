@@ -8,6 +8,8 @@ import { WheelGesture } from './wheelGesture';
 // Based on @deivse's flyNavigation in #16. Defer the four single-letter
 // shortcuts shared with flight until release. A chord or a drag is unambiguous.
 const HOLD_MS = 180;
+// At 1×, travel this many camera-to-pivot distances per second.
+const FLIGHT_SPEED = 1.2;
 const movement = new Map([
   ['KeyW', [0, 0, 1]],
   ['KeyS', [0, 0, -1]],
@@ -289,7 +291,7 @@ export class FlyNavigation {
       .addScaledVector(axis, up)
       .normalize();
     const distance = Math.max(camera.position.distanceTo(controls.target), 1e-3);
-    move.multiplyScalar(distance * 0.6 * this.state.speed * (this.sprint ? 4 : 1) * dt);
+    move.multiplyScalar(distance * FLIGHT_SPEED * this.state.speed * (this.sprint ? 4 : 1) * dt);
     camera.position.add(move);
     controls.target.add(move);
     this.host.requestRender();

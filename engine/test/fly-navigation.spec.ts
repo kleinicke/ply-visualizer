@@ -130,13 +130,41 @@ test('aim respects up and pivot distance. Reset works for the speed and aim slid
   const before = await camera(page);
   await page.mouse.move(200, 150);
   await page.mouse.down();
-  await page.mouse.move(354, 288, { steps: 8 });
+  // Keep the entire drag away from the pole where pitch is clamped.
+  await page.mouse.move(354, 230, { steps: 8 });
   await page.mouse.up();
   const aimed = await camera(page);
   expect(aimed.up).toEqual(before.up);
   expect(aimed.distance).toBeCloseTo(before.distance, 7);
   expect(aimed.target).not.toEqual(before.target);
   aimed.position.forEach((value, i) => expect(value).toBeCloseTo(before.position[i], 8));
+  // With Z up, the 80 px vertical drag changes the polar angle by 0.003 rad/px.
+  const polar = (view: typeof before) =>
+    Math.acos((view.target[2] - view.position[2]) / view.distance);
+  expect(polar(aimed) - polar(before)).toBeCloseTo(80 * 0.003, 6);
+});
+
+test('default flight covers 1.2 pivot distances per second and Shift quadruples it', async ({
+  page,
+}) => {
+  const steps = await page.evaluate(() => {
+    const { camera, controls, navigation } = (window as any).visualizer;
+    return [false, true].map(shiftKey => {
+      const key = { code: 'KeyW', key: 'w', shiftKey, bubbles: true };
+      document.dispatchEvent(new KeyboardEvent('keydown', key));
+      // Start after the hold threshold, then measure one fixed 50 ms step
+      // synchronously so the browser's frame rate cannot change the result.
+      const start = performance.now() + 250;
+      navigation.update(start);
+      const before = camera.position.clone();
+      const distance = before.distanceTo(controls.target);
+      navigation.update(start + 50);
+      document.dispatchEvent(new KeyboardEvent('keyup', key));
+      return before.distanceTo(camera.position) / distance;
+    });
+  });
+  expect(steps[0]).toBeCloseTo(1.2 * 0.05, 8);
+  expect(steps[1]).toBeCloseTo(4 * steps[0], 8);
 });
 
 test('opt-in scroll rotation shows the pivot temporarily', async ({ page }) => {
