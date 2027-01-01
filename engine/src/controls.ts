@@ -60,9 +60,7 @@ export class VirtualBallControls {
   public domElement: HTMLElement;
   public enabled = true;
   public target: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
-  // Orbit (yaw/pitch, "swing") multiplier. 1.0 = true grab-the-ball feel
-  // (center-to-rim drag = 90°); higher values trade the exact ball metaphor
-  // for faster orbiting.
+  // Orbit (yaw/pitch, "swing") multiplier relative to the projected ball.
   public rotateSpeed = 1.0;
   // Roll ("twist") multiplier, independent of the orbit speed.
   public rollSpeed = 1.0;
@@ -149,9 +147,10 @@ export class VirtualBallControls {
    * in the canvas). Normalizing per-axis instead would make the ball
    * elliptical, which slows horizontal drags relative to vertical ones and
    * exaggerates the tangential (roll) fraction of off-center horizontal
-   * drags. Inside the ball the point sits on the sphere surface; outside it
-   * is clamped to the rim, which is what makes rim drags purely tangential
-   * (roll).
+   * drags. Blend the sphere into a hyperbolic sheet where their slopes
+   * match. Clamping to a flat rim made radial motion stall, then jump on
+   * re-entry. Keeping z positive also prevents opposite edges from mapping
+   * to antipodal points with an ambiguous rotation axis.
    */
   private projectOnUnitSphere(clientX: number, clientY: number): THREE.Vector3 {
     const rect = this.domElement.getBoundingClientRect();
@@ -161,14 +160,11 @@ export class VirtualBallControls {
     const centerY = rect.top + region.y + region.height / 2;
     const x = (clientX - centerX) / halfMin;
     const y = (centerY - clientY) / halfMin;
-    const v = new THREE.Vector3(x, y, 0);
     const len2 = x * x + y * y;
-    if (len2 <= 1) {
-      v.z = Math.sqrt(1 - len2);
-    } else {
-      v.normalize();
+    if (len2 <= 0.5) {
+      return new THREE.Vector3(x, y, Math.sqrt(1 - len2));
     }
-    return v;
+    return new THREE.Vector3(x, y, 0.5 / Math.sqrt(len2)).normalize();
   }
 
   private onPointerDown(e: PointerEvent): void {

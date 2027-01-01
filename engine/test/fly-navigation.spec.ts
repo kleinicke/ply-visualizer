@@ -408,13 +408,15 @@ test('small, fractional and accelerated mouse steps always zoom by default, even
 });
 
 test('switching back to Zoom takes effect on the very next wheel step', async ({ page }) => {
-  const action = page.getByRole('group', { name: 'Scroll action' });
+  const heading = page.getByRole('heading', { name: 'Control Type', exact: true });
+  const section = page.locator('.panel-section').filter({ has: heading });
+  const action = section.getByRole('group', { name: 'Scroll action' });
   const canvas = page.locator('#three-canvas');
   const zoom = action.getByRole('button', { name: 'Zoom' });
   const rotate = action.getByRole('button', { name: 'Rotate' });
   await expect(page.locator('#enable-fly')).toBeHidden();
-  await expect(rotate).toBeInViewport({ ratio: 1 });
-  await expect(zoom).toBeInViewport({ ratio: 1 });
+  await expect(rotate).toBeVisible();
+  await expect(zoom).toBeVisible();
   const before = await camera(page);
   await rotate.click();
   await expect(rotate).toHaveAttribute('aria-pressed', 'true');
@@ -431,4 +433,43 @@ test('switching back to Zoom takes effect on the very next wheel step', async ({
   const after = await camera(page);
   expect(after.up).toEqual(rotated.up);
   expect(after.target).toEqual(rotated.target);
+});
+
+test('one-pixel drags keep moving smoothly at both edges of the virtual ball', async ({ page }) => {
+  await page.locator('#trackball-controls').click();
+  const box = (await page.locator('#three-canvas').boundingBox())!;
+  const safe = await page.evaluate(() => (window as any).visualizer.screenAnchor.getSafeRect());
+  const cx = box.x + safe.x + safe.width / 2;
+  const cy = box.y + safe.y + safe.height / 2;
+  const radius = Math.min(safe.width, safe.height) / 2;
+  const left = cx - radius;
+  const right = cx + radius;
+  const pose = () =>
+    page.evaluate(() => (window as any).visualizer.camera.quaternion.toArray() as number[]);
+
+  for (const [start, edge] of [
+    [left - 3, left],
+    [left, right],
+  ]) {
+    await page.mouse.move(start, cy);
+    await page.mouse.down();
+    await page.mouse.move(edge - 2, cy, { steps: 12 });
+    let previous = await pose();
+    // The last sideways step used to flip the view after crossing the diameter.
+    for (const [dx, dy] of [
+      [-1, 0],
+      [0, 0],
+      [1, 0],
+      [1, 1],
+    ]) {
+      await page.mouse.move(edge + dx, cy + dy);
+      const current = await pose();
+      const dot = current.reduce((sum, component, i) => sum + component * previous[i], 0);
+      const degrees = (360 / Math.PI) * Math.acos(Math.min(1, Math.abs(dot)));
+      expect(degrees, 'radial motion must not stall outside the rim').toBeGreaterThan(0.0001);
+      expect(degrees, 'crossing the rim must not flip the camera').toBeLessThan(2);
+      previous = current;
+    }
+    await page.mouse.up();
+  }
 });

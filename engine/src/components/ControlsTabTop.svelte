@@ -281,25 +281,6 @@
 
 </script>
 
-{#if viewerState.controlScheme === 'legacy-trackball'}
-  <div class="scroll-action" role="group" aria-label="Scroll action">
-    <strong>Scroll action</strong>
-    {#each scrollActions as action}
-      {@const active = host.navigation.state.scroll === action}
-      <button
-        type="button"
-        class="control-button"
-        class:active
-        aria-pressed={active}
-        title={action === 'zoom'
-          ? 'Zoom with the mouse wheel or two-finger scroll'
-          : 'Rotate with the mouse wheel or two-finger scroll. Shift-scroll pans. Pinch zooms.'}
-        onclick={() => setScrollAction(action)}
-      >{action === 'zoom' ? 'Zoom' : 'Rotate'}</button>
-    {/each}
-  </div>
-{/if}
-
 <div class="panel-section">
   <h4>Brightness &amp; Background</h4>
   <div>
@@ -597,6 +578,24 @@
 </div>
 <div class="panel-section">
   <h4>Control Type</h4>
+  {#if viewerState.controlScheme === 'legacy-trackball'}
+    <div class="scroll-action" role="group" aria-label="Scroll action">
+      <strong>Scroll action</strong>
+      {#each scrollActions as action}
+        {@const active = host.navigation.state.scroll === action}
+        <button
+          type="button"
+          class="control-button"
+          class:active
+          aria-pressed={active}
+          title={action === 'zoom'
+            ? 'Zoom with the mouse wheel or two-finger scroll'
+            : 'Rotate with the mouse wheel or two-finger scroll. Shift-scroll pans. Pinch zooms.'}
+          onclick={() => setScrollAction(action)}
+        >{action === 'zoom' ? 'Zoom' : 'Rotate'}</button>
+      {/each}
+    </div>
+  {/if}
   <div class="control-buttons">
     <button
       id="trackball-controls"
