@@ -38,12 +38,12 @@ test.beforeEach(async ({ page }) => {
     );
   await expect(page.locator('.file-item')).toHaveCount(2);
   await page.locator('[data-tab="controls"]').click();
-  await page.locator('.navigation summary').click();
 });
 
 test('flight moves camera and target together. Escape gives the usual commands back', async ({
   page,
 }) => {
+  await page.locator('.navigation summary').click();
   const fly = page.locator('#enable-fly');
   await expect(fly).toHaveValue('hold');
   await fly.selectOption('immediate');
@@ -71,6 +71,7 @@ test('flight moves camera and target together. Escape gives the usual commands b
 test('motion stops on blur. Text fields, command shortcuts and other control schemes remain independent', async ({
   page,
 }) => {
+  await page.locator('.navigation summary').click();
   await page.locator('#enable-fly').selectOption('immediate');
   await page.keyboard.down('e');
   await page.waitForTimeout(100);
@@ -109,6 +110,7 @@ test('motion stops on blur. Text fields, command shortcuts and other control sch
 test('aim respects up and pivot distance. Reset works for the speed and aim sliders', async ({
   page,
 }) => {
+  await page.locator('.navigation summary').click();
   await page.locator('#enable-fly').selectOption('immediate');
   await page.locator('#always-aim').check();
   for (const id of ['speed', 'sensitivity']) {
@@ -137,15 +139,15 @@ test('aim respects up and pivot distance. Reset works for the speed and aim slid
   aimed.position.forEach((value, i) => expect(value).toBeCloseTo(before.position[i], 8));
 });
 
-test('trackpad orbit shows the pivot temporarily in Auto and Trackpad modes', async ({ page }) => {
+test('opt-in scroll rotation shows the pivot temporarily', async ({ page }) => {
   const canvas = page.locator('#three-canvas');
   const axesVisible = () => page.evaluate(() => (window as any).visualizer.axesGroup.visible);
+  await page.getByRole('button', { name: 'Rotate', exact: true }).click();
   expect(await axesVisible()).toBe(false);
   await canvas.dispatchEvent('wheel', { deltaX: 6, deltaY: -3 });
   expect(await axesVisible()).toBe(true);
   await expect.poll(axesVisible).toBe(false);
 
-  await page.locator('#enable-trackpad').selectOption('trackpad');
   await canvas.dispatchEvent('wheel', { deltaY: 30 });
   expect(await axesVisible()).toBe(true);
   // Switching controls cancels the old timer and must not strand the axes.
@@ -161,7 +163,7 @@ test('trackpad orbit shows the pivot temporarily in Auto and Trackpad modes', as
 });
 
 test('trackpad rotation, pan and pinch keep distinct effects', async ({ page }) => {
-  await page.locator('#enable-trackpad').selectOption('trackpad');
+  await page.getByRole('button', { name: 'Rotate', exact: true }).click();
   const canvas = page.locator('#three-canvas');
   const before = await camera(page);
   await canvas.dispatchEvent('wheel', { deltaX: 20, deltaY: -5 });
@@ -182,6 +184,7 @@ test('trackpad rotation, pan and pinch keep distinct effects', async ({ page }) 
 test('Escape closes comparison first while flying and leaves file visibility intact', async ({
   page,
 }) => {
+  await page.locator('.navigation summary').click();
   await page.locator('#enable-fly').selectOption('immediate');
   await page.locator('[data-tab="files"]').click();
   await page.locator('#compare-files').click();
@@ -242,6 +245,7 @@ test('a flight chord starts moving at once, Escape and focus loss cancel pending
 test('turning off flight and switching control schemes restores immediate shortcuts', async ({
   page,
 }) => {
+  await page.locator('.navigation summary').click();
   await page.locator('#enable-fly').selectOption('off');
   const start = await camera(page);
   await page.keyboard.down('a');
@@ -260,7 +264,10 @@ test('the default mouse keeps native wheel zoom and orbit damping, even with fli
   page,
 }) => {
   const canvas = page.locator('#three-canvas');
-  await expect(page.locator('#enable-trackpad')).toHaveValue('auto');
+  await expect(page.getByRole('button', { name: 'Zoom', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
   const before = await camera(page);
   await canvas.dispatchEvent('wheel', { deltaY: 100 });
   await expect.poll(async () => (await camera(page)).distance).toBeGreaterThan(before.distance);
@@ -275,7 +282,6 @@ test('the default mouse keeps native wheel zoom and orbit damping, even with fli
   expect(drag.up).not.toEqual(after.up);
   expect(drag.target).toEqual(after.target);
   await expect.poll(async () => (await camera(page)).up).not.toEqual(drag.up);
-  await page.locator('#enable-trackpad').selectOption('mouse');
   await canvas.dispatchEvent('wheel', { deltaY: 1.75 });
   await expect.poll(async () => (await camera(page)).distance).toBeGreaterThan(drag.distance);
 });
@@ -313,31 +319,88 @@ test('a stepped Ctrl-wheel keeps mouse damping and a pinch stays direct as it sp
   expect(view.end).toBeGreaterThan(view.nextWheel);
 });
 
-test('automatic trackpad gestures keep a swipe in one mode, then yield to the mouse', async ({
+test('small, fractional and accelerated mouse steps always zoom by default, even after a pinch', async ({
   page,
 }) => {
-  const canvas = page.locator('#three-canvas');
-  const before = await camera(page);
-  await page.evaluate(() => {
-    const canvas = document.getElementById('three-canvas')!;
-    for (const deltaY of [2, 30, 108, 58, 7]) {
-      canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY }));
-    }
+  const results = await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    const canvas = v.renderer.domElement;
+    const send = (deltaY: number, deltaX = 0, deltaMode = 0, ctrlKey = false) => {
+      canvas.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaX,
+          deltaY,
+          deltaMode,
+          ctrlKey,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      v.controls.update();
+    };
+    const eye = () => v.camera.position.clone().sub(v.controls.target);
+    const start = eye().normalize();
+    const up = v.camera.up.clone();
+    const pivot = v.controls.target.clone();
+    return [1, -1].map(sign => {
+      // Interleave a pinch with wheel steps in the same frame. The first
+      // mouse event must zoom even if it is smaller than the pinch.
+      send(-3, 0, 0, true);
+      const distances: number[] = [eye().length()];
+      for (const [dy, dx, mode] of [
+        [0.25, 0, 0],
+        [1, 0, 0],
+        [8, 0, 0],
+        [17, 0.2, 0],
+        [32.5, 0, 0],
+        [100, 0, 0],
+        [3, 0, 1],
+        [1, 0, 2],
+      ]) {
+        send(dy * sign, dx, mode);
+        distances.push(eye().length());
+      }
+      return {
+        distances,
+        sign,
+        directionError: start.distanceTo(eye().normalize()),
+        upError: up.distanceTo(v.camera.up),
+        moved: !pivot.equals(v.controls.target),
+      };
+    });
   });
-  const swipe = await camera(page);
-  expect(swipe.distance).toBeCloseTo(before.distance, 8);
-  expect(swipe.position).not.toEqual(before.position);
-  expect(swipe.target).toEqual(before.target);
-  await canvas.dispatchEvent('wheel', { deltaY: -5, deltaX: 3, shiftKey: true });
-  const pan = await camera(page);
-  expect(pan.target).not.toEqual(before.target);
-  expect(pan.distance).toBeCloseTo(before.distance, 8);
-  await canvas.dispatchEvent('wheel', { deltaY: -10, ctrlKey: true });
-  const zoom = await camera(page);
-  expect(zoom.distance).toBeLessThan(before.distance);
-  expect(zoom.target).toEqual(pan.target);
-  await page.waitForTimeout(210);
-  await canvas.dispatchEvent('wheel', { deltaY: 100 });
-  await expect.poll(async () => (await camera(page)).distance).toBeGreaterThan(zoom.distance);
-  expect((await camera(page)).up).toEqual(zoom.up);
+  for (const { distances, sign, directionError, upError, moved } of results) {
+    for (let i = 1; i < distances.length; i++) {
+      expect((distances[i] - distances[i - 1]) * sign).toBeGreaterThan(0);
+    }
+    expect(directionError).toBeLessThan(1e-10);
+    expect(upError).toBeLessThan(1e-10);
+    expect(moved).toBe(false);
+  }
+});
+
+test('switching back to Zoom takes effect on the very next wheel step', async ({ page }) => {
+  const action = page.getByRole('group', { name: 'Scroll action' });
+  const canvas = page.locator('#three-canvas');
+  const zoom = action.getByRole('button', { name: 'Zoom' });
+  const rotate = action.getByRole('button', { name: 'Rotate' });
+  await expect(page.locator('#enable-fly')).toBeHidden();
+  await expect(rotate).toBeInViewport({ ratio: 1 });
+  await expect(zoom).toBeInViewport({ ratio: 1 });
+  const before = await camera(page);
+  await rotate.click();
+  await expect(rotate).toHaveAttribute('aria-pressed', 'true');
+  await expect(zoom).toHaveAttribute('aria-pressed', 'false');
+  await canvas.dispatchEvent('wheel', { deltaY: 3 });
+  const rotated = await camera(page);
+  expect(rotated.distance).toBeCloseTo(before.distance, 8);
+  expect(rotated.position).not.toEqual(before.position);
+  await zoom.click();
+  await expect(zoom).toHaveAttribute('aria-pressed', 'true');
+  await expect(rotate).toHaveAttribute('aria-pressed', 'false');
+  await canvas.dispatchEvent('wheel', { deltaY: 3 });
+  await expect.poll(async () => (await camera(page)).distance).toBeGreaterThan(rotated.distance);
+  const after = await camera(page);
+  expect(after.up).toEqual(rotated.up);
+  expect(after.target).toEqual(rotated.target);
 });

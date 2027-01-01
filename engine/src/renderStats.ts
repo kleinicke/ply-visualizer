@@ -71,8 +71,10 @@ export function updateFPSCalculation(host: RenderStatsHost): void {
     host.fpsFrameTimes.shift();
   }
 
-  // Update FPS display every 250ms to avoid too frequent updates
-  if (now - host.lastFpsUpdate > 250) {
+  // The loop can fall asleep before the next 250 ms update. Report the
+  // transition to zero as soon as the last frame leaves the one-second window.
+  const becameIdle = host.currentFps > 0 && host.fpsFrameTimes.length === 0;
+  if (becameIdle || now - host.lastFpsUpdate > 250) {
     host.previousFps = host.currentFps; // Store previous FPS value
     host.currentFps = host.fpsFrameTimes.length;
     host.lastFpsUpdate = now;

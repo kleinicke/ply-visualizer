@@ -13,6 +13,7 @@ export interface AxesFeatureHost {
   scene: THREE.Scene;
   controlType: 'trackball' | 'orbit' | 'legacy-trackball' | 'arcball';
   axesPermanentlyVisible: boolean;
+  axesGroup?: THREE.Group;
   requestRender(): void;
   updateAxesButtonState(): void;
   updateRotationOriginButtonState(): void;
@@ -26,7 +27,7 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
   let axesHideTimeout: ReturnType<typeof setTimeout> | null = null;
 
   const showAxes = () => {
-    const axesGroup = (host as any).axesGroup;
+    const axesGroup = host.axesGroup;
     const axesPermanentlyVisible = (host as any).axesPermanentlyVisible;
 
     if (axesGroup && !axesPermanentlyVisible) {
@@ -45,7 +46,7 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
     }
 
     axesHideTimeout = setTimeout(() => {
-      const axesGroup = (host as any).axesGroup;
+      const axesGroup = host.axesGroup;
       const axesPermanentlyVisible = (host as any).axesPermanentlyVisible;
 
       if (axesGroup && !axesPermanentlyVisible) {
@@ -71,7 +72,7 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
       clearTimeout(axesHideTimeout);
     }
     // The next control scheme reuses this group but has its own hide timer.
-    const axesGroup = (host as any).axesGroup;
+    const axesGroup = host.axesGroup;
     if (axesGroup && !host.axesPermanentlyVisible) {
       axesGroup.visible = false;
     }
@@ -106,44 +107,79 @@ export function addAxesHelper(host: AxesFeatureHost): void {
   host.scene.add(axesGroup);
 
   // Store reference for updating position and size
-  (host as any).axesGroup = axesGroup;
+  host.axesGroup = axesGroup;
   (host as any).axesHelper = axesHelper;
 }
 
+/** Drop disposal listeners that would retain the old renderer across restores.
+ * The objects and CPU-side data stay in the scene for the new context. */
+export function releaseAxesBindings(axesGroup: THREE.Group | undefined): void {
+  axesGroup?.traverse(child => {
+    if (child instanceof THREE.AxesHelper) {
+      child.dispose();
+    } else if (child instanceof THREE.Sprite) {
+      child.geometry.dispose();
+      child.material.map?.dispose();
+      child.material.dispose();
+    }
+  });
+}
+
 /**
- * The axes only appear once a drag starts, so their line and sprite programs
- * used to compile on the first drag: a cold Metal compile froze that first
- * interaction for ~0.5 s. Start the compile in the background instead, for both
- * targets the axes can be drawn into (the scene's own, and EDL's linear target).
+ * A driver can defer work until the first draw even after renderer.compile().
+ * Draw just the pivot into tiny private targets, once per WebGL context. This
+ * also uploads the labels without showing them or redrawing the cloud.
  */
 export function precompileAxes(
   renderer: THREE.WebGLRenderer,
-  host: Pick<AxesFeatureHost, 'camera' | 'scene'>,
+  host: Pick<AxesFeatureHost, 'camera' | 'scene' | 'axesGroup'>,
   draws: readonly SceneDraw[]
 ): void {
-  const axesGroup = (host as any).axesGroup as THREE.Group | undefined;
+  const axesGroup = host.axesGroup;
   if (!axesGroup) {
     return;
   }
+  // The clone shares geometry, materials and textures. Match the lights too:
+  // Three includes them in the program key even for these unlit materials.
+  const pivot = axesGroup.clone();
+  pivot.visible = true;
+  pivot.traverse(child => (child.frustumCulled = false));
+  for (const child of host.scene.children) {
+    if (child instanceof THREE.Light) {
+      pivot.add(child.clone(false));
+    }
+  }
   const previous = renderer.getRenderTarget();
-  // compile(), not compileAsync(): creating the programs starts the driver's
-  // (parallel) compile, and compileAsync's status polling outlived a viewer
-  // disposed meanwhile and threw from its timer.
-  const compile = (target: THREE.WebGLRenderTarget | null) => {
-    renderer.setRenderTarget(target);
-    renderer.compile(axesGroup, host.camera, host.scene);
-  };
   try {
-    // The depth convention is part of the program key: compiled outside it,
-    // the first drag compiled again.
     for (const draw of draws) {
-      draw.asScene(renderer, () => compile(draw.sceneRenderTarget));
+      draw.asScene(renderer, () => {
+        const target = draw.sceneRenderTarget;
+        const scratch = target?.clone() ?? new THREE.WebGLRenderTarget();
+        scratch.setSize(32, 32);
+        // As in SceneDepthPass, encode canvas colours in the shader. Cloning
+        // a render target does not copy Three's XR flag. EDL stays linear.
+        const canvas = !target || ('isXRRenderTarget' in target && target.isXRRenderTarget);
+        if (canvas) {
+          Object.assign(scratch, { isXRRenderTarget: true });
+          scratch.texture.colorSpace = renderer.outputColorSpace;
+        }
+        try {
+          renderer.setRenderTarget(scratch);
+          renderer.render(pivot, host.camera);
+          if (canvas && target) {
+            // Match the discarded depth attachment of the scene's final blit.
+            const gl = renderer.getContext() as WebGL2RenderingContext;
+            gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
+          }
+        } finally {
+          renderer.setRenderTarget(previous);
+          scratch.dispose();
+        }
+      });
     }
   } catch (error) {
     // Purely an optimisation: the first drag compiles them as before.
     console.warn('Axes shader precompile failed:', error);
-  } finally {
-    renderer.setRenderTarget(previous);
   }
 }
 
@@ -209,7 +245,7 @@ export function createAxisLabels(host: AxesFeatureHost, axesGroup: THREE.Group):
 }
 
 export function toggleAxesVisibility(host: AxesFeatureHost): void {
-  const axesGroup = (host as any).axesGroup;
+  const axesGroup = host.axesGroup;
   if (!axesGroup) {
     return;
   }
@@ -275,7 +311,7 @@ export function showUpVectorFeedback(_host: AxesFeatureHost, _upVector: THREE.Ve
 
 export function updateAxesForUpVector(host: AxesFeatureHost, _upVector: THREE.Vector3): void {
   // Update the axes helper orientation to match the new up vector
-  const axesGroup = (host as any).axesGroup;
+  const axesGroup = host.axesGroup;
   if (axesGroup) {
     // Simple approach: just update the axes to reflect the current coordinate system
   }

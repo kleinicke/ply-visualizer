@@ -1,6 +1,16 @@
 // STEP/IGES/BREP decode in a worker that the Java server allows to evaluate
 // the decoder's generated bindings (see cad-worker.js).
 window.cadDecoderWorkerUrl = new URL('../cad-worker.js', location.href).href;
+// The IDE sends relative clockwise degrees. Keep twists over panels local to
+// the panel, even when it floats above the canvas.
+window.jetbrainsRotate = (xRatio, yRatio, degrees) => {
+  if (![xRatio, yRatio, degrees].every(Number.isFinite) || !degrees) return;
+  const target = document.elementFromPoint(xRatio * innerWidth, yRatio * innerHeight);
+  if (target?.id === 'three-canvas') {
+    target.dispatchEvent(new CustomEvent('viewer-rotate', { detail: degrees }));
+  }
+};
+
 // Preserve small native wheel deltas instead of waiting in JCEF's OSR accumulator.
 // Custom image/panel wheel handlers still run; only unhandled default scrolling
 // is performed here because synthetic DOM wheel events have no default action.

@@ -15,7 +15,7 @@
 </script>
 
 <details class="navigation">
-  <summary>Fly and trackpad controls</summary>
+  <summary>Fly controls</summary>
   <label>
     Fly through the scene
     <select id="enable-fly" class="control-input" bind:value={ui.flight} onchange={change}>
@@ -50,20 +50,6 @@
         <span>{Number(ui[prop].toPrecision(3))}×</span>
       </label>
     {/each}
-  {/if}
-  <label>
-    Scroll input
-    <select id="enable-trackpad" class="control-input" bind:value={ui.scroll} onchange={change}>
-      <option value="auto">Automatic</option>
-      <option value="mouse">Mouse</option>
-      <option value="trackpad">Trackpad</option>
-    </select>
-  </label>
-  {#if ui.scroll !== 'mouse'}
-    <p>
-      {#if ui.scroll === 'auto'}Use the wheel to zoom. If it rotates instead, choose Mouse.{/if}
-      On a trackpad, scroll to rotate, Shift-scroll to pan and pinch to zoom.
-    </p>
   {/if}
 </details>
 <style>

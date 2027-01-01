@@ -19,6 +19,13 @@
   // svelte-ignore state_referenced_locally
   let rotationCenterMode = $state(host.rotationCenterManager.getMode());
 
+  const scrollActions = ['zoom', 'rotate'] as const;
+  function setScrollAction(action: 'zoom' | 'rotate') {
+    if (host.navigation.state.scroll === action) return;
+    host.navigation.state.scroll = action;
+    host.navigation.controlsChanged();
+  }
+
   function onBrightnessInput(e: Event) {
     const val = parseFloat((e.target as HTMLInputElement).value);
     host.brightnessStops = Number.isFinite(val) ? val : 0;
@@ -273,6 +280,25 @@
   }
 
 </script>
+
+{#if viewerState.controlScheme === 'legacy-trackball'}
+  <div class="scroll-action" role="group" aria-label="Scroll action">
+    <strong>Scroll action</strong>
+    {#each scrollActions as action}
+      {@const active = host.navigation.state.scroll === action}
+      <button
+        type="button"
+        class="control-button"
+        class:active
+        aria-pressed={active}
+        title={action === 'zoom'
+          ? 'Zoom with the mouse wheel or two-finger scroll'
+          : 'Rotate with the mouse wheel or two-finger scroll. Shift-scroll pans. Pinch zooms.'}
+        onclick={() => setScrollAction(action)}
+      >{action === 'zoom' ? 'Zoom' : 'Rotate'}</button>
+    {/each}
+  </div>
+{/if}
 
 <div class="panel-section">
   <h4>Brightness &amp; Background</h4>
@@ -687,3 +713,23 @@
     files.
   </p>
 </div>
+
+<style>
+  .scroll-action {
+    display: grid;
+    grid-template-columns: auto repeat(2, minmax(0, 1fr));
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 14px;
+    font-size: 12px;
+  }
+  .scroll-action button {
+    min-width: 0;
+    padding-inline: 4px;
+    justify-content: center;
+  }
+  .scroll-action button:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder, currentColor);
+    outline-offset: 1px;
+  }
+</style>

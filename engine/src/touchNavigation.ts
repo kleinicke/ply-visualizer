@@ -13,7 +13,7 @@ interface Options {
   camera: THREE.PerspectiveCamera;
   element: HTMLElement;
   getControls(): TouchNavigationControls;
-  onChange(): void;
+  onChange(trackpadRoll?: boolean): void;
   onDoubleTap(clientX: number, clientY: number): void;
 }
 
@@ -22,6 +22,12 @@ interface Pair {
   second: THREE.Vector2;
   distance: number;
   angle: number;
+}
+
+// WebKit reports cumulative degrees clockwise and scale since gesturestart.
+interface WebKitGesture extends Event {
+  rotation: number;
+  scale: number;
 }
 
 interface Tap {
@@ -53,10 +59,12 @@ export class TouchNavigationController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly element: HTMLElement;
   private readonly getControls: () => TouchNavigationControls;
-  private readonly onChange: () => void;
+  private readonly onChange: Options['onChange'];
   private readonly onDoubleTap: (x: number, y: number) => void;
   private readonly pointers = new Map<number, THREE.Vector2>();
   private inputMode: 'pointer' | 'touch' | null = null;
+  private trackpad: { controls: TouchNavigationControls; degrees: number; scale: number } | null =
+    null;
   private sessionControls: TouchNavigationControls | null = null;
   private controlsWereEnabled = true;
   private worldUp = new THREE.Vector3(0, 1, 0);
@@ -84,6 +92,10 @@ export class TouchNavigationController {
     this.element.addEventListener('touchmove', this.onTouchMove, { passive: false });
     this.element.addEventListener('touchend', this.onTouchEnd);
     this.element.addEventListener('touchcancel', this.onTouchEnd);
+    this.element.addEventListener('gesturestart', this.onGestureStart, { passive: false });
+    this.element.addEventListener('gesturechange', this.onGestureChange, { passive: false });
+    this.element.addEventListener('gestureend', this.onGestureEnd, { passive: false });
+    this.element.addEventListener('viewer-rotate', this.onNativeRotation);
   }
 
   dispose(): void {
@@ -97,15 +109,91 @@ export class TouchNavigationController {
     this.element.removeEventListener('touchmove', this.onTouchMove);
     this.element.removeEventListener('touchend', this.onTouchEnd);
     this.element.removeEventListener('touchcancel', this.onTouchEnd);
+    this.element.removeEventListener('gesturestart', this.onGestureStart);
+    this.element.removeEventListener('gesturechange', this.onGestureChange);
+    this.element.removeEventListener('gestureend', this.onGestureEnd);
+    this.element.removeEventListener('viewer-rotate', this.onNativeRotation);
     this.cancelSession();
   }
 
   private readonly cancelSession = (): void => {
+    this.trackpad = null;
     this.clearPendingPair();
     this.endSession();
     this.pointers.clear();
     this.previousTap = null;
     this.inputMode = null;
+  };
+
+  private readonly onGestureStart = (event: Event): void => {
+    this.trackpad = null;
+    // On iOS the same fingers can produce both touch and gesture events.
+    // Direct touches own the interaction, including two-finger pan.
+    if (this.inputMode) {
+      event.preventDefault();
+      return;
+    }
+    const controls = this.getControls();
+    if (event.defaultPrevented || !controls.enabled) {
+      return;
+    }
+    event.preventDefault();
+    this.trackpad = { controls, degrees: 0, scale: 1 };
+    stopCameraMomentum(controls);
+  };
+
+  private readonly onGestureChange = (event: Event): void => {
+    const previous = this.trackpad;
+    if (!previous) {
+      return;
+    }
+    if (previous.controls !== this.getControls() || !previous.controls.enabled || this.inputMode) {
+      this.trackpad = null;
+      return;
+    }
+    event.preventDefault();
+    const { rotation, scale } = event as WebKitGesture;
+    if (!Number.isFinite(rotation) || !Number.isFinite(scale) || scale <= 0) {
+      return;
+    }
+    const angle = THREE.MathUtils.degToRad(rotation - previous.degrees);
+    const zoom = previous.scale / scale;
+    previous.degrees = rotation;
+    previous.scale = scale;
+    if (!angle && zoom === 1) {
+      return;
+    }
+    this.roll(angle);
+    if (zoom !== 1) {
+      this.zoom(zoom);
+    }
+    this.onChange(angle !== 0);
+  };
+
+  private readonly onGestureEnd = (event: Event): void => {
+    if (this.trackpad) {
+      event.preventDefault();
+    }
+    this.trackpad = null;
+  };
+
+  // Embedded hosts can forward relative clockwise degrees without emulating
+  // Safari's gesture lifecycle or sending fake wheel input.
+  private readonly onNativeRotation = (event: Event): void => {
+    const degrees = (event as CustomEvent<number>).detail;
+    const controls = this.getControls();
+    if (
+      this.inputMode ||
+      this.trackpad ||
+      !controls.enabled ||
+      !Number.isFinite(degrees) ||
+      !degrees
+    ) {
+      return;
+    }
+    stopCameraMomentum(controls);
+    this.roll(THREE.MathUtils.degToRad(degrees));
+    this.onChange(true);
   };
 
   private clearPendingPair(): void {
@@ -229,6 +317,7 @@ export class TouchNavigationController {
   };
 
   private beginSession(): void {
+    this.trackpad = null;
     if (this.sessionControls) {
       return;
     }
@@ -304,19 +393,23 @@ export class TouchNavigationController {
 
     // Zoom and roll independently of any translation.
     this.roll(wrappedAngleDelta(next.angle, previous.angle));
+    this.zoom(previous.distance / next.distance);
+    this.pan(next);
+    this.onChange();
+  }
+
+  private zoom(factor: number): void {
     const controls = this.getControls();
     const eye = this.camera.position.clone().sub(controls.target);
     eye.setLength(
       THREE.MathUtils.clamp(
-        eye.length() * (previous.distance / next.distance),
+        eye.length() * factor,
         controls.minDistance ?? 0.001,
         controls.maxDistance ?? 50000
       )
     );
     this.camera.position.copy(controls.target).add(eye);
     this.camera.lookAt(controls.target);
-    this.pan(next);
-    this.onChange();
   }
 
   private pan(pair: Pair): void {

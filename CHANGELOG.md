@@ -22,8 +22,9 @@
   and step through the others, or use **Batch edit** to adjust files together.
 - Gaussian splats keep their colors beside shaded clouds. The **All Sizes**
   slider keeps a steady range as you drag.
-- Hold **W A S D** to fly in Legacy Trackball. Scroll on a trackpad to rotate
-  or drag two fingers on a touchscreen to pan. Thanks to [@deivse](https://github.com/kleinicke/ply-visualizer/pull/16)
+- Hold **W A S D** to fly in Legacy Trackball. Choose **Scroll action → Rotate**
+  to orbit by scrolling, or drag two fingers on a touchscreen to pan.
+  Thanks to [@deivse](https://github.com/kleinicke/ply-visualizer/pull/16)
   for comparison, navigation and sampling, and for the splat and slider fixes.
 - Open Draco-compressed glTF models and use the photographs in E57 scans to
   color their points.
