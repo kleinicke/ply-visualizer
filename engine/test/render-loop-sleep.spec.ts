@@ -47,6 +47,19 @@ test('an idle render loop sleeps and every kind of change wakes it', async ({ pa
     .not.toEqual(before);
 });
 
+test('the last frame expiring updates the FPS display even between refreshes', async ({ page }) => {
+  const fps = await page.evaluate(() => {
+    const v = (window as any).visualizer;
+    const now = performance.now();
+    v.fpsFrameTimes = [now - 1001];
+    v.lastFpsUpdate = now - 50;
+    v.currentFps = 1;
+    v.updateFPSCalculation();
+    return v.currentFps;
+  });
+  expect(fps).toBe(0);
+});
+
 test('one trackpad event moves the first frame from sleep without timing the idle gap', async ({
   page,
 }) => {
