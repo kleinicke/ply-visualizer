@@ -88,9 +88,6 @@ export class FlyNavigation {
           return;
         }
         this.beginMotion(performance.now());
-        if (this.host.controlType !== 'aim' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-          alignTurnAxisToView(this.host.camera, this.host.controls);
-        }
         keys.add(key);
         this.host.requestRender();
       },
@@ -235,11 +232,9 @@ export class FlyNavigation {
       const dx = Number(this.turns.has('ArrowRight')) - Number(this.turns.has('ArrowLeft'));
       const dy = Number(this.turns.has('ArrowDown')) - Number(this.turns.has('ArrowUp'));
       const step = (TURN_RATE * dt) / Math.max(1, Math.hypot(dx, dy));
-      if (this.host.controlType === 'aim') {
-        this.lookAround(dx * step * this.state.sensitivity, dy * step * this.state.sensitivity);
-      } else {
-        this.orbit(-dx * step, -dy * step);
-      }
+      const pivot = this.host.controlType === 'aim' ? 'camera' : 'target';
+      const rate = pivot === 'camera' ? step * this.state.sensitivity : -step;
+      this.turn(dx * rate, dy * rate, pivot);
     }
     if (!this.travel.size) {
       return;
@@ -264,10 +259,10 @@ export class FlyNavigation {
 
   aim(dx: number, dy: number): void {
     const scale = 0.003 * this.state.sensitivity;
-    this.lookAround(dx * scale, dy * scale);
+    this.turn(dx * scale, dy * scale, 'camera');
   }
 
-  private lookAround(yaw: number, pitch: number): void {
+  private turn(yaw: number, pitch: number, pivot: 'camera' | 'target'): void {
     if (!yaw && !pitch) {
       return;
     }
@@ -282,28 +277,11 @@ export class FlyNavigation {
     const angle = axis.length();
     camera.rotateOnAxis(axis.normalize(), angle);
     alignTurnAxisToView(camera, controls);
-    controls.target.set(0, 0, -distance).applyQuaternion(camera.quaternion).add(camera.position);
-    this.host.requestRender();
-  }
-
-  private orbit(yaw: number, pitch: number): void {
-    if (!yaw && !pitch) {
-      return;
+    if (pivot === 'camera') {
+      controls.target.set(0, 0, -distance).applyQuaternion(camera.quaternion).add(camera.position);
+    } else {
+      camera.position.set(0, 0, distance).applyQuaternion(camera.quaternion).add(controls.target);
     }
-    const { camera, controls } = this.host;
-    const up = camera.up.clone().normalize();
-    const dir = controls.target.clone().sub(camera.position).applyAxisAngle(up, -yaw);
-    if (!dir.lengthSq()) {
-      return;
-    }
-    const side = new THREE.Vector3().crossVectors(dir, up);
-    if (pitch && side.lengthSq() > 0) {
-      const polar = dir.angleTo(up);
-      const next = THREE.MathUtils.clamp(polar + pitch, 0.01, Math.PI - 0.01);
-      dir.applyAxisAngle(side.normalize(), polar - next);
-    }
-    camera.position.copy(controls.target).sub(dir);
-    camera.lookAt(controls.target);
     this.host.requestRender();
   }
 

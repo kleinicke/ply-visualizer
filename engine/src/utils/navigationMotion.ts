@@ -1,10 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-/** The scene's up vector can point almost straight through the screen.
- * Turning about it then rolls the image. Take the visible vertical once
- * at the start of a horizontal turn so a half-turn looks straight back.
- * Keep that axis for a diagonal chord instead of accumulating roll. */
+// Keep the screen vertical as the up axis for the next controls update.
+// A fixed scene axis would roll the view near vertical and flip it at the pole.
 export function alignTurnAxisToView(
   camera: THREE.PerspectiveCamera,
   controls: { enabled: boolean }

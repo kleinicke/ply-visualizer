@@ -137,45 +137,6 @@ test('Aim keeps its position, distance and drag sensitivity through vertical aft
   expect(Math.acos(dot)).toBeCloseTo(250 * 0.003, 6);
 });
 
-test('Aim can loop vertically in both directions without a stop or roll at the poles', async ({
-  page,
-}) => {
-  await page.locator('#aim-controls').click();
-  const results = await page.evaluate(() => {
-    const { camera, controls, navigation } = (window as any).visualizer;
-    camera.position.set(1, 2, 3);
-    controls.target.set(1, 2, -2);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(controls.target);
-    return ['ArrowUp', 'ArrowDown'].map(key => {
-      const event = { key, code: key, bubbles: true };
-      document.dispatchEvent(new KeyboardEvent('keydown', event));
-      const start = navigation.last;
-      let error = 0;
-      for (let i = 1; i <= 160; i++) {
-        navigation.update(start + i * 50);
-        controls.update();
-        const angle = ((key === 'ArrowUp' ? 1 : -1) * i * Math.PI) / 40;
-        const expected = camera.position
-          .clone()
-          .set(1, 2 + 5 * Math.sin(angle), 3 - 5 * Math.cos(angle));
-        const up = camera.up.clone().set(0, Math.cos(angle), Math.sin(angle));
-        error = Math.max(
-          error,
-          controls.target.distanceTo(expected),
-          camera.up.distanceTo(up),
-          camera.position.distanceTo(expected.set(1, 2, 3))
-        );
-      }
-      document.dispatchEvent(new KeyboardEvent('keyup', event));
-      return error;
-    });
-  });
-  for (const error of results) {
-    expect(error).toBeLessThan(1e-7);
-  }
-});
-
 test('default flight covers 0.6 pivot distances per second and Shift quadruples it', async ({
   page,
 }) => {
@@ -499,6 +460,58 @@ test('switching back to Zoom takes effect on the very next wheel step', async ({
   expect(after.target).toEqual(rotated.target);
 });
 
+test('Virtual Trackball resumes a drag from the view reached with the arrows', async ({ page }) => {
+  await page.locator('#trackball-controls').click();
+  await page.mouse.move(300, 300);
+  await page.mouse.down();
+  await page.mouse.move(305, 300);
+  const pose = () =>
+    page.evaluate(() => (window as any).visualizer.camera.quaternion.toArray() as number[]);
+  const angle = (a: number[], b: number[]) =>
+    (360 / Math.PI) * Math.acos(Math.min(1, Math.abs(a.reduce((sum, c, i) => sum + c * b[i], 0))));
+  const initial = await pose();
+  await page.keyboard.down('ArrowUp');
+  await expect.poll(async () => angle(initial, await pose())).toBeGreaterThan(10);
+  await page.keyboard.up('ArrowUp');
+  const turned = await pose();
+  await page.mouse.move(306, 300);
+  const change = angle(turned, await pose());
+  await page.mouse.up();
+  expect(change).toBeGreaterThan(0.01);
+  expect(change).toBeLessThan(2);
+});
+
+for (const mode of ['trackball', 'arcball']) {
+  test(`${mode} releases a cancelled drag and ignores other pointers`, async ({ page }) => {
+    await page.locator('#' + mode + '-controls').click();
+    const canvas = page.locator('#three-canvas');
+    for (const event of ['pointercancel', 'lostpointercapture', 'blur']) {
+      await page.mouse.move(300, 300);
+      await page.mouse.down();
+      const before = await camera(page);
+      await canvas.dispatchEvent('pointermove', {
+        pointerId: 53,
+        pointerType: 'pen',
+        clientX: 340,
+        clientY: 360,
+      });
+      await canvas.dispatchEvent('pointerup', { pointerId: 53, pointerType: 'pen' });
+      await expectStopped(page, before);
+      await page.mouse.move(310, 305);
+      const during = await camera(page);
+      expect(during.position).not.toEqual(before.position);
+      if (event === 'blur') {
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+      } else {
+        await canvas.dispatchEvent(event, { pointerType: 'mouse', pointerId: 1 });
+      }
+      await page.mouse.move(350, 325);
+      await page.mouse.up();
+      await expectStopped(page, during);
+    }
+  });
+}
+
 test('one-pixel drags keep moving smoothly at both edges of the virtual ball', async ({ page }) => {
   await page.locator('#trackball-controls').click();
   const box = (await page.locator('#three-canvas').boundingBox())!;
@@ -530,7 +543,12 @@ test('one-pixel drags keep moving smoothly at both edges of the virtual ball', a
       const current = await pose();
       const dot = current.reduce((sum, component, i) => sum + component * previous[i], 0);
       const degrees = (360 / Math.PI) * Math.acos(Math.min(1, Math.abs(dot)));
-      expect(degrees, 'radial motion must not stall outside the rim').toBeGreaterThan(0.0001);
+      // A one-pixel step at the far rim used to drop below 1% of the
+      // center response. Compare at the actual canvas radius.
+      const centerStep = ((180 / Math.PI) * 3.5) / radius;
+      expect(degrees, 'radial motion must not stall outside the rim').toBeGreaterThan(
+        centerStep * 0.02
+      );
       expect(degrees, 'crossing the rim must not flip the camera').toBeLessThan(2);
       previous = current;
     }
@@ -539,6 +557,51 @@ test('one-pixel drags keep moving smoothly at both edges of the virtual ball', a
 });
 
 for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim']) {
+  test(`vertical arrows in ${scheme} complete two loops each way without a stop or flip`, async ({
+    page,
+  }) => {
+    await page.locator('#' + scheme + '-controls').click();
+    const results = await page.evaluate(() => {
+      const { camera, controls, navigation, controlType } = (window as any).visualizer;
+      const aim = controlType === 'aim';
+      camera.position.set(1, 2, 3);
+      controls.target.set(1, 2, -2);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(controls.target);
+      const moving = aim ? controls.target : camera.position;
+      const fixed = aim ? camera.position : controls.target;
+      const pivot = fixed.clone();
+      const sign = aim ? -1 : 1;
+      return ['ArrowUp', 'ArrowDown'].map(key => {
+        const event = { key, code: key, bubbles: true };
+        document.dispatchEvent(new KeyboardEvent('keydown', event));
+        const start = navigation.last;
+        let error = 0;
+        for (let i = 1; i <= 160; i++) {
+          navigation.update(start + i * 50);
+          controls.update();
+          const angle = ((key === 'ArrowUp' ? 1 : -1) * i * Math.PI) / 40;
+          const expected = pivot
+            .clone()
+            .set(0, 5 * Math.sin(angle), sign * 5 * Math.cos(angle))
+            .add(pivot);
+          const up = camera.up.clone().set(0, Math.cos(angle), -sign * Math.sin(angle));
+          error = Math.max(
+            error,
+            moving.distanceTo(expected),
+            camera.up.distanceTo(up),
+            fixed.distanceTo(pivot)
+          );
+        }
+        document.dispatchEvent(new KeyboardEvent('keyup', event));
+        return error;
+      });
+    });
+    for (const error of results) {
+      expect(error).toBeLessThan(1e-7);
+    }
+  });
+
   test(`horizontal arrows turn a tilted ${scheme} view sideways and then back without roll`, async ({
     page,
   }) => {
@@ -617,9 +680,6 @@ for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim'
       const after = await camera(page);
       after[fixed].forEach((x, i) => expect(x).toBeCloseTo(before[fixed][i], 8));
       expect(after.distance).toBeCloseTo(before.distance, 8);
-      if (scheme !== 'aim' && (key === 'ArrowUp' || key === 'ArrowDown')) {
-        expect(after.up).toEqual(before.up);
-      }
     }
     expect(await page.evaluate(() => (window as any).visualizer.axesGroup.visible)).toBe(false);
   });

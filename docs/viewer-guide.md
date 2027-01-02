@@ -178,8 +178,8 @@ off. Its **Sensitivity** slider also adjusts how fast you turn while flying.
 
 Use the arrow keys to orbit the rotation center. In **Aim**, they turn the
 camera in place. Left and Right follow the current view, even when looking
-steeply up or down. In Aim you can keep turning past vertical. You can turn
-while flying or with flight switched off.
+steeply up or down. Hold Up or Down to keep turning past vertical in any mode.
+The arrows work while flying and with flight switched off.
 
 Hold **W A S D** to fly in any control mode. **Q** moves down and **E** moves
 up. Release the keys to stop. Drag to aim while moving and hold **Shift** to
