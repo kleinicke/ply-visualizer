@@ -15,7 +15,6 @@ const turnKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 interface Host {
   controlType: ControlType;
-  comparison: { state: { open: boolean; selecting: boolean } };
   camera: THREE.PerspectiveCamera;
   renderer: { domElement: HTMLElement };
   controls: {
@@ -35,7 +34,7 @@ export function editingNavigationTarget(target: EventTarget | null): boolean {
   );
 }
 
-export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: object }> {
+export class FlyNavigation {
   readonly state = createNavigationState();
   private travel = new Set<string>();
   private turns = new Set<string>();
@@ -43,9 +42,7 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
   private sprint = false;
   private drag?: { id: number; x: number; y: number };
   private last = 0;
-  constructor(private readonly host: Host) {
-    super();
-  }
+  constructor(private readonly host: Host) {}
 
   install(lifetime: ViewerLifetime): void {
     const canvas = this.host.renderer.domElement;
@@ -67,17 +64,6 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
         }
         if (this.blocked(event)) {
           this.stop();
-          return;
-        }
-        if (event.key === 'Escape') {
-          const comparison = this.host.comparison.state;
-          const active = this.travel.size || this.turns.size || this.drag;
-          this.stop();
-          if (!active || comparison.open || comparison.selecting) {
-            return;
-          }
-          event.preventDefault();
-          event.stopPropagation();
           return;
         }
         if (!this.host.controls.enabled) {
@@ -105,9 +91,6 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
         if (this.host.controlType !== 'aim' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           alignTurnAxisToView(this.host.camera, this.host.controls);
         }
-        if (turning && !keys.size && this.host.controlType !== 'aim') {
-          this.dispatchEvent({ type: 'start' });
-        }
         keys.add(key);
         this.host.requestRender();
       },
@@ -122,9 +105,7 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
           // A quick tap can start and finish between two rendered frames.
           this.update(performance.now());
           this.travel.delete(event.code);
-          if (this.turns.delete(arrow) && !this.turns.size) {
-            this.endTurn();
-          }
+          this.turns.delete(arrow);
         }
         this.sprint = event.shiftKey;
       },
@@ -199,19 +180,10 @@ export class FlyNavigation extends THREE.EventDispatcher<{ start: object; end: o
 
   private stop(): void {
     this.travel.clear();
-    if (this.turns.size) {
-      this.turns.clear();
-      this.endTurn();
-    }
+    this.turns.clear();
     this.scrollGesture.reset();
     this.sprint = false;
     this.release();
-  }
-
-  private endTurn(): void {
-    if (this.host.controlType !== 'aim') {
-      this.dispatchEvent({ type: 'end' });
-    }
   }
 
   controlsChanged(): void {

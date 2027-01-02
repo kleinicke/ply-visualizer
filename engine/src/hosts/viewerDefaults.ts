@@ -23,7 +23,7 @@ export interface ViewerDefaults {
   lengthUnit: LengthUnitChoice;
   /** Large COPC scans that would open whole load only the visible detail instead. */
   streamCopc: boolean;
-  /** Most points such a scan holds at once, in millions. */
+  /** Maximum points loaded at once per streamed COPC scan, in millions. */
   copcMillionPoints: 10 | 20 | 40;
 }
 

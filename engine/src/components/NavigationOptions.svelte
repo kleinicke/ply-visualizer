@@ -26,7 +26,7 @@
     {viewerState.controlScheme === 'aim' ? 'look around in place.' : 'orbit the rotation center.'}
   </p>
   {#if ui.flight}
-    <p>Q moves down, E moves up. Drag to aim while moving. Hold Shift to speed up. Esc stops flight.</p>
+    <p>Q moves down, E moves up. Drag to aim while moving. Hold Shift to speed up.</p>
     <NavigationSlider {navigation} setting="speed" />
   {/if}
 </div>

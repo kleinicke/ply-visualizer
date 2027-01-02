@@ -103,10 +103,10 @@ Smaller scans open whole. To load only the visible detail of COPC scans from 20
 million points too, which shows them sooner, tick **Load only visible detail of
 large COPC scans** under **Info → Defaults for new files**.
 
-Up to 20 million points are loaded at once. **Points loaded of such a scan**, in
-the same place, changes that to 10 or 40 million; more points show finer detail
-but need more memory and a faster graphics card. Where the limit leaves out
-detail, the points there are drawn up to 3 pixels wide to close the gaps.
+**Points loaded per COPC scan** limits how many points the viewer keeps in
+memory at once for each streamed scan. The default is 20 million. Choose 10
+million to save memory or 40 million for finer detail. Where the limit leaves
+out detail, the viewer draws points up to 3 pixels wide to close the gaps.
 
 ### Open a point cloud sample
 
@@ -181,9 +181,9 @@ camera in place. Left and Right follow the current view, even when looking
 steeply up or down. In Aim you can keep turning past vertical. You can turn
 while flying or with flight switched off.
 
-Fly with **W A S D** in any control mode. **Q** moves down and **E** moves up.
-Drag to aim while moving and hold **Shift** to speed up. **Esc** stops motion.
-Use **Controls → Flight** to adjust speed or turn flight off.
+Hold **W A S D** to fly in any control mode. **Q** moves down and **E** moves
+up. Release the keys to stop. Drag to aim while moving and hold **Shift** to
+speed up. Use **Controls → Flight** to adjust speed or turn flight off.
 
 Press **Shift+O** to set the rotation center to the world origin, **Shift+X** to
 toggle axes, **P** for screen-space scaling and **Shift+L** to cycle Eye-Dome

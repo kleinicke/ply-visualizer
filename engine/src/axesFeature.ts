@@ -6,7 +6,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 export interface AxesFeatureHost {
   lifetime: ViewerLifetime;
-  navigation: import('./flyNavigation').FlyNavigation;
   controls: { target: THREE.Vector3; update(): void } & Partial<{
     addEventListener(event: string, handler: any): void;
   }>;
@@ -59,8 +58,6 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
 
   const controls = host.controls as OrbitControls;
   const changed = () => host.requestRender();
-  host.navigation.addEventListener('start', showAxes);
-  host.navigation.addEventListener('end', hideAxesAfterDelay);
   controls.addEventListener('start', showAxes);
   controls.addEventListener('end', hideAxesAfterDelay);
   controls.addEventListener('change', changed);
@@ -78,8 +75,6 @@ export function setupAxesVisibility(host: AxesFeatureHost): () => void {
     if (axesGroup && !host.axesPermanentlyVisible) {
       axesGroup.visible = false;
     }
-    host.navigation.removeEventListener('start', showAxes);
-    host.navigation.removeEventListener('end', hideAxesAfterDelay);
     controls.removeEventListener('start', showAxes);
     controls.removeEventListener('end', hideAxesAfterDelay);
     controls.removeEventListener('change', changed);

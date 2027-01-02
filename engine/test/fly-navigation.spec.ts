@@ -59,7 +59,6 @@ test('WASD moves camera and target together without firing letter shortcuts', as
   expect(after.axes).toBe(before.axes);
   expect(after.lighting).toBe(before.lighting);
   expect(after.scaling).toBe(before.scaling);
-  await page.keyboard.press('Escape');
   await expect(fly).toBeChecked();
   await page.keyboard.press('Shift+l');
   expect((await camera(page)).lighting).not.toBe(before.lighting);
@@ -299,20 +298,34 @@ test('all six flight keys move immediately along their intended axes', async ({ 
   [1, -1, -1, 1, 1, -1].forEach((value, i) => expect(projections[i]).toBeCloseTo(value, 8));
 });
 
-test('Escape stops a flight chord until the keys are pressed again', async ({ page }) => {
+test('releasing each key stops only its movement and Escape stays available', async ({ page }) => {
   await page.locator('#three-canvas').click({ position: { x: 50, y: 50 } });
   const start = await camera(page);
   await page.keyboard.down('ArrowLeft');
   await page.keyboard.down('w');
-  await expect.poll(async () => (await camera(page)).position).not.toEqual(start.position);
+  await expect.poll(async () => (await camera(page)).target).not.toEqual(start.target);
   await page.keyboard.press('Escape');
-  const stop = await camera(page);
-  await page.keyboard.down('w'); // auto-repeat
-  await page.waitForTimeout(100);
-  await expectStopped(page, stop);
-  await page.keyboard.up('ArrowLeft');
+  const held = await camera(page);
+  await expect.poll(async () => (await camera(page)).target).not.toEqual(held.target);
   await page.keyboard.up('w');
+  const turning = await camera(page);
+  await expect.poll(async () => (await camera(page)).position).not.toEqual(turning.position);
+  await page.keyboard.up('ArrowLeft');
+  const stopped = await camera(page);
+  expect(stopped.target).toEqual(turning.target);
+  await page.waitForTimeout(100);
+  await expectStopped(page, stopped);
   await expect(page.locator('#enable-fly')).toBeChecked();
+});
+
+test('arrow rotation respects permanently visible axes', async ({ page }) => {
+  await page.locator('#toggle-axes').click();
+  await page.keyboard.down('ArrowRight');
+  const visible = () => page.evaluate(() => (window as any).visualizer.axesGroup.visible);
+  expect(await visible()).toBe(true);
+  await page.keyboard.up('ArrowRight');
+  await page.waitForTimeout(600);
+  expect(await visible()).toBe(true);
 });
 
 test('focused tabs, sliders and panel resize handles keep the arrows, and Off disables movement', async ({
@@ -599,6 +612,7 @@ for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim'
           Math.hypot(...(await camera(page))[moving].map((x, i) => x - before[moving][i]))
         )
         .toBeGreaterThan(1e-4);
+      expect(await page.evaluate(() => (window as any).visualizer.axesGroup.visible)).toBe(false);
       await page.keyboard.up(key);
       const after = await camera(page);
       after[fixed].forEach((x, i) => expect(x).toBeCloseTo(before[fixed][i], 8));
@@ -606,12 +620,8 @@ for (const scheme of ['legacy-trackball', 'trackball', 'orbit', 'arcball', 'aim'
       if (scheme !== 'aim' && (key === 'ArrowUp' || key === 'ArrowDown')) {
         expect(after.up).toEqual(before.up);
       }
-      const axes = await page.evaluate(() => (window as any).visualizer.axesGroup.visible);
-      expect(axes).toBe(scheme !== 'aim');
     }
-    await expect
-      .poll(() => page.evaluate(() => (window as any).visualizer.axesGroup.visible))
-      .toBe(false);
+    expect(await page.evaluate(() => (window as any).visualizer.axesGroup.visible)).toBe(false);
   });
 
   test(`flight and drag-to-aim work in ${scheme} and switching controls stops movement`, async ({

@@ -276,11 +276,11 @@
     />
   </div>
   <div class="default-row">
-    <label for="default-copc-points">Points loaded of such a scan</label>
+    <label for="default-copc-points">Points loaded per COPC scan</label>
     <select
       id="default-copc-points"
       class="control-input"
-      title="The most points held at once of a COPC scan that loads only its visible detail. More points show finer detail, but need more memory and a faster graphics card."
+      title="Maximum number of points loaded at once for each streamed COPC scan. More points show finer detail, but need more memory and a faster graphics card."
       value={viewerDefaultsState.copcMillionPoints}
       onchange={event =>
         changeViewerDefaults(host, {

@@ -225,7 +225,7 @@
             40
           ],
           "default": 20,
-          "description": "The most points held at once, in millions, of a COPC scan that loads only its visible detail. More points show finer detail, but need more memory and a faster graphics card."
+          "description": "Maximum number of points loaded at once per streamed COPC scan, in millions. More points show finer detail, but need more memory and a faster graphics card."
         }
       }
     },
