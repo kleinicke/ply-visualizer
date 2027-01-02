@@ -3,7 +3,7 @@
   import { pointSizeText } from '../utils/pointSizeText';
   import { filesState } from '../state/files.svelte';
   import type { FileItemHost } from './fileListTypes';
-  import { pointSizeLimit, pointSizeTargets } from './pointSizeControls';
+  import { POINT_SIZE_STEP, pointSizeLimit, pointSizeTargets } from './pointSizeControls';
 
   let { host }: { host: FileItemHost } = $props();
 
@@ -97,9 +97,9 @@
         type="range"
         id="all-point-sizes-slider"
         class="size-slider"
-        min="0.0001"
+        min={POINT_SIZE_STEP}
         max={sliderMax}
-        step="0.0001"
+        step={POINT_SIZE_STEP}
         value={shownSize}
         style="width: 100%;"
         oninput={onSliderInput}

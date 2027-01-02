@@ -10,6 +10,65 @@ function wantsPan(e: PointerEvent): boolean {
   return e.button !== 0 || e.shiftKey || isShiftPressed();
 }
 
+// A cancelled drag does not necessarily get a pointerup. Only its original
+// pointer may move it, and losing the window or capture must end it once.
+function bindBallInput(
+  controls: { domElement: HTMLElement; enabled: boolean },
+  start: (event: PointerEvent) => void,
+  move: (event: PointerEvent) => void,
+  end: () => void,
+  wheel: (event: WheelEvent) => void
+): () => void {
+  const canvas = controls.domElement;
+  let active: number | undefined;
+  const down = (event: PointerEvent) => {
+    if (!controls.enabled || active !== undefined) {
+      return;
+    }
+    canvas.setPointerCapture(event.pointerId);
+    active = event.pointerId;
+    start(event);
+  };
+  const drag = (event: PointerEvent) => {
+    if (event.pointerId === active && controls.enabled) {
+      move(event);
+    }
+  };
+  const cancel = () => {
+    if (active === undefined) {
+      return;
+    }
+    const id = active;
+    active = undefined;
+    if (canvas.hasPointerCapture?.(id)) {
+      canvas.releasePointerCapture(id);
+    }
+    end();
+  };
+  const up = (event: PointerEvent) => {
+    if (event.pointerId === active) {
+      cancel();
+    }
+  };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('lostpointercapture', up);
+  window.addEventListener('pointermove', drag);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+  window.addEventListener('blur', cancel);
+  canvas.addEventListener('wheel', wheel, { passive: false });
+  return () => {
+    cancel();
+    canvas.removeEventListener('pointerdown', down);
+    canvas.removeEventListener('lostpointercapture', up);
+    window.removeEventListener('pointermove', drag);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    window.removeEventListener('blur', cancel);
+    canvas.removeEventListener('wheel', wheel);
+  };
+}
+
 /**
  * Sphere-projected ("virtual ball") trackball controls.
  *
@@ -60,18 +119,13 @@ export class VirtualBallControls {
   public domElement: HTMLElement;
   public enabled = true;
   public target: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
-  // Orbit (yaw/pitch, "swing") multiplier. 1.0 = true grab-the-ball feel
-  // (center-to-rim drag = 90°); higher values trade the exact ball metaphor
-  // for faster orbiting.
+  // Orbit (yaw/pitch, "swing") multiplier relative to the projected ball.
   public rotateSpeed = 1.0;
   // Roll ("twist") multiplier, independent of the orbit speed.
   public rollSpeed = 1.0;
-  // Upper bound (rad) for the scaled swing of one drag. Must stay below π:
-  // a rotation past π wraps around and the view lurches backwards. The
-  // scaled swing approaches this limit smoothly (tanh), so small drags keep
-  // exactly rotateSpeed slope and long drags saturate instead of wrapping —
-  // re-grab to keep orbiting.
-  public swingLimit = 2.5;
+  // Stay below π to avoid wrapping. 2.5 * sqrt(3/2) matches the old
+  // 2.5*tanh(x/2.5) curve through its cubic term for short drags.
+  public swingLimit = 2.5 * Math.sqrt(1.5);
   // Wheel-zoom speed with the same semantics as three.js TrackballControls
   // (2.5 here feels like 2.5 there): a wheel notch contributes
   // deltaY·0.00125·zoomSpeed of log-zoom, eased in over several frames.
@@ -92,29 +146,30 @@ export class VirtualBallControls {
   private eyeStart: THREE.Vector3 = new THREE.Vector3();
   private upStart: THREE.Vector3 = new THREE.Vector3();
   private camQStart: THREE.Quaternion = new THREE.Quaternion();
+  private lastDragPose = new THREE.Quaternion();
   private panStart: THREE.Vector2 = new THREE.Vector2();
   // Outstanding wheel zoom (log scale), eased toward zero in update().
   private pendingZoomLog = 0;
   private listeners: Map<string, Set<(e?: any) => void>> = new Map();
   private screenRegion: { x: number; y: number; width: number; height: number } | null = null;
 
+  private readonly disconnect: () => void;
+
   constructor(camera: THREE.PerspectiveCamera, domElement: HTMLElement) {
     this.object = camera;
     this.domElement = domElement;
     ensureKeyboardModifierTracking();
-    this.addDOMListeners();
-  }
-
-  private addDOMListeners(): void {
-    this.onPointerDown = this.onPointerDown.bind(this);
-    this.onPointerMove = this.onPointerMove.bind(this);
-    this.onPointerUp = this.onPointerUp.bind(this);
-    this.onWheel = this.onWheel.bind(this);
-
-    this.domElement.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
-    this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
+    this.disconnect = bindBallInput(
+      this,
+      e => this.onPointerDown(e),
+      e => this.onPointerMove(e),
+      () => {
+        this.isRotating = false;
+        this.isPanning = false;
+        this.dispatchEvent('end');
+      },
+      e => this.onWheel(e)
+    );
   }
 
   addEventListener(type: 'start' | 'end' | 'change', listener: (e?: any) => void): void {
@@ -149,9 +204,10 @@ export class VirtualBallControls {
    * in the canvas). Normalizing per-axis instead would make the ball
    * elliptical, which slows horizontal drags relative to vertical ones and
    * exaggerates the tangential (roll) fraction of off-center horizontal
-   * drags. Inside the ball the point sits on the sphere surface; outside it
-   * is clamped to the rim, which is what makes rim drags purely tangential
-   * (roll).
+   * drags. Blend the sphere into a hyperbolic sheet where their slopes
+   * match. Clamping to a flat rim made radial motion stall, then jump on
+   * re-entry. Keeping z positive also prevents opposite edges from mapping
+   * to antipodal points with an ambiguous rotation axis.
    */
   private projectOnUnitSphere(clientX: number, clientY: number): THREE.Vector3 {
     const rect = this.domElement.getBoundingClientRect();
@@ -161,29 +217,27 @@ export class VirtualBallControls {
     const centerY = rect.top + region.y + region.height / 2;
     const x = (clientX - centerX) / halfMin;
     const y = (centerY - clientY) / halfMin;
-    const v = new THREE.Vector3(x, y, 0);
     const len2 = x * x + y * y;
-    if (len2 <= 1) {
-      v.z = Math.sqrt(1 - len2);
-    } else {
-      v.normalize();
+    if (len2 <= 0.5) {
+      return new THREE.Vector3(x, y, Math.sqrt(1 - len2));
     }
-    return v;
+    return new THREE.Vector3(x, y, 0.5 / Math.sqrt(len2)).normalize();
+  }
+
+  private startRotation(point: THREE.Vector3): void {
+    this.dragStartSphere.copy(point);
+    this.prevSphere.copy(point);
+    this.twistAccum = 0;
+    this.eyeStart.copy(this.object.position).sub(this.target);
+    this.upStart.copy(this.object.up);
+    this.camQStart.copy(this.object.quaternion);
+    this.lastDragPose.copy(this.object.quaternion);
   }
 
   private onPointerDown(e: PointerEvent): void {
-    if (!this.enabled) {
-      return;
-    }
-    this.domElement.setPointerCapture(e.pointerId);
     if (!wantsPan(e)) {
       this.isRotating = true;
-      this.dragStartSphere.copy(this.projectOnUnitSphere(e.clientX, e.clientY));
-      this.prevSphere.copy(this.dragStartSphere);
-      this.twistAccum = 0;
-      this.eyeStart.copy(this.object.position).sub(this.target);
-      this.upStart.copy(this.object.up);
-      this.camQStart.copy(this.object.quaternion);
+      this.startRotation(this.projectOnUnitSphere(e.clientX, e.clientY));
       this.dispatchEvent('start');
     } else {
       this.isPanning = true;
@@ -193,13 +247,16 @@ export class VirtualBallControls {
   }
 
   private onPointerMove(e: PointerEvent): void {
-    if (!this.enabled) {
-      return;
-    }
     if (this.isRotating) {
       const curr = this.projectOnUnitSphere(e.clientX, e.clientY);
       if (this.prevSphere.distanceToSquared(curr) < 1e-14) {
         return;
+      }
+
+      // An arrow turn or another camera command may have moved the view
+      // between pointer events. Resume at the new pose instead of undoing it.
+      if (Math.abs(this.lastDragPose.dot(this.object.quaternion)) < 1 - 1e-12) {
+        this.startRotation(this.prevSphere);
       }
 
       // TWIST: integrate the view-axis component of this step (the tangential
@@ -218,15 +275,11 @@ export class VirtualBallControls {
       const twistPart = new THREE.Quaternion(0, 0, qFull.z, qFull.w).normalize();
       const swing = qFull.clone().multiply(twistPart.clone().invert());
 
-      // Scale the swing with soft saturation (see swingLimit): factor is
-      // rotateSpeed for small chords, then eases toward the cap.
+      // The gain falls off gradually so motion remains visible after a
+      // long drag. A tanh cap lost nearly all sensitivity at the far rim.
       const swingAngle = 2 * Math.acos(THREE.MathUtils.clamp(swing.w, -1, 1));
-      let swingFactor = this.rotateSpeed;
-      if (swingAngle > 1e-12) {
-        const scaled =
-          this.swingLimit * Math.tanh((swingAngle * this.rotateSpeed) / this.swingLimit);
-        swingFactor = scaled / swingAngle;
-      }
+      const swingFactor =
+        this.rotateSpeed / Math.hypot(1, (swingAngle * this.rotateSpeed) / this.swingLimit);
 
       // Total apparent scene rotation for this drag, in view space.
       const qView = scaleRotation(swing, swingFactor).multiply(
@@ -245,6 +298,7 @@ export class VirtualBallControls {
       this.object.up.copy(this.upStart).applyQuaternion(qWorld);
       this.object.position.copy(this.target).add(eye);
       this.object.lookAt(this.target);
+      this.lastDragPose.copy(this.object.quaternion);
 
       this.dispatchEvent('change');
     } else if (this.isPanning) {
@@ -270,17 +324,6 @@ export class VirtualBallControls {
       this.object.position.add(move);
       this.object.lookAt(this.target);
       this.dispatchEvent('change');
-    }
-  }
-
-  private onPointerUp(e: PointerEvent): void {
-    if (this.isRotating || this.isPanning) {
-      this.isRotating = false;
-      this.isPanning = false;
-      try {
-        this.domElement.releasePointerCapture(e.pointerId);
-      } catch (_) {}
-      this.dispatchEvent('end');
     }
   }
 
@@ -329,10 +372,7 @@ export class VirtualBallControls {
   }
 
   dispose(): void {
-    this.domElement.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    this.domElement.removeEventListener('wheel', this.onWheel as any);
+    this.disconnect();
   }
 }
 
@@ -365,23 +405,23 @@ export class CustomArcballControls {
   private listeners: Map<string, Set<(e?: any) => void>> = new Map();
   private screenRegion: { x: number; y: number; width: number; height: number } | null = null;
 
+  private readonly disconnect: () => void;
+
   constructor(camera: THREE.PerspectiveCamera, domElement: HTMLElement) {
     this.object = camera;
     this.domElement = domElement;
     ensureKeyboardModifierTracking();
-    this.addDOMListeners();
-  }
-
-  private addDOMListeners(): void {
-    this.onPointerDown = this.onPointerDown.bind(this);
-    this.onPointerMove = this.onPointerMove.bind(this);
-    this.onPointerUp = this.onPointerUp.bind(this);
-    this.onWheel = this.onWheel.bind(this);
-
-    this.domElement.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
-    this.domElement.addEventListener('wheel', this.onWheel, { passive: false });
+    this.disconnect = bindBallInput(
+      this,
+      e => this.onPointerDown(e),
+      e => this.onPointerMove(e),
+      () => {
+        this.isRotating = false;
+        this.isPanning = false;
+        this.dispatchEvent('end');
+      },
+      e => this.onWheel(e)
+    );
   }
 
   addEventListener(type: 'start' | 'end' | 'change', listener: (e?: any) => void): void {
@@ -443,10 +483,6 @@ export class CustomArcballControls {
   }
 
   private onPointerDown(e: PointerEvent): void {
-    if (!this.enabled) {
-      return;
-    }
-    this.domElement.setPointerCapture(e.pointerId);
     if (!wantsPan(e)) {
       this.isRotating = true;
       this.lastArcVec.copy(this.projectOnUnitSphere(e.clientX, e.clientY));
@@ -462,9 +498,6 @@ export class CustomArcballControls {
   }
 
   private onPointerMove(e: PointerEvent): void {
-    if (!this.enabled) {
-      return;
-    }
     if (!this.isRotating && !this.isPanning) {
       return;
     }
@@ -554,17 +587,6 @@ export class CustomArcballControls {
     }
   }
 
-  private onPointerUp(e: PointerEvent): void {
-    if (this.isRotating || this.isPanning) {
-      this.isRotating = false;
-      this.isPanning = false;
-      try {
-        this.domElement.releasePointerCapture(e.pointerId);
-      } catch (_) {}
-      this.dispatchEvent('end');
-    }
-  }
-
   private onWheel(e: WheelEvent): void {
     if (!this.enabled) {
       return;
@@ -588,10 +610,7 @@ export class CustomArcballControls {
   }
 
   dispose(): void {
-    this.domElement.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    this.domElement.removeEventListener('wheel', this.onWheel as any);
+    this.disconnect();
   }
 }
 

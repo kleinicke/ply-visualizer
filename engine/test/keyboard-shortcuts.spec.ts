@@ -4,7 +4,7 @@ import path from 'path';
 /**
  * The bare-letter shortcuts, and what they must keep their hands off.
  *
- * Every shortcut in the viewer is an unmodified letter, so a keystroke carrying
+ * Some viewer shortcuts use Shift. Any keystroke carrying
  * Cmd/Ctrl/Alt belongs to the editor or the OS. The handler used to ignore
  * modifiers entirely and call preventDefault, so Cmd+C changed the camera
  * convention *and* broke the copy — along with Cmd+A, Cmd+S and Cmd+F. C now

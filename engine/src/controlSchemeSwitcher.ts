@@ -1,83 +1,54 @@
-import { viewerState } from './state/viewer.svelte';
+import type { ViewerDefaults } from './hosts/viewerDefaults';
 
-export type ControlType = 'trackball' | 'orbit' | 'legacy-trackball' | 'arcball';
+export type ControlType = ViewerDefaults['controls'];
 
-export interface ControlSchemeHost {
+interface Scheme {
+  type: ControlType;
+  label: string;
+  shortcut: string;
+  description: string;
+}
+
+// Keep stored IDs stable across hosts when the visible names change.
+export const CONTROL_SCHEMES: readonly Scheme[] = [
+  {
+    type: 'legacy-trackball',
+    label: 'Classic Trackball',
+    shortcut: 'I',
+    description: 'Drag to rotate with momentum. This is the default.',
+  },
+  {
+    type: 'trackball',
+    label: 'Virtual Trackball',
+    shortcut: 'T',
+    description: 'Drag near the center to orbit or near the edge to roll the scene.',
+  },
+  { type: 'orbit', label: 'Orbit', shortcut: 'O', description: 'Orbit with a fixed up direction.' },
+  {
+    type: 'arcball',
+    label: 'Arcball',
+    shortcut: 'K',
+    description: 'Drag in a circle to roll the scene.',
+  },
+  {
+    type: 'aim',
+    label: 'Aim',
+    shortcut: 'J',
+    description: 'Drag to look around from the current position.',
+  },
+];
+
+interface ControlSchemeHost {
   controlType: ControlType;
   initializeControls(): void;
-  updateControlStatus(): void;
   showStatus(message: string): void;
 }
 
-export function switchToTrackballControls(host: ControlSchemeHost): void {
-  if (host.controlType === 'trackball') {
+export function switchControlScheme(host: ControlSchemeHost, scheme: Scheme): void {
+  if (host.controlType === scheme.type) {
     return;
   }
-
-  console.log('🔄 Switching to TrackballControls');
-  host.controlType = 'trackball';
+  host.controlType = scheme.type;
   host.initializeControls();
-  host.updateControlStatus();
-  host.showStatus('Switched to Trackball controls');
-}
-
-export function switchToOrbitControls(host: ControlSchemeHost): void {
-  if (host.controlType === 'orbit') {
-    return;
-  }
-
-  console.log('🔄 Switching to OrbitControls');
-  host.controlType = 'orbit';
-  host.initializeControls();
-  host.updateControlStatus();
-  host.showStatus('Switched to Orbit controls');
-}
-
-export function switchToLegacyTrackballControls(host: ControlSchemeHost): void {
-  if (host.controlType === 'legacy-trackball') {
-    return;
-  }
-
-  console.log('🔄 Switching to Legacy TrackballControls');
-  host.controlType = 'legacy-trackball';
-  host.initializeControls();
-  host.updateControlStatus();
-  host.showStatus('Switched to Legacy Trackball controls (delta-based)');
-}
-
-export function switchToArcballControls(host: ControlSchemeHost): void {
-  if (host.controlType === 'arcball') {
-    return;
-  }
-
-  console.log('🔄 Switching to ArcballControls');
-  host.controlType = 'arcball';
-  host.initializeControls();
-  host.updateControlStatus();
-  host.showStatus('Switched to Arcball controls');
-}
-
-export function updateControlStatus(host: ControlSchemeHost): void {
-  viewerState.controlScheme = host.controlType;
-  const status = host.controlType.toUpperCase();
-  console.log(`📊 Camera Controls: ${status}`);
-
-  // Update button active states
-  const controlButtons = [
-    { id: 'trackball-controls', type: 'trackball' },
-    { id: 'orbit-controls', type: 'orbit' },
-    { id: 'legacy-trackball-controls', type: 'legacy-trackball' },
-    { id: 'arcball-controls', type: 'arcball' },
-  ];
-
-  controlButtons.forEach(button => {
-    const btn = document.getElementById(button.id);
-    if (btn) {
-      if (button.type === host.controlType) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
-    }
-  });
+  host.showStatus(`Switched to ${scheme.label} controls`);
 }

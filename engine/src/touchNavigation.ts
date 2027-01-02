@@ -13,6 +13,7 @@ interface Options {
   camera: THREE.PerspectiveCamera;
   element: HTMLElement;
   getControls(): TouchNavigationControls;
+  onAim?(dx: number, dy: number): boolean;
   onChange(trackpadRoll?: boolean): void;
   onDoubleTap(clientX: number, clientY: number): void;
 }
@@ -59,6 +60,7 @@ export class TouchNavigationController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly element: HTMLElement;
   private readonly getControls: () => TouchNavigationControls;
+  private readonly onAim: Options['onAim'];
   private readonly onChange: Options['onChange'];
   private readonly onDoubleTap: (x: number, y: number) => void;
   private readonly pointers = new Map<number, THREE.Vector2>();
@@ -80,6 +82,7 @@ export class TouchNavigationController {
     this.camera = options.camera;
     this.element = options.element;
     this.getControls = options.getControls;
+    this.onAim = options.onAim;
     this.onChange = options.onChange;
     this.onDoubleTap = options.onDoubleTap;
     window.addEventListener('blur', this.cancelSession);
@@ -376,7 +379,11 @@ export class TouchNavigationController {
     if (this.pointers.size === 1) {
       const point = [...this.pointers.values()][0];
       if (this.lastOne) {
-        this.orbit(point.x - this.lastOne.x, point.y - this.lastOne.y);
+        const dx = point.x - this.lastOne.x;
+        const dy = point.y - this.lastOne.y;
+        if (!this.onAim?.(dx, dy)) {
+          this.orbit(dx, dy);
+        }
       }
       this.lastOne = point.clone();
       return;

@@ -267,10 +267,10 @@ test.describe('Comprehensive PLY File Loading Tests', () => {
     await page.waitForTimeout(1000);
     console.log('✅ R key (Reset Camera) tested');
 
-    // Test A key (Toggle Axes)
-    await page.keyboard.press('a');
+    // Test Shift+X (Toggle Axes)
+    await page.keyboard.press('Shift+x');
     await page.waitForTimeout(1000);
-    console.log('✅ A key (Toggle Axes) tested');
+    console.log('✅ Shift+X (Toggle Axes) tested');
 
     // Verify no console errors from keyboard shortcuts
     console.log('✅ Keyboard shortcuts tested without errors');

@@ -209,10 +209,10 @@ and tests rebuilt WASM as well.
   (`visualization/scalarColormapGpu.ts`), so the pixels are identical. Code that
   needs those colours on the CPU uses `displayedColorAttribute`; fractional
   fields, meshes and the WebGPU backend keep the CPU attribute.
-- Eye Dome Lighting defaults to **Auto** and `E` cycles Auto → All → Off. Auto
-  runs only when a visible point cloud uses a uniform material colour and masks
-  per-point RGB/projected/intensity/scalar-coloured pixels from darkening; all
-  visible geometry still contributes to the shared depth buffer. Keep this
+- Eye Dome Lighting defaults to **Auto** and `Shift+L` cycles Auto → All → Off.
+  Auto runs only when a visible point cloud uses a uniform material colour and
+  masks per-point RGB/projected/intensity/scalar-coloured pixels from darkening;
+  all visible geometry still contributes to the shared depth buffer. Keep this
   eligibility tied to the active colour mode, not merely to source RGB data. A
   cloud's child objects (the round-disc pass) share its eligibility.
 - The render loop sleeps after 1.2 s without a frame or camera change
@@ -271,10 +271,12 @@ and tests rebuilt WASM as well.
   containers open in Spark's splat mode, with a per-file Points/Splats choice; a
   3DGS PLY shows DC-colored points until its splats are decoded
   (`engine/src/visualization/splatMode.ts`).
-- Control schemes: "Legacy Trackball" (`I`), the delta-based three.js
+- Control schemes: "Classic Trackball" (`I`), the delta-based three.js
   TrackballControls implementation, is the default. The CloudCompare-style
-  virtual-ball "Trackball" scheme remains available under `T`; see the resolved
-  rotation-direction post-mortem in docs/BACKLOG.md.
+  "Virtual Trackball" remains available under `T`. Arrow keys orbit the target
+  except in Aim (`J`), where they turn in place. Flight (`WASD`, `Q/E`) works
+  independently of the selected scheme. See the resolved rotation-direction
+  post-mortem in docs/BACKLOG.md.
 - Not every small feature gets added to the readme. Ask me if you want to
   mention a new feature there.
 - I've got a tiff/image viewing extension as well. Sometimes I add a prompt in

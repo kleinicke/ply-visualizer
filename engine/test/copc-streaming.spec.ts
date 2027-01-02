@@ -385,7 +385,7 @@ test('the limit follows the setting, and a lower one drops points at once', asyn
   const budget = () => page.evaluate(() => (window as any).visualizer.copcStreaming.pointBudget);
   expect(await budget()).toBe(20_000_000);
   await page.locator('[data-tab="info"]').click();
-  await page.locator('#default-copc-points').selectOption('40');
+  await page.getByLabel('Points loaded per COPC scan', { exact: true }).selectOption('40');
   expect(await budget()).toBe(40_000_000);
 
   await stream(page, 5_000);

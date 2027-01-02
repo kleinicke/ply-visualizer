@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { CONTROL_SCHEMES } from '../../../engine/src/controlSchemeSwitcher';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -22,6 +23,19 @@ suite('Viewer defaults', () => {
     );
     assert.deepStrictEqual(declared, { ...BUILT_IN_DEFAULTS });
     assert.strictEqual(VIEWER_DEFAULT_KEYS.length, 10);
+    const controls = manifest.contributes.configuration.properties[prefix + 'controls'];
+    assert.deepStrictEqual(
+      controls.enum,
+      CONTROL_SCHEMES.map(scheme => scheme.type)
+    );
+    assert.deepStrictEqual(
+      controls.enumItemLabels,
+      CONTROL_SCHEMES.map(scheme => scheme.label)
+    );
+    assert.strictEqual(controls.default, CONTROL_SCHEMES[0].type);
+    for (const { type } of CONTROL_SCHEMES) {
+      assert.strictEqual(normalizeViewerDefaults({ controls: type }).controls, type);
+    }
   });
 
   test('unusable values fall back one by one', () => {

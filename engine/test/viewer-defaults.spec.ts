@@ -352,3 +352,65 @@ test('two tabs can change different defaults before opening the next file', asyn
   await expect(other.locator('#default-background')).toHaveValue('13');
   await expect(other.locator('#default-point-size')).toHaveValue('Auto');
 });
+
+test('Aim can be saved as the opening mode and reset to Classic Trackball', async ({ page }) => {
+  await start(page);
+  await info(page);
+  const controls = page.locator('#default-controls');
+  await expect(controls.locator('option').first()).toHaveText('Classic Trackball');
+  await controls.selectOption('aim');
+  await reload(page);
+  await expect(page.locator('#aim-controls')).toHaveAttribute('aria-pressed', 'true');
+  await info(page);
+  await page.locator('#reset-viewer-defaults').click();
+  await expect(controls).toHaveValue('legacy-trackball');
+  await expect(page.locator('#legacy-trackball-controls')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('default point size uses the file slider precision and a stable range', async ({ page }) => {
+  await start(page);
+  await open(page, cloud('first.ply', 1));
+  await info(page);
+  const slider = page.locator('#default-point-size-slider');
+  const field = page.locator('#default-point-size');
+  const unit = page.locator('#default-point-size-unit');
+  await unit.selectOption('scene');
+  const row = page.locator('#size-0');
+  for (const name of ['min', 'max', 'step']) {
+    await expect(slider).toHaveAttribute(name, (await row.getAttribute(name))!);
+  }
+  await expect(slider).toHaveValue('0.001');
+  const limit = await slider.getAttribute('max');
+  await slider.fill('0.0356');
+  await slider.press('ArrowRight');
+  await expect(field).toHaveValue('0.0357');
+  await expect(page.locator('#size-input-0')).toHaveValue('0.0357');
+  await expect(slider).toHaveAttribute('max', limit!);
+  await reload(page);
+  await open(page, cloud('next.ply', 1));
+  await expect(field).toHaveValue('0.0357');
+  expect((await sizes(page))[0].drawn).toBeCloseTo(0.0357, 8);
+});
+
+test('fractional pixels survive unit changes and reopening a cloud', async ({ page }) => {
+  await start(page);
+  await open(page, cloud('pixels.ply', 1));
+  await info(page);
+  const slider = page.locator('#default-point-size-slider');
+  const field = page.locator('#default-point-size');
+  const unit = page.locator('#default-point-size-unit');
+  await slider.fill('2.3125');
+  await expect(field).toHaveValue('2.3125');
+  const drawn = (await sizes(page))[0].drawn;
+  await unit.selectOption('scene');
+  await unit.selectOption('pixels');
+  await expect(field).toHaveValue('2.3125');
+  expect((await sizes(page))[0].drawn).toBeCloseTo(drawn, 9);
+  await reload(page);
+  await info(page);
+  await expect(slider).toHaveValue('2.3125');
+  await slider.fill('0.625');
+  await expect(field).toHaveValue('0.625');
+  await unit.selectOption('automatic');
+  await expect(field).toHaveValue('Auto');
+});

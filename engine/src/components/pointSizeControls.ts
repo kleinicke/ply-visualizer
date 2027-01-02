@@ -1,6 +1,8 @@
 import type { FileEntry } from '../state/fileEntries';
 import type { SpatialData } from '../interfaces';
 
+export const POINT_SIZE_STEP = 0.0001;
+
 /** A fixed range per file. Following the live size compounds every step of a drag. */
 export function pointSizeLimit(openingSize: number): number {
   return Math.max(0.1, openingSize * 4);

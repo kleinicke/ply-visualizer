@@ -35,7 +35,7 @@ test('? opens the same list, as in the image viewer', async ({ page }) => {
 });
 
 test('the shortcut list names every key the viewer handles', async ({ page }) => {
-  // The handler is one switch over bare letters; read its keys from source so
+  // Read the bare letters from the handler and the other keys from the UI so
   // a new shortcut cannot ship without a line in the list.
   const source = fs.readFileSync(path.resolve(__dirname, '../src/main.ts'), 'utf8');
   const start = source.indexOf('// Keyboard shortcuts');
@@ -54,7 +54,10 @@ test('the shortcut list names every key the viewer handles', async ({ page }) =>
     .evaluateAll(keys =>
       keys.flatMap(key => (key.textContent ?? '').split('/').map(k => k.trim()))
     );
-  for (const key of handled) {
+  const shortcuts = await page
+    .locator('[aria-keyshortcuts]')
+    .evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-keyshortcuts')));
+  for (const key of [...handled, ...shortcuts, 'Arrow keys', 'W A S D']) {
     expect(listed, `shortcut ${key} is listed in the Info tab`).toContain(key);
   }
   // C carries no shortcut (it belongs to copying) and must not be advertised.

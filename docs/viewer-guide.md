@@ -28,6 +28,8 @@ Open **Info → Defaults for new files** to choose your point size, background,
 mouse controls, camera orientation, lighting and units. To reuse the current
 point size or background, click the star next to that control.
 
+- Select **Units of the file** for the same point size slider as in **Files**,
+  or **Pixels on screen** for a size relative to the fitted view.
 - Choose **Back to automatic size** or double-click the default point size
   slider to let the viewer choose the size.
 - Choose **Back to 13% background** or double-click the default background
@@ -85,7 +87,7 @@ or the classes present in the file.
 
 Adjust point size to fill gaps or expose individual samples. Double-click or
 double-tap a slider to restore its default. Eye-Dome Lighting defaults to Auto;
-**E** cycles Auto, All, and Off. Brightness and gamma controls affect
+**Shift+L** cycles Auto, All, and Off. Brightness and gamma controls affect
 presentation, so check these before interpreting unusually dark or bright source
 colors.
 
@@ -101,10 +103,10 @@ Smaller scans open whole. To load only the visible detail of COPC scans from 20
 million points too, which shows them sooner, tick **Load only visible detail of
 large COPC scans** under **Info → Defaults for new files**.
 
-Up to 20 million points are loaded at once. **Points loaded of such a scan**, in
-the same place, changes that to 10 or 40 million; more points show finer detail
-but need more memory and a faster graphics card. Where the limit leaves out
-detail, the points there are drawn up to 3 pixels wide to close the gaps.
+**Points loaded per COPC scan** limits how many points the viewer keeps in
+memory at once for each streamed scan. The default is 20 million. Choose 10
+million to save memory or 40 million for finer detail. Where the limit leaves
+out detail, the viewer draws points up to 3 pixels wide to close the gaps.
 
 ### Open a point cloud sample
 
@@ -169,19 +171,34 @@ the point's coordinates in the file, its color, intensity and other fields, with
 a button to copy the coordinates. Use the camera controls for explicit camera
 position and rotation-center coordinates.
 
-With **Legacy Trackball**, hold **W A S D** to fly, **Q** to descend or **E** to
-climb. Drag to aim while moving and hold **Shift** to speed up. Tap a key
-briefly for its usual shortcut. Under **Controls → Fly controls** you can turn
-flight off, start moving immediately or aim while standing still.
+Under **Controls → Control Type**, **Classic Trackball** (**I**) is the default.
+**Virtual Trackball** (**T**) rolls the scene when you drag near the edge.
+Choose **Aim** (**J**) to look around from a fixed position, even with flight
+off. Its **Sensitivity** slider also adjusts how fast you turn while flying.
 
-Mouse wheels and two-finger scrolling both zoom by default. In Legacy Trackball,
-choose **Zoom** or **Rotate** at the top of **Controls** to change the scroll
-action for both devices. With **Rotate** selected, Shift-scroll pans and pinch
-still zooms. In Safari and the JetBrains viewer on macOS, twist two fingers on
-the trackpad to roll the view with either scroll setting.
+Use the arrow keys to orbit the rotation center. In **Aim**, they turn the
+camera in place. Left and Right follow the current view, even when looking
+steeply up or down. Hold Up or Down to keep turning past vertical in any mode.
+The arrows work while flying and with flight switched off.
 
-On a touchscreen, drag one finger to orbit or two together to pan. Pinch to
-zoom, twist to roll and double-tap to place the rotation center.
+Hold **W A S D** to fly in any control mode. **Q** moves down and **E** moves
+up. Release the keys to stop. Drag to aim while moving and hold **Shift** to
+speed up. Use **Controls → Flight** to adjust speed or turn flight off.
+
+Press **Shift+O** to set the rotation center to the world origin, **Shift+X** to
+toggle axes, **P** for screen-space scaling and **Shift+L** to cycle Eye-Dome
+Lighting.
+
+Mouse wheels and two-finger scrolling both zoom by default. In Classic
+Trackball, open **Controls → Control Type** and choose **Zoom** or **Rotate** to
+change the scroll action for both devices. With **Rotate** selected,
+Shift-scroll pans and pinch still zooms. In Safari and the JetBrains viewer on
+macOS, twist two fingers on the trackpad to roll the view with either scroll
+setting.
+
+On a touchscreen, drag one finger to orbit (or look around in Aim) or two
+together to pan. Pinch to zoom, twist to roll and double-tap to place the
+rotation center.
 
 Shift-double-click visible points to build measurement paths. The first point
 measures from the rotation center. **Tools → Measure points** turns picking on
@@ -193,10 +210,10 @@ distance as meters unless the source scale is known.
 ## Keyboard
 
 Press **H** in the viewer to open the Info tab at the complete shortcut list.
-Shortcuts are single letters and are ignored while you type in a field. Tab
-reaches every control; the arrow keys switch between the Files, Camera, Controls
-and Info tabs when one of them has focus. **Esc** closes a dialog, an error or
-notice, and the Tools menu, and returns focus to where it was.
+Shortcuts are ignored while you type in a field. Tab reaches every control; the
+arrow keys switch between the Files, Camera, Controls and Info tabs when one of
+them has focus. **Esc** closes a dialog, an error or notice, and the Tools menu,
+and returns focus to where it was.
 
 ## When a file does not open
 

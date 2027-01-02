@@ -97,11 +97,12 @@
     <div class="control-buttons">
       <button
         id="toggle-screenspace-scaling"
+        aria-keyshortcuts="P"
         class="control-button"
         class:active={screenSpaceScaling}
         onclick={onToggleScreenSpaceScaling}
       >
-        Screen-Space Scaling <span class="button-shortcut">S</span>
+        Screen-Space Scaling <span class="button-shortcut">P</span>
       </button>
       <button
         id="toggle-transparency"
